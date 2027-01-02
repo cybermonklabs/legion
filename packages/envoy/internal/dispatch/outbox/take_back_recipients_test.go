@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -15,13 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // A person answers an ask that a session asked, on an issue routed to one session and claimed by
 // another, and the answer names an agent and a role. The answer reaches the route, the claimant, the
-// asker, which follows the ask, and the two parties. Then the asker leaves the ask, the issue is routed
-// to a second session and claimed by a third, a session follows the ask, and the person takes the
-// answer back. The take-back reaches everyone the answer reached, on the path the answer took, and the
+// asker, which follows the ask, and the two parties, the role's copy through the session that holds it.
+// Then the asker leaves the ask, the issue is routed to a second session and claimed by a third, a
+// session follows the ask, and the person takes the answer back. The take-back reaches everyone the
+// answer reached, on the path the answer took, the session that had the role's copy included, and the
 // issue's new route, its new claimant and the ask's new follower too. A session that followed the ask
 // and left it before the answer never had the answer, and the take-back does not reach it.
 func TestATakeBackReachesEveryoneItsAnswerReachedAndNoSessionItDidNot(t *testing.T) {
@@ -112,6 +117,7 @@ func TestATakeBackReachesEveryoneItsAnswerReachedAndNoSessionItDidNot(t *testing
 				agent(askerID),
 				agent(partyID),
 				subjectnamestest.RoleTopic(partyRole),
+				agent(roleHolder),
 			}
 			got := copiesOf(publisher, takenBack.ID)
 			if slices.Contains(got, agent(earlyID)) {
@@ -174,4 +180,199 @@ func copiesOf(publisher *recordingPublisher, eventID int64) []string {
 		}
 	}
 	return topics
+}
+
+// A person answers a session's ask on an issue routed to a role, and the answer names a second role.
+// One session holds both roles, and each role's copy of the answer reaches it. Then both roles move
+// to another session, and the person takes the answer back. The take-back goes to each role, which
+// forwards it to the session that holds the role now, and once to the session that had the answer
+// through the roles, whoever holds them now. Where the answer's rows name no session that its roles'
+// copies reached, as the rows of an answer sent before the outbox recorded one, the take-back goes to
+// the roles alone.
+func TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince(t *testing.T) {
+	t.Parallel()
+	const (
+		issueTopic = "notifications.dispatch.issue.TT.T-1."
+		askerID    = "session-asker"
+		routeRole  = "route-reviewer"
+		partyRole  = "answer-reviewer"
+		former     = "session-former-holder"
+		later      = "session-later-holder"
+	)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	asker := model.Actor{Kind: "session", ID: askerID}
+	agent := func(id string) string { return contracts.LegacyAgentSubject(id) }
+	forwarded := func(role, holder string) string {
+		return subjectnamestest.RoleTopic(role) + " to " + agent(holder)
+	}
+	for _, written := range []struct {
+		name       string
+		atCommit   bool
+		unrecorded bool
+	}{
+		{name: "recipients recorded at the commit", atCommit: true},
+		{name: "recipients chosen at the send"},
+		{name: "an answer whose rows name no session its roles reached", atCommit: true, unrecorded: true},
+	} {
+		t.Run(written.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			if !written.atCommit {
+				broker.LeaveRecipients()
+			}
+			seedIssue(t, database, "T-1", new("role:"+routeRole))
+			askID := seedAsk(t, database, "T-1", asker, "Which region goes first?")
+			text := "East first. Over to the reviewers."
+			answer := model.AskAnswer{User: alice.ID, Selected: []string{}, Text: &text, At: time.Date(2027, time.January, 2, 3, 4, 5, 678901000, time.UTC)}
+			answered := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
+				Payload: answeredPayload(model.Ask{
+					ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "answered", Answer: &answer,
+				}, "role:"+partyRole),
+			})
+			roles := &movingRoles{Windows: roleresolution.Windows{Now: roleRigNow}, holder: former}
+			publisher := &forwardRecorder{recordingPublisher: &recordingPublisher{}, roles: roles}
+			stop := runOn(t, New(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, RoleClaims: roles, Sessions: roles}))
+			defer stop()
+			reached := map[string]string{routeRole: former, partyRole: former}
+			waitFor(t, "the answer's publication and the record of the session each role's copy reached", func() bool {
+				return publishedAt(t, database, answered.ID) != nil && reflect.DeepEqual(roleHolders(t, database, answered.ID), reached)
+			})
+			if got, want := publisher.forwardsOf(answered.ID), []string{forwarded(partyRole, former), forwarded(routeRole, former)}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("control: the answer's roles forwarded %#v, want %#v", got, want)
+			}
+			if written.unrecorded {
+				if _, err := database.Pool.Exec(context.Background(), `update event_recipients set holder = null where event_id = $1`, answered.ID); err != nil {
+					t.Fatalf("forget the sessions the answer's roles reached: %v", err)
+				}
+			}
+
+			roles.move(later)
+			opened := model.NewAskOpenedEventPayload(model.Ask{
+				ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "open",
+			}, model.ReferenceChanges{}, "")
+			withdrawn := answer
+			opened.WithdrawnAnswer = &withdrawn
+			takeBack := model.Event{IssueKey: new("T-1"), Type: "ask.opened", Actor: alice, Payload: opened}
+			takenBack := appendEvent(t, database, broker, takeBack)
+			waitFor(t, "the take-back's publication", func() bool { return publishedAt(t, database, takenBack.ID) != nil })
+
+			want := []string{
+				issueTopic + "ask.opened",
+				subjectnamestest.RoleTopic(routeRole),
+				agent(former),
+				agent(askerID),
+				subjectnamestest.RoleTopic(partyRole),
+			}
+			if written.unrecorded {
+				want = slices.DeleteFunc(want, func(topic string) bool { return topic == agent(former) })
+			}
+			if got := slices.Sorted(slices.Values(copiesOf(publisher.recordingPublisher, takenBack.ID))); !reflect.DeepEqual(got, slices.Sorted(slices.Values(want))) {
+				t.Errorf("the take-back went to %#v, want %#v", got, want)
+			}
+			if got, want := publisher.forwardsOf(takenBack.ID), []string{forwarded(partyRole, later), forwarded(routeRole, later)}; !reflect.DeepEqual(got, want) {
+				t.Errorf("the take-back's roles forwarded %#v, want each to the session that holds it now: %#v", got, want)
+			}
+			stop()
+			requireRecordedAsLookedUp(t, database, takeBack, want)
+		})
+	}
+}
+
+// roleHolders is, for each role row of the event, the session that the row names as the one its copy
+// reached (event_recipients.holder), empty where it names none.
+func roleHolders(t *testing.T, database *store.Store, eventID int64) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select addressee, coalesce(holder, '') from event_recipients where event_id = $1 and addressee_kind = 'role'
+	`, eventID)
+	if err != nil {
+		t.Fatalf("read the role rows of event %d: %v", eventID, err)
+	}
+	defer rows.Close()
+	holders := map[string]string{}
+	for rows.Next() {
+		var role, holder string
+		if err := rows.Scan(&role, &holder); err != nil {
+			t.Fatalf("read a role row of event %d: %v", eventID, err)
+		}
+		holders[role] = holder
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the role rows of event %d: %v", eventID, err)
+	}
+	return holders
+}
+
+// movingRoles is a role-claim store and session reader for a test publisher with no NATS, as
+// heldRoles is, in which one live session holds every role at a time, and move gives every role to
+// another session.
+type movingRoles struct {
+	roleresolution.Windows
+	mu     sync.Mutex
+	holder string
+}
+
+func (r *movingRoles) held() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.holder
+}
+
+func (r *movingRoles) move(holder string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holder = holder
+}
+
+func (r *movingRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: r.held()}, nil
+}
+
+func (r *movingRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
+}
+
+func (*movingRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
+
+// forwardRecorder is a recordingPublisher that takes a role's forward to whichever session holds
+// the role now (movingRoles), and records each forward as the role's topic and the session's subject.
+type forwardRecorder struct {
+	*recordingPublisher
+	roles    *movingRoles
+	mu       sync.Mutex
+	forwards map[string][]string
+}
+
+func (p *forwardRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+func (p *forwardRecorder) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
+	holder := p.roles.held()
+	keyed := strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) ||
+		strings.HasPrefix(item.DedupeKey, contracts.AgentSendDedupeKey(holder, ""))
+	if subject != contracts.LegacyAgentSubject(holder) || !keyed {
+		return answered(fmt.Errorf("a Request to %q with dedupe key %q is no role forward to %s", subject, item.DedupeKey, holder))
+	}
+	if err := p.Publish(item); err != nil {
+		return answered(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forwards == nil {
+		p.forwards = map[string][]string{}
+	}
+	p.forwards[item.EventID] = append(p.forwards[item.EventID], item.Topic+" to "+subject)
+	return answered(nil)
+}
+
+// forwardsOf is the forwards of the event's copies, sorted.
+func (p *forwardRecorder) forwardsOf(eventID int64) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Sorted(slices.Values(p.forwards[fmt.Sprintf("dispatch-%d", eventID)]))
 }

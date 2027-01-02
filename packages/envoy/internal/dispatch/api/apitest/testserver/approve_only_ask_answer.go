@@ -37,7 +37,7 @@ func OpenApproveOnlyAsks(t *testing.T, rig *ApproveOnlyRig, version ApproveOnlyV
 	if question.ID == "" || approval == "" {
 		t.Fatalf("the issue's asks are question %q and approval request %q: %s %s", question.ID, approval, opened.Body.String(), requested.Body.String())
 	}
-	return apitest.ApproveOnlyAsks{Question: question.ID, Approval: approval}
+	return apitest.ApproveOnlyAsks{Question: question.ID, Approval: approval, Document: issue.PrimaryArtifactID}
 }
 
 func (version ApproveOnlyVersion) Answering(t *testing.T, rig *ApproveOnlyRig, token, ask string, selected []string, text string) *http.Request {

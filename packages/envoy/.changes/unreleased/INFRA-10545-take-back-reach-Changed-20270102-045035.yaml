@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  An approve-only token can take back its person's answer to an approval request: PUT
+  /api/v2/asks/{id}/state accepts `open` from it, and it still cannot answer or take back an ask
+  that is not an approval request. A take-back now also reaches the session that had the answer
+  through a role, as well as the role's holder of the moment, so a session whose role moved after
+  the answer still learns that the answer is withdrawn. The outbox records that session in the new
+  column `event_recipients.holder`. An answer sent before this release has no such record, and its
+  take-back goes to the role alone, as before. Roll back with the image alone: the build before
+  does not read the column.
+time: 2027-01-02T04:50:35Z
+custom:
+  Issue: INFRA-10545

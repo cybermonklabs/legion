@@ -457,8 +457,9 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 
 // loadWithdrawnAnswers reads, for each take-back of ids (event ids), whom the answer it takes back
 // reached (recipients.WithdrawnAnswers, recipients.AnswerReached): the answer event's rows of the
-// route, the claimant and the ask's followers in their places, and the targets its text named. A
-// take-back that no ask.answered event gave has no entry, and so reaches only whom it reaches now.
+// route, the claimant and the ask's followers in their places, the session each role of its route
+// and its parties was recorded reaching, and the targets its text named. A take-back that no
+// ask.answered event gave has no entry, and so reaches only whom it reaches now.
 func loadWithdrawnAnswers(ctx context.Context, db store.Queryer, ids []int64, found *lookups) error {
 	if len(ids) == 0 {
 		return nil

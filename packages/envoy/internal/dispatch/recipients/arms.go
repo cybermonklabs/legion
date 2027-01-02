@@ -312,11 +312,15 @@ func withdrawnAnswer() string {
 }
 
 // answerRows is the select of the rows of reason that the answer the take-back takes back was
-// recorded reaching (AnswerReached), as (reason, kind, addressee, place), held to conditions. A
-// take-back goes wherever its answer went, whoever routes, claims or follows now.
+// recorded reaching (AnswerReached), as (reason, kind, addressee, rank), held to conditions. A
+// take-back goes wherever its answer went, whoever routes, claims or follows now. rank is twice
+// the row's place there, and one more for a session's row, so that a role's row comes before the
+// row of the session its copy reached, which has the same place, as the outbox's lookup orders
+// them (kind, then addressee): the rows of one place are one role and that session at most.
 func answerRows(reason string, conditions []string) string {
 	return `
-	select reached.reason, reached.kind, reached.addressee, reached.place
+	select reached.reason, reached.kind, reached.addressee,
+	       reached.place * 2 + case when reached.kind = 'session' then 1 else 0 end
 	from ` + withdrawnAnswer() + `
 	cross join lateral (` + AnswerReached("withdrawn.answered") + `) as reached (kind, addressee, reason, place)` +
 		where(append([]string{"reached.reason = '" + reason + "'"}, conditions...))
@@ -628,22 +632,30 @@ func (a *armBuilder) followers() {
 	from (
 		select 0, held.rank, held.session_id from `+followed+` as held
 		union all
-		select 1, reached.place, reached.addressee from (`+answerRows("follower", []string{"reached.kind = 'session'"})+`
-		) as reached (reason, kind, addressee, place)
+		select 1, reached.rank, reached.addressee from (`+answerRows("follower", []string{"reached.kind = 'session'"})+`
+		) as reached (reason, kind, addressee, rank)
 	) as followed (part, rank, session_id)`+
 		where(a.notActor(nil, follower)))
 }
 
 // answerParties is arm 6: each agent and role that an answer's text names (its named_targets), and
-// for a take-back, each that the text of the answer it takes back named (WithdrawnAnswers).
+// for a take-back, each that the text of the answer it takes back named (WithdrawnAnswers), in
+// their order, and after them each session that a role among those parties was recorded reaching
+// with that answer (answerRows, AnswerReached), whoever holds the role now.
 func (a *armBuilder) answerParties() {
 	if a.takesBack() {
 		a.add(13, "6", `
-	select 'answer-party' as reason, party.kind, party.addressee, named.rank
-	from `+withdrawnAnswer()+`
-	cross join unnest(withdrawn.named_targets) with ordinality as named (target, rank)
-	cross join lateral `+a.parsed("named.target")+` as party (kind, addressee)
-	where party.addressee is not null`)
+	select 'answer-party' as reason, party.kind, party.addressee, row_number() over (order by party.part, party.rank) as rank
+	from (
+		select 0, named.rank, parsed.kind, parsed.addressee
+		from `+withdrawnAnswer()+`
+		cross join unnest(withdrawn.named_targets) with ordinality as named (target, rank)
+		cross join lateral `+a.parsed("named.target")+` as parsed (kind, addressee)
+		where parsed.addressee is not null
+		union all
+		select 1, reached.rank, reached.kind, reached.addressee from (`+answerRows("answer-party", nil)+`
+		) as reached (reason, kind, addressee, rank)
+	) as party (part, rank, kind, addressee)`)
 		return
 	}
 	if a.event.Type != "ask.answered" || len(a.event.Payload.NamedTargets) == 0 {

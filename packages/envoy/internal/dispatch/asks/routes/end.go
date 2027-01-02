@@ -384,6 +384,10 @@ func (h *Routes) withdrawAnswer(w http.ResponseWriter, r *http.Request, id strin
 	if !ok || h.refusePersonPod(w, r, "taking back an answer") {
 		return false
 	}
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return false
+	}
 	if body.ExpectedAnswerAt == "" {
 		h.Kit.Refuse(w, r, apicode.RefuseInput("expected_answer_at", apicode.AskRevisionRequired, "expected_answer_at is required"))
 		return false
@@ -393,7 +397,7 @@ func (h *Routes) withdrawAnswer(w http.ResponseWriter, r *http.Request, id strin
 		h.Kit.Refuse(w, r, apicode.RefuseInput("expected_answer_at", apicode.InvalidAnswer, "expected_answer_at must be an RFC3339 timestamp"))
 		return false
 	}
-	written, err := h.Asks.WithdrawAnswer(r.Context(), id, at, person, read)
+	written, err := h.Asks.WithdrawAnswer(r.Context(), id, at, person, caller.Credential.ApproveOnly, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return false
