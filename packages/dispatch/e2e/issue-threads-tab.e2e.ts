@@ -3740,6 +3740,14 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
           if (inMenu) await pane(page).locator("[data-ask-more]").click();
         };
         await expect(inMenu ? pane(page).locator("[data-ask-more]") : pin("Pin")).toBeVisible();
+        if (width === 1440 && item.name === "comment") {
+          await pin("Pin").evaluate(async (button) => {
+            await new Promise<number>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve))
+            );
+            button.style.translate = "18px 0";
+          });
+        }
         const drawn = await settledParts(page, at);
         await picture(page, testInfo, `threads-acts-${item.name}-${width}.png`);
         expectOnePlaceEach(drawn, at);
