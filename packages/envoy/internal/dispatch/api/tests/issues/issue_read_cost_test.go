@@ -339,11 +339,15 @@ var (
 	}
 )
 
+var costShapes = []issueReadCostShape{smallCostShape, mediumCostShape, largeCostShape, deepCostShape, wideCostShape, raceCostShape}
+
 // The two cases share the shapes between them, so that neither seeds them all. Each path that a
 // case reads at every size compares every shape of the case, and both cases seed small and medium,
-// so each shape is compared with the same two. The reads of version 990 compare large with deep,
-// and the project's document list compares medium with large and with wide. A path that a case
-// reads only at sizes that it does not seed runs in the other case.
+// so each shape is compared with the same two. The first case holds the three documents with a
+// version 990, as one database: the reads of version 990 compare large with deep, and the five cut
+// reads are of deep and race. The project's document list compares medium with large and with
+// wide. A path that a case reads at no size that it seeds runs in the other case, and each path
+// that a case reads compares at least two sizes.
 //
 // Each case measures every read on one connection, because the counters of artifact_versions
 // need one: PostgreSQL can flush the counters of another connection late, into a later
@@ -352,12 +356,12 @@ var (
 // read. There each read must send as many statements of its request as on one connection.
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
-	checkIssueReadCost(t, smallCostShape, mediumCostShape, largeCostShape, deepCostShape)
+	checkIssueReadCost(t, smallCostShape, mediumCostShape, largeCostShape, deepCostShape, raceCostShape)
 }
 
 func TestIssueReadCostDoesNotGrowWithTheIssuesDocuments(t *testing.T) {
 	t.Parallel()
-	checkIssueReadCost(t, smallCostShape, mediumCostShape, wideCostShape, raceCostShape)
+	checkIssueReadCost(t, smallCostShape, mediumCostShape, wideCostShape)
 }
 
 func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
@@ -398,28 +402,11 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	}
 	seedTime := time.Since(seedStarted)
 
-	// Each seed flushed its connection's statistics, so each table that it wrote, a trigger's table
-	// as well, shows writes since its last analyze. Only those tables are analyzed: the database's
-	// other tables hold no row of the seeds.
 	analyzeStarted := time.Now()
-	written, err := single.Pool.Query(ctx, `
-		select format('%I.%I', schemaname, relname) from pg_stat_user_tables where n_mod_since_analyze > 0 order by 1
-	`)
-	if err != nil {
-		t.Fatalf("list the tables that the seeds wrote: %v", err)
+	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
+		t.Fatalf("analyze seeded shapes: %v", err)
 	}
-	tables, err := pgx.CollectRows(written, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the tables that the seeds wrote: %v", err)
-	}
-	if !slices.Contains(tables, "public.artifact_versions") {
-		t.Fatalf("the tables written since their last analyze are %v, without public.artifact_versions", tables)
-	}
-	if _, err := single.Pool.Exec(ctx, "analyze "+strings.Join(tables, ", ")); err != nil {
-		t.Fatalf("analyze the tables that the seeds wrote: %v", err)
-	}
-	t.Logf("seeded %d issue shapes in %s and analyzed the %d tables that they wrote in %s",
-		len(shapes), seedTime, len(tables), time.Since(analyzeStarted))
+	t.Logf("seeded %d issue shapes in %s and analyzed the database in %s", len(shapes), seedTime, time.Since(analyzeStarted))
 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store:           single,
@@ -427,10 +414,9 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 		DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true},
 	})
 
-	counted, seededDeep := byName["deep"]
-	if !seededDeep {
-		counted = byName["race"]
-	}
+	counted := slices.MaxFunc(seededAll, func(a, b seededCostIssue) int {
+		return cmp.Compare(a.shape.deepestVersions, b.shape.deepestVersions)
+	})
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
 		before := readArtifactVersionStats(t, single.Pool)
 		var count int
@@ -439,8 +425,8 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 		}
 		delta := readArtifactVersionStats(t, single.Pool).sub(before)
 		t.Logf("control count(*) on %s (%d versions): idx_tup_read=%d table_rows=%d", counted.shape.name, count, delta.indexEntries, delta.tableRows)
-		if count != 1000 {
-			t.Fatalf("control count(*) = %d, want 1000", count)
+		if count != counted.shape.deepestVersions {
+			t.Fatalf("control count(*) = %d, want %d", count, counted.shape.deepestVersions)
 		}
 		if delta.indexEntries <= 2 && delta.tableRows <= 2 {
 			t.Fatalf("control count(*) read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
@@ -698,8 +684,12 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 		}
 		out := make([]seededCostIssue, 0, len(names))
 		for _, name := range names {
-			if issue, seededHere := byName[name]; seededHere {
+			issue, seededHere := byName[name]
+			switch {
+			case seededHere:
 				out = append(out, issue)
+			case !slices.ContainsFunc(costShapes, func(shape issueReadCostShape) bool { return shape.name == name }):
+				t.Fatalf("no issue shape is named %q", name)
 			}
 		}
 		return out
@@ -775,6 +765,9 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 		issues := resolveIssues(row.sizes)
 		if len(issues) == 0 {
 			continue
+		}
+		if len(issues) < 2 {
+			t.Fatalf("%s reads only %s in this case, so it compares no two sizes", row.name, issues[0].shape.name)
 		}
 		t.Run(row.name, func(t *testing.T) {
 			var baselineCount int
@@ -879,7 +872,11 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 			}
 		}
 		for _, row := range rows {
-			issue := slices.MaxFunc(resolveIssues(row.sizes), func(a, b seededCostIssue) int {
+			issues := resolveIssues(row.sizes)
+			if len(issues) == 0 {
+				continue
+			}
+			issue := slices.MaxFunc(issues, func(a, b seededCostIssue) int {
 				return cmp.Compare(a.shape.rows(), b.shape.rows())
 			})
 			checkCount(row.name+" on "+issue.shape.name, row.path(issue))
