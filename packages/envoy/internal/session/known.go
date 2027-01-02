@@ -719,6 +719,16 @@ func (s *KnownSessions) ReconcileTopicsGoneWithin(ctx context.Context, sessionID
 	return s.reconcileTopics(ctx, sessionID, knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row, restored: restored, gone: true}, sent)
 }
 
+// ReconcileTopicsReadingWithin is ReconcileTopicsWithin for a caller that did not read the session
+// bucket's leader. copied is the registration that its copy of the bucket holds; registration reads
+// the leader's, and answers the zero entry where the leader holds none or did not answer. A write
+// that changes the record's topics or moves its last_seen judges the leader's registration, which it
+// reads then and only then: a copy that missed the session's stop would take a session that stopped
+// for one that runs and move last_seen to now. A reconcile that changes nothing reads nothing more.
+func (s *KnownSessions) ReconcileTopicsReadingWithin(ctx context.Context, sessionID string, copied SessionEntry, registration func(context.Context) SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored *RestoredTopics) error {
+	return s.reconcileTopics(ctx, sessionID, knownWrite{kind: knownInterest, registration: copied, registrationOf: registration, rowChanged: rowChanged, rows: row, restored: restored}, sent)
+}
+
 func (s *KnownSessions) reconcileTopics(ctx context.Context, sessionID string, write knownWrite, sent kvchunk.Sent) error {
 	watcher := s.watch()
 	if sessionID == "" || watcher == nil {

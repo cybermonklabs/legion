@@ -48,7 +48,6 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_merge_state.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_dpop_proofs.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_listener.>"}
-      {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
@@ -302,7 +301,6 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_merge_state.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_dpop_proofs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_listener.>"}}
-      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_last_seen.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_refusals.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_private_projects.>"}}

@@ -1406,6 +1406,80 @@ func TestAnEdgePruneRepairsAtItsNextPassWhatItsLastPassCouldNotRepair(t *testing
 	requireEdgeRemovalRepaired(t, rig, target, kept, removed)
 }
 
+// The removal lands while this pod's copy of the session bucket holds no registration of the session,
+// whose registration the bucket's leader holds. A copy's miss says nothing of the session: the pass
+// writes the consumer's filter by the leader's registration, and the next pass, which finds the row
+// without the topic, would not.
+func TestAnEdgePruneWritesTheFilterOfASessionThatThePodsCopyMisses(t *testing.T) {
+	t.Parallel()
+	const target, kept, removed = "ses_prune_copy_miss", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
+	var rig *edgeRig
+	rig = startEdgePruneOfRemoved(t, target, kept, removed, func(*rowReads) error {
+		rig.harness.sessionClock.Advance(rig.deps.sessions.TTL() + time.Second)
+		return nil
+	})
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	if _, err := rig.deps.sessions.Get(target); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("UNKNOWN: this pod's copy answers %s's registration (%v), so no copy's miss is under test", target, err)
+	}
+	if _, found, err := rig.deps.sessions.ReadEntry(testwait.Context(t), target); err != nil || !found {
+		t.Fatalf("UNKNOWN: the session bucket's leader holds %s's registration %t (%v), so it is not a copy's miss", target, found, err)
+	}
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	requireEdgeRemovalRepaired(t, rig, target, kept, removed)
+}
+
+// Between the removal and the pass's write of the record, another write of the record takes the
+// topic out with the row, and the repository comes back to the session's projects, so the pass stores
+// the topic on the row again; the record's write after that cannot read the row. The pass keeps what
+// it stored again and the record it took the topic from, so the repair at the next pass gives the
+// record the topic back with the point from which the session followed it, as the pass's own write
+// would have.
+func TestAnEdgePruneRepairGivesTheRecordBackWhatItsRemovalStoredAgain(t *testing.T) {
+	t.Parallel()
+	const target, kept, removed = "ses_prune_repair_restored", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
+	const followedAfter = uint64(41)
+	var rig *edgeRig
+	rig = startEdgePruneOfRemoved(t, target, kept, removed, func(rows *rowReads) error {
+		ctx := testwait.Context(t)
+		if err := reconcileFollowedTopics(ctx, rig.deps, target, nil, true, nil); err != nil {
+			t.Errorf("UNKNOWN: the record's write beside the removal: %v", err)
+		}
+		rig.repositories.answer("PRIV", "acme/pub", "acme/two")
+		rig.reader.refresh(ctx)
+		rows.arm(target, func(context.Context) { rows.arm(target, nil, errors.New("the leader did not answer"), nil) }, nil, nil)
+		return nil
+	})
+	follows := func(record session.KnownSession) bool {
+		return record.Expiry != nil && slices.Contains(record.Expiry.Follows, session.ExpiryFollow{Topic: removed, AfterSequence: followedAfter})
+	}
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), target, func(record *session.KnownSession, _ uint64) error {
+		expiry := session.KnownExpiry{StreamID: "stream-followed-after"}
+		if record.Expiry != nil {
+			expiry = *record.Expiry
+		}
+		expiry.Follows = append(slices.DeleteFunc(slices.Clone(expiry.Follows), func(follow session.ExpiryFollow) bool { return follow.Topic == removed }),
+			session.ExpiryFollow{Topic: removed, AfterSequence: followedAfter})
+		record.Expiry = &expiry
+		return nil
+	}); err != nil {
+		t.Fatalf("record the point from which %s follows %s: %v", target, removed, err)
+	}
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	row := bucketInterestRow(t, rig.harness.client, target)
+	record, _, err := rig.deps.known.Read(testwait.Context(t), target)
+	if err != nil || !slices.Contains(row.Topics, removed) || slices.Contains(record.Topics, removed) || follows(record) {
+		t.Fatalf("UNKNOWN: the first pass left the row %v and the record %v with the evidence %+v (%v), want %s stored again on the row and on neither the record nor its evidence, so no kept restoration is under test",
+			row.Topics, record.Topics, record.Expiry, err, removed)
+	}
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	record, _, err = rig.deps.known.Read(testwait.Context(t), target)
+	if err != nil || !slices.Contains(record.Topics, removed) || !slices.Contains(record.Topics, kept) || !follows(record) {
+		t.Errorf("the repair left the record %v with the evidence %+v (%v), want %s and %s, and %s followed after message %d",
+			record.Topics, record.Expiry, err, kept, removed, removed, followedAfter)
+	}
+}
+
 func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const ended = "listener: the relay socket decides its session's GitHub frames by a fresh repository answer again"

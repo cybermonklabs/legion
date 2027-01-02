@@ -1185,6 +1185,7 @@ go_test(
         "edge_nats_test.go",
         "edge_notice_isolation_test.go",
         "edge_proof_retry_test.go",
+        "edge_prune_repair_hooks_test.go",
         "edge_receipt_grant_test.go",
         "edge_record_binding_test.go",
         "edge_record_renewal_hooks_test.go",

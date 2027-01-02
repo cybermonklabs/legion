@@ -33,8 +33,19 @@ type roleHolderSessions struct {
 	clock clock.Timeouts
 }
 
+// Holder reads a holder whose registration is not live in the pod's copy from the copy's bucket,
+// and from its leader where that answer is none: the copy of a replica can miss a registration its
+// leader holds, and a holder answered as having none is answered as gone.
 func (s roleHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	return holderRecord(ctx, s.clock, s.SessionRegistry, sessionID, s.Refresh)
+	return holderRecord(ctx, s.clock, s.SessionRegistry, sessionID, s.copyThenLeader)
+}
+
+func (s roleHolderSessions) copyThenLeader(ctx context.Context, sessionID string) (session.SessionEntry, error) {
+	entry, err := s.Refresh(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return s.RefreshFromLeader(ctx, sessionID)
+	}
+	return entry, err
 }
 
 type cachedThenLeaderHolderSessions struct {
@@ -52,7 +63,17 @@ func holderRecord(ctx context.Context, clk clock.Timeouts, sessions *session.Ses
 	}
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	return read(readCtx, sessionID)
+	return readHolderRegistration(read(readCtx, sessionID))
+}
+
+// readHolderRegistration answers a read of a holder's registration that shows none though the bucket
+// can hold one (session.EntryUnread) as the failed read it is: a holder whose registration this
+// listener cannot read is not a holder with none, which roles.ResolveHolder answers as gone.
+func readHolderRegistration(entry session.SessionEntry, err error) (session.SessionEntry, error) {
+	if unread, ok := errors.AsType[*session.EntryUnread](err); ok {
+		return session.SessionEntry{}, fmt.Errorf("read the holder's registration: %w", unread.Err)
+	}
+	return entry, err
 }
 
 type leaderHolderSessions struct {
@@ -61,7 +82,7 @@ type leaderHolderSessions struct {
 }
 
 func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, sendRequestBound(roleHolderReadTimeout))
+	return readHolderRegistration(bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, sendRequestBound(roleHolderReadTimeout)))
 }
 
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {

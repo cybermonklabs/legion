@@ -480,6 +480,46 @@ func TestARegistrationRefusedForItsTopicsStillDropsWhatTheSessionHeld(t *testing
 	}
 }
 
+// A check of rights takes a private project's topics from a session whose registration the session
+// bucket's leader no longer holds, while this pod's copy of the bucket still holds a live one. The
+// record's topics change, so its write judges the leader's registration: the session has none, and
+// the record's last_seen stays at its last heartbeat's time, where the copy's would make a session
+// that is gone look fresh.
+func TestARefusedRegistrationLeavesTheLastSeenOfASessionWhoseRegistrationTheLeaderDeleted(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const sessionID = privIntruder
+	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	token := rig.namedToken(sessionID, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, sessionID, stored, public), http.StatusOK, "the registration while PRIV is public")
+	kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	rig.deps.sessions.StopWatch()
+	if err := kv.Delete(sessionID); err != nil {
+		t.Fatalf("delete the registration of %s at the leader: %v", sessionID, err)
+	}
+	if _, state := rig.deps.sessions.Lookup(sessionID); state != session.Live {
+		t.Fatalf("UNKNOWN: this pod's copy holds %s's registration %s, not live, so the copy's registration is not under test", sessionID, state)
+	}
+	before, found := rig.deps.known.Get(sessionID)
+	if !found || !slices.Contains(before.Topics, stored) {
+		t.Fatalf("UNKNOWN: the registration of %s left the known record %v (found %t), want %s in it", sessionID, before.Topics, found, stored)
+	}
+	testwait.Eventually(t, "the wall clock to pass the record's last_seen", func() bool { return time.Now().UnixMilli() > before.LastSeen })
+	rig.makePrivate(t, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"), http.StatusForbidden, "the registration asking for a PRIV topic")
+	after, found, err := rig.deps.known.Read(testwait.Context(t), sessionID)
+	if err != nil || !found || slices.Contains(after.Topics, stored) {
+		t.Fatalf("UNKNOWN: after the refused registration the known record holds %v (found %t, %v), want it without %s, so no topic change is under test", after.Topics, found, err, stored)
+	}
+	if after.LastSeen != before.LastSeen {
+		t.Errorf("the check of rights moved the record's last_seen from %d to %d: this pod judged its copy of a registration that the leader holds none of", before.LastSeen, after.LastSeen)
+	}
+}
+
 func TestARefusedRegistrationRemovesWhatTheLeadersRowHolds(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)

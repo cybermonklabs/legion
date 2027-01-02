@@ -835,21 +835,37 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 	d.repositories.mu.Lock()
 	failing, repairing := d.repositories.unremoved, d.repositories.unrepaired
 	d.repositories.mu.Unlock()
-	unremoved, unrepaired, listed := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	unremoved, unrepaired, listed := map[string]bool{}, map[string][]*session.RestoredTopics{}, map[string]bool{}
 	ended := func(sessionID, why string) {
 		logger.Info("edge listener no longer removes the interests of a repository that left the session's projects, after its removals failed",
 			slog.String("session_id", sessionID), slog.String("why", why))
 	}
-	unrepairedEnded := func(sessionID, why string) {
-		logger.Info("edge listener no longer repairs the known-session record and consumer filter of a session whose interests it removed",
-			slog.String("session_id", sessionID), slog.String("why", why))
+	// A pending repair is judged by the session bucket's leader alone: this pod's copies of the
+	// session bucket and of the interest rows can lag a registration that the leader holds, here or
+	// on another listener.
+	for sessionID, restored := range repairing {
+		moved, err := d.repairEdgeRemoval(ctx, machineID, sessionID, restored)
+		switch {
+		case err != nil:
+			unrepaired[sessionID] = restored
+		case moved:
+			logger.Info("edge listener no longer repairs the known-session record and consumer filter of a session whose interests it removed",
+				slog.String("session_id", sessionID), slog.String("why", "the session is registered on another listener"))
+		default:
+			logger.Info("edge listener repaired the known-session record and consumer filter of a session whose interests it removed",
+				slog.String("session_id", sessionID))
+		}
 	}
-	noteUnrepaired := func(sessionID string, err error) {
-		unrepaired[sessionID] = true
-		if !repairing[sessionID] {
-			logger.Warn("edge listener could not bring a session's known-session record and consumer filter in line with its interests after removing some; every refresh tries again while this listener holds the session's interests, and the end of the run is logged",
+	noteUnrepaired := func(sessionID string, err error, restored *session.RestoredTopics) {
+		evidence, pending := unrepaired[sessionID]
+		if !pending {
+			logger.Warn("edge listener could not bring a session's known-session record and consumer filter in line with its interests after removing some; every refresh tries again until both are written or the session is registered on another listener, and the end of the run is logged",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
+		if restored != nil {
+			evidence = append(evidence, restored)
+		}
+		unrepaired[sessionID] = evidence
 	}
 	for _, item := range items {
 		listed[item.SessionID] = true
@@ -857,18 +873,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			if failing[item.SessionID] {
 				ended(item.SessionID, "the session's interests are another listener's")
 			}
-			if repairing[item.SessionID] {
-				unrepairedEnded(item.SessionID, "the session's interests are another listener's")
-			}
 			continue
-		}
-		if repairing[item.SessionID] {
-			if err := d.repairEdgeRemoval(ctx, item.SessionID); err != nil {
-				noteUnrepaired(item.SessionID, err)
-			} else {
-				logger.Info("edge listener repaired the known-session record and consumer filter of a session whose interests it removed",
-					slog.String("session_id", item.SessionID))
-			}
 		}
 		entry, err := d.sessions.Get(item.SessionID)
 		leaving, judged := d.githubTopicsLeaving(item.SessionID, entry, item.Topics)
@@ -884,9 +889,9 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		removed, unrepairedErr, err := d.removeGithubTopics(ctx, item.SessionID, leaving, logger)
+		removed, restored, unrepairedErr, err := d.removeGithubTopics(ctx, machineID, item.SessionID, leaving, logger)
 		if unrepairedErr != nil {
-			noteUnrepaired(item.SessionID, unrepairedErr)
+			noteUnrepaired(item.SessionID, unrepairedErr, restored)
 		}
 		if err != nil {
 			unremoved[item.SessionID] = true
@@ -908,11 +913,6 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 	for sessionID := range failing {
 		if !listed[sessionID] {
 			ended(sessionID, "the session's interest record is gone")
-		}
-	}
-	for sessionID := range repairing {
-		if !listed[sessionID] {
-			unrepairedEnded(sessionID, "the session's interest record is gone")
 		}
 	}
 	d.repositories.mu.Lock()
@@ -943,10 +943,10 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 // write judges the registration that the leader answers after the removal, also where the removal's
 // answer was lost, so that a pod whose copy missed the session's stop does not take it for one that
 // runs. A removal that may have written the row and then failed, its budget spent included, is
-// repaired on a budget of its own (repairEdgeRemoval). unrepaired is the failure of that record's or
-// filter's write, which the caller keeps to repair at its next pass, since the row then no longer
-// lists what the removal took.
-func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string, leaving []string, logger *logging.Logger) (left []string, unrepaired, err error) {
+// repaired on a budget of its own (repairEdgeRemoval). unrepaired is why the record or the filter is
+// not confirmed in line (settleEdgeRemoval), which the caller keeps to repair at its next pass with
+// restored, what the removal stored again, since the row then no longer lists what the removal took.
+func (d *listenerDeps) removeGithubTopics(ctx context.Context, machineID, sessionID string, leaving []string, logger *logging.Logger) (left []string, restored *session.RestoredTopics, unrepaired, err error) {
 	removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 	defer cancel()
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")}
@@ -954,33 +954,68 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, mutation)
 	if err != nil {
 		if removalReconciles(err, mutation) {
-			unrepaired = d.repairEdgeRemoval(ctx, sessionID)
+			_, unrepaired = d.repairEdgeRemoval(ctx, machineID, sessionID, nil)
 		}
-		return nil, unrepaired, err
+		return nil, nil, unrepaired, err
 	}
 	defer removal.End()
-	left, restored, leader, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
-	unrepaired = errors.Join(
-		reconcileTopicsOf(removeCtx, d, sessionID, leader, mutation.sent, true, d.restoredTopics(sessionID, restored, before, unread, logger)),
-		d.consumers.refollow(ctx, d, sessionID))
-	return left, unrepaired, err
+	left, stored, leader, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
+	restored = d.restoredTopics(sessionID, stored, before, unread, logger)
+	var evidence []*session.RestoredTopics
+	if restored != nil {
+		evidence = append(evidence, restored)
+	}
+	_, unrepaired = d.settleEdgeRemoval(ctx, machineID, sessionID, leader, evidence)
+	return left, restored, unrepaired, err
 }
 
-// repairEdgeRemoval brings sessionID's known-session record and its consumer's filter in line with
-// its interest row after a removal of its GitHub interests that may have written the row. The record
-// is judged by the registration that the session bucket's leader answers: where that read fails, the
-// repair fails and waits for the next pass rather than judge by this pod's copy.
-func (d *listenerDeps) repairEdgeRemoval(ctx context.Context, sessionID string) error {
-	repairCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, listenerSendRequestBudget)
-	defer cancel()
-	entry, _, err := d.sessions.ReadEntry(repairCtx, sessionID)
+// repairEdgeRemoval is settleEdgeRemoval judged by the registration that the session bucket's leader
+// answers on the repair's own budget: where that read fails, the repair fails and waits for the next
+// pass rather than judge by this pod's copy.
+func (d *listenerDeps) repairEdgeRemoval(ctx context.Context, machineID, sessionID string, restored []*session.RestoredTopics) (moved bool, err error) {
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, listenerSendRequestBudget)
+	entry, _, err := d.sessions.ReadEntry(readCtx, sessionID)
+	cancel()
 	if err != nil {
-		return err
+		return false, err
 	}
+	return d.settleEdgeRemoval(ctx, machineID, sessionID, leaderAnswer{entry: entry, read: true}, restored)
+}
+
+var errEdgeRepairUnjudged = errors.New("the session bucket's leader did not answer the session's registration, which says whether the session has a consumer filter to write")
+
+// settleEdgeRemoval brings sessionID's known-session record and its consumer's filter in line with its
+// interest row after a removal of its GitHub interests, judged by leader, the registration that the
+// session bucket's leader answered. It answers nil only for what it confirmed: the record's write and
+// the filter's write both landed, or the leader holds the session's registration on another listener
+// (moved), which writes its filter and record from then on. A session that the leader holds no
+// registration of still gets its record's topics, with no time of it, and no filter write: it has no
+// consumer to keep. Where the leader did not answer, the record's topics are written all the same,
+// judged as reconcileTopicsOf judges a caller that did not read the leader, and the repair stays
+// pending for the filter, whose write this pod's copy cannot judge. A filter write that lands no
+// filter is a failure here, where a registration's lenient write leaves it to the session's next
+// heartbeat: the row no longer lists what the removal took, so nothing else would take it off the
+// filter. restored is what the removals stored again, oldest first, and the record takes each back
+// (session.RestoredTopics).
+func (d *listenerDeps) settleEdgeRemoval(ctx context.Context, machineID, sessionID string, leader leaderAnswer, restored []*session.RestoredTopics) (moved bool, err error) {
+	if leader.read && leader.entry.MachineID != "" && leader.entry.MachineID != machineID {
+		return true, nil
+	}
+	if len(restored) == 0 {
+		restored = []*session.RestoredTopics{nil}
+	}
+	recordCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, listenerSendRequestBudget)
+	defer cancel()
 	sent := sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")
-	return errors.Join(
-		reconcileTopicsOf(repairCtx, d, sessionID, leaderAnswer{entry: entry, read: true}, sent, true, nil),
-		d.consumers.refollow(ctx, d, sessionID))
+	failures := make([]error, 0, len(restored)+1)
+	for _, evidence := range restored {
+		failures = append(failures, reconcileTopicsOf(recordCtx, d, sessionID, leader, sent, true, evidence))
+	}
+	if !leader.read {
+		return false, errors.Join(append(failures, errEdgeRepairUnjudged)...)
+	}
+	failures = append(failures, d.consumers.refollowStrictOf(ctx, d, sessionID, leader.entry))
+	return false, errors.Join(failures...)
 }
 
 func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left, restored []string, leader leaderAnswer, err error) {

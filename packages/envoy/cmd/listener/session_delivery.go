@@ -1825,7 +1825,17 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 
 func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, sessionID string) error {
 	entry, err := d.sessions.Get(sessionID)
-	if err != nil || entry.Delivery != session.DeliveryConsumer {
+	if err != nil {
+		return nil
+	}
+	return m.refollowStrictOf(ctx, d, sessionID, entry)
+}
+
+// refollowStrictOf is refollowStrict for entry, a registration of sessionID that the caller read: a
+// filter write that lands no filter is answered as an error, whatever answered it, and only a
+// listener that holds no session consumers writes none without one.
+func (m *sessionDelivery) refollowStrictOf(ctx context.Context, d *listenerDeps, sessionID string, entry session.SessionEntry) error {
+	if entry.Delivery != session.DeliveryConsumer {
 		return nil
 	}
 	if err := m.strictFilterWrite(ctx, d.registry, d.sessions, sessionID, filterAfterUnsubscribe); err != nil && !errors.Is(err, errNoSessionConsumers) {
@@ -1936,27 +1946,26 @@ func readLeaderAnswer(ctx context.Context, sessions *session.SessionRegistry, se
 }
 
 // reconcileTopicsOf writes sessionID's known-session record after a change of its topics. It judges
-// own, the registration that the session bucket's leader answered to the call (sessionMutationHidden,
-// the Dispatch endpoint's unfollow of a session's own follows, removeGithubTopics), where the leader
-// was read, and otherwise this pod's copy: a copy that lags the heartbeat the leader holds would take
-// a session that runs for one that stopped, and leave the record's last_seen where it was, and a copy
-// that missed a stop the leader holds would take a session that stopped for one that runs, and move
-// last_seen to now. Where the caller stored topics again (restored), the leader is read again: a
-// registration it no longer holds gives no time (ReconcileTopicsGoneWithin), and the record still
-// takes back the topics that restored allows it.
+// the registration that the session bucket's leader holds: own, where the caller read the leader
+// (sessionMutationHidden, the Dispatch endpoint's unfollow of a session's own follows,
+// removeGithubTopics), and otherwise a read of the leader that a write which changes the record's
+// topics or moves its last_seen makes (ReconcileTopicsReadingWithin). A copy that lags the heartbeat
+// the leader holds would take a session that runs for one that stopped, and leave the record's
+// last_seen where it was, and a copy that missed a stop the leader holds would take a session that
+// stopped for one that runs, and move last_seen to now, as a check of rights that takes topics from
+// a session that is gone would. A leader read that fails gives no registration, so last_seen stays.
+// Where the caller stored topics again (restored), the leader is read again: a registration it no
+// longer holds gives no time (ReconcileTopicsGoneWithin), and the record still takes back the topics
+// that restored allows it.
 func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, sent bus.Sent, rowChanged bool, restored *session.RestoredTopics) error {
-	entry := own.entry
-	if !own.read {
-		entry, _ = d.sessions.Get(sessionID)
-	}
-	reconcile := d.known.ReconcileTopicsWithin
+	entry, gone := own.entry, false
 	if restored != nil {
 		switch stored, found, err := d.sessions.ReadEntry(ctx, sessionID); {
 		case err != nil:
 		case found:
 			entry = stored
 		default:
-			reconcile = d.known.ReconcileTopicsGoneWithin
+			gone = true
 		}
 	}
 	judged := false
@@ -1980,7 +1989,18 @@ func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, o
 		}
 		return topics, true, nil
 	}
-	err := reconcile(ctx, sessionID, entry, rowChanged, readRow, sent, restored)
+	var err error
+	switch {
+	case gone:
+		err = d.known.ReconcileTopicsGoneWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored)
+	case own.read || restored != nil:
+		err = d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored)
+	default:
+		copied, _ := d.sessions.Get(sessionID)
+		err = d.known.ReconcileTopicsReadingWithin(ctx, sessionID, copied, func(ctx context.Context) session.SessionEntry {
+			return readLeaderAnswer(ctx, d.sessions, sessionID).entry
+		}, rowChanged, readRow, sent, restored)
+	}
 	if err == nil && !judged {
 		_, _, err = readRow(ctx)
 	}

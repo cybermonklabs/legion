@@ -30,18 +30,22 @@ const (
 type knownWrite struct {
 	kind         knownWriteKind
 	registration SessionEntry
-	record       KnownSession
-	replaces     string
-	pending      *pendingRegistrationMove
-	admission    *Admission
-	scope        *KnownScope
-	moveSeen     bool
-	seen         func(held, now int64) (int64, bool)
-	rows         func(context.Context) ([]string, bool, error)
-	rowChanged   bool
-	restored     *RestoredTopics
-	liveWindow   time.Duration
-	gone         bool
+	// registrationOf, where set, reads the registration that judges a write of the record that
+	// changes its topics or moves its last_seen, in place of registration
+	// (ReconcileTopicsReadingWithin).
+	registrationOf func(context.Context) SessionEntry
+	record         KnownSession
+	replaces       string
+	pending        *pendingRegistrationMove
+	admission      *Admission
+	scope          *KnownScope
+	moveSeen       bool
+	seen           func(held, now int64) (int64, bool)
+	rows           func(context.Context) ([]string, bool, error)
+	rowChanged     bool
+	restored       *RestoredTopics
+	liveWindow     time.Duration
+	gone           bool
 }
 
 func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSession, write bool) {
@@ -292,7 +296,12 @@ func (k *KnownSession) keepUnknownHolder(head []byte) {
 }
 
 func (s *KnownSessions) write(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, held knownHeld, w knownWrite, sent kvchunk.Sent) (kvchunk.Written, bool, error) {
-	next, ok := w.next(held, held.record.LastSeen < s.cutoff(), s.now().UnixMilli())
+	expired, now := held.record.LastSeen < s.cutoff(), s.now().UnixMilli()
+	next, ok := w.next(held, expired, now)
+	if ok && w.registrationOf != nil && (!slices.Equal(next.Topics, held.record.Topics) || next.LastSeen != held.record.LastSeen) {
+		w.registration = w.registrationOf(ctx)
+		next, ok = w.next(held, expired, now)
+	}
 	if !ok {
 		return kvchunk.Written{}, false, nil
 	}

@@ -200,15 +200,6 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 	released, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef","released":true}`), renewed)
 	require.NoError(t, err, "release the lease")
 	readBack(released, "releasing it")
-	lastSeen, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, &natsgo.KeyValueConfig{
-		Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
-	})
-	require.NoError(t, err, "create the %s bucket", bus.LastSeenBucket)
-	recorded, err := lastSeen.Put(bus.LastSeenPrefix+liveSession, []byte(`{"at":1}`))
-	require.NoError(t, err, "record a session's last-seen time")
-	entry, err := lastSeen.Get(bus.LastSeenPrefix + liveSession)
-	require.NoError(t, err, "read back the session's last-seen record")
-	require.Equal(t, recorded, entry.Revision(), "the last-seen record read back")
 
 	otherLease := "$KV." + bus.ListenerStateBucket + ".lease." + bus.ListenerDurable("example-host-b")
 	require.NoError(t, conn.Publish(otherLease, []byte(`{"holder":"box-a","boot":"0123456789abcdef"}`)))

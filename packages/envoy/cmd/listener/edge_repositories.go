@@ -67,8 +67,9 @@ type edgeRepositories struct {
 	unremoved map[string]bool
 	// unrepaired are the sessions whose known-session record or consumer filter a removal of their
 	// GitHub interests may have left behind their row: each prune pass repairs them first, since the
-	// row no longer shows what the removal took.
-	unrepaired map[string]bool
+	// row no longer shows what the removal took. Each holds what its removals stored again, oldest
+	// first, which the repair's record write takes back as the removal's own would have.
+	unrepaired map[string][]*session.RestoredTopics
 	passes     atomic.Uint64
 }
 

@@ -142,7 +142,7 @@ func TestALookupOfARoleOfTheServiceGoesByWhatTheServiceSaysOfItsHolder(t *testin
 		broken, unanswered bool
 		status             int
 	}{
-		"the listener, and a broken registration":      {onListener(), true, false, http.StatusNotFound},
+		"the listener, and a broken registration":      {onListener(), true, false, http.StatusServiceUnavailable},
 		"the service, and a broken registration":       {onService(), true, false, http.StatusOK},
 		"the service, and a registration":              {onService(), false, false, http.StatusOK},
 		"the service, and registrations that are away": {onService(), true, true, http.StatusServiceUnavailable},
@@ -184,10 +184,16 @@ func TestALookupOfARoleOfTheServiceGoesByWhatTheServiceSaysOfItsHolder(t *testin
 				t.Fatal(err)
 			}
 			// The holder and its state go by the service; its time goes by the listener's own one source,
-			// the holder's registration or known record, where it has one (resolveAtService).
-			want := rig.deps.sessions.LastSeenEntry(t.Context(), rig.deps.known, sidesHolder).UpdatedAt
-			if want == 0 || want == seen {
-				t.Fatalf("UNKNOWN: the listener knows the time %d of the holder, which cannot tell its own from the service's %d", want, seen)
+			// the holder's registration, or its known record once the session bucket's leader holds no
+			// registration (resolveAtService). A registration that the listener cannot decode is no word
+			// that the holder has none, so it gives no time of the holder, and the service's own time stands.
+			known := rig.deps.sessions.LastSeenEntry(t.Context(), rig.deps.known, sidesHolder).UpdatedAt
+			if known == 0 || known == seen {
+				t.Fatalf("UNKNOWN: the listener knows the time %d of the holder, which cannot tell its own from the service's %d", known, seen)
+			}
+			want := known
+			if row.broken {
+				want = seen
 			}
 			if held.Holder != sidesHolder || held.LastSeen == nil || *held.LastSeen != want {
 				t.Errorf("the lookup answers %s, want %s, seen at %d", answer.Body, sidesHolder, want)
@@ -406,6 +412,49 @@ func TestALookupOfARoleOfTheServiceTakesNoKnownTimeFromACopyThatMissesTheRegistr
 			}
 			if held.Holder != sidesHolder || held.LastSeen != nil && *held.LastSeen != 0 {
 				t.Errorf("the lookup answers %s, want the holder %s with no time", answer.Body, sidesHolder)
+			}
+		})
+	}
+}
+
+// The holder of a role that the listener serves is registered, and its registration is no longer live
+// in the listener's copy. A copy of the session bucket that has not got the registration is no word
+// that the holder has none, so the lookup asks the bucket's leader and answers the holder as its
+// registration puts it; a read that this listener refuses is no answer at all, so the lookup fails as
+// any other failed read does. Neither answers the holder as gone.
+func TestALookupOfARoleOfTheListenerTakesNoAbsenceFromACopyThatMissesTheRegistrationOrARefusedRead(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		copyAnswer, leaderAnswer error
+		status                   int
+	}{
+		"a copy that has not got the registration": {copyAnswer: natsgo.ErrKeyNotFound, status: http.StatusNotFound},
+		"a read that the listener refuses":         {copyAnswer: bus.ErrTooLarge, leaderAnswer: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSidesRig(t, onListener(sidesSmall), onListener())
+			ask := rig.services(t)["the shared bearer"]
+			rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+			live, _ := rig.deps.sessions.Windows()
+			rig.harness.sessionClock.Advance(live + time.Second)
+			if _, state := rig.deps.sessions.Lookup(sidesHolder); state != session.Unresponsive {
+				t.Fatalf("UNKNOWN: the holder's registration is %s in the listener's copy, not unresponsive, so the lookup's read is not under test", state)
+			}
+			swapWatcherHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
+				return bus.NewKeyValue(holderCopyKV{KeyValue: old.Legacy(), leader: old, key: sidesHolder, copyAnswer: row.copyAnswer, leaderAnswer: row.leaderAnswer}, old.WatchHandle(), old.Streams())
+			})
+			answer := ask(http.MethodGet, "/v1/roles/"+sidesRole, "")
+			requireStatus(t, answer, row.status, "the lookup of the role")
+			if row.status != http.StatusNotFound {
+				return
+			}
+			var refusal listenerwire.RoleRefusal
+			if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+				t.Fatal(err)
+			}
+			if refusal.Holder != sidesHolder || refusal.HolderState != session.Unresponsive {
+				t.Errorf("the lookup answers %s, want the holder %s unresponsive, as the leader's registration puts it", answer.Body, sidesHolder)
 			}
 		})
 	}

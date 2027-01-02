@@ -7,35 +7,73 @@ body: |-
   confirms its deletion, until the cache drops it or it expires. When it reads the known record, the
   listener ignores any older copy it holds if the store's leader listed the key but could not return
   its value. The record's projects decide which callers may see the time, a project's daemon that
-  asks who holds a role and a session that asks of its own hold included. For a role served by the
-  role service, the listener checks for a live cached registration first, then reads the session
+  asks who holds a role and a session that asks of its own hold included. For a role that the
+  listener serves, a holder whose registration is not live in the pod's copy is read from the copy's
+  bucket, then from the session bucket's leader if that answer is none. A read that the listener
+  refuses (`413` for a too large record, else `503`) and a registration that it cannot decode
+  (`503`) fail the lookup. Before, both showed the holder as gone. For a role served by the role
+  service, the listener checks for a live cached registration first, then reads the session
   bucket's leader. A registration supplies the time only if its process ID equals the holder's,
   including when both omit it. Only the leader's not-found answer falls back to the known record
-  for the session's time; a read the listener refuses and other registration lookup errors fail the
+  for the session's time. A registration that the listener cannot decode supplies no time, so the
+  service's time stands. A read the listener refuses and other registration lookup errors fail the
   request. If the lookup succeeds without a usable listener time, the service's time can be shown
   only to a caller from whom no private project is hidden. A topic change moves the record's
-  `last_seen` to now only for a registration inside the live window (5 minutes by default). A
-  session's own HTTP unsubscribe, its own Dispatch unfollow, and an edge listener's removal of
-  GitHub topics use the session bucket leader's answer when it succeeds, including after a lost
-  removal reply if reconciliation can proceed; a successful answer with no usable registration
-  prevents the move. If that first read fails, reconciliation can use the pod's copy, except in the
-  edge repair below. An edge listener's removal that failed after it may have written the interest
-  row repairs the record and the session consumer's filter on a budget of its own, also when the
-  removal's own budget ran out before its answer came. Where that repair's leader read or a write
-  fails, or that of a removal that answered, each later prune pass tries the repair again, though
-  the row no longer lists the removed topic, logging a WARN when such a run starts and an INFO when
-  it ends. After topics are restored, a failed second read leaves the earlier choice in place; a
-  successful answer with no registration prevents the move, and the earlier registration's scope
-  can still restore matching topics.
+  `last_seen` to now only for a registration inside the live window (5 minutes by default), and
+  only for the registration that the session bucket's leader holds. A session's own HTTP
+  unsubscribe, its own Dispatch unfollow, and an edge listener's removal of GitHub topics use the
+  leader's answer that they read. Every other topic change, a check of rights that takes a private
+  project's topics included, reads the leader when its write changes the record's topics or moves
+  `last_seen`, and reads nothing more otherwise. A leader answer with no registration, or a leader
+  read that fails, does not move `last_seen`, so a session that is gone no longer looks fresh. An
+  edge listener's removal that failed after it may have written the interest row repairs the record
+  and the session consumer's filter on a budget of its own, also when the removal's own budget ran
+  out before its answer came. A repair stays pending until the record's write and the filter's
+  write both land, or until the leader shows the session registered on another listener. A filter
+  write that the server refuses counts as failed, and the filter is judged by the leader's
+  registration, also when the pod's copy misses it. A session that the leader holds no
+  registration of gets its record's topics, with no time and no filter write. If the leader does
+  not answer, the record's topics are written and the repair stays pending for the filter. Each
+  later prune pass tries a pending repair again, though the row no longer lists the removed topic,
+  logging a WARN when such a run starts and an INFO when it ends. A repair keeps the topics that its
+  removal stored again, and the record takes them back with the points from which the session
+  followed them, as the removal's own write would have.
+
   The listener no longer opens, writes or reads the store `envoy_last_seen`, and an older auth
-  service does not prevent it from using the known-session record. Every grant keeps the store's
-  calls (`natsgrant.LastSeen`, the `dispatch-listener` grant's included) and the NATS layout keeps
-  the store, so this change alters no grant: no hub's deploy replaces a VM, reloads or restarts its
-  servers for it. A shared listener from 98.0.0 up to this release opened the store once on its
-  connection and reads and writes it through that handle from then on, so while the fleet moves it
-  keeps answering a lapsed session's last-seen time from the records that such listeners wrote.
-  Keep the store while such a listener runs: once none does, a later release takes the calls out of
-  the grants, and an operator can then delete the store `envoy_last_seen`.
+  service does not prevent it from using the known-session record. The store's five calls go from
+  the grants (`natsgrant.LastSeen`) and its entry goes from the NATS layout: the stream info, create
+  and update of `KV_envoy_last_seen`, and the direct get and the write of its keys `seen.*`. The
+  grants of a listener, a listener host, a webhook listener, a webhook listener host and Dispatch
+  lose all five calls. A host's grant loses the three that it held (it had no create or update).
+  The `dispatch-listener` grant loses the four that INFRA-8535 gave it in `legion-envoy` 100.0.0
+  (all but the create). An edge listener's grant never held them. On a hub with an account layout
+  step, the accounts no longer export or import `KV_envoy_last_seen`. This change deletes no
+  bucket.
+
+  Release order. A listener from 98.0.0 up to the release before this one opens the store once on
+  its connection, and then reads and writes it through that handle, also after a reconnect of the
+  same connection. It keeps the times in its own memory only while it holds no open handle. If the
+  grant change reaches its hub before the listener is replaced, the hub refuses its reads of the
+  store (a static user at the hub's reload or restart, a user of the auth service at its next
+  sign-in), and the listener answers no `last_seen` for a lapsed session until it is replaced.
+  So do the steps in this order:
+  1. On each hub, replace each listener from 98.0.0 up to the release before this one with a
+     listener of this release, which never opens the store. A listener from before 98.0.0 never
+     opened the store, so this step does not wait for it.
+  2. Move each auth service that answers the hub to this release.
+  3. Deploy each hub's configuration of this release.
+  Where one deployment holds both the listener images and the hub's `envoy-infra` pin or the auth
+  service's image, apply the listener images in an update before the one that moves the pin or the
+  image: one update changes the listeners and the hub's users in no set order.
+  What step 3 does: a `gcp:NatsHub` renders its users into the VM's cloud-config, so the new
+  instance template replaces its VM once. A clustered hub without an account layout step rewrites
+  `auth.conf` in place, and its reloader makes nats-server reload with no restart; no deny
+  changes, so its pods do not roll. A clustered hub with an account layout step keeps `auth.conf`
+  in an immutable ConfigMap named by its hash, so this change rolls its pods.
+  Where an alert for a missing store leaves out `envoy_last_seen` (agent-infra's
+  `hub-store-missing`), keep that exception until each listener runs this release or later. Once
+  no listener of an earlier release runs, an operator deletes the bucket `envoy_last_seen` if it is
+  present.
 time: 2027-01-01T23:04:55Z
 custom:
     Issue: INFRA-6344

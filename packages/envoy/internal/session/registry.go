@@ -33,6 +33,25 @@ var ErrWriteConflict = errors.New("the session registration changed under every 
 
 var ErrEntryUnbound = errors.New("the session record is not the registration of its key")
 
+// ErrEntryUndecodable marks a session's record that the bucket holds but this build cannot decode as
+// the registration of its key.
+var ErrEntryUndecodable = errors.New("the session's record does not decode as its registration")
+
+// EntryUnread is the answer of a read of a session's registration that shows none though the bucket
+// can hold one: a read that the bus client refused (bus.ErrRefused), or a record that does not decode
+// (ErrEntryUndecodable). It is nats.ErrKeyNotFound too, for the callers that judge a session by a
+// registration they can read; Err is its cause alone, for a caller that must not take it for the
+// absence of a registration.
+type EntryUnread struct{ Err error }
+
+func (e *EntryUnread) Error() string { return nats.ErrKeyNotFound.Error() + ": " + e.Err.Error() }
+
+func (e *EntryUnread) Unwrap() []error { return []error{nats.ErrKeyNotFound, e.Err} }
+
+func undecodableEntry(sessionID string, err error) error {
+	return &EntryUnread{Err: fmt.Errorf("session %s: %w: %w", sessionID, ErrEntryUndecodable, err)}
+}
+
 // SessionEntry is a session's registration, as its bucket holds it. ConsumerStay is the number of the session's stay on
 // this path that ConsumerStart and ConsumerCreatedAt are of (bus.SessionReturn), and 0 where the session had never come
 // back from another path. Once it has come back again, neither of the two counts.
@@ -1908,7 +1927,7 @@ func (r *SessionRegistry) readStoredByWriter(ctx context.Context, sessionID stri
 
 func (r *SessionRegistry) applyRead(sessionID string, epoch uint64, got nats.KeyValueEntry, err error) (SessionEntry, error) {
 	if errors.Is(err, bus.ErrRefused) {
-		return SessionEntry{}, fmt.Errorf("%w: %w", nats.ErrKeyNotFound, err)
+		return SessionEntry{}, &EntryUnread{Err: err}
 	}
 	if err != nil {
 		return SessionEntry{}, err
@@ -1926,6 +1945,9 @@ func (r *SessionRegistry) applyRead(sessionID string, epoch uint64, got nats.Key
 		r.logger().Warn("session registry watcher evicted malformed value", slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", malformed.Error()))
 	}
 	r.unlockAndNotify()
+	if malformed != nil {
+		return SessionEntry{}, undecodableEntry(sessionID, malformed)
+	}
 	return r.Get(sessionID)
 }
 
@@ -1934,7 +1956,10 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	cs, _, err := r.decodeLocked(entry)
-	if err != nil || cs.expired(now) {
+	if err != nil {
+		return SessionEntry{}, undecodableEntry(entry.Key, err)
+	}
+	if cs.expired(now) {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
