@@ -33,6 +33,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
   classifySession,
+  launcherRunsProcess,
   requiredControllerCapability,
   requiredEnvironment,
   requiredSecret,
@@ -327,7 +328,8 @@ export function createControllerSession(
       registration.claimToken
     ).catch(heardStop);
     if (supervised) {
-      markStartupTurnSent(sessionID);
+      if (launcherRunsProcess(process.env)) clearStartupTurn(sessionID);
+      else markStartupTurnSent(sessionID);
       startTurnSession = sessionID;
       await client.ready({
         claimToken: registration.claimToken,
