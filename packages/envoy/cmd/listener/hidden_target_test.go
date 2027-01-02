@@ -159,9 +159,16 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 		return reads
 	}
 	drain()
-	asked := h.moves.reads.asked.Load()
+	var asked atomic.Int64
+	heard := func(request []byte) {
+		if named := string(request); strings.Contains(named, sessionID) || strings.Contains(named, nobodysSession) {
+			asked.Add(1)
+		}
+	}
+	h.moves.reads.heard.Store(&heard)
+	defer h.moves.reads.heard.Store(nil)
 	do()
-	return append(drain(), fmt.Sprintf("%d requests for a record of moves", h.moves.reads.asked.Load()-asked))
+	return append(drain(), fmt.Sprintf("%d requests for its record of moves", asked.Load()))
 }
 
 func loseSessionBucket(t *testing.T, rig *edgeRig, held ...string) {
