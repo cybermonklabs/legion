@@ -805,7 +805,7 @@ export function createService(settings, deps = {}) {
     const argv = validateArgv(body.argv);
     if (!argv.ok) return refuse(400, "bad-argv", { state: "error", reason: argv.reason });
     const ref = body.ref ?? "";
-    const seq = ++headReadSeq; // this ref read's place in the order of the default branch's reads (noteDefault)
+    const readStarted = startHeadRead(); // this ref read's place among the default branch's reads (noteDefault)
     const checked = await access.check({ repo: info.repo, token, ref });
     authMs = now() - started;
     if (!checked.ok) {
@@ -813,7 +813,12 @@ export function createService(settings, deps = {}) {
       return refuse(checked.status, ACCESS_REFUSALS[checked.status] ?? "access-failed", reply);
     }
     const requested = checked.commit;
-    if (checked.refKind === "default") noteDefault(id, requested, seq);
+    // A head that another read overlapping this one saw differently is read again with the caller's token first.
+    if (checked.refKind === "default")
+      await noteDefault(id, requested, readStarted, async () => {
+        const again = await access.check({ repo: info.repo, token, ref: "" });
+        return again.ok ? again.commit : null;
+      });
     const cutoff = checked.refKind === "default" ? arrivals.get(id) : null;
     const resolveStarted = now();
     let reason; // why the request has no answer yet beyond the head's preparation, for the log
@@ -981,14 +986,28 @@ export function createService(settings, deps = {}) {
   }
 
   // Each ref read of the default branch records its head with the time (R35's bound); a new head replaces the queued
-  // catch-up build of the one before. Ref reads, by queries and polls alike, are numbered in the order they start: a
-  // read whose reply arrives after a later-started read's head was recorded records nothing, so a slow read can neither
-  // bring an older head back nor drop the queued build of the head a later read saw.
+  // catch-up build of the one before. Ref reads, by queries and polls alike, take a number as they start and another
+  // as their reply arrives (headReadSeq). A read that started after the last read that saw the recorded head ended saw
+  // a later state of the branch, so its head is recorded. A read that overlapped that one and saw another head cannot
+  // tell which head is newer (either request may have reached GitHub first): it records nothing, and a new read
+  // (reread, which resolves the head or null), started after both ended, decides; at most twice. So a slow read can
+  // neither bring an older head back and drop the queued build of the head a later read saw, nor be ignored when it was
+  // the read that saw the newer head.
   let headReadSeq = 0;
-  const headReads = new Map(); // repository ID -> the number of the latest-started read whose head was recorded
-  function noteDefault(id, commit, seq) {
-    if (seq < (headReads.get(id) ?? 0)) return;
-    headReads.set(id, seq);
+  const headSeenUntil = new Map(); // repository ID -> the number taken as the last read that saw the recorded head ended
+  const startHeadRead = () => ++headReadSeq;
+  async function noteDefault(id, commit, started, reread, tries = 2) {
+    const ended = ++headReadSeq;
+    const recorded = currentDefault(id);
+    const seenUntil = headSeenUntil.get(id) ?? 0;
+    if (recorded && commit !== recorded && started < seenUntil) {
+      if (tries === 0) return;
+      const again = startHeadRead();
+      const confirmed = await reread().catch(() => null);
+      if (confirmed) await noteDefault(id, confirmed, again, reread, tries - 1);
+      return;
+    }
+    headSeenUntil.set(id, commit === recorded ? Math.max(seenUntil, ended) : ended);
     if (!store.noteDefaultHead(id, commit)) return;
     log({ event: "default-head", state: "seen", repositoryId: id, commit });
     dropSuperseded(id);
@@ -1003,13 +1022,17 @@ export function createService(settings, deps = {}) {
     for (const repo of settings.publicRepos ?? []) {
       const info = repos.get(repo.toLowerCase());
       if (!info) continue;
-      const seq = ++headReadSeq;
+      const readStarted = startHeadRead();
       const { status: state, commit } = await access.defaultHead(info.repo);
       if (pollStates.get(info.repositoryId) !== state) {
         pollStates.set(info.repositoryId, state);
         log({ event: "head-poll", state, repositoryId: info.repositoryId });
       }
-      if (state === "ok") noteDefault(info.repositoryId, commit, seq);
+      if (state === "ok")
+        await noteDefault(info.repositoryId, commit, readStarted, async () => {
+          const again = await access.defaultHead(info.repo);
+          return again.status === "ok" ? again.commit : null;
+        });
     }
   }
 
