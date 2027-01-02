@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
-bin=/work/zz-bin
+base=${ZZ_BASE:-/work/tmp/zz}
+bin=$base/bin
 mkdir -p "$bin"
 fill=${ZZ_FILL:-0.95} roles=${ZZ_ROLES:-2027} leases=${ZZ_LEASES:-25000}
 harness_procs=${ZZ_PROCS:-16}
@@ -14,22 +15,26 @@ build() {
 	(cd "$tree/packages/envoy" && GOFLAGS=-buildvcs=false go build -o "$bin/zz-$name" ./internal/zzpages)
 }
 copy() {
-	git -C "$root" worktree add --quiet --detach "/work/zz-tree-$1" HEAD >&2
-	echo "/work/zz-tree-$1"
+	mkdir -p "$base/tree-$1"
+	git -C "$root" archive HEAD | tar -x -C "$base/tree-$1"
+	echo "$base/tree-$1"
 }
-say "building the rig"
-build base "$root"
-tree=$(copy try5)
-sed -i 's/^\treadTry    = time.Second$/\treadTry    = 5 * time.Second/' "$tree/packages/envoy/internal/rolemailbox/jsstore/jsstore.go"
-grep -n 'readTry    =' "$tree/packages/envoy/internal/rolemailbox/jsstore/jsstore.go"
-build try5 "$tree"
-tree=$(copy outcomes16)
-(cd "$tree" && patch -p1 <"$root/packages/envoy/internal/zzpages/zz_outcomes16.patch")
-build outcomes16 "$tree"
+if [[ ! -x $bin/zz-base ]]; then
+	say "building the rig"
+	build base "$root"
+	tree=$(copy try5)
+	sed -i 's/^\treadTry    = time.Second$/\treadTry    = 5 * time.Second/' "$tree/packages/envoy/internal/rolemailbox/jsstore/jsstore.go"
+	grep -n 'readTry    = 5' "$tree/packages/envoy/internal/rolemailbox/jsstore/jsstore.go"
+	build try5 "$tree"
+	tree=$(copy outcomes16)
+	(cd "$tree" && GIT_CEILING_DIRECTORIES="$base" git apply -p1 "$root/packages/envoy/internal/zzpages/zz_outcomes16.patch")
+	grep -n 'asked.SetLimit' "$tree/packages/envoy/internal/rolemailbox/rolemailbox.go"
+	build outcomes16 "$tree"
+fi
 "$bin/zz-base" size
 
 fetch() {
-	local name=$1 dir=/work/zz-server-$1
+	local name=$1 dir=$base/server-$1
 	mkdir -p "$dir"
 	if [[ $name == public ]]; then
 		curl -fsSL --retry 5 -o "$dir/server.tar.gz" "$public_url"
@@ -55,7 +60,7 @@ start() {
 server_name: n$i
 listen: 127.0.0.1:1422$i
 http: 127.0.0.1:1822$i
-jetstream { store_dir: "$dir/n$i", max_memory_store: 1GiB, max_file_store: 315GiB, sync_interval: $sync }
+jetstream { store_dir: "$dir/n$i", max_memory_store: 1GiB, max_file_store: 315GiB, sync_interval: "$sync" }
 cluster { name: zz, listen: 127.0.0.1:1622$i, routes: [nats://127.0.0.1:16221, nats://127.0.0.1:16222, nats://127.0.0.1:16223] }
 CONF
 		GOMAXPROCS=8 GOMEMLIMIT=32135MiB "$server" -c "$dir/n$i.conf" -l "$dir/n$i.log" &
@@ -84,11 +89,13 @@ zz() {
 
 plan=${ZZ_PLAN:-base -layout quiet -steps 0,1,8,32,128,256,2x256}
 say "machine: $(nproc) CPUs for this run, $(uname -r), $(grep -m1 'model name' /proc/cpuinfo)"
-df -h /work | tail -n 1
+df -h "$base" | tail -n 1
 for name in ${ZZ_BUILDS:-public}; do
 	say "server: $name"
 	fetch "$name"
-	dir=/work/zz-store-$name server=/work/zz-server-$name/nats-server
+done
+for name in ${ZZ_BUILDS:-public}; do
+	dir=$base/store-$name server=$base/server-$name/nats-server
 	mkdir -p "$dir"
 	start 2m
 	sleep 3
