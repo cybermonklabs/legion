@@ -14,6 +14,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatchdaemon",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dpopproof",
@@ -27,6 +31,8 @@ go_test(
     srcs = [
         "fixture_test.go",
         "issue_close_test.go",
+        "plan_register_headers_test.go",
+        "plan_register_retry_test.go",
         "plan_register_test.go",
         "task_take_test.go",
         "transport_test.go",
