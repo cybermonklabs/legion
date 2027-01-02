@@ -12,5 +12,5 @@
 {"sql": "select a.key, b.key from unnest($1::text[], $2::text[]) p(a, b) join issues a on a.key = p.a join issues b on b.key = p.b", "at": "12 two lookups of one key, both sound: must pass"}
 {"sql": "-- a comment of its own line\nselect i.key from unnest($1::text[], $2::text[]) p(a, b) join issues i on i.key = coalesce(p.a, p.b) -- and one at the end", "at": "13 the same as 6 behind a -- comment: must be LOST"}
 {"sql": "set local lock_timeout = '1s'", "at": "14 not a query: must be SKIPPED"}
-{"sql": "select count(*) from search_items where kind = $1", "at": "15 a direct read of a table of the server: must be CLOSED"}
-{"sql": "select found.id from public.dispatch_search_items('keyed', $1::text, ''::tsquery, '{}'::text[], '{}'::text[], '', '', null::timestamptz, null::timestamptz, '', 10, null::tid[], $2::text[], $3::jsonb) found", "at": "16 the same table through a function of the owner: must pass"}
+{"sql": "select count(*) from meaning_vectors_owner_repairs where kind = $1", "at": "15 a direct read of a table of the server: must be CLOSED"}
+{"sql": "select public.dispatch_meaning_owners_queued($1::text)", "at": "16 the same table through a function of the owner: must pass"}

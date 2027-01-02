@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -81,6 +82,20 @@ func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
 
 // FillMailParts takes each place of a mail part until release.
 func (s *Service) FillMailParts() (release func()) { return fill(s.mailPlaces) }
+
+func (s *Service) FillHeartbeatReads(ctx context.Context) (release func()) {
+	held := make([]stores.Place, 0, stores.ReadShares()[stores.HeartbeatMail])
+	for range cap(held) {
+		if place, err := s.requestPlaces.Take(ctx, stores.HeartbeatMail); err == nil {
+			held = append(held, place)
+		}
+	}
+	return func() {
+		for _, place := range held {
+			place.Release()
+		}
+	}
+}
 
 // ListRoom is what a replica takes of one kind of the call list: how many are carried out at a time, and how many are held
 // with how many bytes, those that wait among them.

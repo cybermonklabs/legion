@@ -97,6 +97,11 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/artifacts/{id}/approval-requests",
     commands: ["request-approval"],
   },
+  {
+    method: "POST",
+    pattern: "/api/v2/artifacts/{id}/approval-requests",
+    commands: ["request-approval"],
+  },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/plan-reviews", commands: ["plan-approve"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/plan-reviews", commands: ["plan-approve"] },
   {

@@ -54,6 +54,7 @@ export interface Server {
   readonly sent: Sent[];
   reply: (server: Server, request: WriteRequest) => Promise<unknown>;
   reads?: Promise<void>;
+  readonly answers: Map<string, { readonly request: string; readonly answer: Promise<unknown> }>;
 }
 
 export interface Tree {
@@ -63,8 +64,10 @@ export interface Tree {
   readonly view: RenderResult;
 }
 
+const isPosted = (node: ConversationNode) => node.kind === "comment" || node.kind === "ask";
+
 export function nodesWithMyQuestion(): ConversationNode[] {
-  return [
+  const nodes = [
     ...sampleNodes(),
     treeNode({
       author: [READER],
@@ -74,6 +77,7 @@ export function nodesWithMyQuestion(): ConversationNode[] {
       text: "How wide should the map be on a phone?",
     }),
   ];
+  return nodes.map((node) => (isPosted(node) ? { ...node, words_revision: "3" } : node));
 }
 
 export function rowOf(node: ConversationNode): string {
@@ -89,32 +93,69 @@ export function opsOf(sent: Sent | undefined): readonly Op[] {
 }
 
 export function changed(server: Server, row: string, text: string): void {
-  server.nodes = server.nodes.map((node) =>
-    rowOf(node) === row ? { ...node, revision: String(Number(node.revision) + 1), text } : node
-  );
+  server.nodes = server.nodes.map((node) => {
+    if (rowOf(node) !== row) return node;
+    return isPosted(node)
+      ? { ...node, text, words_revision: String(Number(node.words_revision) + 1) }
+      : { ...node, revision: String(Number(node.revision) + 1), text };
+  });
 }
 
 export function nodeChanged(server: Server, row: string): ApiError {
   const node = server.nodes.find((each) => rowOf(each) === row);
+  const current =
+    node !== undefined && isPosted(node)
+      ? { current_words_revision: node.words_revision }
+      : { current_revision: node?.revision };
   return new ApiError(409, {
     code: "NODE_CHANGED",
     error: "The node changed.",
-    ...({ current_revision: node?.revision, node: `dispatch://${row}` } as object),
+    ...({ ...current, node: `dispatch://${row}` } as object),
   });
 }
 
-export async function stores(server: Server, request: WriteRequest): Promise<unknown> {
+const keyOf = new WeakMap<WriteRequest, string>();
+
+export function stores(server: Server, request: WriteRequest): Promise<unknown> {
+  const key = keyOf.get(request);
+  const asked = JSON.stringify(request);
+  const before = key === undefined ? undefined : server.answers.get(key);
+  if (before !== undefined) {
+    if (before.request === asked) return before.answer;
+    return Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "Key reused." }));
+  }
+  const answer = written(server, request);
+  answer.catch(() => undefined);
+  if (key !== undefined) server.answers.set(key, { answer, request: asked });
+  return answer;
+}
+
+export function answerOf(server: Server, sent: Sent | undefined): Promise<unknown> | undefined {
+  return server.answers.get(sent?.key ?? "")?.answer;
+}
+
+async function written(server: Server, request: WriteRequest): Promise<unknown> {
   const body = request.body as {
     readonly body?: string;
     readonly question?: string;
     readonly ops?: readonly Op[];
+    readonly words_revision?: string | null;
   };
   const route = /^\/api\/(?:v1\/comments|v2\/asks)\/([^/]+)$/u.exec(request.path);
   if (request.method === "PATCH" && route !== null) {
     const id = decodeURIComponent(route[1] ?? "");
+    const kind = request.path.startsWith("/api/v1/comments/") ? "comment" : "ask";
+    const node = server.nodes.find((each) => each.id === id && each.kind === kind);
+    if (node === undefined) throw new ApiError(404, { code: "NOT_FOUND", error: "No such node." });
+    if (typeof body.words_revision === "string" && body.words_revision !== node.words_revision) {
+      throw nodeChanged(server, rowOf(node));
+    }
     const text = body.body ?? body.question ?? "";
-    server.nodes = server.nodes.map((node) => (node.id === id ? { ...node, text } : node));
-    return { id };
+    const words_revision = String(Number(node.words_revision ?? "0") + 1);
+    server.nodes = server.nodes.map((each) =>
+      each === node ? { ...each, text, words_revision } : each
+    );
+    return { id, words_revision };
   }
   const ops = body.ops ?? [];
   const nodeAt = (op: Op) => server.nodes.find((node) => `dispatch://${rowOf(node)}` === op.node);
@@ -151,7 +192,12 @@ export async function stores(server: Server, request: WriteRequest): Promise<unk
 const views: RenderResult[] = [];
 
 export async function withServer(body: (server: Server) => Promise<void>): Promise<void> {
-  const server: Server = { nodes: nodesWithMyQuestion(), reply: stores, sent: [] };
+  const server: Server = {
+    answers: new Map(),
+    nodes: nodesWithMyQuestion(),
+    reply: stores,
+    sent: [],
+  };
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(server.nodes))),
@@ -172,6 +218,7 @@ export async function withServer(body: (server: Server) => Promise<void>): Promi
     bounds: { readonly key: string; readonly login?: string }
   ) => {
     server.sent.push({ key: bounds.key, login: bounds.login, request });
+    keyOf.set(request, bounds.key);
     return server.reply(server, request);
   }) as never);
   try {

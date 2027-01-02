@@ -76,7 +76,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
 				return apitest.OwnWrite{Person: "alice", RootID: ask.ID}
 			}},
-		{Name: "carried approval", Site: "docs/approval_carry.go#answerRequest asks.NowCarried", Route: "POST /api/v1/artifacts/{id}/edits",
+		{Name: "carried approval", Site: "docs/approval_carry.go#answerRequest asks.NowCarried", Route: "POST /api/v2/artifacts/{id}/edits",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNC", "A carried approval", "A spec")
 				apitest.AssignIssue(t, f.Handler, issue.Key, "bob")
@@ -129,7 +129,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNQ", "A requested spec", "A spec")
 				return apitest.OwnWrite{Person: "alice", RootID: apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID).ID}
 			}},
-		{Name: "ask block", Site: "asks/open.go#Open insert asks", Route: "POST /api/v1/artifacts/{id}/edits",
+		{Name: "ask block", Site: "asks/open.go#Open insert asks", Route: "POST /api/v2/artifacts/{id}/edits",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNB", "A decision block", "Context\n")
 				asks := apitest.InsertDecisionBlocks(t, f.Handler, issue.Key, issue.PrimaryArtifactID, apitest.WaveAsk, 2,

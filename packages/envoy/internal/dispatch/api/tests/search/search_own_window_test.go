@@ -453,15 +453,15 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 	return sent
 }
 
-// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' read
-// of the vector arm's copies (meaningVectorArmFinds) to the projects the arm reaches, in the plan
-// PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
-// it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
-// "varnish" and a document that holds "almanac", their windows embedded and copied into their
-// project's partition of meaning_vectors, each slice small enough that the arms read it exactly
-// (store.MeaningReachExact). bob's search of comments for "varnish" and of documents for "almanac"
-// each answer OWNR's item alone, and the plan of each one's page statement names OWNR's partition,
-// which the read keeps to, and no node of OWNH's.
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the page statement, in the
+// plan PostgreSQL makes for it under the meaning scan's settings, as the search runs it, to reading
+// no partition of meaning_vectors: its own-window legs leave out a row that the arm's list holds
+// already (searchOwnWindowLegs), and read no copy. OWNR, which bob may read, and OWNH, private to
+// alice, each hold a comment that holds "varnish" and a document that holds "almanac", their windows
+// embedded and copied into their project's partition of meaning_vectors, each slice small enough
+// that the arms read it exactly (store.MeaningReachExact). bob's search of comments for "varnish"
+// and of documents for "almanac" each answer OWNR's item alone, and the plan of each one's page
+// statement names no node of either partition.
 func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const readable, hidden = "OWNR", "OWNH"
@@ -485,7 +485,7 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
 		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
 	}
-	hiddenPartition, readablePartition := "meaning_vectors_p_"+strings.ToLower(hidden), "meaning_vectors_p_"+strings.ToLower(readable)
+	partitions := []string{"meaning_vectors_p_" + strings.ToLower(hidden), "meaning_vectors_p_" + strings.ToLower(readable)}
 	for _, row := range []struct{ kind, word, item string }{
 		{"comment", "varnish", w.comment},
 		{"document", "almanac", w.document},
@@ -515,16 +515,12 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 			t.Fatalf("bob's GET %s sent %d statements holding %q, want one page statement", target, len(page), marker)
 		}
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, page[0].SQL, searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI), page[0].Args...)
-		readsReadable := false
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == hiddenPartition || strings.HasPrefix(node.Index, hiddenPartition+"_") {
-				t.Errorf("the plan of bob's %s page statement names %s's partition: %s, cond %s", row.kind, hidden, node, node.IndexCond)
+			for _, partition := range partitions {
+				if node.Relation == partition || strings.HasPrefix(node.Index, partition+"_") {
+					t.Errorf("the plan of bob's %s page statement names the partition %s: %s, cond %s", row.kind, partition, node, node.IndexCond)
+				}
 			}
-			readsReadable = readsReadable || node.Relation == readablePartition
-		}
-		if !readsReadable {
-			t.Errorf("the plan of bob's %s page statement names no node of %s's partition, so it holds no read of the arm's copies to keep to %s:\n%s",
-				row.kind, readable, readable, explaintest.Outline(t, plan))
 		}
 	}
 }

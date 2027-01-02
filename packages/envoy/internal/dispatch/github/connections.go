@@ -51,7 +51,12 @@ const connectionColumns = `state, coalesce(github_user_id, 0), coalesce(github_l
 	connection_generation, token_generation, access_expires_at, refresh_expires_at, clock_timestamp()`
 
 func (s *Connections) Account(ctx context.Context, principal auth.Principal) (Connection, error) {
-	return scanConnection(s.pool.QueryRow(ctx, `select `+connectionColumns+`
+	return s.AccountOn(ctx, s.pool, principal)
+}
+
+// AccountOn is Account read through q, which a request gives for its own principal.
+func (s *Connections) AccountOn(ctx context.Context, q store.Queryer, principal auth.Principal) (Connection, error) {
+	return scanConnection(q.QueryRow(ctx, `select `+connectionColumns+`
 		from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject), principal)
 }
 
