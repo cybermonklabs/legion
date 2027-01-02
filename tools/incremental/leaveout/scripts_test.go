@@ -71,7 +71,10 @@ func (c checkout) onMain(environment []string, args ...string) (out, asked strin
 	at := filepath.Join(c.t.TempDir(), "asked")
 	cmd := exec.Command("bash", append([]string{filepath.Join(c.root, "tools/incremental/on-main.sh")}, args...)...)
 	cmd.Dir = c.root
-	stand := []string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "BAZEL=" + filepath.Join(c.root, "bin/bazel"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci", "WITHOUT=", "P="}
+	stand := []string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "BAZEL=" + filepath.Join(c.root, "bin/bazel"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci"}
+	for _, name := range []string{"RUN", "MODULE", "WITHOUT", "P", "TARGETS_OUT", "GOFLAGS", "TEST_ENDS", "ENGINE_ENDS", "BREAKS", "QUERY_ENDS"} {
+		stand = append(stand, name+"=")
+	}
 	cmd.Env = append(os.Environ(), append(stand, environment...)...)
 	var said strings.Builder
 	cmd.Stdout, cmd.Stderr = &said, c.t.Output()
