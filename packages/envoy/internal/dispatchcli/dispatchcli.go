@@ -23,12 +23,16 @@ type Run func(ctx context.Context, x Exec, args []string) error
 // Command is what one leaf registers beside its Cobra command. Tool names the declaration in
 // dispatchwire/tools that gives the leaf's steps, guards and right, and the frame copies them into
 // Declaration. A leaf outside the declarations, such as help, completion, route check or auth login,
-// leaves Tool empty and sets Declaration.Right itself. Guards holds the check of each guard that the
+// leaves Tool empty and sets Declaration.Right itself. A built-in leaf with no Tool that sends
+// requests, such as a launcher leaf, declares them in Steps, and the frame treats them as the steps
+// of a declaration: Step resolves its names there, the route check reads each step's Route, and help
+// lists each step with its Route and Final. Guards holds the check of each guard that the
 // declaration names, by the name of the step it guards. The frame gives each leaf with a Tool the
 // flag --dry-run: in a dry run Step sends nothing and refuses, except a read step of a leaf whose
 // DryRunReads is true, so the leaf prints its parsed input and returns.
 type Command struct {
 	Tool        string
+	Steps       []tools.Step
 	Declaration clikit.Declaration
 	Run         Run
 	Guards      map[string]Guard
@@ -79,11 +83,34 @@ type Identity struct {
 }
 
 // StepInput fills the request of one declared step: the route's {name} parameters, the query keys
-// and the body, a value of a dispatchwire type or nil.
+// and the body, a value of a dispatchwire type, a *Multipart or nil. Step sends a *Multipart as
+// multipart/form-data and every other body as JSON.
 type StepInput struct {
 	Path  map[string]string
 	Query url.Values
 	Body  any
+}
+
+// Multipart is a body sent as multipart/form-data, fields first and then files, each in the order
+// given. A file's bytes come from Exec.ReadFile, so the bounds of spec R21 apply to them.
+type Multipart struct {
+	Fields []FormField
+	Files  []FormFile
+}
+
+// FormField is one text part of a Multipart body.
+type FormField struct {
+	Name  string
+	Value string
+}
+
+// FormFile is one file part of a Multipart body: the form field, the file name and the media type
+// of the part.
+type FormFile struct {
+	Field       string
+	Name        string
+	ContentType string
+	Body        []byte
 }
 
 // Exec is what a leaf's Run uses for one call. Session reads the identity once; a launcher identity
