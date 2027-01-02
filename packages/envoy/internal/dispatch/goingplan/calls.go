@@ -1005,8 +1005,11 @@ var ErrUnseen = errors.New("the record this change names was not read before its
 
 // Sight is what the person's reads of a call row's record answered before a transaction opened:
 // whether the record may be seen, and the row as it shows it. A read runs through the router, which
-// takes a pooled connection of its own, so a review or an approved row reads each call row's
-// record before it holds one, and inside its transaction answers the row from its sight.
+// takes a pooled connection of its own, so a review reads each call row's record before it holds
+// one, and an approved row reads it while it holds only its run's write lock, whose connection
+// stays held for the whole row: at most the planner's 16 call slots (GoingCallSlots) hold such a
+// connection of the shared pool of 48 (42 in a worker process), and each reads with one more at a
+// time. Inside its transaction a row is answered from its sight.
 type Sight struct {
 	Visible     error
 	Observation Observation
