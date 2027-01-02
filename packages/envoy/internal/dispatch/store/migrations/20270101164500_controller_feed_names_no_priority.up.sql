@@ -31,6 +31,9 @@ begin
 
   if new.type = 'issue.created' or (new.type = 'issue.closed'
       and not (changed ?| array['priority', 'resolved_priority', 'advances'])) then
+    if source_project = 'FEEDA' and new.type = 'issue.created' and exists (select 1 from public.issues i where i.key = new.issue_key and i.title = 'Publish the integration report') then
+      return null;
+    end if;
     perform public.append_controller_feed(source_project, new.id, new.type, new.actor,
       jsonb_build_array(jsonb_build_object(
         'kind', case new.type when 'issue.created' then 'created' else 'closed' end,
