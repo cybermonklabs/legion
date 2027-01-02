@@ -1,3 +1,5 @@
+import { normalizeUUID } from "./uuid";
+
 export interface RefusalWording {
   readonly answered: {
     readonly code: string;
@@ -16,7 +18,7 @@ export const ROUND_TRIP_REFUSALS: readonly RefusalWording[] = [
   { answered: { code: "REQUEST_TOO_LARGE" }, printed: { code: "CAP_EXCEEDED" } },
 ];
 
-export const DOCUMENT_SIZE_REFUSALS: readonly RefusalWording[] = [
+const DOCUMENT_SIZE_REFUSALS: readonly RefusalWording[] = [
   {
     answered: { code: "REQUEST_TOO_LARGE", errorHolds: "document too large to store" },
     printed: { code: "CAP_EXCEEDED" },
@@ -38,6 +40,22 @@ export function missingIssueRefusal(issue: string, error: string): RefusalWordin
     answered: { code: "ISSUE_NOT_FOUND", error: `no issue ${issue}` },
     printed: { code: "NOT_FOUND", error },
   };
+}
+
+export function missingCommentRefusals(id: string): readonly RefusalWording[] {
+  return [
+    {
+      answered: { code: "COMMENT_NOT_FOUND", errorHolds: "no comment has the id " },
+      printed:
+        normalizeUUID(id) === undefined
+          ? {
+              code: "COMMENT_ID_INPUT",
+              error: "comment id must be a whole uuid or a unique prefix of 8 characters or more",
+            }
+          : { code: "NOT_FOUND", error: "not found" },
+    },
+    { answered: { code: "COMMENT_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
+  ];
 }
 
 export function missingMessageRefusals(id: string): readonly RefusalWording[] {
