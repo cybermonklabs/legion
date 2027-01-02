@@ -467,12 +467,17 @@ export function useIssueThreads(
   const view = `${key} ${section} ${mine ?? ""}`;
   const busy = loadingMore || moreFailed || reads.some((read) => read.isFetching);
   const holding = useRefill(view, reach, busy, fetchNext);
+  const listsEveryUnread =
+    section === "waiting" &&
+    replies.data !== undefined &&
+    (replies.data.rows?.length ?? 0) >= replies.data.total;
   const steady = useSteadyEntries(
     merged?.rows,
     holding,
     view,
     open,
-    handoffsWaiting || handoffsLost
+    handoffsWaiting || handoffsLost,
+    listsEveryUnread
   );
   const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
     busy,
@@ -628,6 +633,22 @@ function usePagedEntries(
   };
 }
 
+function readEntry(entry: IssueThreadsEntry): IssueThreadsEntry {
+  if (isHandoffEntry(entry)) return entry;
+  const { row, thread } = entry;
+  const listedUnread = row.kind === "thread" && row.thread.unread;
+  if (!thread.unread && !listedUnread && entry.unread === undefined) return entry;
+  const { unread: _mark, ...rest } = entry;
+  return {
+    ...rest,
+    row:
+      row.kind === "thread"
+        ? { ...row, thread: { ...row.thread, unread: false, unread_count: 0 } }
+        : row,
+    thread: { ...thread, unread: false, unread_count: 0 },
+  };
+}
+
 function steadyId(entry: IssueThreadsEntry): string {
   return `${entry.row.kind} ${entryRecord(entry)}`;
 }
@@ -637,7 +658,8 @@ function useSteadyEntries(
   holding: boolean,
   view: string,
   open: string | undefined,
-  handoffsUnread: boolean
+  handoffsUnread: boolean,
+  listsEveryUnread: boolean
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
   const drawn = useRef<{ readonly entries: readonly IssueThreadsEntry[]; readonly view: string }>({
@@ -661,19 +683,20 @@ function useSteadyEntries(
       const id = steadyId(entry);
       if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
       if (handoffsUnread && isHandoffEntry(entry)) continue;
-      kept.set(id, entry);
+      const shown = listsEveryUnread && entryRecord(entry) === open ? readEntry(entry) : entry;
+      kept.set(id, shown);
       const ids = steady.map(steadyId);
       let at = -1;
       for (let before = index - 1; before >= 0 && at === -1; before -= 1) {
         const above = was[before];
         at = above === undefined ? -1 : ids.indexOf(steadyId(above));
       }
-      steady.splice(at + 1, 0, entry);
+      steady.splice(at + 1, 0, shown);
     }
     held.current = kept;
     drawn.current = { entries: steady, view };
     return steady;
-  }, [handoffsUnread, holding, open, rows, view]);
+  }, [handoffsUnread, holding, listsEveryUnread, open, rows, view]);
 }
 
 function useSteadyClosed(

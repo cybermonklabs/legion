@@ -279,12 +279,14 @@ func (s *Server) ClaimRequestKey(
 				lost = core.HeldRequestKey{}
 			}
 		} else {
-			err = pool.QueryRow(ctx, `
-				insert into request_keys (login, idempotency_key, request_digest, method, path)
-				values ($1, $2, $3, $4, $5)
-				on conflict do nothing
-				returning attempt, created_at
-			`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.Attempt, &claim.CreatedAt)
+			err = store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+				return q.QueryRow(ctx, `
+					insert into request_keys (login, idempotency_key, request_digest, method, path)
+					values ($1, $2, $3, $4, $5)
+					on conflict do nothing
+					returning attempt, created_at
+				`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.Attempt, &claim.CreatedAt)
+			})
 			if err == nil {
 				return claim, false
 			}
@@ -319,10 +321,17 @@ func (s *Server) ClaimRequestKey(
 		}
 		if state == core.KeyExpired {
 			lost = core.HeldRequestKey{}
-			if _, err := pool.Exec(ctx, `
-				delete from request_keys
-				where login = $1 and idempotency_key = $2 and created_at = $4 and `+platform.RequestKeyExpired("$3")+`
-			`, login, claim.Key, contracts.IdempotencyKeyTTL.Seconds(), held.CreatedAt); err != nil {
+			if err := store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+				rows, err := q.Query(ctx, `
+					delete from request_keys
+					where login = $1 and idempotency_key = $2 and created_at = $4 and `+platform.RequestKeyExpired("$3")+`
+				`, login, claim.Key, contracts.IdempotencyKeyTTL.Seconds(), held.CreatedAt)
+				if err != nil {
+					return err
+				}
+				rows.Close()
+				return rows.Err()
+			}); err != nil {
 				s.RefuseKeyed(w, r, route, fmt.Errorf("expire an idempotency key: %w", err), nil)
 				return claim, true
 			}
@@ -330,19 +339,29 @@ func (s *Server) ClaimRequestKey(
 		}
 		lost = held
 		var tag pgconn.CommandTag
-		if route.Resumes {
-			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-				  and not `+recoveryPointFinished+`
-			`, login, claim.Key, held.Attempt, held.CreatedAt)
-		} else {
-			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-				  and status is null and (`+core.RecoveryPointAbsent+` or recovery ? '`+core.PointOutside+`') and committed_at is null
-			`, login, claim.Key, held.Attempt, held.CreatedAt)
-		}
+		err = store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+			var rows pgx.Rows
+			var err error
+			if route.Resumes {
+				rows, err = q.Query(ctx, `
+					update request_keys set attempt = attempt + 1, leased_at = now()
+					where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+					  and not `+recoveryPointFinished+`
+				`, login, claim.Key, held.Attempt, held.CreatedAt)
+			} else {
+				rows, err = q.Query(ctx, `
+					update request_keys set attempt = attempt + 1, leased_at = now()
+					where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+					  and status is null and (`+core.RecoveryPointAbsent+` or recovery ? '`+core.PointOutside+`') and committed_at is null
+				`, login, claim.Key, held.Attempt, held.CreatedAt)
+			}
+			if err != nil {
+				return err
+			}
+			rows.Close()
+			tag = rows.CommandTag()
+			return rows.Err()
+		})
 		if err != nil {
 			s.RefuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
 			held.NoteChargedSession(r.Context())
@@ -364,21 +383,23 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 ) (held core.HeldRequestKey, found bool, err error) {
 	const releasedRefusal = `$5::boolean and method = $6 and path = $7 and status between 400 and 499
 		and recovery is null and committed_at is null`
-	err = s.Deps.Store.Pool.QueryRow(ctx, `
-		with released as (
-			delete from request_keys where login = $1 and idempotency_key = $2 and `+releasedRefusal+`
+	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with released as (
+				delete from request_keys where login = $1 and idempotency_key = $2 and `+releasedRefusal+`
+			)
+			select request_digest, method, path, attempt, created_at, status, headers, response,
+			       response is not null, `+core.RecoveryPointRead+`, `+recoveryPointFinished+`,
+			       committed_at is not null,
+			       leased_at is null or leased_at < now() - make_interval(secs => $3),
+			       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
+			from request_keys where login = $1 and idempotency_key = $2 and not coalesce(`+releasedRefusal+`, false)
+		`, login, key, requestkit.Of(s.Server).KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), releasesRefusals, method, path).Scan(
+			&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
+			&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
+			&held.ChargedSession, &held.AnsweredBeforeReadCheck,
 		)
-		select request_digest, method, path, attempt, created_at, status, headers, response,
-		       response is not null, `+core.RecoveryPointRead+`, `+recoveryPointFinished+`,
-		       committed_at is not null,
-		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
-		from request_keys where login = $1 and idempotency_key = $2 and not coalesce(`+releasedRefusal+`, false)
-	`, login, key, requestkit.Of(s.Server).KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), releasesRefusals, method, path).Scan(
-		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
-		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
-		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
-	)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
 	}
