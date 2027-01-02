@@ -12,10 +12,11 @@ import (
 
 var RoutePostIssuesKeyResultCarries = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Carry a pass to", Words: map[string]string{"carried_from": "earlier commit", "check": "check", "commit": "commit"}, Example: "the lint pass still holds on the new commit, carry it over"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:       routing.SightPath,
 		Description: resultCarryDescription + " Answers 201 with the stored result and its line. A closed issue only takes a carry of an after_merge or default_branch check (409 ISSUE_CLOSED). A check reworded at each attempt gives 409 CHECK_CONTENDED, with nothing recorded.",
-		Going:       goingapi.Declared{Row: "Carry a pass to", Words: map[string]string{"carried_from": "earlier commit", "check": "check", "commit": "commit"}, Example: "the lint pass still holds on the new commit, carry it over"},
 		Handler:     (&Server{Server: s}).recordResultCarry,
 		Resource:    "result-carries", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CarryCheckResultInput{}},

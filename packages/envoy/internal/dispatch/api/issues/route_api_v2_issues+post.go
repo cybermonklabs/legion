@@ -17,6 +17,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Kept: goingapi.KeptMade, Auto: true, Row: "Create an issue", Example: "open a new issue: the login page is slow"},
+
 		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
@@ -70,7 +72,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		Going:                  goingapi.Declared{Kept: goingapi.KeptMade, Auto: true, Row: "Create an issue", Example: "open a new issue: the login page is slow"},
 		Handler:                (&Server{Server: s}).createIssueV2,
 		OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,

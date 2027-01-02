@@ -14,6 +14,9 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Change", Words: goingAskWords, Example: "reword my question about the deadline so it asks about Friday",
+			Unfilled: map[string]string{"words_revision": "it holds the revision of the words that a read answered, and the bar rewords an ask as it stands"}},
+
 		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Change an open ask: reword it, " +
@@ -37,8 +40,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: " +
 			"one of a project it does not read, or of an agent's conversation that the conversation's rule does not " +
 			"let it read.",
-		Going: goingapi.Declared{Row: "Change", Words: goingAskWords, Example: "reword my question about the deadline so it asks about Friday",
-			Unfilled: map[string]string{"words_revision": "it holds the revision of the words that a read answered, and the bar rewords an ask as it stands"}},
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r))
 		},

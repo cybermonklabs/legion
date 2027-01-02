@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it is the dry run of a result's record and changes nothing"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as " +
@@ -29,6 +31,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals:    checkResultRefusals(),
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{LeftOut: "it is the dry run of a result's record and changes nothing"},
 	}
 })

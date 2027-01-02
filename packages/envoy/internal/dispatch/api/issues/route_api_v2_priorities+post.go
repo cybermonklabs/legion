@@ -14,6 +14,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{People: []string{"owner"}, Row: "Add a priority", Words: map[string]string{"id": "key"}, Example: "create a priority called offline mode"},
+
 		Method: http.MethodPost, Pattern: "/priorities", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Write one priority, a bearer naming its session "+
@@ -31,7 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).createPriorityV2,
 		Resource: "priorities", Kind: routing.KindCollection, Key: "{id}",
 		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: createPriorityInput{}},
-		Going:       goingapi.Declared{People: []string{"owner"}, Row: "Add a priority", Words: map[string]string{"id": "key"}, Example: "create a priority called offline mode"},
 		Shape:       core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
 		Scope:       routing.ScopeDeployment,
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},

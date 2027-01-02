@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Change the state of", Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}"}, Words: map[string]string{"id": "part", "state": "state"}, Example: "settle the proposed finding about the reset token"},
+
 		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Write the node state of the node {id} names {state, actor?}. " + nodeIDText +
@@ -34,7 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue that does not exist, and one the caller may not see, are the same 404 ISSUE_NOT_FOUND. A refused write stores " +
 			"nothing. The write appends no event but one node.changed of the issue for a requirement or a check. Answers 200 " +
 			"{node: {address, kind, state, visibility}, previous}, previous the state it held before.",
-		Going:    goingapi.Declared{Row: "Change the state of", Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}"}, Words: map[string]string{"id": "part", "state": "state"}, Example: "settle the proposed finding about the reset token"},
 		Handler:  (&Server{Server: s}).putNodeStateV2,
 		Resource: "state", Kind: routing.KindState,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: nodeStateV2Input{}},

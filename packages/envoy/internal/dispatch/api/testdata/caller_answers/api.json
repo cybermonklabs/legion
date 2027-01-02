@@ -1,6 +1,6 @@
 {
-  "base_commit": "ee1faaad4dc0ef8296f614a272da304056bac02d",
-  "command": "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json -run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/tests/routes/ -args -capture-caller-answers",
+  "base_commit": "5bf9197ed8d43e3fcaf4a9b2ab55619e328b7164",
+  "command": "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json -run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/tests/routes/ -args -capture-caller-answers -capture-caller-module=api",
   "callers": [
     {"id":"none","what":"no credential"},
     {"id":"none-unkeyed","what":"no credential and no Idempotency-Key"},

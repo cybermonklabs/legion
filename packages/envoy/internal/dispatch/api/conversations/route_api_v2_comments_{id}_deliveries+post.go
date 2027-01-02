@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Retry a mention of", Words: map[string]string{"delivery": "delivery", "target": "recipient"}, Example: "send the mention in that comment again"},
+
 		Method: http.MethodPost, Pattern: "/comments/{id}/deliveries", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Retry delivering one of a comment's mentions: a new attempt in the mode delivery " +
@@ -21,7 +23,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as the " +
 			"relay settled it within a second, or pending; a comment with no mentions " +
 			"is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
-		Going:    goingapi.Declared{Row: "Retry a mention of", Words: map[string]string{"delivery": "delivery", "target": "recipient"}, Example: "send the mention in that comment again"},
 		Handler:  (&Server{Server: s}).createCommentDeliveryV2,
 		Resource: "deliveries", Kind: routing.KindCollection, Key: "{attempt}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createCommentDeliveryInput{}},

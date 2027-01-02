@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body", Content: []string{"body", "suggestion"}},
+
 		Method: http.MethodGet, Pattern: "/issues/{key}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/comments"),
@@ -24,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueCommentsV2,
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
-		Going:    goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body", Content: []string{"body", "suggestion"}},
 		Query:    issueCommentsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),

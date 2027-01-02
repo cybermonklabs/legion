@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Label: "question", Content: []string{"question"}, Of: "/asks/{id}", Noun: "ask"},
+
 		Method: http.MethodGet, Pattern: "/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
@@ -41,7 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&Server{Server: s}).AskRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
 		},
-		Going:    goingapi.Declared{Label: "question", Content: []string{"question"}, Of: "/asks/{id}", Noun: "ask"},
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		TimeFields:   []string{"created_at"},
 		CrossProject: true,

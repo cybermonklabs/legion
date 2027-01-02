@@ -26,6 +26,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it reads the delivery rank of the line its body names and changes nothing"},
+
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:    routing.SightPath,
 		Resource: "delivery-rank", Kind: routing.KindComputation, DelegationRead: true,
@@ -42,7 +44,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 		},
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{LeftOut: "it reads the delivery rank of the line its body names and changes nothing"},
 	}
 })
 

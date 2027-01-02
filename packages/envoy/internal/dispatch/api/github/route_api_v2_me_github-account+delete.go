@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it ends a credential: the person's own link to a GitHub account"},
+
 		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: routing.Caller{Kind: routing.CallerBrowser}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOwn,
 		OwnerRules: []ownerrule.Rule{dispatchgithub.OwnerEndsReaderProofs},
@@ -27,6 +29,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:    routing.ScopeSession,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
-		Going:    goingapi.Declared{LeftOut: "it ends a credential: the person's own link to a GitHub account"},
 	}
 })

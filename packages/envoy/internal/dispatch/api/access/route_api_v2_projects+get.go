@@ -10,6 +10,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/projects/{key}", Noun: "project", Label: "name"},
+
 		Method: http.MethodGet, Pattern: "/projects", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
@@ -24,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "projects", Kind: routing.KindCollection, Key: "{key}",
 		Query: projectListV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[projectV2]{}},
-		Going: goingapi.Declared{Of: "/projects/{key}", Noun: "project", Label: "name"},
 		Authorities: []routing.AuthorityRule{{
 			Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: "default_assignee", Scopes: core.V2PersonScope,
 		}},

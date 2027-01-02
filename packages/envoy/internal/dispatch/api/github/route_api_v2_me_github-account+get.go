@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "only a verified browser sign-in may read it, and the bar never calls as one"},
+
 		Method: http.MethodGet, Pattern: "/me/github-account", Caller: routing.Caller{Kind: routing.CallerBrowser},
 		Sight: routing.SightOwn,
 		Read:  core.ReadNoHistory,
@@ -28,6 +30,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "github-account", Kind: routing.KindSingleton,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
-		Going:    goingapi.Declared{LeftOut: "only a verified browser sign-in may read it, and the bar never calls as one"},
 	}
 })

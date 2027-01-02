@@ -15,6 +15,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask Sam on this issue whether the API is frozen"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Open a question ask on an issue, a bearer " +
@@ -31,7 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a question it refuses or an under beside an anchor, 400 UNDER_INPUT for an under that names no node of the issue the caller can read, " +
 			"in the same words whatever the cause, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND.",
-		Going:      goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask Sam on this issue whether the API is frozen"},
 		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 		Recovery:   core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openIssueAskV2, Replay: (&Server{Server: s}).replayIssueAskV2, KeepsAnswer: true}.On(s),
 		Resource:   "asks", Kind: routing.KindCollection, Key: "{id}",

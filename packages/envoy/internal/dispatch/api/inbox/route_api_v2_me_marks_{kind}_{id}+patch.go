@@ -10,6 +10,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Mark an item", Words: goingMarkWords, Arms: []goingapi.Arm{{Value: "agent", Example: "pin the deploy agent to my sidebar"}, {Value: "ask", Example: "snooze that ask until Monday"}, {Value: "document", Example: "mark the spec as read"}, {Value: "issue", Example: "mark WEB-4 as read"}, {Value: "message", Example: "dismiss that message thread from my Inbox"}, {Value: "thread", Example: "take this thread out of my Inbox"}}},
+
 		Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "Write the caller's mark of one kind on one object, the fields the body names under that kind's " +
@@ -19,7 +21,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that session alone: an agent mark of another session is 403 SESSION_SCOPE. The target must exist: 404 " +
 			"ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND, MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an " +
 			"agent mark's session is not held to exist.",
-		Going:    goingapi.Declared{Row: "Mark an item", Words: goingMarkWords, Arms: []goingapi.Arm{{Value: "agent", Example: "pin the deploy agent to my sidebar"}, {Value: "ask", Example: "snooze that ask until Monday"}, {Value: "document", Example: "mark the spec as read"}, {Value: "issue", Example: "mark WEB-4 as read"}, {Value: "message", Example: "dismiss that message thread from my Inbox"}, {Value: "thread", Example: "take this thread out of my Inbox"}}},
 		Handler:  (&Server{Server: s}).patchMarkV2,
 		Resource: "marks", Kind: routing.KindItem, Key: "{kind}/{id}",
 		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: MarkArms},

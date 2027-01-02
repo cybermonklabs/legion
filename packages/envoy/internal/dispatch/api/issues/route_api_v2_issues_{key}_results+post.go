@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Record a result on", Words: goingResultWords, Example: "the smoke check passed on commit 9f2e1c0", Unfilled: goingResultUnfilled},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
@@ -66,7 +68,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The caller must prove the session, the daemon must republish the holder with proof, or the daemon " +
 			"has not listed the session. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Record a result on", Words: goingResultWords, Example: "the smoke check passed on commit 9f2e1c0", Unfilled: goingResultUnfilled},
 		Handler:  (&Server{Server: s}).recordIssueResultV2,
 		Resource: "results", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},

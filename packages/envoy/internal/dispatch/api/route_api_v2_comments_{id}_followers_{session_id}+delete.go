@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Stop an agent session following the thread of", Words: core.GoingFollowWords, Example: "stop the reviewer agent from following the thread of this comment"},
+
 		Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Caller: routing.Caller{Kind: routing.CallerFollower}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Leave the comment thread a comment is in, so a person's later replies there no longer reach the " +
@@ -30,7 +32,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "followers", Kind: routing.KindItem, Key: "{session_id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
-		Going: goingapi.Declared{Row: "Stop an agent session following the thread of", Words: core.GoingFollowWords, Example: "stop the reviewer agent from following the thread of this comment"},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{

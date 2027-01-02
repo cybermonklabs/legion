@@ -14,6 +14,11 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Set the state of", Arms: []goingapi.Arm{
+			{Value: "accepted", Own: goingapi.OwnReview, Example: "accept the suggestion about the timeout"}, {Value: "open", Example: "reopen the thread about caching"},
+			{Value: "rejected", Own: goingapi.OwnReview, Example: "reject the suggested wording in the spec"}, {Value: "resolved", Example: "mark the thread on the export limits as resolved"},
+		}},
+
 		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
@@ -66,9 +71,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
 			core.RetiredDecisionsWrittenRefusal,
 		)...),
-		Going: goingapi.Declared{Row: "Set the state of", Arms: []goingapi.Arm{
-			{Value: "accepted", Own: goingapi.OwnReview, Example: "accept the suggestion about the timeout"}, {Value: "open", Example: "reopen the thread about caching"},
-			{Value: "rejected", Own: goingapi.OwnReview, Example: "reject the suggested wording in the spec"}, {Value: "resolved", Example: "mark the thread on the export limits as resolved"},
-		}},
 	}
 })

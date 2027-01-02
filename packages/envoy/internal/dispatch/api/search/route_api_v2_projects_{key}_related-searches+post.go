@@ -15,6 +15,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it runs the related-item check over the text its body holds and changes nothing"},
+
 		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
@@ -45,6 +47,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal, excludeIssueInvalidRefusal},
-		Going:    goingapi.Declared{LeftOut: "it runs the related-item check over the text its body holds and changes nothing"},
 	}
 })

@@ -11,9 +11,10 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it describes the route table, which the bar reads from the table itself"},
+
 		Method: http.MethodGet, Pattern: "/openapi", Caller: routing.Caller{Kind: routing.CallerNone}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
-		Going: goingapi.Declared{LeftOut: "it describes the route table, which the bar reads from the table itself"},
 		Read:  core.ReadNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
 			"writes the committed entries. It lists no test hook in any build: dispatchd-test's hooks are in the test " +

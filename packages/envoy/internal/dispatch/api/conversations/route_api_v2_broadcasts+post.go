@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnBroadcast, Row: "Send a message to several agent sessions", Words: goingMessageWords, Leaves: goingapi.LeavesSent, Example: "tell every agent session to pause for the release"},
+
 		Method: http.MethodPost, Pattern: "/broadcasts", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
@@ -35,6 +37,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},
-		Going: goingapi.Declared{Own: goingapi.OwnBroadcast, Row: "Send a message to several agent sessions", Words: goingMessageWords, Leaves: goingapi.LeavesSent, Example: "tell every agent session to pause for the release"},
 	}
 })

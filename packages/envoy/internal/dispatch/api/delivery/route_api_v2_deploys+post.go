@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Record a deployed build", Words: map[string]string{"commit": "commit", "config_fingerprint": "configuration fingerprint", "generation": "generation", "image_digest": "image digest", "program": "program", "repo": "repository", "url": "address"}, Example: "record that build 812 is deployed to production"},
+
 		Method: http.MethodPost, Pattern: "/deploys", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "Record a program's deployed build: repo is the " +
@@ -64,7 +66,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"instead of writing a second, answers 200 already_stored, and neither promotes nor demotes the current " +
 			"build. Before the deployment admits receipts, a post carrying apply_receipt is 409 " +
 			"DEPLOY_RECEIPTS_NOT_ADMITTED.",
-		Going:    goingapi.Declared{Row: "Record a deployed build", Words: map[string]string{"commit": "commit", "config_fingerprint": "configuration fingerprint", "generation": "generation", "image_digest": "image digest", "program": "program", "repo": "repository", "url": "address"}, Example: "record that build 812 is deployed to production"},
 		Handler:  (&Server{Server: s}).createDeployV2,
 		Resource: "deploys", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: DeployInput{}},

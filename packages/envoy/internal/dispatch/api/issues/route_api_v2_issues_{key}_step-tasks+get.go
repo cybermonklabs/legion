@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/issues/{key}/tasks/{task}", Noun: "task", Label: "task"},
+
 		Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/steps"),
@@ -30,7 +32,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
 			hiddenRunText + "A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-		Going:    goingapi.Declared{Of: "/issues/{key}/tasks/{task}", Noun: "task", Label: "task"},
 		Handler:  (&Server{Server: s}).listIssueStepTasksV2,
 		Resource: "step-tasks", Kind: routing.KindCollection, Key: "{task}",
 		Query:       issueStepTasksV2Query{},

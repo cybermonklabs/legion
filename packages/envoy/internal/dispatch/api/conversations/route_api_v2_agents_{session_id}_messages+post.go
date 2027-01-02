@@ -10,6 +10,10 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Choices: goingDelivery, Row: "Send a message to", Heading: "Message to {session_id} · as {delivery}", Count: "Send message", Words: goingMessageWords, Leaves: goingapi.LeavesSent,
+			Lead:    "Message one agent session itself, for words that address the session by its name or its own role, such as “tell the docs agent: …”, also when the message is about an issue or asks for work on one",
+			Example: "tell the build agent: hold the DEMO-88 cache cleanup until Friday"},
+
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "Send a message to one agent session itself, not on an issue" +
@@ -31,10 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Recovery: core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createAgentMessageV2, Replay: (&Server{Server: s}).replayAgentMessage}.On(s),
 		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: CreateAgentMessageInput{}},
-		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Choices: goingDelivery, Row: "Send a message to", Heading: "Message to {session_id} · as {delivery}", Count: "Send message", Words: goingMessageWords, Leaves: goingapi.LeavesSent,
-			Lead:    "Message one agent session itself, for words that address the session by its name or its own role, such as “tell the docs agent: …”, also when the message is about an issue or asks for work on one",
-			Example: "tell the build agent: hold the DEMO-88 cache cleanup until Friday"},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
 		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Refusals: MessageWriteRefusals(RecoveryUnreadableRefusal),

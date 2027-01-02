@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
+
 		Method: http.MethodDelete, Pattern: "/tokens/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOwn,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens, store.OwnerRevokesAnyPersonalToken},
@@ -25,7 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:                (&Server{Server: s}).revokeTokenV2,
 		AuthorizeRequestKey:    (&Server{Server: s}).authorizeTokenRevokeKeyV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredTokenRevokeV2,
-		Going:                  goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
 		Resource:               "tokens", Kind: routing.KindItem, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
 		ApproveOnly: true,

@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Retry delivering", Words: map[string]string{"delivery": "delivery"}, Example: "deliver that message again"},
+
 		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a " +
@@ -21,7 +23,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as the relay settled it within a second, " +
 			"or pending. For a message to an agent that the caller may not see, it answers the first attempt as it was stored " +
 			"and write_recipients with known false and no item, whatever becomes of the new one. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
-		Going:    goingapi.Declared{Row: "Retry delivering", Words: map[string]string{"delivery": "delivery"}, Example: "deliver that message again"},
 		Handler:  (&Server{Server: s}).createMessageDeliveryV2,
 		Resource: "deliveries", Kind: routing.KindCollection, Key: "{attempt}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createDeliveryInput{}},

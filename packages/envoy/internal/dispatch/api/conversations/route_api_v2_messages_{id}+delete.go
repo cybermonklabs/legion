@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Delete", Example: "delete the message I posted by mistake"},
+
 		Method: http.MethodDelete, Pattern: "/messages/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in " +
@@ -29,7 +31,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message the caller may not " +
 			"read: one of a project it does not read, or a message of a conversation with no issue that the " +
 			"conversation's rule does not let it read.",
-		Going:    goingapi.Declared{Row: "Delete", Example: "delete the message I posted by mistake"},
 		Handler:  (&Server{Server: s}).deleteMessageV2,
 		Resource: "messages", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},

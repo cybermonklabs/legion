@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess},
+
 		Method: http.MethodPost, Pattern: "/machine-login-lookups", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "Read a machine login by its typed confirmation code: " +
@@ -27,7 +29,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ApproveOnly:       true,
 		Scope:             routing.ScopeDeployment,
 		Refusals:          BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, BrokerLookupCall),
-		Going:             goingapi.Declared{Own: goingapi.OwnAccess},
 		RefusalForm:       routing.RefusalProblem,
 	}
 })

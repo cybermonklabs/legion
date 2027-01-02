@@ -16,12 +16,13 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/agents/{session_id}", After: "after", Noun: "agent session", Label: "title", Unfilled: map[string]string{"include": "the command bar reads the list of agents without the pods and the asks it brings only on request"}},
+
 		Method: http.MethodGet, Pattern: "/agents", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:       routing.SightOpenOnly,
 		OwnerRules:  []store.OwnerRule{store.OwnerReadsPodMetrics},
 		Read:        core.ReadNoHistoryNoted("Writes nothing, except with include=pod, which GET /api/v2/agents/pods answers too: " + apilegion.AgentPodsRead.WriteNote),
 		Description: agentsV2Description,
-		Going:       goingapi.Declared{Of: "/agents/{session_id}", After: "after", Noun: "agent session", Label: "title", Unfilled: map[string]string{"include": "the command bar reads the list of agents without the pods and the asks it brings only on request"}},
 		Handler:     (&Server{Server: s}).listAgentsV2,
 		Resource:    "agents", Kind: routing.KindCollection, Key: "{session_id}",
 		Query: agentsV2Query{},

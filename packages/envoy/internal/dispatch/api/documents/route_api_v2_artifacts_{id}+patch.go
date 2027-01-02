@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Rename", Example: "rename the design doc to API design"},
+
 		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Correct a document's title name. It writes the name alone - the slug, the " +
@@ -24,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_ROLE_NAME, the issue's spec 400 ARTIFACT_PRIMARY, an artifact that is no " +
 			"document 400 ARTIFACT_KIND_MISMATCH, a name that is empty or too long 400 INVALID_ARTIFACT, a closed issue's " +
 			"document 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Rename", Example: "rename the design doc to API design"},
 		Handler:  (&Server{Server: s}).renameArtifactV2,
 		Resource: "artifacts", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: renameArtifactInput{}},

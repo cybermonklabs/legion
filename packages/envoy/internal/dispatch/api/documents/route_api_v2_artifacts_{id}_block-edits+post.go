@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Answer: "undo"}, Row: "Edit", Words: map[string]string{"edits": "change"}, Edits: goingapi.EditBlocks, Example: "edit the second paragraph of the plan directly"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Replace top-level blocks of a document by id, a bearer naming its session in actor: version is the version " +
@@ -35,7 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		WritesContent: true,
 		IDs:           documentkit.V2DocumentIDs(),
-		Going:         goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Answer: "undo"}, Row: "Edit", Words: map[string]string{"edits": "change"}, Edits: goingapi.EditBlocks, Example: "edit the second paragraph of the plan directly"},
 		// A block pointer the document would hold that breaks a rule is a value the document does not
 		// take, as the rest of the markdown the edit writes is.
 		Refusals: slices.DeleteFunc(core.DocumentRefusals(
