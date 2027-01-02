@@ -828,7 +828,7 @@ talk='
     ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
   # Claude Code has no name for a notice. These are no turns that the launcher began: the agents of an issue write to
   # each other, and the daemon tells them of their tasks, also while a call hangs.
-  def ordinary: startswith("envoy:\n") and ((contains("\n  from: \"legion-daemon:") | not) or test("\n    kind: (task-waiting|task-finished|catch-up)\n"));
+  def ordinary: startswith("envoy:\n") and ((contains("\n  from: \"legion-daemon:") | not) or test("\n    kind: (task-waiting|task-finished|catch-up|close-refused)\n"));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off or ordinary | not);
   # The texts of these messages. A message with several parts is one: Claude Code gives each part the ID of its message.
   def texts: reduce .[] as $part ([]; if $part.id != null and .[-1].id == $part.id then .[-1].text += "\n\n" + $part.text else . + [$part] end) | map(.text);
@@ -882,7 +882,8 @@ talk='
       {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];
   # The agents of an issue write to each other, and the daemon tells them of their tasks, also while a call hangs.
-  def warns: .kind != null and (.kind | IN("task-waiting", "task-finished", "catch-up") | not);'
+  # The pull request of the run stays open, so Dispatch does not close the issue after the report.
+  def warns: .kind != null and (.kind | IN("task-waiting", "task-finished", "catch-up", "close-refused") | not);'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
