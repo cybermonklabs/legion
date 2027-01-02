@@ -87,6 +87,7 @@ const COMMAND_OUTPUT_MS = 2_000
 const COMMAND_ECHO_MS = 1_000
 
 const CLAIMED_ROWS_MAX = 64
+const ENDED_ROWS_MAX = 1_000
 
 const ATTRIBUTED_ROWS_MAX = 256
 
@@ -482,7 +483,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     const rowEnd = rowEndOf(event)
     if (rowEnd !== undefined && "uuids" in event) {
       for (const uuid of event.uuids) {
-        rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
+        rememberBoundedEntry(endedRows, uuid, rowEnd, ENDED_ROWS_MAX)
         for (const message of open) if (message.row === uuid) endRow(message, rowEnd)
       }
     }

@@ -909,8 +909,7 @@ const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing
 
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
-  "To add or change ci_check when a result already exists, write a new check with a new ID. " +
-  "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
+  "A check that already holds results can take ci_check: the results recorded before stay in its history and do not stand for its new words, and CI proves it from then on. " +
   "Use a specific job name, not ci, merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +

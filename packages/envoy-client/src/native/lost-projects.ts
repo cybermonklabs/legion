@@ -3,11 +3,16 @@ import type {
   SessionListBase,
   SessionMailCopy,
 } from "@legion/contracts/envoy-native";
-import { type OpenWord, openWords, type ProjectLoss } from "./project-record";
 import {
   holds,
-  type ListLosses,
+  isOpenLossOf,
   namesProjects,
+  type OpenWord,
+  openWords,
+  type ProjectLoss,
+} from "./project-record";
+import {
+  type ListLosses,
   queueListNews,
   recent,
   type SessionProjects,
@@ -29,11 +34,6 @@ export const isLossOpen = (projects: SessionProjects): boolean => unsettled(proj
 
 export const knows = ({ record: { words = [] } }: SessionProjects, id: string): boolean =>
   words.some((word) => word.id === id);
-
-const isOpenLossOf =
-  (project: string) =>
-  (loss: ProjectLoss): boolean =>
-    loss.project === project && loss.until === undefined;
 
 function lose(projects: SessionProjects, project: string, at: number): SessionProjects {
   const { record, blocked, notices } = projects;
