@@ -214,6 +214,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/dispatch/verification",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/githubtest",
