@@ -110,6 +110,16 @@ type CheckResult struct {
 	CIAbsent           bool  `json:"-"`
 	CISuperseded       int16 `json:"-"`
 	CISupersedingRunID int64 `json:"-"`
+
+	CheckRuns *CheckRunText `json:"-"`
+}
+
+// CheckRunText is what the check runs of a result that CI gave say, which not each reader of the result may read: PullRequest
+// is the one at whose head they ran, Said their titles and summaries, whole, and Bare the result's Observed without them.
+type CheckRunText struct {
+	PullRequest int    `json:"-"`
+	Said        string `json:"-"`
+	Bare        string `json:"-"`
 }
 
 // OrderTime is the insertion time. Historical visibility uses CreatedAt, shared with the event.

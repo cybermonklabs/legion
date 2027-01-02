@@ -1009,6 +1009,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	}
 	result := ciDerivedResult(check, head, core.CiResultIDPrefix+strconv.FormatInt(run.Id, 10), run.Name,
 		ciObserved(*run, CiObservedOutputRunes), proof.Verdict, run.App.Slug, run.CompletedAt)
+	result.CheckRuns = &displaymodel.CheckRunText{PullRequest: head.Number, Said: ciOutput(*run), Bare: ciObserved(*run, 0)}
 	return ciVerdict(check, name, head, proof.Verdict, run.Conclusion,
 		fmt.Sprintf("CI run %s concluded %s at %s.", run.Name, run.Conclusion, at), run.HtmlURL, result)
 }
@@ -1033,12 +1034,14 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 	share := CiObservedOutputRunes / len(concluded)
 	ids := make([]string, len(concluded))
 	names := make([]string, len(concluded))
-	observed := make([]string, len(concluded))
+	observed, said, bare := make([]string, len(concluded)), make([]string, len(concluded)), make([]string, len(concluded))
 	var createdAt time.Time
 	for index, run := range concluded {
 		ids[index] = strconv.FormatInt(run.Id, 10)
 		names[index] = run.Name
 		observed[index] = "CI run " + run.Name + "\n" + ciObserved(*run, share)
+		said[index] = ciOutput(*run)
+		bare[index] = "CI run " + run.Name + "\n" + ciObserved(*run, 0)
 		if run.CompletedAt.After(createdAt) {
 			createdAt = run.CompletedAt
 		}
@@ -1047,8 +1050,12 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 	if len(concluded) == 1 {
 		jobURL = concluded[0].HtmlURL
 	}
-	return ciDerivedResult(check, head, core.CiResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
-		strings.Join(observed, "\n\n"), verdict, concluded[0].App.Slug, createdAt), jobURL
+	result := ciDerivedResult(check, head, core.CiResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
+		strings.Join(observed, "\n\n"), verdict, concluded[0].App.Slug, createdAt)
+	result.CheckRuns = &displaymodel.CheckRunText{
+		PullRequest: head.Number, Said: strings.TrimSpace(strings.Join(said, "\n")), Bare: strings.Join(bare, "\n\n"),
+	}
+	return result, jobURL
 }
 
 func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id, run, observed, verdict, appSlug string, createdAt time.Time) displaymodel.CheckResult {
@@ -1107,15 +1114,17 @@ func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string) str
 	return line + " " + tail
 }
 
+func ciOutput(run core.CiRun) string {
+	if run.Title != "" && run.Summary != "" {
+		return run.Title + "\n" + run.Summary
+	}
+	return run.Title + run.Summary
+}
+
 func ciObserved(run core.CiRun, outputRunes int) string {
 	parts := []string{"conclusion: " + run.Conclusion}
-	output := run.Title
-	if output != "" && run.Summary != "" {
-		output += "\n"
-	}
-	output += run.Summary
-	if output != "" {
-		parts = append(parts, text.HeadRunes(output, outputRunes))
+	if output := text.HeadRunes(ciOutput(run), outputRunes); output != "" {
+		parts = append(parts, output)
 	}
 	if run.HtmlURL != "" {
 		parts = append(parts, run.HtmlURL)

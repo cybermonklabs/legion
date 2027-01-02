@@ -2350,6 +2350,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A carried pass repeats the words of the pass that it was carried from, so the lists of results leave it out for a reader who does not see those words there (`core.SeenResults`).
   The row policy of `check_results` compares no words and hides a carried pass as soon as one earlier pass at the commit that it was carried from is hidden, so the texts of the results that a list names are read under the same owner rule.
 
+- A GitHub App writes any words into the title and the summary of a check run, so the result that CI gives a check can name work of another project.
+  A reader who does not see every project gets such a result without both where `internal/dispatch/api/core/checkkit/check_run_text.go` finds that they can: at the commit of a merge group or a staging, at a commit that landed a hidden pull request, where they name a hidden pull request or the key of a hidden issue, and where no stored row speaks of the run's own pull request.
+  The conclusion and the address of the run stay, and so does every other text, because without it a reader does not learn why a check failed.
+  This too is judged under `store.OwnerJudgesChecks`, because a request reads no row of the pull request that is to hide the text.
+
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
   A keyed write whose path names no row says in `keptAnswers` what its answer names, or the server does not start.
