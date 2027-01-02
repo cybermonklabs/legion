@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -65,45 +66,55 @@ var (
 
 func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 	t.Helper()
-	var definition string
-	if err := connection.QueryRow(t.Context(), `select pg_get_viewdef('public.graph_edges'::regclass)`).Scan(&definition); err != nil {
-		t.Fatal(err)
-	}
 	var found statements.Kinds
 	var problems []string
-	for i, arm := range betweenArms.Split(strings.TrimSuffix(definition, ";"), -1) {
-		described, err := connection.Prepare(t.Context(), "", arm)
-		if err != nil {
-			t.Fatalf("describe arm %d of graph_edges: %v\n%s", i+1, err, arm)
+	views := []string{"graph_edges"}
+	for next := 0; next < len(views); next++ {
+		view := views[next]
+		var definition string
+		if err := connection.QueryRow(t.Context(), `select pg_get_viewdef($1::text::regclass)`, view).Scan(&definition); err != nil {
+			t.Fatal(err)
 		}
-		fixed := map[string]string{}
-		for _, match := range fixedKind.FindAllStringSubmatch(arm, -1) {
-			fixed[match[2]] = match[1]
-		}
-		for _, field := range described.Fields {
-			if !slices.Contains([]string{"from_kind", "kind", "to_kind"}, field.Name) {
-				continue
+		for i, arm := range betweenArms.Split(strings.TrimSuffix(definition, ";"), -1) {
+			described, err := connection.Prepare(t.Context(), "", arm)
+			if err != nil {
+				t.Fatalf("describe arm %d of %s: %v\n%s", i+1, view, err, arm)
 			}
-			word, isFixed := fixed[field.Name]
-			switch {
-			case isFixed && field.Name == "kind":
-				found.Links = append(found.Links, word)
-			case isFixed:
-				found.Ends = append(found.Ends, word)
-			default:
-				var column string
-				if err := connection.QueryRow(t.Context(), `
-					select coalesce((select attrelid::regclass || '.' || attname from pg_attribute where attrelid = $1 and attnum = $2), 'no column')`,
-					field.TableOID, int16(field.TableAttributeNumber)).Scan(&column); err != nil {
-					t.Fatal(err)
+			fixed := map[string]string{}
+			for _, match := range fixedKind.FindAllStringSubmatch(arm, -1) {
+				fixed[match[2]] = match[1]
+			}
+			for _, field := range described.Fields {
+				if !slices.Contains([]string{"from_kind", "kind", "to_kind"}, field.Name) {
+					continue
 				}
-				table, name, _ := strings.Cut(column, ".")
-				from := []string{"from_kind", "to_kind"}
-				if field.Name == "kind" {
-					from = []string{"kind"}
-				}
-				if !slices.Contains(kindstest.Tables.Links, table) || !slices.Contains(from, name) {
-					problems = append(problems, fmt.Sprintf("arm %d of graph_edges takes its %s from %s, and no test reads the kinds there: give one fixed word, or a kind of a table of kindstest.Tables\n%s", i+1, field.Name, column, arm))
+				word, isFixed := fixed[field.Name]
+				switch {
+				case isFixed && field.Name == "kind":
+					found.Links = append(found.Links, word)
+				case isFixed:
+					found.Ends = append(found.Ends, word)
+				default:
+					column, ofView := "no column", false
+					if err := connection.QueryRow(t.Context(), `
+						select a.attrelid::regclass || '.' || a.attname, c.relkind = 'v'
+						from pg_attribute a join pg_class c on c.oid = a.attrelid where a.attrelid = $1 and a.attnum = $2`,
+						field.TableOID, int16(field.TableAttributeNumber)).Scan(&column, &ofView); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal(err)
+					}
+					table, name, _ := strings.Cut(column, ".")
+					from := []string{"from_kind", "to_kind"}
+					if field.Name == "kind" {
+						from = []string{"kind"}
+					}
+					switch {
+					case ofView && slices.Contains(from, name):
+						if !slices.Contains(views, table) {
+							views = append(views, table)
+						}
+					case !slices.Contains(kindstest.Tables.Links, table) || !slices.Contains(from, name):
+						problems = append(problems, fmt.Sprintf("arm %d of %s takes its %s from %s, and no test reads the kinds there: give one fixed word, or a kind of a table of kindstest.Tables\n%s", i+1, view, field.Name, column, arm))
+					}
 				}
 			}
 		}
@@ -132,23 +143,25 @@ func TestEveryKindOfTheViewSaysWhatItIs(t *testing.T) {
 		{"a column that is no kind", `r.from_id`, `issues i join refs r on true`, "takes its kind from refs.from_id"},
 		{"a new word in an arm of two selects", `'part_of'`, `issues i union select 'issue', i.key, 'carries', 'issue', i.key, i.created_at, null, null from issues i`, "link/carries has no line"},
 	} {
-		tx, err := connection.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(t.Context(), `
-			do $do$ begin
-				execute 'create or replace view graph_edges as ' || rtrim(pg_get_viewdef('public.graph_edges'::regclass), ';') || $arm$
-					union all select 'issue', i.key, `+row.kind+`, 'issue', i.key, i.created_at, null::bigint, null::text from `+row.from+`$arm$;
-			end $do$`); err != nil {
-			t.Fatalf("%s: %v", row.name, err)
-		}
-		problems := kindsOfTheView(t, connection)
-		if err := tx.Rollback(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if len(problems) != min(1, len(row.want)) || !strings.Contains(strings.Join(problems, "\n"), row.want) {
-			t.Errorf("%s: %q, want %q", row.name, problems, row.want)
+		for _, view := range []string{"graph_edges", "graph_edges_parents"} {
+			tx, err := connection.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(t.Context(), `
+				do $do$ begin
+					execute 'create or replace view `+view+` as ' || rtrim(pg_get_viewdef('`+view+`'::regclass), ';') || $arm$
+						union all select 'issue', i.key, `+row.kind+`, 'issue', i.key, i.created_at, null::bigint, null::text from `+row.from+`$arm$;
+				end $do$`); err != nil {
+				t.Fatalf("%s in %s: %v", row.name, view, err)
+			}
+			problems := kindsOfTheView(t, connection)
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != min(1, len(row.want)) || !strings.Contains(strings.Join(problems, "\n"), row.want) {
+				t.Errorf("%s in %s: %q, want %q", row.name, view, problems, row.want)
+			}
 		}
 	}
 }

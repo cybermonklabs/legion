@@ -1360,6 +1360,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A view in the place of a table keeps no index under a row policy, and a key does.
   So a change of what the view says of one of these links changes that file too.
 
+- The view `graph_edges` only lists small views, its parts: the list has the file `internal/dispatch/store/graph_edges.sql`, and each part one under `internal/dispatch/store/graph_edges/`.
+  A migration that changes one part writes only that part, so changes of two parts from two branches both stand.
+  Two branches that change one part, or the list, conflict in the first line of its file, which names every migration that wrote it, in the order of their numbers (`internal/dispatch/store/README.md`, "Changing a part of graph_edges").
+
 - `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
   The unique index `graph_tuples_repeat_key` keeps that rule with a digest of them, and a write that says a thing again adds no row.
   In the servers' Go code, only `internal/dispatch/graphstore` adds rows to the table.

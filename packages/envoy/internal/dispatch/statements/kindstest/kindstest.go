@@ -23,7 +23,7 @@ import (
 // connections, is not read, and the test's log says so.
 //
 // It reads Tables and not the view graph_edges, which costs more than all of them: each kind that the view gives stands
-// in one of Tables or is a word of its definition, which TestEveryKindOfTheViewSaysWhatItIs reads once. A table of one of
+// in one of Tables or is a word of its definition or of a part's, which TestEveryKindOfTheViewSaysWhatItIs reads once. A table of one of
 // these names that has no column for a kind is a test's own, and is not read.
 func Check(t testing.TB, databaseURL string) {
 	t.Helper()

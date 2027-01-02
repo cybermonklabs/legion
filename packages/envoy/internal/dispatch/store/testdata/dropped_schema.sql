@@ -16,8 +16,9 @@
 -- (store/background-index-builds.md). So a release before the deletion release retires each marked
 -- build of a message table (store.RetiredIndexes).
 --
--- The view graph_edges is rebuilt from its own definition with each top-level arm that names a
--- message table left out, so a later arm added to it is kept as it is.
+-- Each part of the view graph_edges is rebuilt from its own definition with each top-level arm that
+-- names a message table left out, and a part with no arm left goes from the list and is dropped. So a
+-- later part, and a later arm of one, is kept as it is.
 
 -- The bridge's triggers on the tables that stay. Those on the message tables go with the tables.
 drop trigger write_comment_history_of_message on post_body_history;
@@ -46,17 +47,38 @@ end $$;
 
 do $$
 declare
-  v_arms text[];
-  v_kept text[] := '{}';
+  v_part text;
   v_arm text;
+  v_arms text[];
+  v_kept text[];
+  v_listed text[] := '{}';
+  v_emptied text[] := '{}';
 begin
-  v_arms := regexp_split_to_array(pg_get_viewdef('graph_edges'::regclass), E'\nUNION ALL\n');
-  foreach v_arm in array v_arms loop
-    if v_arm !~ '\m(messages|message_blocks|message_block_refs)\M' then
-      v_kept := v_kept || rtrim(v_arm, E';\n ');
+  for v_part in
+    select listed.part[1]
+    from regexp_matches(pg_get_viewdef('graph_edges'::regclass), '\n\s+FROM (\w+)', 'g') with ordinality listed (part, place)
+    order by listed.place
+  loop
+    v_arms := regexp_split_to_array(pg_get_viewdef(v_part::regclass), E'\nUNION ALL\n');
+    v_kept := '{}';
+    foreach v_arm in array v_arms loop
+      if v_arm !~ '\m(messages|message_blocks|message_block_refs)\M' then
+        v_kept := v_kept || rtrim(v_arm, E';\n ');
+      end if;
+    end loop;
+    if cardinality(v_kept) = 0 then
+      v_emptied := v_emptied || v_part;
+      continue;
+    end if;
+    v_listed := v_listed || ('select * from ' || v_part);
+    if cardinality(v_kept) < cardinality(v_arms) then
+      execute format('create or replace view %I with (security_invoker = on) as %s', v_part, array_to_string(v_kept, E'\nUNION ALL\n'));
     end if;
   end loop;
-  execute 'create or replace view graph_edges as ' || array_to_string(v_kept, E'\nUNION ALL\n');
+  execute 'create or replace view graph_edges with (security_invoker = on) as ' || array_to_string(v_listed, E'\nUNION ALL\n');
+  foreach v_part in array v_emptied loop
+    execute format('drop view %I', v_part);
+  end loop;
 end $$;
 
 create or replace function embeddings_owner_project_key(p_kind text, p_id text)
