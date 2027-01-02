@@ -32,6 +32,9 @@ Each identity control must fail in `TestMessageIDs`, at the row named below; the
 `daemon-called-forged.patch` judges the daemon's agent input by the table of sources, which has no row for it.
 `TestForgedMessagesGetNoCopy` must fail: the daemon's own message gets no copy.
 
+`envoy-report-called-forged.patch` judges what Envoy writes for no session, such as a wake report, by the same table, which has no row for it.
+`TestTheSourceCheckPassesWhatEnvoyWritesForNoSession` must fail at `a wake report`.
+
 `dispatch-lane-not-copied.patch` drops Dispatch's direct recipient, while `dispatch-lane-by-interest.patch` routes that lane by interest and does not count it as closed.
 `TestDispatchLaneNamesOnlyItsDirectRecipient` must fail for each, including when another session follows `notifications.dispatch.>`.
 

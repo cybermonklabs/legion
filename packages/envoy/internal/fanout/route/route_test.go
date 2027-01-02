@@ -756,6 +756,33 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 	}
 }
 
+func TestTheSourceCheckPassesWhatEnvoyWritesForNoSession(t *testing.T) {
+	t.Parallel()
+	const wake = "notifications.legion.wake"
+	for _, row := range []struct{ name, source, subject, first, forged string }{
+		{"a wake report", "envoy", wake, wake, ""},
+		{"a wake report of a project", "envoy", "notifications.legion.acme.wake", "notifications.legion.acme.wake", ""},
+		{"a report of a role's message", "envoy", "notifications.legion.acme.reports", "notifications.legion.acme.reports", ""},
+		{"a delivery that failed", "envoy", "notifications.envoy.exceptions.notifications.team.alpha", "notifications.envoy.exceptions.notifications.team.alpha", ""},
+		{"a wake report stated as Dispatch's", "dispatch", wake, wake, native.ForgedSourceReason},
+		{"a rate report stated as Envoy's", "envoy", "notifications.envoy.github_rate.none", "notifications.envoy.github_rate.none", native.ForgedSourceReason},
+		{"Dispatch's mail for a session stated as Envoy's", "envoy", dispatchA, dispatchA, native.ForgedSourceReason},
+		{"a wake report on a session's own name", "envoy", agentA, wake, native.ForgedSourceReason},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, CheckSources())
+			w.list("ses_a", "notifications.>")
+			m := w.message(row.subject, envelope(row.subject, "source", row.source))
+			m.First = row.first
+			v := w.apply(m)
+			if v.Forged != row.forged || len(v.Copies) != 0 || len(v.Dropped) != 0 {
+				t.Errorf("%s: refused as %q with %d copies and %d drops, want %q and none", row.name, v.Forged, len(v.Copies), len(v.Dropped), row.forged)
+			}
+		})
+	}
+}
+
 func TestRouteKeepsTheTopicsOfTheSessionsThatTopicsOfNames(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.alpha"

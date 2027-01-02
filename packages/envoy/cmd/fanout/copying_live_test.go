@@ -107,14 +107,24 @@ func TestTheSourceCheckKeepsAMessageFromEverybodyWhoseSourceMayNotStandOnItsSubj
 	t.Parallel()
 	c := newCopying(t, 1)
 	c.createRecords(t)
+	if err := c.logJS.PurgeStream("KV_" + topology.PrivateProjectsBucket); err != nil {
+		t.Fatal(err)
+	}
 	p := c.start(t, "ENVOY_FANOUT_SOURCE_CHECK=true", "ENVOY_FANOUT_INSTRUCTIONS_FROM="+time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
 	p.awaitReady(t)
 	c.awaitPlaces(t)
+	const waits, event, everybody = "ses_0", "notifications.dispatch.issue.OPEN.OPEN-1.issue.updated", "everybody"
 	for session := range c.sessions {
-		c.list(t, session, "notifications.team.alpha")
+		follows := []string{"notifications.team.alpha"}
+		if session == waits {
+			follows = append(follows, event)
+		}
+		c.list(t, session, follows...)
 	}
-	const everybody = "everybody"
-	for _, forged := range []string{"notifications.team.alpha", contracts.AgentTopicPrefix + "ses_0"} {
+	if err := c.publish(waits, event, "dispatch", "waits until somebody says which projects are private", ofOpenProject("OPEN-1")); err != nil {
+		t.Fatal(err)
+	}
+	for _, forged := range []string{"notifications.team.alpha", contracts.AgentTopicPrefix + waits} {
 		if err := c.publish(everybody, forged, "dispatch", "stated as Dispatch's on "+forged, ofOpenProject("OPEN-1")); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +139,6 @@ func TestTheSourceCheckKeepsAMessageFromEverybodyWhoseSourceMayNotStandOnItsSubj
 			t.Fatal(err)
 		}
 	}
-	c.requireEachOnce(t)
 	await(t, c, "the two messages to count as forged", func() (float64, bool) {
 		_, body := p.get("/metrics")
 		forged := 0.0
@@ -138,6 +147,13 @@ func TestTheSourceCheckKeepsAMessageFromEverybodyWhoseSourceMayNotStandOnItsSubj
 		}
 		return forged, forged == 2
 	})
+	keys := c.readState(t)
+	await(t, c, waits+" to be behind", func() (string, bool) {
+		mark, _, err := keys.ReadBehind(testwait.Context(t), c.sessions[waits], waits)
+		return fmt.Sprintf("%s %v", mark.Reason, err), err == nil && mark.Reason == native.FanoutBehindRightsNotReadable
+	})
+	c.log.statePrivateProjects(t)
+	c.requireEachOnce(t)
 }
 
 func ofOpenProject(issue string) string {

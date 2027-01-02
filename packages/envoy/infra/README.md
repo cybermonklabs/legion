@@ -328,6 +328,7 @@ Do these steps in this order:
 | `natsAudience` | Required | The audience of the token that both logins present: the one the auth service accepts |
 | `instructionsFrom` | None | The time from which instructions and controls for agents are copied, as RFC 3339. Without it none is |
 | `quietCopies` | 1 | How many copies may be open at once for sessions that had none for a while |
+| `sourceCheck` | `false` | Whether fan-out leaves out a message whose stated source may not stand on its subject. Read `ENVOY_FANOUT_SOURCE_CHECK` in [fan-out's settings](../cmd/fanout/README.md#settings) before you turn it on |
 | `replicas` | 2 | From 1 to 8, since fan-out has eight slices |
 | `cpu`, `memory` | `2`, `8Gi` | What a replica asks for, which is also its limit |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a replica |
