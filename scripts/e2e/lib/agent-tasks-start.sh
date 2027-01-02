@@ -397,7 +397,7 @@ new_done() { works_now && wrong=$(judge_taken "$dir") && [[ $wrong != *'planned 
 v1_reported() { works_now && jq -e 'any(.attempts[]; .definition.role == "implementer" and .report != null)' "$dir/work.json" >/dev/null && cp "$dir/work.json" "$dir/reported.json"; }
 v1_over() { works_now && keep conversation last && wrong=$(judge_v1 "$dir") && [[ $wrong != *'has no end' && $wrong != *'never came'* ]]; }
 
-sent_again() {
+announced_twice() {
   keep published published && jq -e '[.[] | select(.payload.kind? == "task-waiting")] | group_by([.payload.attempt, .payload.launch])
     | any(.[]; length > 1 and (.[-1].status | . != null and . < 300))' "$dir/published.json" >/dev/null
 }
@@ -481,7 +481,7 @@ run_sent() {
   fi
   within 3600 "the daemon sent the message about the task" met_start || unknown "the daemon sent no message about a task"
   if [ "$case" = lost-sent ]; then
-    within 600 "the daemon sent it again" sent_again || true
+    within 600 "the daemon sent it again" announced_twice || true
   else
     stopped=yes began_at=$(date +%s)
     staging "do" "$issue" daemon stop || unknown "the daemon did not stop"
