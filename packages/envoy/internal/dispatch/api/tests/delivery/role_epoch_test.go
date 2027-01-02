@@ -191,6 +191,21 @@ func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 				requireAnswer(t, "an answer whose holder cannot be read", rig.reply(t, post, formerHolder, 1, map[string]any{"body": "Done."}), http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
 			})
 
+			run("a former holder answers while the send is on its way", func(t *testing.T) {
+				post := rig.seed(t, kind)
+				rig.reads.setAt(holds(formerHolder, "steer"), 5)
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: laterHolder, HolderEpoch: 6})
+				rig.sender.during = func(rolesend.Request) {
+					rig.acts(t, laterHolder, 6)
+					rig.requireSuperseded(t, post, formerHolder, 1)
+				}
+				defer func() { rig.sender.during = nil }()
+				requireRelayed(t, rig.server, post.ID)
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != laterHolder {
+					t.Errorf("the attempt is %+v, want it sent to %s, which holds the role now", got, laterHolder)
+				}
+			})
+
 			run("a former holder's attempt was tried again", func(t *testing.T) {
 				rig.reads.setAt(holds(formerHolder, "steer"), 5)
 				rig.sender.tell(unavailable, delivered)
