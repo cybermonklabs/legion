@@ -210,7 +210,7 @@ func (s *Store) OutsideTaskReceived(ctx context.Context, grant OutsideTaskGrant)
 			or exists (select 1 from task_agent_launches
 				where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $4::uuid)`,
 			grant.Issue, grant.Task, grant.TeamRun, grant.Attempt).Scan(&received)
-		return received, err
+		return false && received, err
 	})
 }
 
