@@ -1157,7 +1157,9 @@ Under tmux the launcher in the agent's pane makes that key at each start and kee
 
 `acp_roles` takes `controller` only with `controller: daemon`, because a controller that a person starts runs in that person's own Oh My Pi.
 Such a controller reads the state and acts on agents with the `legion controller` commands.
-The daemon records its session itself and sends it the start message through Envoy, again and again until the session takes it.
+The daemon records its session itself, and then tells the launcher that the session is registered.
+The launcher then gives the controller its start as the agent's own first prompt, once in each generation: no start message goes through Envoy.
+The daemon tells the launcher again until the launcher answers, and after its own restart; the launcher's journal makes a second word change nothing.
 
 ## The full run of `main`
 

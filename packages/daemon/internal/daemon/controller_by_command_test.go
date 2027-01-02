@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -32,7 +30,6 @@ type commandedController struct {
 	sup     *supervisor
 	records *store.Store
 	revoked []uint64
-	sent    []notify.Message
 	started []string
 	asked   int
 	refuse  error
@@ -59,12 +56,8 @@ func byCommand(sup *supervisor) {
 
 func (r *commandedController) restart() {
 	r.keeper = newControllerKeeper(context.Background(), r.sup, "legion", time.Minute, quietLogger())
-	r.keeper.byCommand = &controllerByCommand{records: r.records, lock: new(sync.Mutex), sender: dispatch.DaemonSession("LEGION"),
+	r.keeper.byCommand = &controllerByCommand{records: r.records, lock: new(sync.Mutex),
 		revoke: func(generation uint64) { r.revoked = append(r.revoked, generation) },
-		send: func(_ context.Context, m notify.Message) error {
-			r.sent = append(r.sent, m)
-			return nil
-		},
 		start: func(_ context.Context, token claim.Token, generation uint64) error {
 			r.asked++
 			if r.refuse != nil {
@@ -75,7 +68,7 @@ func (r *commandedController) restart() {
 		}, opened: r.opened}
 }
 
-// wantStarts checks the words of these generations that the controller's launcher took, and that Envoy got no start.
+// wantStarts checks the words of these generations that the controller's launcher took.
 func (r *commandedController) wantStarts(generations ...uint64) {
 	r.t.Helper()
 	var want []string
@@ -84,9 +77,6 @@ func (r *commandedController) wantStarts(generations ...uint64) {
 	}
 	if !slices.Equal(r.started, want) {
 		r.t.Errorf("the controller's launcher took the words %q, want %q", r.started, want)
-	}
-	if len(r.sent) != 0 {
-		r.t.Errorf("Envoy got %+v, want no message: the launcher gives the controller its start", r.sent)
 	}
 }
 
@@ -307,7 +297,6 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	})
 	refused := make(chan struct{}, 1)
 	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
-		send: func(context.Context, notify.Message) error { return nil },
 		start: func(_ context.Context, _ claim.Token, generation uint64) error {
 			select {
 			case refused <- struct{}{}:

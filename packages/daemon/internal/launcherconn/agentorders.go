@@ -49,7 +49,24 @@ func (a Agents) AgentCompact(ctx context.Context, token claim.Token, podUID stri
 	return *answer.Compacted, answer.Reason, nil
 }
 
-func (a Agents) AgentControllerStart(context.Context, claim.Token, string, uint64) error { return nil }
+// AgentControllerStart tells the launcher of that run that the controller's session of the generation is registered,
+// so that the run prompts the controller's start. The launcher gives the start once in the generation, however many
+// times it is told.
+func (a Agents) AgentControllerStart(ctx context.Context, token claim.Token, podUID string, generation uint64) error {
+	session, conversation, err := a.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderControllerStart)
+	if err != nil {
+		return err
+	}
+	frame := shimwire.LauncherControllerStart{ID: rand.Text(), Generation: generation, Session: conversation}
+	answer, err := giveOrder[shimwire.LauncherControllerStartAnswer](ctx, a.launchers, session, frame, frame.ID, cancelBound)
+	switch {
+	case err != nil:
+		return err
+	case answer.Error != nil:
+		return answer.Error
+	}
+	return nil
+}
 
 func (d *Launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*Session, string, error) {
 	session := d.agentSession(token, podUID, generation)

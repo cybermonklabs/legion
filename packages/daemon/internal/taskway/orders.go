@@ -39,4 +39,11 @@ func (o Orders) Compact(ctx context.Context, token claim.Token, generation uint6
 	return o.Launcher.AgentCompact(ctx, token, run.PodUID, run.Generation, instructions)
 }
 
-func (o Orders) ControllerStart(context.Context, claim.Token, uint64) error { return nil }
+// ControllerStart tells the launcher of the controller's run of that generation that its session is registered.
+func (o Orders) ControllerStart(ctx context.Context, token claim.Token, generation uint64) error {
+	run, ok := o.Runs.AgentRun(token)
+	if !ok || run.Generation != generation {
+		return runtime.ErrAgentNotOpen
+	}
+	return o.Launcher.AgentControllerStart(ctx, token, run.PodUID, run.Generation)
+}

@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/controller"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 const (
@@ -20,32 +20,20 @@ const (
 	controllerStartMost  = time.Minute
 )
 
+// controllerByCommand records the session of a controller that the launcher runs, and tells the launcher that the
+// session of the generation is registered: start gives that word. The launcher then gives the controller its start, once
+// in the generation, as the agent's own prompt. A restarted daemon gives the word again, which changes nothing.
 type controllerByCommand struct {
 	records api.ControllerStore
 	lock    sync.Locker
 	revoke  func(generation uint64)
-	send    func(context.Context, notify.Message) error
-	sender  string
 	start   func(ctx context.Context, token claim.Token, generation uint64) error
 	opened  <-chan struct{}
 
-	looked               bool
-	found                uint64
 	launch, registration uint64
 	confirmed            uint64
 	told, telling        uint64
 	gap, again           time.Duration
-}
-
-func (by *controllerByCommand) look(c supervise.Claim) {
-	if by.looked {
-		return
-	}
-	by.looked = true
-	switch c.State {
-	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
-		by.found = c.Generation
-	}
 }
 
 func (k *controllerKeeper) openByCommand(ctx context.Context, m *supervise.Machine) error {
@@ -94,32 +82,37 @@ func (by *controllerByCommand) record(ctx context.Context, project string, m *su
 	return c, nil
 }
 
+// startByCommand gives the controller's launcher the word that the session of this generation is registered, until the
+// launcher takes it. A launcher of an earlier release takes no such word: it is asked once in the generation, and its
+// controller gets no start.
 func (k *controllerKeeper) startByCommand(ctx context.Context, m *supervise.Machine, c supervise.Claim) error {
 	by := k.byCommand
 	if by.told == c.Generation {
 		return nil
 	}
 	if by.telling != c.Generation {
-		if c.Generation == by.found && c.State != supervise.StateReady {
-			by.told = c.Generation
-			return nil
-		}
 		by.telling, by.gap = c.Generation, 0
 	}
-	sent := false
+	given := false
 	err := m.SendReportReturn(ctx, "", c.Generation, c.Session, func() error {
-		sent = true
-		return by.send(ctx, notify.Message{Target: c.Session, SourceSession: by.sender, Text: ControllerStartMessage,
-			IdempotencyKey: fmt.Sprintf("legion-controller-start/%s/%s/%d", c.Token, c.Session, c.Generation), LiveOnly: true})
+		given = true
+		return by.start(ctx, c.Token, c.Generation)
 	})
-	if err == nil && sent {
+	switch {
+	case err == nil && given:
 		by.told, by.gap = c.Generation, 0
-		k.log.Info("controller: sent the controller its start message", "claim", c.Token, "generation", c.Generation, "session", c.Session)
+		k.log.Info("controller: told the controller's launcher that its session is registered, so it gives the controller its start",
+			"claim", c.Token, "generation", c.Generation, "session", c.Session)
+		return nil
+	case errors.Is(err, runtime.ErrOrderNotTaken):
+		by.told, by.gap = c.Generation, 0
+		k.log.Warn("controller: the controller's launcher takes no word that its session is registered, so the controller gets no start; update the launcher",
+			"claim", c.Token, "generation", c.Generation, "session", c.Session, "error", err)
 		return nil
 	}
 	by.later()
 	if err != nil && !errors.Is(err, supervise.ErrMachineBusy) {
-		k.log.Warn("controller: could not send the controller its start message; trying again", "claim", c.Token,
+		k.log.Warn("controller: could not tell the controller's launcher that its session is registered; trying again", "claim", c.Token,
 			"generation", c.Generation, "session", c.Session, "retryIn", by.again, "error", err)
 	}
 	return nil
@@ -131,11 +124,13 @@ func (by *controllerByCommand) later() {
 }
 
 func (k *controllerKeeper) opensByCommand(s *supervision, w *workflowRuntime, records api.ControllerStore, lock *sync.Mutex) {
-	if s.plan.agentRuns == nil || w == nil || w.outbox == nil {
+	launcher, ok := s.supervisor.deps.Runtime.(taskway.Launcher)
+	if s.plan.agentRuns == nil || s.agentRuns == nil || !ok || w == nil {
 		return
 	}
+	orders := taskway.Orders{Runs: s.agentRuns, Launcher: launcher}
 	k.byCommand = &controllerByCommand{records: records, lock: lock, revoke: w.grants.RevokeControllersBelow,
-		send: w.outbox.reportSender, sender: dispatch.DaemonSession(w.dispatchProject), opened: s.plan.agentRuns.controllerOpened}
+		start: orders.ControllerStart, opened: s.plan.agentRuns.controllerOpened}
 }
 
 func (t *taskwayRuns) opensController(c supervise.Claim) {

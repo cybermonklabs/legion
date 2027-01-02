@@ -153,8 +153,8 @@ type LauncherHello struct {
 	NestedFiles        bool     `json:"nestedFiles,omitempty"`
 	Actor              bool     `json:"actor,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
-	// Orders names the orders of the controller that this launcher takes, such as
-	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
+	// Orders names the orders that this launcher takes, such as LauncherOrderCompact and
+	// LauncherOrderControllerStart. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
 	// SendsReports says that this launcher sends the reports and the waits that its agent saves to Dispatch
 	// itself, and tells UnansweredReports in its state. A launcher from v41.31.0 to v49.2.0 names the programs of
@@ -1681,6 +1681,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdmission](trimmed)
 	case TypeLauncherAdmissionAnswer:
 		return decodeInto[LauncherAdmissionAnswer](trimmed)
+	case TypeLauncherControllerStart:
+		return decodeInto[LauncherControllerStart](trimmed)
+	case TypeLauncherControllerStartAnswer:
+		return decodeInto[LauncherControllerStartAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

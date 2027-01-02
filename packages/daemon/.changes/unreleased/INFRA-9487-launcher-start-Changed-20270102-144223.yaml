@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A controller that the launcher runs gets its start from the launcher, as the agent's own first
+  prompt of each generation, and no longer as a message through Envoy. The daemon tells the
+  launcher when the controller's session is registered, and the launcher gives the start once in
+  the generation, also after a restart of the daemon or of the launcher. A launcher of an earlier
+  release takes no such word: the daemon logs a warning once in the generation, and that controller
+  gets no start.
+time: 2027-01-02T14:42:23Z
+custom:
+  Issue: INFRA-9487

@@ -2,8 +2,9 @@ kind: Added
 body: |-
   `acp_roles` takes `controller` where `controller: daemon` is set. The launcher of its pod or pane
   then runs Claude Code as the project's controller, which reads the state and acts on agents with
-  the `legion controller` commands. The daemon records its session and sends it the start message
-  through Envoy. `worker_backends` takes `controller` too.
+  the `legion controller` commands. The daemon records its session and tells the launcher when that
+  session is registered; the launcher then gives the controller its start as the agent's own first
+  prompt, once in each generation. `worker_backends` takes `controller` too.
 time: 2027-01-01T12:47:47Z
 custom:
   Issue: INFRA-8609

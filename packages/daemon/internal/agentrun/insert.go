@@ -36,6 +36,9 @@ type item struct {
 	// read is set when a turn that the model completed came after the text of the item went into the
 	// conversation.
 	read bool
+	// start is set on the controller's start, which waits for the daemon's word and then goes in as a turn of its own,
+	// or in front of the prompt of a turn of the runner's own.
+	start bool
 }
 
 func quietItem(job journal.Held) *item {
@@ -324,8 +327,10 @@ func (r *runner) nextItem() func() {
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
 		case it.held:
+		case r.unworded(it): // The daemon has not said yet that the controller's session is registered.
 		case r.starts(it):
 			return func() { r.startFor(it) }
+		case it.start: // The start ends its turn, so it never goes into another one.
 		case r.asksLater(it): // The verdict on the turn that runs takes the place of this question.
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.asked && t.ending == nil && !t.stopped && t.overdue == nil:
 			// A turn that has not asked the model is no work yet, such as a command that the program answers itself: a word

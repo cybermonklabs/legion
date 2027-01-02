@@ -194,6 +194,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		r.findEarlier()
 		r.items = r.heldItems()
 	}
+	r.items = append(r.items, r.controllerStart()...)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }
@@ -487,14 +488,14 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	case r.work == nil || r.work.resulted:
 		r.calls = nil
 	}
-	if !r.owes() || !r.free() {
-		r.announce()
+	if !r.owes() || !r.free() || r.startWaits() {
+		r.announce() // Else goOn begins a turn, which tells the daemon the state.
 	}
 	return r.goOn()
 }
 
 func (r *runner) goOn() error {
-	if r.session == nil || r.closing || !r.free() || !r.owes() {
+	if r.session == nil || r.closing || !r.free() || !r.owes() || r.startWaits() {
 		return nil
 	}
 	taskAgain := r.hasTask() && (r.reopened || r.interrupted())

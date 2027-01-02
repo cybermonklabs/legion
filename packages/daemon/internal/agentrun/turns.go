@@ -64,7 +64,9 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 	if !r.admits() {
 		return ErrAdmissionClosed
 	}
-	if i := slices.IndexFunc(r.items, r.unsaid); i >= 0 && message == "" && kind != journal.KindCompact {
+	if i := slices.IndexFunc(r.items, r.startOwed); i >= 0 && message == "" && kind == journal.KindWork {
+		message, blocks = r.items[i].id, slices.Concat(r.items[i].blocks, blocks) // The start comes first in each generation.
+	} else if i := slices.IndexFunc(r.items, r.unsaid); i >= 0 && message == "" && kind != journal.KindCompact {
 		message, blocks = r.items[i].id, slices.Concat(r.items[i].blocks, blocks)
 	}
 	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
@@ -154,8 +156,9 @@ func (r *runner) tryAgain(ctx context.Context) {
 		changed := r.changed
 		retry, last := r.pending()
 		failed := r.failed
+		waits := r.startWaits()
 		r.mu.Unlock()
-		if !retry.Due.IsZero() {
+		if !retry.Due.IsZero() && !waits {
 			wait, held := time.Until(retry.Due), false
 			if wait <= 0 {
 				message, blocks, anew := r.another(last, failed)

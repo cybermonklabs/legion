@@ -340,7 +340,7 @@ type LauncherAdmissionAnswer struct {
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
 // can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code;
 // for Claude Code a job that ended counts until the model has its result, as agentrun.Admission says. ResultWaiting
-// says that the end of a job, or what the agent has to read about a cancelled call, waits to go into the
+// says that the end of a job, what the agent has to read about a cancelled call, or the controller's start, waits to go into the
 // conversation; the jobs that a person's stop ended do not count, a result that waits after a person's stop counts for
 // now, and a result that only the program has stops counting once the model has read what the runner told of its job,
 // as agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
@@ -388,8 +388,8 @@ type LauncherOrderErrorCode string
 // compaction needs an agent that is idle; a compaction is busy too while turn admission is closed.
 // OrderNotKnown says that the program did not confirm a cancel in time, so the turn may still run, or
 // that the agent of the generation has not opened its conversation yet, so that it cannot take an
-// admission order and nothing changed. OrderMalformed answers only LauncherAdmission: the order breaks
-// the protocol, and nothing changed.
+// admission order and nothing changed, or that the launcher could not record a LauncherControllerStart.
+// OrderMalformed answers only LauncherAdmission: the order breaks the protocol, and nothing changed.
 const (
 	OrderStale     LauncherOrderErrorCode = "stale"
 	OrderBusy      LauncherOrderErrorCode = "busy"
@@ -417,9 +417,19 @@ func (f LauncherControllerStartAnswer) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherControllerStartAnswer, plain(f))
 }
 
-func (f LauncherControllerStart) Validate() error { return nil }
+func (f LauncherControllerStart) Validate() error {
+	return validateAgentRequest(TypeLauncherControllerStart, f.ID, f.Generation, f.Session)
+}
 
-func (f LauncherControllerStartAnswer) Validate() error { return nil }
+func (f LauncherControllerStartAnswer) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_controller_start_answer carries no id", ErrMalformedFrame)
+	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderNotKnown:
+		return fmt.Errorf("%w: launcher_controller_start_answer error code is %q", ErrMalformedFrame, f.Error.Code)
+	}
+	return nil
+}
 
 func (f LauncherCancelTurn) MarshalJSON() ([]byte, error) {
 	type plain LauncherCancelTurn

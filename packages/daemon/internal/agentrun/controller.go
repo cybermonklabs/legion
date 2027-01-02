@@ -78,8 +78,6 @@ func (r *runner) Taken(ctx context.Context) bool {
 	return true
 }
 
-func (r *runner) ControllerStart(context.Context, string) error { return nil }
-
 func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (bool, error) {
 	r.mu.Lock()
 	stale := r.closing || conversation != r.conversation

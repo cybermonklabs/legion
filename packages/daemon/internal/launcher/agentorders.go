@@ -10,10 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact, shimwire.LauncherOrderAdmission}
+var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact, shimwire.LauncherOrderAdmission,
+	shimwire.LauncherOrderControllerStart}
 
-// controllerOrder gives an order of the controller to the agent of its generation, and answers it. It
-// runs beside the loop of commands: a compaction can take minutes, and a stop must not wait for it.
+// controllerOrder gives an order of the controller or the daemon's controller start to the agent of its generation, and
+// answers it. It runs beside the loop of commands: a compaction can take minutes, and a stop must not wait for it.
 func (m *manager) controllerOrder(ctx context.Context, writer *shimwire.Writer, command shimwire.Frame) {
 	var answer shimwire.Frame
 	switch order := command.(type) {
@@ -34,6 +35,14 @@ func (m *manager) controllerOrder(ctx context.Context, writer *shimwire.Writer, 
 		default:
 			answer = shimwire.LauncherCompactAnswer{ID: order.ID, Compacted: &compaction.Done, Reason: compaction.Reason}
 		}
+	case shimwire.LauncherControllerStart:
+		var refusal *shimwire.LauncherOrderError
+		if err := m.ordersOf(order.Generation).ControllerStart(ctx, order.Session); errors.Is(err, agentrun.ErrStale) {
+			refusal = orderRefusal(err)
+		} else if err != nil {
+			refusal = &shimwire.LauncherOrderError{Code: shimwire.OrderNotKnown, Message: err.Error()}
+		}
+		answer = shimwire.LauncherControllerStartAnswer{ID: order.ID, Error: refusal}
 	}
 	if err := writer.WriteFrame(answer); err != nil {
 		m.logf("launcher: answer %T: %v", answer, err)
@@ -56,6 +65,7 @@ func orderRefusal(err error) *shimwire.LauncherOrderError {
 type turnOrders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (bool, error)
 	Compact(ctx context.Context, conversation, instructions string) (agentrun.Compaction, error)
+	ControllerStart(ctx context.Context, conversation string) error
 }
 
 func (m *manager) ordersOf(generation uint64) turnOrders {
@@ -76,6 +86,8 @@ func (noAgent) CancelTurn(context.Context, string, string) (bool, error) {
 func (noAgent) Compact(context.Context, string, string) (agentrun.Compaction, error) {
 	return agentrun.Compaction{}, agentrun.ErrStale
 }
+
+func (noAgent) ControllerStart(context.Context, string) error { return agentrun.ErrStale }
 
 type admissions struct {
 	mu     sync.Mutex

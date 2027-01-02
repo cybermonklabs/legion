@@ -14,11 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+// ControllerStartMessage is the controller's start: a shim gets it as the typed task of the controller's start, and
+// the launcher gives it to a controller that it runs itself.
+const ControllerStartMessage = shimwire.ControllerStartMessage
 
 const ControllerStartCommand = "/legion-controller-start"
 
@@ -120,9 +123,6 @@ func (k *controllerKeeper) keep() error {
 	defer release()
 	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
-	}
-	if k.byCommand != nil {
-		k.byCommand.look(m.Claim())
 	}
 	var request supervise.Event
 	state := m.Claim().State
