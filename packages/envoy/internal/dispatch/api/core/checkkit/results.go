@@ -107,114 +107,36 @@ func (s *Server) DiscoverIssueChecks(
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	_, atCut := asof.CutFrom(ctx)
-	var artifact model.Artifact
-	var held bool
-	var repo core.RepositoryAnswer
-	var err error
-	if atCut {
-		artifact, held, err = s.VerificationDocument(ctx, s.Deps.Store.Pool, issueKey, "")
-	} else {
-		artifact, held, repo, err = s.VerificationDocumentOfRead(ctx, issueKey)
-	}
-	if err != nil {
-		return IssueCheckResults{}, nil, err
-	}
-	body := IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
-	if !held {
-		return body, nil, nil
-	}
-	var checks []displaymodel.CheckBlock
-	if atCut {
-		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
-		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
-	}
-	if err != nil {
-		return IssueCheckResults{}, nil, err
-	}
 	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
 	if narrowed {
 		selected = core.CheckResultSelectWithoutObserved
 	}
-	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
+	read, err := s.readIssueChecks(ctx, s.Deps.Store.Pool, s.Deps.Docs, issueKey, selected, trees, projection)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	retracted, err := LoadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID)
-	if err != nil {
-		return IssueCheckResults{}, nil, err
+	body := IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: read.document}
+	if read.document == "" {
+		return body, nil, nil
 	}
-	for index := range checks {
-		results := recorded[checks[index].BlockID]
-		if results == nil {
-			results = []displaymodel.CheckResult{}
-		}
-		for result := range results {
-			if retraction, held := retracted[results[result].ID]; held {
-				results[result].Retracted = &retraction
-			}
-		}
-		checks[index].Results = results
+	checks := read.checks
+	var seen func(issue string) bool
+	if !view.EveryResult {
+		seen = core.IssueKeySeen(ctx)
 	}
 	var reader *ComparisonReader
-	compared := make([]comparison, len(checks))
-	if !atCut {
-		var finishLearning func()
-		if s.Deps.ResultsGitHubForAPI() != nil {
-			var release func()
-			limit := &s.CheckReads
-			if view.resultBases {
-				limit = &s.ResultsReads
-			}
-			if view.QueueWriters && at == NoCommitNamed && !readOnly {
-				release, finishLearning, err = s.TakeResultsReadForWriter(ctx, issueKey, limit)
-			} else {
-				release, err = limit.Take(ctx)
-			}
-			if err != nil {
-				return IssueCheckResults{}, nil, err
-			}
-			if finishLearning != nil {
-				defer finishLearning()
-			}
-			defer release()
+	if atCut {
+		for index := range checks {
+			withholdUnseenResults(seen, &checks[index], comparison{})
 		}
-		reader = NewComparisonReader(s.Server, at, readOnly, map[string]core.RepositoryAnswer{issueKey: repo})
-		reader.ShareGitHubFacts(ctx)
-		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
-			return check.When == CheckWhenAfterMerge && len(check.Results) != 0
-		})
-		if err := SeedPreparedCheckWords(reader, projection, checks); err != nil {
-			return IssueCheckResults{}, reader, err
-		}
-		if gate != nil {
-			reader.gateHeads = gate.Heads
-		}
+	} else {
 		ctx = store.WithBackgroundPass(ctx)
-		reader.Learn(ctx, checks)
-		if finishLearning != nil {
-			finishLearning()
-		}
-		if err := reader.PrepareAnswers(ctx, issueKey, checks, gate); err != nil {
-			return IssueCheckResults{}, nil, err
-		}
-		for index := range checks {
-			if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
-				return IssueCheckResults{}, reader, err
-			}
-		}
-	}
-	if !view.EveryResult {
-		for index := range checks {
-			withholdUnseenResults(ctx, &checks[index], compared[index])
-		}
-	}
-	// These placements are no evidence for pass_stands, which withholdUnseenResults judges again.
-	if reader != nil && view.resultBases {
-		for index := range checks {
-			if checks[index].When == CheckWhenAfterMerge {
-				reader.placeAfterMergeResults(ctx, &checks[index])
-			}
+		reader, err = s.judgeIssueChecks(ctx, read, judging{
+			at: at, readOnly: readOnly, resultBases: view.resultBases, queued: view.QueueWriters && at == NoCommitNamed && !readOnly,
+			seen: seen, gate: gate, projection: projection,
+		})
+		if err != nil {
+			return IssueCheckResults{}, reader, err
 		}
 	}
 	if view.Check != "" {
@@ -232,7 +154,7 @@ func (s *Server) DiscoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
-			checkAtTheCut(ctx, check, index, ci)
+			checkAtTheCut(ctx, check, asof.ElementsOf("/checks")(index), ci)
 		} else if view.Standing {
 			keepStandingResults(check)
 		}
@@ -259,6 +181,145 @@ func (s *Server) DiscoverIssueChecks(
 	return body, reader, nil
 }
 
+// issueChecks is an issue's Verification with its checks, each with its recorded results. document
+// is "" where the issue holds no Verification.
+type issueChecks struct {
+	issue, document string
+	repo            core.RepositoryAnswer
+	checks          []displaymodel.CheckBlock
+}
+
+// readIssueChecks reads on q alone, but for the words of a Verification with no approved version
+// that projection does not give: documents reads those on a connection of its own, and where it is
+// nil they are refused with errVerificationMoved.
+func (s *Server) readIssueChecks(
+	ctx context.Context, q core.Queryer, documents docs.API, issueKey, selected string,
+	trees *texttrees.Reader, projection *IssueStateVerification,
+) (issueChecks, error) {
+	_, atCut := asof.CutFrom(ctx)
+	var artifact model.Artifact
+	var held bool
+	var repo core.RepositoryAnswer
+	var err error
+	if atCut {
+		artifact, held, err = s.VerificationDocument(ctx, q, issueKey, "")
+	} else {
+		artifact, held, repo, err = s.VerificationDocumentOfRead(ctx, q, issueKey)
+	}
+	if err != nil || !held {
+		return issueChecks{issue: issueKey}, err
+	}
+	var checks []displaymodel.CheckBlock
+	if atCut {
+		checks, err = s.checkBlocksAtTheCut(ctx, q, artifact, trees)
+	} else {
+		checks, err = preparedCheckBlocks(ctx, q, documents, artifact, trees, projection)
+	}
+	if err != nil {
+		return issueChecks{}, err
+	}
+	recorded, err := loadCheckResults(ctx, q, artifact.ID, selected)
+	if err != nil {
+		return issueChecks{}, err
+	}
+	retracted, err := LoadCheckResultRetractions(ctx, q, artifact.ID)
+	if err != nil {
+		return issueChecks{}, err
+	}
+	for index := range checks {
+		results := recorded[checks[index].BlockID]
+		if results == nil {
+			results = []displaymodel.CheckResult{}
+		}
+		for result := range results {
+			if retraction, held := retracted[results[result].ID]; held {
+				results[result].Retracted = &retraction
+			}
+		}
+		checks[index].Results = results
+	}
+	return issueChecks{issue: issueKey, document: artifact.ID, repo: repo, checks: checks}, nil
+}
+
+// judging is how judgeIssueChecks judges. seen leaves out of each check the results of an issue that
+// it does not hold of, and every result stays where it is nil.
+type judging struct {
+	at                                        string
+	readOnly, resultBases, queued, readsAhead bool
+	seen                                      func(issue string) bool
+	gate                                      *CiGate
+	projection                                *IssueStateVerification
+}
+
+// judgeIssueChecks writes into the checks of read where each result and each check stands now, by
+// what the store and GitHub answer. An error can come with the reader, whose WholeReads are owed.
+func (s *Server) judgeIssueChecks(ctx context.Context, read issueChecks, ask judging) (*ComparisonReader, error) {
+	checks := read.checks
+	var finishLearning func()
+	if s.Deps.ResultsGitHubForAPI() != nil {
+		var release func()
+		var err error
+		limit := &s.CheckReads
+		if ask.resultBases {
+			limit = &s.ResultsReads
+		}
+		if ask.queued {
+			release, finishLearning, err = s.TakeResultsReadForWriter(ctx, read.issue, limit)
+		} else {
+			release, err = limit.Take(ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if finishLearning != nil {
+			defer finishLearning()
+		}
+		defer release()
+	}
+	reader := NewComparisonReader(s.Server, ask.at, ask.readOnly, map[string]core.RepositoryAnswer{read.issue: read.repo})
+	reader.ShareGitHubFacts(ctx)
+	reader.readsAhead = ask.readsAhead
+	reader.resultBases = ask.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+		return check.When == CheckWhenAfterMerge && len(check.Results) != 0
+	})
+	if err := SeedPreparedCheckWords(reader, ask.projection, checks); err != nil {
+		return reader, err
+	}
+	if err := reader.wordsAhead(ctx, read.document, checks); err != nil {
+		return reader, err
+	}
+	if ask.gate != nil {
+		reader.gateHeads = ask.gate.Heads
+	}
+	reader.Learn(ctx, checks)
+	if finishLearning != nil {
+		finishLearning()
+	}
+	if err := reader.PrepareAnswers(ctx, read.issue, checks, ask.gate); err != nil {
+		return nil, err
+	}
+	compared := make([]comparison, len(checks))
+	for index := range checks {
+		var err error
+		if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
+			return reader, err
+		}
+	}
+	for index := range checks {
+		withholdUnseenResults(ask.seen, &checks[index], compared[index])
+	}
+	// These placements are no evidence for pass_stands, which withholdUnseenResults judges again.
+	if ask.resultBases {
+		reader.recordedBasesAhead(ctx, checks)
+		for index := range checks {
+			if checks[index].When == CheckWhenAfterMerge {
+				reader.placeAfterMergeResults(ctx, &checks[index])
+			}
+		}
+	}
+	return reader, nil
+}
+
 // switchedRunBranch reads the explicit leading branch switch of a recorded command.
 // Free-form run prose and commit-only checkouts do not establish a branch.
 func SwitchedRunBranch(run string) string {
@@ -279,7 +340,27 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 	if count < 2 {
 		return
 	}
+	keep := decidingResults(*check)
+	for _, result := range check.Results {
+		if _, held := keep[result.ID]; held && result.Supersession != nil {
+			keep[result.Supersession.Supersedes] = struct{}{}
+		}
+	}
+	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		_, held := keep[result.ID]
+		return !held
+	})
+}
+
+// decidingResults names the results that a reader tells the state of check by: its newest, the ones
+// that its standing and its CI name, and, of those that count, the newest, the newest that is not
+// retracted, the newest of these under the present words, and the newest of these at each commit
+// that stands.
+func decidingResults(check displaymodel.CheckBlock) map[string]struct{} {
 	keep := make(map[string]struct{})
+	if len(check.Results) == 0 {
+		return keep
+	}
 	for _, id := range check.PassStands.Results {
 		keep[id] = struct{}{}
 	}
@@ -340,15 +421,7 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 	for _, result := range atBasis {
 		keep[result.ID] = struct{}{}
 	}
-	for _, result := range check.Results {
-		if _, held := keep[result.ID]; held && result.Supersession != nil {
-			keep[result.Supersession.Supersedes] = struct{}{}
-		}
-	}
-	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		_, held := keep[result.ID]
-		return !held
-	})
+	return keep
 }
 
 func (input CheckResultInput) Refusal() error {
@@ -420,9 +493,9 @@ var verificationDocumentOfReadQuery = `
 		select `+refs.IssueRepoColumns+` from issues i `+refs.IssueRepoJoin+` where i.key = $1
 	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + documentkit.RoleHolderFirst
 
-func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, core.RepositoryAnswer, error) {
+func (s *Server) VerificationDocumentOfRead(ctx context.Context, q core.Queryer, issueKey string) (model.Artifact, bool, core.RepositoryAnswer, error) {
 	var repo core.RepoScan
-	artifact, err := docs.ScanArtifact(s.Deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.Targets()...)
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.Targets()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, core.RepositoryAnswer{}, nil
 	}

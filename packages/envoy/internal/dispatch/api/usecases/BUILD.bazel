@@ -58,6 +58,7 @@ go_library(
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -68,6 +69,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/checks",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/core/conversationkit",
         "//packages/envoy/internal/dispatch/api/core/documentkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",

@@ -38,7 +38,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 
 var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
 	{Route: "GET /api/v2/issues/{key}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
-		include := "include=blocks,comment_count,open_asks,children,progress,approval_gate"
+		include := "include=blocks,comment_count,open_asks,children,progress,approval_gate,checks,check_heads"
 		return []apitest.AsOfRead{
 			{Target: "/api/v2/issues/" + w.Parent},
 			{Target: "/api/v2/issues/" + w.Parent + "?" + include},
