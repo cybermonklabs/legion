@@ -245,12 +245,15 @@ test("milestone forecast: the outline timeline and priority table agree without 
     timeZone: "UTC",
     year: finish.getUTCFullYear() === new Date(now).getUTCFullYear() ? undefined : "numeric",
   };
-  const milestones = Object.fromEntries(
-    members.map(({ key }, index) => [
-      `piece-${index + 1}`,
-      { name: `Piece ${index + 1}`, issues: [key], ...(index === 0 ? { due_date: due } : {}) },
-    ])
-  );
+  const milestones = {
+    ...Object.fromEntries(
+      members.map(({ key }, index) => [
+        `piece-${index + 1}`,
+        { name: `Piece ${index + 1}`, issues: [key], ...(index === 0 ? { due_date: due } : {}) },
+      ])
+    ),
+    empty: { name: "Piece without work" },
+  };
   const alice = await asUser(browser, "alice", { locale: "en-US", timezoneId: "UTC" });
   try {
     await withIssuePage(alice, "alice");
@@ -263,7 +266,7 @@ test("milestone forecast: the outline timeline and priority table agree without 
     await page.clock.setFixedTime(now);
     await page.goto(presetPath(owner.key, "plan"));
     const timeline = page.locator("[data-timeline]");
-    await expect(timeline.locator("[data-timeline-milestone]")).toHaveCount(10);
+    await expect(timeline.locator("[data-timeline-milestone]")).toHaveCount(11);
     for (const id of Object.keys(milestones)) {
       await expect(timeline.locator(`[data-timeline-milestone="${id}"]`)).toBeVisible();
     }
@@ -279,6 +282,10 @@ test("milestone forecast: the outline timeline and priority table agree without 
     const missingWords = `No forecast: ${unmeasured.key} has no steps yet`;
     await expect(timeline.locator('[data-timeline-milestone="piece-2"]')).toContainText(
       `${missingWords}.`
+    );
+    const emptyWords = `No forecast: ${owner.key}’s milestone ${milestones.empty.name} has no work listed`;
+    await expect(timeline.locator('[data-timeline-milestone="empty"]')).toContainText(
+      `${emptyWords}.`
     );
 
     await page.goto("/priority-issues");
@@ -299,6 +306,9 @@ test("milestone forecast: the outline timeline and priority table agree without 
     );
     await expect(missingForecast).toHaveText(missingWords);
     await expect(missingForecast).toHaveClass(/\btext-ink-muted\b/u);
+    await expect(
+      table.locator('[data-priority-issue-milestone="empty"] [data-priority-issue-forecast] > span')
+    ).toHaveText(emptyWords);
   } finally {
     await alice.close();
   }

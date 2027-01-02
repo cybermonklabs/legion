@@ -63,6 +63,7 @@ function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly Milesto
       },
     ];
   }
+  const forecast = milestoneForecastWords(item.forecast, frame.day);
   if (
     state.kind === "empty" &&
     estimate === undefined &&
@@ -72,7 +73,7 @@ function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly Milesto
     item.waitsMore === 0 &&
     standing.due === undefined
   ) {
-    return [{ text: TIMELINE_WORDS.milestone_empty }];
+    return [{ text: forecast === undefined ? TIMELINE_WORDS.milestone_empty : `${forecast}.` }];
   }
   const due = dueDayOf(standing, frame);
   const red = milestoneRed(item, frame.now);
@@ -97,7 +98,6 @@ function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly Milesto
           { text: TIMELINE_WORDS.milestone_first_said(frame.day(firstAt)), tone: "quiet" },
         ];
   })();
-  const forecast = milestoneForecastWords(item.forecast, frame.day);
   return [
     lead,
     ...owner,

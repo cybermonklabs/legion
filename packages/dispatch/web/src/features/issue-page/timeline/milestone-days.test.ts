@@ -105,6 +105,12 @@ test("a certain forecast later than the due day is red and likely late; an uncer
   );
 });
 
+test("an open milestone with no listed work gives its forecast reason", () => {
+  expect(drawn({ tasks: [] }, { missing: "CORE-1’s milestone m has no work listed" })).toEqual([
+    "No forecast: CORE-1’s milestone m has no work listed.",
+  ]);
+});
+
 test("an owner's day that has passed has no colour while a due day is ahead, and without a due day it is red and counts as late", () => {
   const passed = hoursFromNow(-5);
   expect(drawn({ due_date: AHEAD, expected_at: passed })).toEqual([
