@@ -208,12 +208,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
   Where that file does not tell, the clients see no writer, and never a guessed one.
 
-- A client that may write can also change the agent itself through that socket, and the runner does this for every program.
+- A client that may write can also change the agent itself through that socket, and the runner does each of these three things for every program.
   A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.
   Only a person runs one: a connection for many writers that names an agent, Legion or nobody as the writer is refused.
   As each command of the launcher for the role, it has a home layer of its own in memory: it does not see what the agent wrote elsewhere in its home, and what it writes there goes with it.
   Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
   The next prompt begins with what ran and what came out, and the clients do not see that as words of the person.
+  A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.
+  The journal has each setting that a client chose in this conversation, in order, and the runner sets them again at each start, before the clients see the session, because the program forgets them.
+  Plan mode is refused, because an agent of Legion has no tool to leave it.
+  A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  A copy is of the whole conversation, so one that names a cursor is refused.
+  What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
+  A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
@@ -533,7 +540,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
   It also keeps a legacy production check's task (`legacyProductionTask`, a key under `generated/production/`) whose current attempt has no report yet (`taskgraph.Slot.ContinueAfterClose`), and may launch that task again after a verified close.
   A stop of the issue, a cancel of the task or a release under way still releases each of these; a person's removal of the done root's legion label also releases the retro worker's task.
-  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`), or is over: queued on the done issue while its role holds no open production check, as a stop of the agent, its own exit, the death of its process or the daemon's end of its session leaves it; that claim runs no process, and its retro may never end.
+  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`), or is over: queued on the done issue while its role holds no open production check, as a stop of the agent, its own exit, the death of its process or the daemon's end of its session leaves it; that claim runs no process.
+  A failed claim's retro ends when the workflow applies the claim's `ClaimFailed`, marked `RetroOnly` (`failsAnOpenRetro` in `internal/daemon/workflow_supervision.go`), unless the retro opened after the failure while a start that launches the agent again is queued (workflow's `endRetrosOfGoneAgent`); an over claim's retro may never end.
   The keep reads the open production checks of the issue for that rule, not the claim's stored over mark (`supervise.ClaimOver`): the store moves the mark only with a write of the claim or a move of its issue's status, so the mark stays unset after the last open check of the claim's role closes.
   A stop, an own exit or the daemon's end of the session reports the claim's durable state where its write leaves the claim over (`endReportsOver` in `internal/supervise/end.go`, for a worker's or an architect's claim, since an architect's claim can hold an owner's task), and on an open issue reports nothing; the death of the process reports that state too.
   The claim's task observation of that state wakes the issue's task reconcile, which releases the task.
@@ -1192,6 +1200,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
+
+- A repository whose installation or name reads keep failing, unanswered or answered with an error, is read again on the refresher's 30 s to 10 min ladder six times, then parks (`readStreak` in `internal/daemon/repository_parking.go`).
+  A read that another caller starts while the read that parks still waits for GitHub goes out too, so unanswered reads can send one read past the six re-reads for each caller that starts one then.
+  A parked repository is read again once an hour for 24 hours, then once every 24 hours after its last read (`parkedBackstop`), for each new issue, spawn or follow that needs it, once on the first answer GitHub gives the daemon for another repository of its owner, and at the daemon's start; every other read on a timer, in the recovery, the follow and the issue reconcile, takes its stored answer.
+  So with no new work, a parked repository's stored error, and each issue queued behind it, lasts at most one hour past GitHub's recovery during the 24 hourly tries, and at most 24 hours past it after them, plus up to 10 minutes for the recovery, the follow or the issue reconcile to run.
+  A retained listing that admission drops is listed again five minutes later by a wake of the issue reconcile for its issue; that wake retries the listing, so it reads a parked repository from its stored answer (`relistDroppedListings` in `internal/daemon/retained_relist.go`).
+  While a repository the ladder would read is parked, the ladder keeps its grown wait, so a repository that starts failing then is read again on that wait, not from 30 s (`rereadsParked`).
+  An answer that a role App is not installed ends the streak and is read again on the ladder as before, since the daemon hears no installation event.
 
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
