@@ -113,6 +113,68 @@ func TestReadyzNamesWhatEachNATSConnectionMisses(t *testing.T) {
 	}
 }
 
+type scriptedPresence struct {
+	told   atomic.Pointer[toldAccess]
+	checks atomic.Int64
+}
+
+func (p *scriptedPresence) CheckPresence(context.Context) error { p.checks.Add(1); return nil }
+func (p *scriptedPresence) PresenceWasConfirmed() bool          { return p.told.Load().confirmed }
+func (p *scriptedPresence) PresenceState() (envoybus.ReplyState, string) {
+	told := p.told.Load()
+	return told.state, told.words
+}
+
+func TestThePresenceRightIsCheckedUntilItIsConfirmed(t *testing.T) {
+	t.Parallel()
+	sessions := &scriptedPresence{}
+	sessions.told.Store(&toldAccess{state: envoybus.RepliesPending})
+	accesses := natsAccesses{{name: sessionPresence, right: presenceRight{sessions}, check: sessions.CheckPresence}}
+	fake := clocktest.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	accesses.awaitStart(t.Context(), fake)
+	if checks := sessions.checks.Load(); checks != 1 {
+		t.Fatalf("the start checked %d times, want once", checks)
+	}
+	if missing, refused := accesses.missing(), accesses.refused(); len(missing) != 0 || len(refused) != 0 {
+		t.Errorf("with no answer yet %q is missing and %q refused, want neither", missing, refused)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		accesses.follow(ctx, fake, slog.New(&logtest.Recorder{}))
+	}()
+	looked := func() { fake.AwaitArmedAt(t, "the next look", fake.Now().Add(natsAccessFollowEvery)) }
+	pass := func(d time.Duration, want int64, when string) {
+		t.Helper()
+		for range int(d / natsAccessFollowEvery) {
+			fake.Advance(natsAccessFollowEvery)
+			looked()
+		}
+		if checks := sessions.checks.Load(); checks != want {
+			t.Errorf("%d checks %s, want %d", checks, when, want)
+		}
+	}
+	looked()
+	pass(20*time.Second, 1, "before the first half minute ended")
+	pass(10*time.Second, 2, "after half a minute")
+	sessions.told.Store(&toldAccess{state: envoybus.RepliesRefused, words: "the words"})
+	if missing, refused := accesses.missing(), accesses.refused(); !slices.Equal(missing, []string{sessionPresence}) || !slices.Equal(refused, missing) {
+		t.Errorf("at a refusal %q is missing and %q refused, want %s in both", missing, refused, sessionPresence)
+	}
+	pass(time.Minute, 4, "after a minute of refusals")
+	sessions.told.Store(&toldAccess{state: envoybus.RepliesConfirmed, confirmed: true})
+	pass(2*time.Minute, 4, "once the right was confirmed")
+	sessions.told.Store(&toldAccess{state: envoybus.RepliesRefused, confirmed: true})
+	if missing, refused := accesses.missing(), accesses.refused(); len(missing) != 0 || !slices.Equal(refused, []string{sessionPresence}) {
+		t.Errorf("once the right was lost %q is missing and %q refused, want it refused alone", missing, refused)
+	}
+	pass(30*time.Second, 5, "once the right was lost")
+	cancel()
+	testwait.Receive(t, "the loop to end with its process", ended)
+}
+
 func TestTheStartWaitsFiveSecondsForNATSAccess(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Time{})
