@@ -38,7 +38,8 @@ function drawHtmlBlocks(nodes: MdastNode[]): void {
   for (const [index, node] of nodes.entries()) {
     if (node.type === "html") {
       const tag = { ...node, value: (node.value ?? "").replace(/^[ \t]+/, "") };
-      nodes[index] = { type: "paragraph", children: [tag], position: node.position };
+      const data = { htmlBlock: true };
+      nodes[index] = { type: "paragraph", data, children: [tag], position: node.position };
     } else if (node.children !== undefined && phrasingParents[node.type] !== true) {
       drawHtmlBlocks(node.children);
     }
