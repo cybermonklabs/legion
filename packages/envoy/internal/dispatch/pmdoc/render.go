@@ -913,7 +913,7 @@ func spansLines(nodes []*Node) bool {
 }
 
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
-	if !holdsHardBreak(nodes) {
+	if !spansLines(nodes) {
 		return nodes
 	}
 	out := make([]*Node, len(nodes))
