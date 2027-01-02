@@ -237,6 +237,15 @@ _INTAKE_INPUTS_ARM64 = {
     ]
 ]
 
+# The transitioned archive has the same runfiles path as the amd64 archive.
+# keep
+genrule(
+    name = "intake_receiver_release_archive_arm64",
+    srcs = [":intake_image_archive_arm64"],
+    outs = ["intake_receiver_release_arm64.tar"],
+    cmd = "cp -L \"$<\" \"$@\"",
+)
+
 # keep
 tool_harness_test(
     name = "intake_receiver_release_archive_test",
@@ -244,18 +253,16 @@ tool_harness_test(
     src = "//:.github/scripts/release-intake-image-test.py",
     args = [
         "$(rlocationpath :intake_receiver_test_tar)",
-        "$(rlocationpath :intake_image_archive_arm64)",
+        "$(rlocationpath :intake_receiver_release_archive_arm64)",
     ],
     cacheable = True,
     data = [
-        ":intake_image_archive_arm64",
-        ":intake_receiver_test_tar",
         "go.mod",
         "go.sum",
         "intake_image_config_test.go",
         "intake_inventory_test.go",
-        "//:.github/ci-tools.yaml",
-        "//:.github/scripts/ci-tools.sh",
+        ":intake_receiver_release_archive_arm64",
+        ":intake_receiver_test_tar",
         "//:.github/workflows/release.yaml",
         "//packages/envoy/internal/testimage:all_files",
     ],

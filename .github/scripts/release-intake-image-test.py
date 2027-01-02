@@ -15,8 +15,6 @@ CONFIG = "packages/envoy/intake_image_config_test.go"
 
 def stage_checkout(root, checkout):
     for name in (
-        ".github/ci-tools.yaml",
-        ".github/scripts/ci-tools.sh",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/intake_inventory_test.go",

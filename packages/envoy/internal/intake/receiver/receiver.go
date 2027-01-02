@@ -315,6 +315,7 @@ func (r *Receiver) beginPublish() bool {
 }
 
 // WaitForPublishDiagnostics stops new publishes and waits for outstanding publishers to offer their diagnostics.
+// Call it after the HTTP server has stopped.
 func (r *Receiver) WaitForPublishDiagnostics(ctx context.Context) {
 	r.publishMu.Lock()
 	r.publishClosed = true

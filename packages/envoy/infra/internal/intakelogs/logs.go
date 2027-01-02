@@ -127,7 +127,6 @@ func receiverRefusalLog(t *testing.T, route delivery.Route, reason receiver.Reas
 	}
 	store := testQueue{}
 	if reason == receiver.StoreTimeout {
-		config.GitHubBound, config.SlackBound = 20*time.Millisecond, 20*time.Millisecond
 		store.err = context.DeadlineExceeded
 	}
 	if reason == receiver.NoRoom {

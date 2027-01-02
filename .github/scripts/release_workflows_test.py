@@ -1292,10 +1292,12 @@ class WorkflowRun:
         elif key == "contract_order":
             self.record("contract-stamp", job_id)
             return True, {"stamp": "v1:fixture"}
-        elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
-        )) and key != "go":
+        elif "run" in step and (
+            kind != "build" or job_id == "intake_receiver_docker" or re.search(
+                r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
+                r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|cmd/dispatch-grant|\bgh\b", step["run"]
+            )
+        ) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
             }).items()}
