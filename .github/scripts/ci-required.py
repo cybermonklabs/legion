@@ -238,7 +238,6 @@ GRAPH_KEY_NAMES = frozenset({
 GRAPH_KEY_SUFFIXES = ('.bzl', '.scl', '.MODULE.bazel', '.bazelrc')
 VET_TAGS_REPOSITORY = 'legion_vet_tags'
 VET_TAG_MATRIX = 'bazel/go/vet_tag_matrix.py'
-NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 API = DISPATCH + '/api'
 SERVED_ROUTES = API + '/tests/routes'
@@ -620,7 +619,6 @@ def changed_inputs(base, head, *, exclude_docs=False):
     script_tests, dispatch_inputs = set(), set()
     entries = False
     build_changed = False
-    notes_changed = False
     path_patterns = set()
     for status, path in changed_file_statuses(base, head):
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -637,7 +635,6 @@ def changed_inputs(base, head, *, exclude_docs=False):
             dispatch_inputs.add((outer, None))
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
-        notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(table_name(path)))
         if path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head):
             path_patterns.add(API_DOCUMENT)
@@ -687,7 +684,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 break
     modules -= {DISPATCH_MODULE} - after.keys()
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, path_patterns, dispatch_inputs, script_tests)
+            entries, build_changed, path_patterns, dispatch_inputs, script_tests)
 
 
 def documents_rule(commit):
@@ -1012,7 +1009,7 @@ def named_by(names, label):
 
 
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
-EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS,
+EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, GO_MOD_TIDY, *WORKSPACE_GUARDS,
                *(name for label in GRAPH_TESTS for name in label_places(label)), *ALWAYS_REQUIRED,
                *BUILD_SERVICE_REQUIRED,
                *(f'//{module}:{vet}' for module, vets in VETS.items() for vet in vets),
@@ -1801,7 +1798,7 @@ def mutants_changed(base, head, paths):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
+     path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, kept, whole, reached = set(), set(), set(), set(), set(), set()
     watched, added = set(), set()
@@ -1813,7 +1810,7 @@ def select(base, head, mode='required'):
     if mode == 'larger':
         whole = api_subject_tests(changed, new_tree)
     if mode == 'required':
-        triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
+        triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head)}
         extra_tests = {label_at(label, new_tree) for label, selected in triggered.items() if selected}
         protected = {label_at(label, old_tree) for label in triggered}
         census = census_wanted(changed, census_inputs(base))

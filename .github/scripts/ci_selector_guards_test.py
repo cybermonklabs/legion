@@ -36,12 +36,9 @@ for package, targets in rules.items():
             continue
         print(json.dumps({'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind,
                                                    'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
-for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
-                           ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
-                            'attr(size,')):
-    found = Path(__file__).with_name(name)
-    if label in pool and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
-        print(found.read_text().strip())
+found = Path(__file__).with_name('gazelle')
+if '//:gazelle_test' in pool and 'attr(size, "^small$"' in sys.argv[-1] and found.is_file() and found.read_text().strip():
+    print(found.read_text().strip())
 '''
 
 GRAPH_BAZEL = '#!' + sys.executable + r'''
@@ -97,7 +94,6 @@ def selector_text(*failures, always_required=False, demotion_exceptions=()):
     text = assigned(SCRIPT.read_text(), 'KNOWN_FAILURES', '{\n' + ''.join(f'    {label!r},\n' for label in failures) + '}')
     text = assigned(text, 'DEMOTION_EXCEPTIONS', repr(set(demotion_exceptions)))
     text = assigned(text, 'GAZELLE_TEST', repr('//:gazelle_test'))
-    text = assigned(text, 'NOTE_CHECK', repr('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'))
     return text if always_required else assigned(text, 'ALWAYS_REQUIRED', 'set()')
 
 
@@ -154,11 +150,6 @@ case "$*" in
                 if [ -f script_tests ]; then emit script_tests; fi
                 ;;
         esac
-        case "$*" in
-            *'//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'*)
-                if [ -f notes ]; then emit notes; fi
-                ;;
-        esac
         ;;
     *'kind(".* rule$", $pool)'*)
         rules=results
@@ -177,8 +168,6 @@ exit "${STATUS:-0}"
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
             self.write(path)
         self.results('sh_test rule //:gazelle_test', path='gazelle')
-        notes = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
-        self.results(f'sh_test rule {notes}', path='notes')
         self.base = self.commit()
 
     def write_selector(self, *, known_failures=('//scripts:known_failure',), demotion_exceptions=()):
@@ -330,64 +319,39 @@ class RequiredTest(RequiredFixture):
         self.git('checkout', '-q', '--detach', both)
         self.assertEqual('', self.select(both, builds, mode=('larger',)).stdout)
 
-    def test_an_architecture_notes_label_that_names_no_test_fails_selection(self):
-        note = '.dispatch/architecture/dispatch-events.md'
-        label = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
-        root = 'source file //:BUILD.bazel\n'
-        self.write(note)
-        self.base = self.commit()
-        self.write(note, 'changed')
-        (self.root / 'notes').unlink()
+    def test_a_gazelle_label_that_names_no_test_fails_selection(self):
+        build = 'source file //:BUILD.bazel\nsource file //pkg:BUILD.bazel\n'
+        self.write('pkg/real.go', 'package pkg\n')
+        (self.root / 'gazelle').unlink()
         head = self.commit()
-        self.comparison(root)
-        result = self.select(head, root, fails=True)
+        self.comparison(build)
+        result = self.select(head, build, fails=True)
         self.assertNotIn('Removed or renamed required test:', result.stderr)
-        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
 
-    def test_changing_a_note_requires_a_small_notes_test_even_when_the_base_has_no_small_test(self):
-        note = '.dispatch/architecture/dispatch-events.md'
-        package = 'packages/envoy/internal/dispatch/architecture/notes'
-        label = f'//{package}:notes_front_matter_test'
-        self.write(f'{package}/BUILD.bazel', 'test_suite(name = "notes_front_matter_test")\n')
-        (self.root / 'notes').unlink()
-        self.write(note)
+    def test_a_go_change_requires_a_small_gazelle_test_even_when_the_base_has_no_small_test(self):
+        self.write('BUILD.bazel', 'test_suite(name = "gazelle_test")\n')
+        (self.root / 'gazelle').unlink()
         self.base = self.commit()
-        self.write(note, 'changed')
+        self.write('pkg/real.go', 'package pkg\n')
         head = self.commit()
-        rows = 'source file //:BUILD.bazel\nsh_test rule //:other_test\n'
+        rows = 'source file //pkg:BUILD.bazel\nsh_test rule //pkg:other_test\n'
         self.comparison(rows)
         result = self.select(head, rows, fails=True)
-        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+        self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
         self.assertIn('first merge a selector that names the new test', result.stderr)
 
-    def test_renaming_the_notes_test_is_refused_even_when_no_note_changed(self):
-        package = 'packages/envoy/internal/dispatch/architecture/notes'
-        build = f'source file //{package}:BUILD.bazel\n'
-        old = f'//{package}:notes_front_matter_test'
-        new = f'//{package}:renamed_notes_test'
-        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
-        self.base = self.commit()
-        self.write(f'{package}/BUILD.bazel', '# declares the new test only\n')
-        head = self.commit()
-        self.comparison(build + f'sh_test rule {old}\n')
-        rows = build + f'sh_test rule {new}\n'
-        self.results(rows, path='present')
-        result = self.select(head, rows, fails=True)
-        self.assertIn(f'Required test is not a small nonmanual test rule: {old}', result.stderr)
-        self.assertIn('first merge a selector that names the new test', result.stderr)
-        self.assertNotIn('DEMOTION_EXCEPTIONS', result.stderr)
-
-    def test_a_known_failure_cannot_hide_the_removal_of_the_notes_test(self):
-        package = 'packages/envoy/internal/dispatch/architecture/notes'
-        label = f'//{package}:notes_front_matter_test'
+    def test_a_known_failure_cannot_hide_the_removal_of_the_gazelle_test(self):
+        label = '//:gazelle_test'
         self.write_selector(known_failures=(label,))
-        self.write(f'{package}/BUILD.bazel', '# declares the original test\n')
+        self.write('notes.txt', 'original\n')
         self.base = self.commit()
-        self.write(f'{package}/BUILD.bazel', '# declares the replacement only\n')
+        self.write('notes.txt', 'changed\n')
+        (self.root / 'gazelle').unlink()
         head = self.commit()
-        build = f'source file //{package}:BUILD.bazel\n'
+        build = 'source file //:BUILD.bazel\n'
         self.comparison(build + f'sh_test rule {label}\n')
-        rows = build + f'sh_test rule //{package}:replacement_test\n'
+        rows = build + 'sh_test rule //:replacement_test\n'
         self.results(rows, path='present')
         result = self.select(head, rows, fails=True)
         self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
@@ -1399,7 +1363,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
         base = self.base if base is None else base
         old_tree = {package: '100644' for package in (self.packages if base_packages is None else base_packages)}
         new_tree = {package: '100644' for package in head_packages}
-        inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False,
+        inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False,
                   (), {('x',)}, set())
         queries = []
 
