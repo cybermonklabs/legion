@@ -94,6 +94,11 @@ func TestNoLoadStartsOnACopyThatLacksMoreDerivedRowsThanProduction(t *testing.T)
 			t.Errorf("a refused copy of the dump of %s answers %v and says %q; want the other dump named in both: %t", snapshot, err, said.String(), want)
 		}
 	}
+	projectless := lacking(`delete from meaning_vectors where id = (select min(id) from embeddings);
+		update embeddings set project_key = null where id = (select min(id) from embeddings)`)
+	if got, before := projectless[derivedRowsFilledByTheCopy+"issue"], withoutVectors[derivedRowsFilledByTheCopy+"issue"]; got.Lacking != 0 || got.SourceRows != before.SourceRows-1 {
+		t.Errorf("with one vector of no project, which meaning_vectors cannot hold, %d of %d lack their row; want none of %d", got.Lacking, got.SourceRows, before.SourceRows-1)
+	}
 	var recorded derivedRowShares
 	if err := json.Unmarshal(derivedRowsProduction, &recorded); err != nil {
 		t.Fatal(err)
