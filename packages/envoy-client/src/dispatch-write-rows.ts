@@ -281,14 +281,10 @@ const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
         omitted_issues: z.number().int().nonnegative(),
       })
       .optional(),
-    hours_left: z
-      .looseObject({
-        from: z.number().nonnegative(),
-        to: z.number().nonnegative(),
-      })
-      .nullable()
-      .optional(),
-    hours_left_at: z.string().nullable().optional(),
+    expected_at: z.string().nullable().optional(),
+    expected_first_at: z.string().nullable().optional(),
+    expected_set_at: z.string().nullable().optional(),
+    expected_set_by: InboundActorSchema.nullable().optional(),
   })
 );
 

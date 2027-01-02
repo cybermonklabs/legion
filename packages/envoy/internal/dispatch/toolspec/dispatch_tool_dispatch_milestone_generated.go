@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(9750, DispatchTool{
 	Name:        "dispatch_milestone",
-	Description: "A milestone is something a person can use or see. Give work estimates on its tasks. When none of those tasks has an estimate, give a range of hours of work left on the milestone. Leave it out when you have no basis. Never invent a date. Record a deadline with due only when a person gave it to you. Use list to read milestones, set to change one, done to mark one done, reopen to clear completion, and remove to delete one.",
+	Description: "A milestone is something a person can use or see. Use set to record the owner's expected delivery time. Leave the estimate out when you have no basis. Record a deadline with due only when a person gave it to you. Use list to read milestones, set to change one, done to mark one done, reopen to clear completion, and remove to delete one.",
 	Arguments: []ToolField{
 		{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "What to do with the milestone.", Values: []string{"list", "set", "done", "reopen", "due", "remove"}},
 		{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
@@ -19,10 +19,9 @@ var _ = declareTool(9750, DispatchTool{
 		{Name: "wait_for_milestones", Kind: ToolFieldArray, Description: "Other milestone IDs of this issue to wait for. Replaces all waits with --wait-for-issue.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
 		{Name: "wait_for_issues", Kind: ToolFieldArray, Description: "Issue keys to wait for. Replaces all waits with --wait-for-milestone.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
 		{Name: "clear_waits", Kind: ToolFieldBoolean, Description: "Clear both lists of milestone waits."},
-		{Name: "hours_left_from", Kind: ToolFieldNumber, Description: "Low end of the hours of work left. Give both ends of the range.", Min: new(float64(0))},
-		{Name: "hours_left_to", Kind: ToolFieldNumber, Description: "High end of the hours of work left. This is a work estimate, never a date.", Min: new(float64(0))},
-		{Name: "clear_hours_left", Kind: ToolFieldBoolean, Description: "Clear the milestone's work estimate."},
+		{Name: "expected_at", Kind: ToolFieldString, Description: "The owner's expected delivery time in RFC 3339 format for set."},
+		{Name: "clear_expected", Kind: ToolFieldBoolean, Description: "Clear the expected delivery time for set."},
 		{Name: "due_date", Kind: ToolFieldString, Description: "The date for due (YYYY-MM-DD). Pass an empty string to clear it."},
 	},
-	Example: json.RawMessage("{\"action\":\"set\",\"issue\":\"DSP-1\",\"id\":\"first-eval\",\"name\":\"First evaluation available\"}"),
+	Example: json.RawMessage("{\"action\":\"set\",\"issue\":\"DSP-1\",\"id\":\"first-eval\",\"name\":\"First evaluation available\",\"expected_at\":\"2030-04-05T12:00:00Z\"}"),
 })

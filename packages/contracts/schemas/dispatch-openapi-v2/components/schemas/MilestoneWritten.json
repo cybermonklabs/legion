@@ -46,21 +46,35 @@
         "string"
       ]
     },
-    "hours_left": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/MilestoneHours"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "hours_left_at": {
+    "expected_at": {
       "format": "date-time",
       "type": [
         "null",
         "string"
+      ]
+    },
+    "expected_first_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_set_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_set_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "id": {
@@ -122,8 +136,10 @@
     "updated_at",
     "updated_by",
     "issues",
-    "hours_left",
-    "hours_left_at",
+    "expected_at",
+    "expected_first_at",
+    "expected_set_at",
+    "expected_set_by",
     "missing_tasks",
     "issue_details",
     "omitted_issues",

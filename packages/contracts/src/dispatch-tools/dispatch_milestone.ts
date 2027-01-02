@@ -11,11 +11,11 @@ export function dispatch_milestone() {
       issue: "DSP-1",
       id: "first-eval",
       name: "First evaluation available",
+      expected_at: "2030-04-05T12:00:00Z",
     },
     description:
-      "A milestone is something a person can use or see. Give work estimates on its tasks. " +
-      "When none of those tasks has an estimate, give a range of hours of work left on the milestone. Leave it out when you have no basis. " +
-      "Never invent a date. Record a deadline with due only when a person gave it to you. " +
+      "A milestone is something a person can use or see. Use set to record the owner's expected delivery time. " +
+      "Leave the estimate out when you have no basis. Record a deadline with due only when a person gave it to you. " +
       "Use list to read milestones, set to change one, done to mark one done, reopen to clear completion, and remove to delete one.",
     arguments: (z) => ({
       action: z.enum(MILESTONE_ACTIONS).describe("What to do with the milestone."),
@@ -55,15 +55,11 @@ export function dispatch_milestone() {
         .describe("Issue keys to wait for. Replaces all waits with --wait-for-milestone.")
         .optional(),
       clear_waits: z.boolean().describe("Clear both lists of milestone waits.").optional(),
-      hours_left_from: z
-        .number({ min: 0 })
-        .describe("Low end of the hours of work left. Give both ends of the range.")
+      expected_at: z
+        .string()
+        .describe("The owner's expected delivery time in RFC 3339 format for set.")
         .optional(),
-      hours_left_to: z
-        .number({ min: 0 })
-        .describe("High end of the hours of work left. This is a work estimate, never a date.")
-        .optional(),
-      clear_hours_left: z.boolean().describe("Clear the milestone's work estimate.").optional(),
+      clear_expected: z.boolean().describe("Clear the expected delivery time for set.").optional(),
       due_date: z
         .string()
         .describe("The date for due (YYYY-MM-DD). Pass an empty string to clear it.")

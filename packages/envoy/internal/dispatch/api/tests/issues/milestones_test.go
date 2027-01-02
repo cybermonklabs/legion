@@ -313,13 +313,13 @@ func TestMilestoneLegionCustodyAndDueDateRights(t *testing.T) {
 	apitest.ApproveVersion(t, rig.Handler, plan.ID, "alice", 1)
 	member := rig.RouteTour.Issue(t)
 	waits := map[string]any{"milestones": []string{"last"}, "issues": []string{}}
-	hours := map[string]any{"from": 1, "to": 3}
+	const expected = "2030-04-05T12:00:00Z"
 	for _, tc := range []struct {
 		field string
 		value any
 	}{
 		{"name", "Wrong writer"}, {"order", 3}, {"tasks", []string{}}, {"done", true},
-		{"issues", []string{member.Key}}, {"waits_for", waits}, {"hours_left", hours},
+		{"issues", []string{member.Key}}, {"waits_for", waits}, {"expected_at", expected},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			for _, caller := range []testserver.TourCaller{worker, milestonePerson} {
@@ -341,7 +341,7 @@ func TestMilestoneLegionCustodyAndDueDateRights(t *testing.T) {
 	original := milestoneChange(t, rig.Call(t, http.MethodPatch, "", architect, map[string]any{"milestones": map[string]any{
 		firstMilestone: map[string]any{
 			"name": "First evaluation", "order": 1, "tasks": []string{"evaluate"}, "done": true, "due_date": "2030-04-04",
-			"issues": []string{member.Key}, "waits_for": waits, "hours_left": hours,
+			"issues": []string{member.Key}, "waits_for": waits, "expected_at": expected,
 		},
 		"last": map[string]any{"name": "Handoff"},
 	}}), firstMilestone)
@@ -349,8 +349,9 @@ func TestMilestoneLegionCustodyAndDueDateRights(t *testing.T) {
 		t.Fatalf("architect's milestone = %+v", original)
 	}
 	if !slices.Equal(original.Issues, []string{member.Key}) || !slices.Equal(original.WaitsFor.Milestones, []string{"last"}) ||
-		original.HoursLeft == nil || original.HoursLeft.From != 1 || original.HoursLeft.To != 3 {
-		t.Fatalf("architect's membership, waits and estimated work = %+v", original)
+		original.ExpectedAt == nil || original.ExpectedAt.Format(time.RFC3339) != expected ||
+		original.ExpectedSetBy == nil || original.ExpectedSetBy.ID != "session-architect" {
+		t.Fatalf("architect's membership, waits and delivery estimate = %+v", original)
 	}
 	reopen := rig.Call(t, http.MethodPatch, "", worker, milestonePatch(firstMilestone, map[string]any{"done": false}))
 	apitest.WantStatus(t, "refuse a worker's reopen", reopen, http.StatusForbidden)

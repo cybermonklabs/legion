@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,11 +32,13 @@ type milestoneIssueFields struct {
 		Issues        []string `json:"issues"`
 		OmittedIssues int      `json:"omitted_issues"`
 	} `json:"waits_for"`
-	HoursLeft *struct {
-		From float64 `json:"from"`
-		To   float64 `json:"to"`
-	} `json:"hours_left"`
-	HoursLeftAt *time.Time `json:"hours_left_at"`
+	ExpectedAt      *time.Time `json:"expected_at"`
+	ExpectedFirstAt *time.Time `json:"expected_first_at"`
+	ExpectedSetAt   *time.Time `json:"expected_set_at"`
+	ExpectedSetBy   *struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"expected_set_by"`
 }
 
 func TestMilestoneIssueMembersKeepCrossProjectOrderAndMoveTogether(t *testing.T) {
@@ -152,7 +155,7 @@ func TestMilestoneMemberAndWaitIssuesRespectSightInBothWorlds(t *testing.T) {
 	}
 }
 
-func TestMilestoneWaitsAndHoursUseTheFinalRecord(t *testing.T) {
+func TestMilestoneWaitsUseTheFinalRecord(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	patch := func(milestones map[string]any) *httptest.ResponseRecorder {
@@ -162,12 +165,11 @@ func TestMilestoneWaitsAndHoursUseTheFinalRecord(t *testing.T) {
 		return map[string]any{"milestones": append([]string{}, ids...), "issues": []string{}}
 	}
 	created := milestoneChange(t, patch(map[string]any{
-		firstMilestone: map[string]any{"name": "Evaluation", "waits_for": wait("handoff"), "hours_left": map[string]any{"from": 2.5, "to": 4}},
+		firstMilestone: map[string]any{"name": "Evaluation", "waits_for": wait("handoff")},
 		"handoff":      map[string]any{"name": "Handoff"},
 	}), firstMilestone)
-	if !slices.Equal(created.WaitsFor.Milestones, []string{"handoff"}) || created.HoursLeft == nil ||
-		created.HoursLeft.From != 2.5 || created.HoursLeft.To != 4 || created.HoursLeftAt == nil || !created.HoursLeftAt.Equal(created.UpdatedAt) {
-		t.Fatalf("the wait or estimate was not recorded with its own time: %+v", created)
+	if !slices.Equal(created.WaitsFor.Milestones, []string{"handoff"}) {
+		t.Fatalf("the wait for a milestone created in the same write was not stored: %+v", created)
 	}
 	cycle := patch(map[string]any{
 		firstMilestone: map[string]any{"name": "Unstored name"},
@@ -181,16 +183,103 @@ func TestMilestoneWaitsAndHoursUseTheFinalRecord(t *testing.T) {
 	if kept.Name != "Evaluation" {
 		t.Fatalf("the refused cycle stored a change: %+v", kept)
 	}
-	changed := milestoneChange(t, patch(map[string]any{firstMilestone: map[string]any{"name": "Evaluation again"}}), firstMilestone)
-	if changed.HoursLeftAt == nil || !changed.HoursLeftAt.Equal(*created.HoursLeftAt) {
-		t.Fatalf("an unrelated write changed the estimate clock: %+v", changed)
-	}
 	cleared := milestoneChange(t, patch(map[string]any{
-		firstMilestone: map[string]any{"waits_for": wait(), "hours_left": nil},
+		firstMilestone: map[string]any{"waits_for": wait()},
 		"handoff":      nil,
 	}), firstMilestone)
-	if cleared.WaitsFor.Milestones == nil || len(cleared.WaitsFor.Milestones) != 0 || cleared.HoursLeft != nil || cleared.HoursLeftAt != nil {
-		t.Fatalf("the waits and estimate did not clear: %+v", cleared)
+	if cleared.WaitsFor.Milestones == nil || len(cleared.WaitsFor.Milestones) != 0 {
+		t.Fatalf("the waits did not clear: %+v", cleared)
+	}
+}
+
+func TestMilestoneMissingWaitTargetDoesNotBlockWrites(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	patch := func(milestones map[string]any) *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPatch, "", milestonePerson, map[string]any{"milestones": milestones})
+	}
+	waits := map[string]any{"milestones": []string{"handoff"}, "issues": []string{}}
+	milestoneAnswer(t, "create the milestone and its prerequisite", patch(map[string]any{
+		firstMilestone: map[string]any{"name": "Evaluation", "waits_for": waits},
+		"handoff":      map[string]any{"name": "Handoff"},
+		"publish":      map[string]any{"name": "Publish"},
+	}))
+	apitest.WantStatus(t, "remove a waited-on milestone", patch(map[string]any{"handoff": nil}), http.StatusOK)
+	changed := milestoneChange(t, patch(map[string]any{"publish": map[string]any{"due_date": "2030-04-08"}}), "publish")
+	if changed.DueDate == nil {
+		t.Fatalf("the unrelated deadline was not stored: %+v", changed)
+	}
+	read := func() readMilestone {
+		return milestoneInIssue(t, rig.Call(t, http.MethodGet, milestoneInclude, milestonePerson, nil), firstMilestone)
+	}
+	if got := read(); len(got.WaitsFor.Milestones) != 0 {
+		t.Fatalf("read includes the missing prerequisite: %+v", got)
+	}
+	milestoneChange(t, patch(map[string]any{firstMilestone: map[string]any{"waits_for": waits}}), firstMilestone)
+	milestoneChange(t, patch(map[string]any{"handoff": map[string]any{"name": "New handoff"}}), "handoff")
+	if got := read(); len(got.WaitsFor.Milestones) != 0 {
+		t.Fatalf("the wait write kept the missing prerequisite: %+v", got)
+	}
+}
+
+func TestMilestoneExpectedTimeMovesAndClearsIndependentlyOfDueDate(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.IssueDocument(t, rig.Issue.Key, "plan.md", ":::plan_task{#write size=\"45\"}\nWrite it.\n:::\n")
+	patch := func(fields map[string]any) *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPatch, "", milestonePerson, milestonePatch(firstMilestone, fields))
+	}
+	const first = "2030-04-05T12:00:00Z"
+	const slipped = "2030-04-07T14:00:00Z"
+	const due = "2030-04-08"
+	want := func(stored *time.Time, text string) bool {
+		return stored != nil && stored.Format(time.RFC3339) == text
+	}
+	initial := milestoneChange(t, patch(map[string]any{
+		"name": "Write the guide", "tasks": []string{"write"}, "expected_at": first, "due_date": due,
+	}), firstMilestone)
+	if !want(initial.ExpectedAt, first) || !want(initial.ExpectedFirstAt, first) ||
+		initial.ExpectedSetAt == nil || !initial.ExpectedSetAt.Equal(initial.UpdatedAt) ||
+		initial.ExpectedSetBy == nil || initial.ExpectedSetBy.Kind != "user" || initial.ExpectedSetBy.ID != "alice" ||
+		initial.DueDate == nil || *initial.DueDate != due {
+		t.Fatalf("initial estimate, writer, or independent deadline was missing: %+v", initial)
+	}
+	apitest.RequireRefused(t, patch(map[string]any{"expected_at": "2030-04-06"}), http.StatusBadRequest, "MILESTONE_INPUT")
+	moved := milestoneChange(t, patch(map[string]any{"expected_at": slipped}), firstMilestone)
+	if !want(moved.ExpectedAt, slipped) || !want(moved.ExpectedFirstAt, first) ||
+		moved.ExpectedSetAt == nil || !moved.ExpectedSetAt.After(*initial.ExpectedSetAt) {
+		t.Fatalf("the estimate move lost its history: %+v", moved)
+	}
+	renamed := milestoneChange(t, patch(map[string]any{"name": "Publish the guide"}), firstMilestone)
+	if renamed.ExpectedSetAt == nil || !renamed.ExpectedSetAt.Equal(*moved.ExpectedSetAt) || !want(renamed.ExpectedFirstAt, first) {
+		t.Fatalf("an unrelated write changed estimate history: %+v", renamed)
+	}
+	cleared := milestoneChange(t, patch(map[string]any{"expected_at": nil}), firstMilestone)
+	if cleared.ExpectedAt != nil || cleared.ExpectedFirstAt != nil || cleared.ExpectedSetBy != nil ||
+		cleared.ExpectedSetAt != nil || cleared.DueDate == nil || *cleared.DueDate != due {
+		t.Fatalf("clearing the estimate affected the deadline or kept estimate history: %+v", cleared)
+	}
+	recreated := milestoneChange(t, patch(map[string]any{"expected_at": slipped}), firstMilestone)
+	if !want(recreated.ExpectedFirstAt, slipped) {
+		t.Fatalf("the new estimate did not start fresh after clear: %+v", recreated)
+	}
+	var raw []byte
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select jsonb_agg(payload->'expected_change' order by id)
+		from events where type = 'milestone.recorded' and payload->>'issue' = $1 and payload ? 'expected_change'`, rig.Issue.Key).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var events []struct {
+		Before *string `json:"before"`
+		After  *string `json:"after"`
+	}
+	if err := json.Unmarshal(raw, &events); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 4 || events[0].Before != nil || events[0].After == nil || *events[0].After != first ||
+		events[1].Before == nil || *events[1].Before != first || events[1].After == nil || *events[1].After != slipped ||
+		events[2].Before == nil || *events[2].Before != slipped || events[2].After != nil ||
+		events[3].Before != nil || events[3].After == nil || *events[3].After != slipped {
+		t.Fatalf("estimate events did not give previous and new values: %s", raw)
 	}
 }
 
@@ -221,36 +310,5 @@ func TestMilestoneIssueKeysAreRecheckedWhenAWriteIsReplayed(t *testing.T) {
 		if got.OmittedIssues != 1 || got.WaitsFor.OmittedIssues != 1 || len(got.Issues) != 0 || len(got.IssueDetails) != 0 || len(got.WaitsFor.Issues) != 0 {
 			t.Errorf("the replay did not account for the hidden issue: %+v", got)
 		}
-	}
-}
-
-func TestMilestoneHoursLeftGivesWayToTaskEstimates(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
-	plan := rig.IssueDocument(t, rig.Issue.Key, "plan.md", ":::plan_task{#write}\nWrite it.\n:::\n")
-	patch := func(fields map[string]any) *httptest.ResponseRecorder {
-		return rig.Call(t, http.MethodPatch, "", milestonePerson, milestonePatch(firstMilestone, fields))
-	}
-	rangeOf := map[string]any{"from": 1, "to": 2}
-	initial := milestoneChange(t, patch(map[string]any{
-		"name": "Write the guide", "tasks": []string{"write"}, "hours_left": rangeOf,
-	}), firstMilestone)
-	if initial.HoursLeft == nil || initial.HoursLeftAt == nil {
-		t.Fatalf("a task without an estimate should allow the fallback: %+v", initial)
-	}
-	token := apitest.ReadDocumentPrecondition(t, rig.Handler, plan.ID).Token
-	apitest.WantStatus(t, "add an estimate to the plan task", rig.Call(t, http.MethodPost, "/artifacts", milestonePerson, map[string]any{
-		"name": "plan.md", "content": ":::plan_task{#write size=\"45\"}\nWrite it.\n:::\n",
-		"precondition": map[string]any{"document": token},
-	}), http.StatusCreated)
-	testserver.AwaitSettled(t, rig.Database, plan.ID)
-	got := milestoneInIssue(t, rig.Call(t, http.MethodGet, milestoneInclude, milestonePerson, nil), firstMilestone)
-	if got.HoursLeft != nil || got.HoursLeftAt != nil {
-		t.Fatalf("an estimated task did not suppress the milestone's fallback: %+v", got)
-	}
-	refusal := patch(map[string]any{"hours_left": rangeOf})
-	apitest.RequireRefused(t, refusal, http.StatusBadRequest, "MILESTONE_INPUT")
-	if !strings.Contains(refusal.Body.String(), "already has an estimate") {
-		t.Fatalf("the estimate refusal did not explain the task's precedence: %s", refusal.Body)
 	}
 }

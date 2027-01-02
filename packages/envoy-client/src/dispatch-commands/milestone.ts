@@ -3,7 +3,6 @@ import { ToolInputError } from "../tool-input-errors";
 import {
   type CommandContext,
   type DispatchToolResult,
-  optionalNumber,
   optionalString,
   optionalStringArray,
   stringArg,
@@ -30,9 +29,16 @@ function showMilestone(row: MilestoneRead): string {
     if (waits.issues.length > 0) parts.push(`waits for issues ${waits.issues.join(", ")}`);
     if (waits.omitted_issues > 0) parts.push(`${waits.omitted_issues} waiting issues omitted`);
   }
-  if (row.hours_left) {
-    parts.push(`${row.hours_left.from}–${row.hours_left.to} hours left`);
-    if (row.hours_left_at) parts.push(`estimated at ${row.hours_left_at}`);
+  if (row.expected_at) {
+    parts.push(`expected delivery ${row.expected_at}`);
+    if (row.expected_first_at && row.expected_first_at !== row.expected_at)
+      parts.push(`first estimate ${row.expected_first_at}`);
+    const recordedBy = row.expected_set_by?.id;
+    const recordedAt = row.expected_set_at;
+    if (recordedBy || recordedAt)
+      parts.push(
+        `estimate set${recordedBy ? ` by ${recordedBy}` : ""}${recordedAt ? ` at ${recordedAt}` : ""}`
+      );
   }
   if (row.due_date !== null) parts.push(`due ${row.due_date}`);
   if (row.due_date !== null && row.due_date_by !== null)
@@ -51,17 +57,17 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
   const waitForIssues = optionalStringArray(args, "wait_for_issues");
   const clearWaits = args["clear_waits"] === true;
   const hasWaits = waitForMilestones !== undefined || waitForIssues !== undefined;
-  const from = optionalNumber(args, "hours_left_from");
-  const to = optionalNumber(args, "hours_left_to");
-  const clearHours = args["clear_hours_left"] === true;
-  const hasHours = from !== undefined || to !== undefined;
+  const expectedAt = optionalString(args, "expected_at");
+  const clearExpected = args["clear_expected"] === true;
+  const expectedChange = clearExpected ? null : expectedAt;
   const dueDate = optionalString(args, "due_date");
   if ((action === "list") === (id !== undefined)) {
     throw new ToolInputError("dispatch_milestone", [
       action === "list" ? "list takes only --issue" : `${action} needs --id`,
     ]);
   }
-  const hasSetFields = setFields.length > 0 || hasWaits || clearWaits || hasHours || clearHours;
+  const hasSetFields =
+    setFields.length > 0 || hasWaits || clearWaits || expectedChange !== undefined;
   if ((action === "set") !== hasSetFields) {
     throw new ToolInputError("dispatch_milestone", [
       action === "set"
@@ -74,12 +80,9 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
       "Use --clear-waits on its own or give the waits to keep with --wait-for-milestone or --wait-for-issue.",
     ]);
   }
-  if (
-    (clearHours && hasHours) ||
-    (hasHours && (from === undefined || to === undefined || from > to))
-  ) {
+  if (clearExpected && expectedAt !== undefined) {
     throw new ToolInputError("dispatch_milestone", [
-      "Give both --hours-left-from and --hours-left-to in ascending order, or use --clear-hours-left.",
+      "Use --expected-at or --clear-expected, one at a time.",
     ]);
   }
   if ((action === "due") !== (dueDate !== undefined)) {
@@ -113,11 +116,7 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
       ...(hasWaits || clearWaits
         ? { waits_for: { milestones: waitForMilestones ?? [], issues: waitForIssues ?? [] } }
         : {}),
-      ...(clearHours
-        ? { hours_left: null }
-        : from !== undefined && to !== undefined
-          ? { hours_left: { from, to } }
-          : {}),
+      ...(expectedChange === undefined ? {} : { expected_at: expectedChange }),
       ...(action === "done" || action === "reopen" ? { done: action === "done" } : {}),
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
     });

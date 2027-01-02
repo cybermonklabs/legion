@@ -126,7 +126,7 @@ describe("the dispatch command surface", () => {
     expect(help).toContain("The list replaces the previous tasks.");
   });
 
-  test("milestone set takes ordered issue keys, both kinds of waits and an hours range", () => {
+  test("milestone set takes ordered issue keys, both kinds of waits and an expected delivery time", () => {
     const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
     const argv = [
       ...target,
@@ -138,10 +138,8 @@ describe("the dispatch command surface", () => {
       "prototype",
       "--wait-for-issue",
       "OPEN-8",
-      "--hours-left-from",
-      "2.5",
-      "--hours-left-to",
-      "4",
+      "--expected-at",
+      "2030-04-05T12:00:00Z",
     ];
     const parsed = parseCommand(argv, noFiles);
     expect(parsed).toMatchObject({
@@ -154,15 +152,14 @@ describe("the dispatch command surface", () => {
         issues: ["OPEN-9", "ACME-14"],
         wait_for_milestones: ["prototype"],
         wait_for_issues: ["OPEN-8"],
-        hours_left_from: 2.5,
-        hours_left_to: 4,
+        expected_at: "2030-04-05T12:00:00Z",
       },
     });
     expect(
-      parseCommand([...target, "--clear-issues", "--clear-waits", "--clear-hours-left"], noFiles)
+      parseCommand([...target, "--clear-issues", "--clear-waits", "--clear-expected"], noFiles)
     ).toMatchObject({
       kind: "call",
-      args: { issues: [], clear_waits: true, clear_hours_left: true },
+      args: { issues: [], clear_waits: true, clear_expected: true },
     });
   });
 

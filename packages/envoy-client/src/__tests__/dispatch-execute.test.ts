@@ -842,6 +842,31 @@ describe("executeDispatchTool", () => {
     await expect(rejected).rejects.toMatchObject({ problems: [problem] });
   });
 
+  test("milestone set refuses setting and clearing the expected delivery time together", async () => {
+    const fetchImpl = (() => {
+      throw new Error("network must not be called");
+    }) as unknown as typeof fetch;
+    const rejected = executeDispatchTool({
+      tool: "dispatch_milestone",
+      args: {
+        action: "set",
+        issue: "DSP-42",
+        id: "first-eval",
+        expected_at: "2030-04-05T12:00:00Z",
+        clear_expected: true,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+    });
+    await expect(rejected).rejects.toMatchObject({
+      problems: ["Use --expected-at or --clear-expected, one at a time."],
+    });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("refuses an ask, comment or message link where ref names the owner, naming what acts on it", async () => {
     const fetchImpl = (() => {
