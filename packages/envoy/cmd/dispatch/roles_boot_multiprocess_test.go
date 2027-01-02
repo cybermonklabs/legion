@@ -124,6 +124,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 				needed = append(needed, rolePoolName(row, tags[i], id))
 			}
 		}
+		if setting.set&workerRole != 0 {
+			allowed[store.IndexBuildApplication] = true
+		}
 		for _, name := range needed {
 			required = append(required, sessionName(t, p, name))
 		}

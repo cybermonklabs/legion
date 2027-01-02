@@ -22,8 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var sourceCommit string
@@ -55,23 +54,23 @@ type runtimeProvenance struct {
 
 // capturedSettings are the settings of the product whose publisher the sampler counts for: how long a role's
 // holder counts as live, and how it sends to roles.
-func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roles.Windows, roleDelivery string, err error) {
+func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roleresolution.Windows, roleDelivery string, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return productConfig{}, roles.Windows{}, "", errors.New("read -product-config failed")
+		return productConfig{}, roleresolution.Windows{}, "", errors.New("read -product-config failed")
 	}
 	if err := json.Unmarshal(raw, &config); err != nil || config.ProductCommit != commit {
-		return productConfig{}, roles.Windows{}, "", errors.New("-product-config must identify this executable's product commit")
+		return productConfig{}, roleresolution.Windows{}, "", errors.New("-product-config must identify this executable's product commit")
 	}
-	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON", envconf.RoleDeliverySetting} {
+	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON", roleresolution.RoleDeliverySetting} {
 		value, present := config.ProductEnvironment[name]
 		if !present {
-			return productConfig{}, roles.Windows{}, "", fmt.Errorf("-product-config has no captured value for %s", name)
+			return productConfig{}, roleresolution.Windows{}, "", fmt.Errorf("-product-config has no captured value for %s", name)
 		}
-		if value != nil && name != envconf.RoleDeliverySetting {
+		if value != nil && name != roleresolution.RoleDeliverySetting {
 			duration, err := time.ParseDuration(*value)
 			if err != nil || duration <= 0 {
-				return productConfig{}, roles.Windows{}, "", fmt.Errorf("-product-config has an invalid positive duration for %s", name)
+				return productConfig{}, roleresolution.Windows{}, "", fmt.Errorf("-product-config has an invalid positive duration for %s", name)
 			}
 		}
 	}
@@ -82,10 +81,10 @@ func capturedSettings(path, commit string, stderr io.Writer) (config productConf
 		}
 		return *value, true
 	}
-	if roleDelivery, err = envconf.RoleDelivery(environment); err != nil {
-		return productConfig{}, roles.Windows{}, "", fmt.Errorf("-product-config: %w", err)
+	if roleDelivery, err = roleresolution.RoleDelivery(environment); err != nil {
+		return productConfig{}, roleresolution.Windows{}, "", fmt.Errorf("-product-config: %w", err)
 	}
-	windows.Live, windows.Horizon, err = envconf.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), environment)
+	windows.Live, windows.Horizon, err = roleresolution.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), environment)
 	return config, windows, roleDelivery, err
 }
 
@@ -225,9 +224,9 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 		return unavailable("open existing run NATS identity failed")
 	}
 	defer client.Close()
-	holders := roles.NewBuckets(client, windows)
+	holders := roleresolution.NewBuckets(client, windows)
 	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: holders,
-		RolesAtService: roleDelivery == envconf.RoleDeliveryService}
+		RolesAtService: roleDelivery == roleresolution.RoleDeliveryService}
 	read := func() error { return encoder.Encode(readOldest(ctx, deps)) }
 	if err := read(); err != nil {
 		return 1

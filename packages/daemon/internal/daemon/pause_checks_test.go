@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -251,6 +252,28 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	t.Logf("after resume, the native start of %s for %s is bound to its process", X, implementerOfX)
 }
 
+type pauseHeldKey struct {
+	kind  record.OutboxKind
+	claim claim.Token
+}
+
+func (r *pauseDaemonRig) awaitHeldRows(t *testing.T, want map[pauseHeldKey]int) []api.PauseHeldView {
+	t.Helper()
+	var held []api.PauseHeldView
+	testwait.Eventually(t, "the pause to list the expected notices and task starts", func() bool {
+		held = r.state().Paused.Held
+		return len(held) >= len(want)
+	})
+	got := make(map[pauseHeldKey]int, len(held))
+	for _, row := range held {
+		got[pauseHeldKey{record.OutboxKind(row.Kind), row.Claim}]++
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the pause holds %v, want each notice and task start once: %v", got, want)
+	}
+	return held
+}
+
 func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -277,10 +300,14 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 				cfg.AdmissionCap = waveSize
 			})
 			tokens := make(map[claim.Token]int, waveSize)
+			wantHeld := make(map[pauseHeldKey]int, waveSize)
 			issues := make([]string, 0, waveSize)
 			for n := 1; n <= waveSize; n++ {
-				issues = append(issues, r.issue(n))
-				tokens[r.token(r.issue(n), claim.RoleImplementer)] = 0
+				issue := r.issue(n)
+				token := r.token(issue, claim.RoleImplementer)
+				issues = append(issues, issue)
+				tokens[token] = 0
+				wantHeld[pauseHeldKey{record.OutboxKindSupervise, token}]++
 			}
 			r.bootTaskImplementers(issues...)
 			paused := r.pauseProject()
@@ -293,7 +320,7 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 				r.applyFact("listener", report, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token),
 					At: r.clock.Now(), Report: report})
 			}
-			held := r.state().Paused.Held
+			held := r.awaitHeldRows(t, wantHeld)
 			before, now := len(r.rt.launches()), r.clock.Now()
 			if got := r.resumeProject().Released; got != len(held) {
 				t.Fatalf("resume released %d rows, want the %d the pause held", got, len(held))
@@ -348,6 +375,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
+	wantHeld := make(map[pauseHeldKey]int, len(noticed)+roles-1)
 	for n := 1; n <= roles; n++ {
 		c := inIssueWorkspace(r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle))
 		switch n {
@@ -369,6 +397,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	for n := 1; n <= roles; n++ {
 		if n != parked {
 			work.give(r.issue(n), claim.RoleImplementer)
+			wantHeld[pauseHeldKey{record.OutboxKindSupervise, worker(n)}]++
 		}
 	}
 	trace := r.traced()
@@ -401,6 +430,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	for _, n := range noticed {
 		r.enqueue(r.issue(n), record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing,
 			To: phase.Implementing, Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: "Read the review."})
+		wantHeld[pauseHeldKey{record.OutboxKindHookPrompt, worker(n)}]++
 	}
 	r.board.show(queued, "todo")
 	r.applyFact("dispatch", "issue-queued", intake.DispatchIssue{Key: queued, Seq: 1, Type: "task", Status: "todo", Title: queued, Rank: "U",
@@ -409,10 +439,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	if !slices.Contains(state.Admission.Waiting, queued) || slices.Contains(state.Admission.Active, queued) {
 		t.Fatalf("issue %s is not waiting in the admission line while the project is paused: %+v", queued, state.Admission)
 	}
-	held := state.Paused.Held
-	if want := len(noticed); len(held) != want {
-		t.Fatalf("the pause holds %d rows, want %d: %+v", len(held), want, held)
-	}
+	held := r.awaitHeldRows(t, wantHeld)
 
 	before, resumedAt, mark := len(r.rt.launches()), r.clock.Now(), r.mark()
 	resumed := r.resumeProject()
