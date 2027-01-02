@@ -70,13 +70,13 @@ function readsOrFails(reading: () => boolean): boolean {
 
 function plainWhereItReadsRight(handle: Handle): Handle {
   return (node, parent, state, info) => {
+    const footnotes = footnotesOf(state);
     const write = () => handle(node, parent, state, info);
     const escaped = write();
     if (!/[\\&*]/.test(escaped)) return escaped;
     forgetWrittenHtml(state);
     const plain = plainly(state, write);
     if (plain === escaped) return plain;
-    const footnotes = footnotesOf(state);
     const keepsPlain = readsOrFails(() => {
       const readPlain = readInPlace(plain, node, parent, footnotes);
       if (sameWords(readPlain[0], asHeld(node, parent))) return true;
