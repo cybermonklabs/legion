@@ -13,7 +13,7 @@ import (
 var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cursor", "moved_posts_copy"}
 
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
-	earlier := leftThrough(classes, "")
+	earlier := cloneRowSecurityClasses(classes)
 	events := earlier["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	for index, target := range events.Targets {

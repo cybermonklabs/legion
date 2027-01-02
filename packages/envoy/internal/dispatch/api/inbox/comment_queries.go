@@ -6,7 +6,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +31,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]con
 		sides[commentID] = side
 		return nil
 	}
-	delivery, err := attempts.Scan(row, nil)
+	delivery, err := conversationkit.ScanCommentDelivery(row, nil)
 	if err != nil {
 		return err
 	}

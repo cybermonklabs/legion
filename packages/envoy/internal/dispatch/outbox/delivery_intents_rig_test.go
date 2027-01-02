@@ -237,7 +237,7 @@ func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Me
 			values ($1, 1, 'steer', '', 'pending', now(), $2)
 			returning claimed_at
 		)
-		insert into delivery_intents (`+storetest.DeliveryIntentColumns+`)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 		select 'message', $1, $3, 1, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
 		id, author, target, created.ID, owner, created.Seq, addressee, model.MessageIdempotencyKey(id, "steer"),
 	); err != nil {
@@ -346,27 +346,18 @@ func eventOfPost(t *testing.T, database *store.Store, eventType, post string) in
 	return id
 }
 
-const intentRowColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
-	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
-	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
-	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id)`
-
 // readDeliveryIntents is every delivery intent the pool holds committed under where (SQL over
-// delivery_intents, with args), oldest first.
+// delivery_intents, with args), oldest first. It reads them with the package's own select list
+// and scanner, so a column the product adds is read here too - first_tried_at, which a reader
+// of its own left out, reading every intent as never tried.
 func readDeliveryIntents(ctx context.Context, database *store.Store, where string, args ...any) ([]model.DeliveryIntent, error) {
 	rows, err := database.Pool.Query(ctx,
-		`select `+intentRowColumns+` from delivery_intents d where `+where+` order by d.created_at, d.id`, args...)
+		`select `+intentSelectColumns+` from delivery_intents d where `+where+` order by created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (intent model.DeliveryIntent, err error) {
-		return intent, row.Scan(
-			&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
-			&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
-			&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
-			&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
-			&intent.CreatedAt, &intent.SettledAt, &intent.EventCreatedAt,
-		)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
+		return scanIntent(row)
 	})
 }
 
@@ -405,40 +396,12 @@ func seedExec(t *testing.T, database *store.Store, what, statement string, args 
 	}
 }
 
-func seedUnqueuedAttempt(t *testing.T, database *store.Store, post, target string, number int, state string) {
-	t.Helper()
-	_, addressee, _ := strings.Cut(target, ":")
-	seedExec(t, database, "the post "+post, `
-		insert into comments (id, direct_session_id, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A post.')
-		on conflict (id) do nothing
-	`, post, addressee)
-	seedExec(t, database, fmt.Sprintf("attempt %d of %s", number, post), `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, requested_by)
-		values ($1, $2, $3, 'steer', $4, '{"kind":"user","id":"alice"}')
-	`, post, target, number, state)
-}
-
-func seedQueuedBeside(t *testing.T, database *store.Store, intent model.DeliveryIntent, prefix string, count int) {
-	t.Helper()
-	seedExec(t, database, "the attempts beside that of "+intent.Target, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, requested_by, created_at)
-		select comment_id, 'session:' || $4::text || n, attempt, delivery, 'pending', requested_by, created_at
-		from comment_deliveries, generate_series(1, $5::int) n where comment_id = $1 and target = $2 and attempt = $3
-	`, intent.PostID, intent.Target, intent.Attempt, prefix, count)
-	seedExec(t, database, "their places in the queue", `
-		insert into delivery_intents (event_id, event_owner, event_seq, post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
-		select event_id, event_owner, event_seq, post_kind, post_id, 'session:' || $2::text || n, attempt, $2::text || n, reason, delivery, dedupe_id || n, created_at
-		from delivery_intents, generate_series(1, $3::int) n where id = $1
-	`, intent.ID, prefix, count)
-}
-
 func ageIntent(t *testing.T, database *store.Store, id string, age time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		update comment_deliveries d
-		set send_queued_at = d.send_queued_at - make_interval(secs => $2), send_first_tried_at = d.send_first_tried_at - make_interval(secs => $2)
-		from delivery_intents i
-		where i.id = $1 and d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		update delivery_intents
+		set created_at = created_at - make_interval(secs => $2), first_tried_at = first_tried_at - make_interval(secs => $2)
+		where id = $1
 	`, id, age.Seconds()); err != nil {
 		t.Fatalf("move the commit and the first try of the delivery intent %s %s back: %v", id, age, err)
 	}
@@ -490,15 +453,12 @@ func awaitFailedTry(t *testing.T, database *store.Store, id string, tries int) m
 // intent of its event's own write is sent by its event's batch, which its event's back-off holds.
 func dueIntent(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	var eventID *int64
-	if err := database.Pool.QueryRow(context.Background(), `
-		update comment_deliveries d set send_next_try_at = now() from delivery_intents i
-		where i.id = $1 and d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
-		returning d.send_event_id`, id).Scan(&eventID); err != nil {
-		t.Fatalf("make the delivery intent %s due: %v", id, err)
+	if _, err := database.Pool.Exec(context.Background(), `
+		with due as (update delivery_intents set next_attempt_at = now() where id = $1 returning event_id)
+		update event_delivery_state set next_attempt_at = now() where id = (select event_id from due) and published_at is null
+	`, id); err != nil {
+		t.Fatalf("make the delivery intent %s and its event due: %v", id, err)
 	}
-	seedExec(t, database, "make the event of the delivery intent due", `
-		update event_delivery_state set next_attempt_at = now() where id = $1 and published_at is null`, eventID)
 }
 
 // fireArmed moves timers past every deadline armed on it now, the resting holder's one retry

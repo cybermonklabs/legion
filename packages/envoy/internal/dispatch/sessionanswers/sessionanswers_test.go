@@ -786,10 +786,8 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 			from generate_series(1, 4000) n
 			returning id, direct_session_id, created_at
 		)
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at,
-			send_key, send_queued_at, send_tries, send_ended_at, send_outcome)
-		select id, 'session:' || direct_session_id, 1, 'btw', direct_session_id, 'sent', created_at,
-			id::text, created_at, 1, created_at, 'sent'
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		select id, 'session:' || direct_session_id, 1, 'btw', direct_session_id, 'sent', created_at
 		from posts
 	`); err != nil {
 		t.Fatalf("seed the deliveries: %v", err)
@@ -856,31 +854,31 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 	}
 }
 
+// requireCommentDeliveryPlan permits only the source's scans of the window, one and a second of the
+// session's failed attempts in a read that marks commands (windows), the two command probes keyed by
+// post ID, and, as of a position (asOf), the one probe by post ID of the attempts of a post another
+// attempt of which moved after the position (takenAtBound), or else the one read by post ID of the
+// attempts of each intent's post (unsettled), not a window scan for each command. As of a position it
+// requires the intent arm to read each intent's receipts by its post (isReceiptLookup) rather than
+// its attempts, and else no read of receipts that a position bounds.
 func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int, subject string, asOf bool) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
 	children := explaintest.Children(nodes)
-	var windowScans, queued, probes, unmoved, attempts int
+	var windowScans, probes, unmoved, attempts int
 	for at, node := range nodes {
 		if node.Relation != "comment_deliveries" {
 			continue
 		}
 		index, cond := node.Index, node.IndexCond
-		if node.Type == "Bitmap Heap Scan" {
-			for _, child := range children[at] {
-				if nodes[child].Type == "Bitmap Index Scan" {
-					index, cond = nodes[child].Index, nodes[child].IndexCond
-				}
-			}
+		if node.Type == "Bitmap Heap Scan" && len(children[at]) == 1 && nodes[children[at][0]].Type == "Bitmap Index Scan" {
+			index, cond = nodes[children[at][0]].Index, nodes[children[at][0]].IndexCond
 		}
 		source := node.Alias == "cd" || node.Alias == "failed"
 		switch {
 		case source && index == "comment_deliveries_session" &&
 			strings.Contains(cond, "(session_id = ") && strings.Contains(cond, "(created_at >= "):
 			windowScans++
-		case node.Alias == "queued" && index == intentsIndex &&
-			strings.Contains(cond, "(target = ") && strings.Contains(cond, "(send_queued_at >= "):
-			queued++
 		case strings.HasPrefix(node.Alias, "unmoved") && strings.Contains(cond, "(comment_id = "):
 			unmoved++
 		case strings.HasPrefix(node.Alias, "settled_attempt") && strings.Contains(cond, "(comment_id = "):
@@ -896,9 +894,9 @@ func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int,
 	if asOf {
 		wantUnmoved, wantAttempts = 1, 0
 	}
-	if windowScans != windows || queued != 1 || probes != 2 || unmoved != wantUnmoved || attempts != wantAttempts {
-		t.Errorf("%s: %d window scans, %d reads of the session's queued attempts, %d command probes, %d probes of a moved post's attempts and %d reads of an intent's post's attempts, both by post ID; want %d, 1, 2, %d and %d:\n%s",
-			subject, windowScans, queued, probes, unmoved, attempts, windows, wantUnmoved, wantAttempts, plan)
+	if windowScans != windows || probes != 2 || unmoved != wantUnmoved || attempts != wantAttempts {
+		t.Errorf("%s: %d window scans, %d command probes, %d probes of a moved post's attempts and %d reads of an intent's post's attempts, both by post ID; want %d, 2, %d and %d:\n%s",
+			subject, windowScans, probes, unmoved, attempts, windows, wantUnmoved, wantAttempts, plan)
 	}
 	if lookup := slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup); lookup != asOf {
 		t.Errorf("%s reads the intents' receipts by a read of %s that names the post and bounds the id: %t, want %t:\n%s",

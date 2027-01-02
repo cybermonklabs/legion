@@ -989,10 +989,9 @@ export type KeptClass = "restored" | "fires" | "server";
  * whose ordinary triggers make the call; PostgreSQL delivers a channel's equal payloads of one
  * transaction once. A payload that reads the trigger's row (`new.`) is sent for each row the
  * restore put back into the table `from` names, read from the snapshot's copy under the alias
- * `new`. Where the function reads another row into a variable and the payload names that
- * variable, `join` gives the rows of that name. block-state.e2e.ts's first row reads the catalog's
- * calls (readSnapshotCatalog, below) and fails on one this list misses, on an entry no trigger
- * sends, and on other tables than those whose triggers send it.
+ * `new`. block-state.e2e.ts's first row reads the catalog's calls (readSnapshotCatalog, below) and
+ * fails on one this list misses, on an entry no trigger sends, and on other tables than those
+ * whose triggers send it.
  */
 export type RestoreNotice =
   | {
@@ -1000,12 +999,7 @@ export type RestoreNotice =
       readonly payload: `'${string}'`;
       readonly tables: readonly string[];
     }
-  | {
-      readonly channel: string;
-      readonly payload: string;
-      readonly from: string;
-      readonly join?: string;
-    };
+  | { readonly channel: string; readonly payload: string; readonly from: string };
 
 export const restoreNotices: readonly RestoreNotice[] = [
   {
@@ -1058,25 +1052,8 @@ export const restoreNotices: readonly RestoreNotice[] = [
     payload: "'review_checks'",
     tables: ["ci_head_evidence"],
   },
-  {
-    channel: "dispatch_delivery_intents",
-    payload: "''",
-    tables: ["comment_deliveries", "delivery_intents"],
-  },
+  { channel: "dispatch_delivery_intents", payload: "''", tables: ["delivery_intents"] },
   { channel: "dispatch_delivery_settings", payload: "''", tables: ["delivery_settings"] },
-  {
-    channel: "dispatch_delivery_settled",
-    from: "delivery_intents",
-    payload: "md5(public.delivery_attempt_wait_key(new.post_id, new.target, new.attempt))",
-  },
-  {
-    channel: "dispatch_delivery_settled",
-    from: "comment_deliveries",
-    join:
-      "JOIN public.delivery_intents queued ON (queued.post_id, queued.target, queued.attempt, " +
-      "queued.dedupe_id) = (new.comment_id, new.target, new.attempt, new.send_key)",
-    payload: "queued.id::text",
-  },
   { channel: "dispatch_edit_notices", payload: "''", tables: ["document_edit_notices"] },
   { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
@@ -1124,8 +1101,8 @@ function restoreNoticeStatements(at: string): string {
       "from" in notice
         ? `        SELECT copy INTO notice_copy FROM ${at}.e2e_tables WHERE name = ${quoted(notice.from)};
         IF notice_copy IS NOT NULL THEN
-          EXECUTE format('SELECT pg_notify(%L, %s) FROM %s AS new %s', ${quoted(notice.channel)},
-            ${quoted(notice.payload)}, notice_copy, ${quoted(notice.join ?? "")});
+          EXECUTE format('SELECT pg_notify(%L, %s) FROM %s AS new', ${quoted(notice.channel)},
+            ${quoted(notice.payload)}, notice_copy);
         END IF;`
         : `        IF EXISTS (SELECT FROM ${at}.e2e_tables
             WHERE name IN (${notice.tables.map(quoted).join(", ")})) THEN

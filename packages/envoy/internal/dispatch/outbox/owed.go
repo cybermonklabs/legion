@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -133,9 +132,8 @@ func (d destination) kind() string {
 var oldestOwedRowSQL = `
 	select coalesce(o.event_id, 0), o.id, coalesce(e.issue_key, e.artifact_id::text, e.project_key, ''), o.since
 	from (
-		(select d.send_event_id as event_id, delivery_attempt_wait_key(d.comment_id, d.target, d.attempt) as id, d.send_queued_at as since
-		 from comment_deliveries d where ` + attempts.WaitsSQL("d") + `
-		 order by d.send_queued_at, d.comment_id, d.target, d.attempt limit 1)
+		(select d.event_id, d.id::text as id, d.created_at as since from delivery_intents d
+		 where d.state = 'pending' order by d.created_at, d.id limit 1)
 		union all
 		(select event_id, '', received_at from outbox_role_copy_expiries
 		 where settled_at is null order by received_at, event_id limit 1)
@@ -146,12 +144,12 @@ var oldestOwedRowSQL = `
 `
 
 var owedRowsOfSQL = `
-	select '` + sendIntent + `' as kind, d.target from comment_deliveries d
-	where ` + attempts.WaitsSQL("d") + ` and (d.send_event_id = $1 or delivery_attempt_wait_key(d.comment_id, d.target, d.attempt) = $2)
+	select '` + sendIntent + `' as kind, d.target, d.addressee from delivery_intents d
+	where d.state = 'pending' and (d.event_id = $1 or d.id::text = $2)
 	union
-	select '` + sendRoleKept + `', 'role:' || role from outbox_role_copy_expiries
+	select '` + sendRoleKept + `', 'role:' || role, '' from outbox_role_copy_expiries
 	where settled_at is null and event_id = $1
-	order by 1, 2
+	order by 1, 2, 3
 `
 
 func (r *owedReader) oldest(ctx context.Context) (*Owed, error) {
@@ -184,7 +182,7 @@ func (r *owedReader) oldest(ctx context.Context) (*Owed, error) {
 	}
 	var kind string
 	var to model.DeliveryIntent
-	if _, err := pgx.ForEachRow(rows, []any{&kind, &to.Target}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &to.Target, &to.Addressee}, func() error {
 		oldest.Destinations = withDestination(oldest.Destinations, kind, intentKey(to, ""))
 		return nil
 	}); err != nil {

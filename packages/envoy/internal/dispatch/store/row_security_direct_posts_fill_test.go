@@ -3,7 +3,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -112,13 +111,7 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 }
 
 func stepsOfTheReleaseBefore() []string {
-	var steps []string
-	for _, fill := range leftThrough(RowSecurityClasses, "").keyFills() {
-		if step := cmp.Or(fill.progress, fill.table); !strings.HasPrefix(step, "direct_posts") {
-			steps = append(steps, step)
-		}
-	}
-	return steps
+	return slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
 }
 
 // setKeyFillSteps stores how far the steps of a key fill have come, beside the row that a server gives each step at its

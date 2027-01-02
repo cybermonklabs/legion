@@ -357,8 +357,8 @@ func commentsShadow(cut string) string {
 // created_at. An attempt no event at the cut dates holds a state the records cannot give (reason
 // E): its state is the empty string and every column a send or a Retry writes is its default
 // (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
-// requested_by null; duplicate false), but for the send_* columns, which the row dates itself.
-// claimed_at is a sender's lease, which no record dates; it is null.
+// requested_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it is
+// null.
 //   - accepted_at and accepted_as: the row's when the take is at or before the cut. The take writes
 //     accepted_at as its transaction's now(), the time its comment.accepted takes.
 //   - withdrawn_at: the row's from the transaction that recorded the withdrawal onward, whose
@@ -368,9 +368,6 @@ func commentsShadow(cut string) string {
 //   - command_outcome and command_outcome_at: the row's for an attempt so dated, once the
 //     transaction that recorded the outcome is at or before the cut.
 //   - queues_unknown_session: the immutable delivery rule written when the attempt is inserted.
-//   - send_*: the event, the key and send_queued_at are the row's from send_queued_at on, the first try from its own time on, and
-//     the end, the outcome, the tries, the last error and the receipt from send_ended_at on. No record dates a single try, its
-//     holder, the time of the next one or the end of a kept copy; those are null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -410,7 +407,7 @@ func commentDeliveriesShadow(cut string) string {
 		case when d.send_queued_at <= ` + cut + ` then d.send_event_seq end as send_event_seq,
 		case when d.send_queued_at <= ` + cut + ` then d.send_key end as send_key,
 		case when d.send_queued_at <= ` + cut + ` then d.send_queued_at end as send_queued_at,
-		case when d.send_ended_at <= ` + cut + ` then d.send_tries end as send_tries,
+		case when d.send_queued_at <= ` + cut + ` then d.send_tries end as send_tries,
 		case when d.send_first_tried_at <= ` + cut + ` then d.send_first_tried_at end as send_first_tried_at,
 		null::timestamptz as send_next_try_at,
 		case when d.send_ended_at <= ` + cut + ` then d.send_last_error end as send_last_error,

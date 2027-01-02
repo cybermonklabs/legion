@@ -379,7 +379,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 // scan's statement gate, so a second batch waits at the gate rather than being refused a second
 // connection (poolguard.ErrNestedAcquire), and both publish once the lock is given back. The lock is
 // on comment_mentions, which that read joins and no earlier read of the batch does: the read of the
-// events' intents reads the attempts too.
+// events' intents reads the attempts' creation too.
 func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -409,7 +409,7 @@ func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing
 		t.Fatalf("lock the mentions: %v", err)
 	}
 
-	decision := backendMatching("left join comment_mentions m on m.comment_id = d.comment_id")
+	decision := backendMatching("from comment_deliveries d")
 	deps.Store = tracedStore(t, database, backendPIDTrace{decision})
 	outbox := holding(t, deps)
 	waitingAtGate := make(chan struct{}, 1)

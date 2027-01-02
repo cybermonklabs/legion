@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -26,17 +27,14 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		matchContentMigration(t, path, migration.Up)
 	}
 	requireNoOtherContentFile(t, rendered)
-	renders := map[string]func() (string, error){
-		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
-		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
-		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
-		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
-	}
-	for _, migration := range leavingMigrations() {
-		renders[migration] = func() (string, error) { return RowSecurityLeavingSQL(migration) }
-	}
-	for name, render := range renders {
+	for name, render := range map[string]func() (string, error){
+		"20270101140020_direct_post_stamps":       RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups":      RowSecurityDirectPostLookupsSQL,
+		"20270101160000_going_rows_closed":        RowSecurityClosedRowsSQL,
+		replyPreviewKeysMigration:                 RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":       RowSecurityCommentActTablesSQL,
+		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+	} {
 		sql, err := render()
 		if err != nil {
 			t.Fatal(err)
@@ -142,7 +140,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 				return held
 			}
 			write("older")
-			if err := database.MigrateThrough(t.Context(), migrationBefore(t, part[0].Version)); err != nil {
+			if _, err := database.applyPending(t.Context(), migrations, pgmigratetest.Through(migrations, migrationBefore(t, part[0].Version))); err != nil {
 				t.Fatal(err)
 			}
 			for _, migration := range part {

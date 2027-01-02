@@ -83,18 +83,6 @@ func (s *laneScene) serveAnEmptyLane(t *testing.T) {
 	waitFor(t, "the first process to read an empty lane under the hold", func() bool { return s.outbox.claims.Load() > 0 })
 }
 
-func (s *laneScene) serveWithNoWake(t *testing.T, turn *duty.Hold) {
-	t.Helper()
-	serving, stopped := poolguard.WithTransactionTracking(t.Context()), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		for hold := turn; hold != nil; hold = s.outbox.standby(serving) {
-			s.outbox.publish(serving, hold)
-		}
-	}()
-	t.Cleanup(func() { testwait.Receive(t, "the first process to stop once the test's context ended", stopped) })
-}
-
 func (s *laneScene) publishAsTheNextHolder(t *testing.T, hold *duty.Hold, written []model.Event) {
 	t.Helper()
 	if end := s.outbox.scan(t.Context(), hold); end != (scanEnd{}) {
@@ -210,24 +198,28 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 		}},
 		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake, _ bool) []model.Event {
 			scene.outbox.holdClock = holds
-			turn := takeHold(t, scene.outbox)
+			atRest := restReading(t, scene.outbox)
+			scene.serveAnEmptyLane(t)
 			stagePublisherHold(t, scene.database, scene.outbox.instance)
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { scene.serveWithNoWake(t, turn) })
+			atRest("the first process to rest on the empty lane, listening")
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
 			scene.takeTheRouteAway(t)
+			turn := scene.outbox.hold.Load()
 			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
 			holds.Set(turn.Deadline())
 			testwait.Receive(t, "the first process to lose its hold at the hold's own deadline", turn.Lost())
 			if err := renewals.Rollback(t.Context()); err != nil {
 				t.Fatalf("let the hold's row go: %v", err)
 			}
+			batches := scene.outbox.claims.Load()
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
 			for range 2 {
 				scene.outbox.signal()
 				waitFor(t, "the first process's pass to take a wake while it waits for the answer", func() bool { return len(scene.outbox.wake) == 0 })
 			}
-			if started := scene.outbox.claims.Load(); started != 1 {
-				t.Fatalf("the first process started %d batches, want only the one that waits for its answer: another one that finds the hold gone ends it", started)
+			if started := scene.outbox.claims.Load() - batches; started != 0 {
+				t.Fatalf("the first process started %d batches after its hold's own deadline, want none: each ends the one that waits for its answer", started)
 			}
 			answer()
 			waitFor(t, "the first process's turn to end", func() bool { return scene.outbox.hold.Load() == nil })
@@ -399,20 +391,6 @@ func listedToTheReader(t *testing.T, database *store.Store) []string {
 	return listed
 }
 
-func changedForTheReader(t *testing.T, database *store.Store, position sessionanswers.Position, upTo int64) []string {
-	t.Helper()
-	change, err := sessionanswers.Changes(t.Context(), database.Pool, *model.ServerViewer, laneReader, false, position, upTo, time.Now().Add(-time.Hour), false, false)
-	if err != nil {
-		t.Fatalf("read what changed in the session's answers: %v", err)
-	}
-	named := make([]string, len(change.Changed))
-	for index, item := range change.Changed {
-		named[index] = item.ID
-	}
-	slices.Sort(named)
-	return named
-}
-
 func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) string {
 	t.Helper()
 	comment, _ := commentOf(event)
@@ -424,12 +402,30 @@ func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) s
 	return comment.ID
 }
 
-func TestALateCopyIsListedOnceItsEventIsPublished(t *testing.T) {
-	t.Parallel()
-	withAndWithoutRecordedRecipients(t, requireListedOnceItsEventIsPublished)
+func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
+	t.Helper()
+	testwait.Until(t, "the recipients' catch-up pass to go by the last event", func() (struct{}, bool) {
+		if _, err := s.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+			t.Fatalf("catch up the recipients: %v", err)
+		}
+		var passed bool
+		if err := s.database.Pool.QueryRow(t.Context(), `
+			select exists (
+				select from event_recipients_catch_up k join event_delivery e on (k.published_at, k.event_id) >= (e.published_at, e.id) where e.id = $1
+			)
+		`, eventID).Scan(&passed); err != nil {
+			t.Fatalf("read whether the catch-up pass went by event %d: %v", eventID, err)
+		}
+		return struct{}{}, passed
+	})
 }
 
-func requireListedOnceItsEventIsPublished(t *testing.T, recorded bool) {
+func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
+	t.Parallel()
+	withAndWithoutRecordedRecipients(t, requireListedPastTheCatchUpPass)
+}
+
+func requireListedPastTheCatchUpPass(t *testing.T, recorded bool) {
 	t.Helper()
 	scene := newLaneScene(t)
 	if !recorded {
@@ -445,25 +441,19 @@ func requireListedOnceItsEventIsPublished(t *testing.T, recorded bool) {
 	lapseHold(t, scene.database, scene.outbox.instance)
 	next, hold := scene.successorOffTheProxy(t)
 	next.publishAsTheNextHolder(t, hold, written)
-	before, changed := []string{}, copied
+	scene.catchUpTheRecipientsPast(t, written[len(written)-1].ID)
+	before := []string{}
 	if recorded {
-		before, changed = copied, []string{}
+		before = copied
 	}
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, before) {
 		t.Fatalf("before its late copies are recorded the session's answers list %v, want %v", listed, before)
-	}
-	position, err := sessionanswers.PositionAt(t.Context(), scene.database.Pool, *model.ServerViewer, written[len(written)-1].ID, time.Now().Add(-time.Hour))
-	if err != nil {
-		t.Fatalf("read the position before the late copies are recorded: %v", err)
 	}
 	answer()
 	scene.requireFenced(t, run)
 	scene.recordLate(t)
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, copied) {
 		t.Errorf("the session's answers list %v, want the comments whose copies it got, %v", listed, copied)
-	}
-	if named := changedForTheReader(t, scene.database, position, position.ID); !slices.Equal(named, changed) {
-		t.Errorf("an after read from before the late copies were recorded names %v, want %v", named, changed)
 	}
 }
 

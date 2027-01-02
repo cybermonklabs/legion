@@ -1336,7 +1336,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The write reads an issue's route in SQL, where a route that does not parse names nobody, so the trigger `issues_route_parses` refuses to store one.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
-  An event with no mark keeps the lookup path, whose record names each session that a copy reached.
+  An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
   Each pass looks up the recipients of an event with no mark again, so if a publisher is killed between a send and its record and the route changes before the next pass, a late copy can follow a newer event to the same session.
   That ends once every waiting event has a mark.
   The lookup path writes a recipient row of a session only once NATS has confirmed its send.
@@ -1349,15 +1349,9 @@ The six share one module, which pins their dependency versions, and one image; t
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
 
-- `internal/dispatch/attempts` writes each attempt to deliver a post (`TestOnlyAttemptsWritesItsTables`).
-  The key fill of `internal/dispatch/store` writes an attempt too, without its lock: its access keys and the author of its error, and no other column (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
-  The release pass `attempt-sends-copy` and the triggers of the database write attempts too, mostly their place in the queue.
-  An attempt is one row of `comment_deliveries`: what its addressee did with the post, its place in the queue that the outbox sends from (the columns that start with `send_`), and the kept copies of it that ended.
-  Its callers decide who gets a post, when it goes and in which order, and the package knows what a write has to hold true and which locks it takes first.
-  The order of the locks is the issue or document, the post, the attempt, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes them.
-  So a relay, a Stop and the end of a kept copy wait for one another in one direction.
-  The sending of an attempt ends by itself: a session can answer before the relay has stored what the listener said, and that answer leaves the sending open until the relay ends it.
-  The tables `delivery_intents` and `kept_delivery_expiries` hold the same values for a process of the build before, and triggers keep them so in both directions, each behind the lock of the attempt.
+- Each statement of the Go code that writes an attempt's row in the queue (`delivery_intents`), or the notice that its kept copy ran out (`kept_delivery_expiries`), locks the attempt (`comment_deliveries`) first.
+  The whole order is the issue or document, the post, the attempt, the row in the queue, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes it.
+  So a relay, a Stop and the end of a kept copy wait for one another in one direction, and a trigger can carry a write of the queue to its attempt without a deadlock.
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.
@@ -2239,7 +2233,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So those indexes are built between two graphs, and an index that never builds does not stop the graphs.
   It also ends the same way, with `store.ErrIndexBuildGaveWay`, where a migration run cancels one of its builds, or a statement of its own session, that holds a partition the migration waits for.
   A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
-  Those reads are the keyword table's reach, the keyword fill's load signal and the activation of search upkeep.
+  Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
   So send nothing on a graph build's connection that writes a row.
   The copy of the work records into the graph (`graphstore.CopyStores`) waits for the open transactions too, and does not pass over such a session: a graph build only delays its proof.
 
@@ -2982,7 +2976,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - Event delivery state lives in `event_delivery_state`, one row keyed by the immutable event id.
   Its only index is the primary key, so changing a delivery value can use a HOT update; an unchanged outcome writes no row.
   `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
-  `event_delivery_publications` holds the publication keys of people's words for session-answer cursors.
+  `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
   Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`, which take every delivery value from those tables.
   Pending commands stay outside the queue, and so do events whose append writes them as published.
   The append writes state in its statement.
@@ -2993,9 +2987,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A settlement that the database refuses for its data is written again owner by owner within the same time limit, so only the owner whose data is refused stays unrecorded; after any other failure every owner of it does.
   The events of an owner left unrecorded are sent again under the same message ids.
   Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
-  A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below a session-answer cursor that no longer waits for the event.
+  A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
   The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
-  So a session-answer cursor waits for a person's event until one minute after its publish (`positionQuery` in `internal/dispatch/sessionanswers`).
   That write locks the events' state rows alone, in id order as a settlement does, names the session among the event's destinations, and schedules nothing again.
 
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
@@ -5006,6 +4999,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role's kept lane stays in the old form too.
   It keeps an issue's old and project names as two names: Dispatch publishes an issue's event once, under its project's name, and an event that an earlier build sent can have a copy recorded under each.
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
+  The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.

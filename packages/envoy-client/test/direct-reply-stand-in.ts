@@ -29,14 +29,13 @@ export interface DirectReplyStandIn {
   answers: (attempt: number) => ReplyAnswer;
 }
 
-export function noRouteAnswer(route: string): Response {
-  return Response.json({ code: "NOT_FOUND", error: `no route for POST ${route}` }, { status: 404 });
-}
-
 function replyAnswer(kind: ReplyAnswer, body: string | undefined): Response {
   switch (kind) {
     case "older build":
-      return noRouteAnswer(REPLIES);
+      return Response.json(
+        { code: "NOT_FOUND", error: `no route for POST ${REPLIES}` },
+        { status: 404 }
+      );
     case "unknown post":
       return Response.json(
         { code: "MESSAGE_NOT_FOUND", error: `no message ${DIRECT_POST}` },

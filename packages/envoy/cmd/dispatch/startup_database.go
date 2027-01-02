@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -183,7 +184,6 @@ func (startup *startupState) openDatabase() {
 		}{
 			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
 			{movedPostWritersReleasePass, "dispatch: give comments what the messages that they were made from say about their writers"},
-			{attemptSendsReleasePass, "dispatch: copy the places in the queue to their attempts"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 			{personNodesReleasePass, "dispatch: fill person_nodes for the ties stored before this release"},
@@ -203,6 +203,16 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			startup.exit(1)
 		}
+	}
+
+	if startup.runner.allows(jobRecipientsCatchUp) {
+		pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL)
+		if err != nil {
+			slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
+			startup.exitBoot()
+		}
+		slog.Info("dispatch: caught up the recipients of the events an older build published",
+			"events", pass.Read, "rows", pass.Written, "bound", pass.Bound, "cursor_waits", pass.Hidden)
 	}
 
 	fileStore, err := openFileStore(ctx, boot)
@@ -247,6 +257,30 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 		}
 		if clock.Real().Sleep(ctx, min(textTreePartitionBootPause, time.Until(deadline))) != nil {
 			return err
+		}
+	}
+}
+
+const recipientsCatchUpInterval = 5 * time.Second
+
+func runRecipientsCatchUp(ctx context.Context, db *store.Store) {
+	ticks := time.NewTicker(recipientsCatchUpInterval)
+	defer ticks.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks.C:
+		}
+		pass, err := db.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: a tick of the recipients' catch-up pass failed", "error", err)
+			}
+		case pass.Written > 0 || pass.Hidden:
+			slog.Info("dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start",
+				"events", pass.Read, "rows", pass.Written, "cursor_waits", pass.Hidden)
 		}
 	}
 }

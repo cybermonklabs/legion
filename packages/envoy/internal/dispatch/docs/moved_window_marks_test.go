@@ -96,7 +96,7 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 	database := openMovedPostsBase(t)
 	moved := movedID(71)
 	writeIndexedBaseMessage(t, database, moved, twoSections)
-	if err := storetest.MigrateWithTheCopyOpen(ctx, database); err != nil {
+	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
 	process := newMovedWindowsProcess(t, database)

@@ -31,6 +31,20 @@ export interface DispatchStack {
   readonly token: string;
   readonly log: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
+  startProcess(process: DispatchProcessOptions): Promise<DispatchProcess>;
+  stopFirst(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export interface DispatchProcessOptions {
+  readonly binary: string;
+  readonly identity?: DispatchIdentity;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface DispatchProcess {
+  readonly url: string;
+  readonly log: string;
   stop(): Promise<void>;
 }
 
@@ -50,6 +64,7 @@ export function useDispatchServerBuild(): () => Promise<string> {
 export interface DispatchStackOptions {
   readonly work: string;
   readonly identity?: DispatchIdentity;
+  readonly binary?: string;
   readonly webDist?: string;
   readonly checkout?: string;
   readonly server?: string;
@@ -154,7 +169,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     directory: string,
     identity: DispatchIdentity | undefined,
     env: Readonly<Record<string, string>>
-  ): Promise<{ readonly url: string; readonly log: string }> => {
+  ): Promise<{ readonly child: Subprocess; readonly url: string; readonly log: string }> => {
     const home = path.join(directory, "home");
     mkdirSync(home, { recursive: true });
     const log = path.join(directory, "dispatch.log");
@@ -199,7 +214,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         return response.ok;
       })
     );
-    return { url, log };
+    return { child: started.child, url, log };
   };
   const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
     const connection = new SQL(database.url);
@@ -212,6 +227,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   try {
     const server =
       prebuilt ??
+      options.binary ??
       (await buildDispatchServer({
         bin: path.join(work, "bin"),
         ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
@@ -220,11 +236,23 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       }));
     options.signal?.throwIfAborted();
     const first = await serve(server, work, options.identity, options.env ?? {});
+    let processes = 0;
     return {
       url: first.url,
       token,
       log: first.log,
       readDatabase: withDatabase,
+      async startProcess(added: DispatchProcessOptions): Promise<DispatchProcess> {
+        processes += 1;
+        const started = await serve(
+          prebuiltServer(added.binary),
+          path.join(work, `process-${processes}`),
+          added.identity ?? options.identity,
+          { ...options.env, ...added.env }
+        );
+        return { url: started.url, log: started.log, stop: () => stopChild(started.child) };
+      },
+      stopFirst: () => stopChild(first.child),
       stop,
     };
   } catch (error) {

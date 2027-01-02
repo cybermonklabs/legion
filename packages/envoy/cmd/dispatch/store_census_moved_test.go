@@ -131,7 +131,7 @@ func movedCensusStore(t *testing.T) *store.Store {
 			($1, 'REL-1', jsonb_build_object('kind', 'user', 'id', $3::text), 'A message only its author wrote.'),
 			($2, 'REL-1', jsonb_build_object('kind', 'session', 'id', $4::text), 'A message only its session wrote.')`,
 		movedCensusByPerson, movedCensusBySession, movedCensusPerson, movedCensusSession)
-	if err := storetest.MigrateWithTheCopyOpen(ctx, db); err != nil {
+	if err := db.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the base's messages through release 1: %v", err)
 	}
 
