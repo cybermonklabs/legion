@@ -9198,6 +9198,34 @@ describe("executeDispatchTool", () => {
         await expect(read(null)).rejects.toThrow(new Error(`No block b1 in ${messageRef}.`));
       });
 
+      test("a block of a post at a past time is read on the issue that holds the post alone", async () => {
+        const asOf = "2026-11-17T09:00:00Z";
+        const unused = () => notFound("no such reference");
+        const held = {
+          id: message,
+          issue_key: "DSP-1",
+          artifact_id: null,
+          anchor: null,
+          body: "Which API?",
+          deleted_at: null,
+        };
+        const post = () =>
+          Response.json(
+            { comment: held, replies: [] },
+            { headers: { [DISPATCH_AS_OF_HEADER]: asOf } }
+          );
+        const read = (key: string, kind: string) =>
+          readBlock(`dispatch://${key}/${kind}/${message}#b-b1`, unused, unused, [], post, asOf)
+            .result;
+
+        for (const kind of ["message", "comment"]) {
+          expect((await read("DSP-1", kind)).text).toContain(`'s text at ${asOf}:\nWhich API?`);
+          await expect(read("CORE-1", kind)).rejects.toThrow(
+            `dispatch://CORE-1/${kind}/${message}#b-b1 names comment ${message} on CORE-1, but it is on DSP-1; name it dispatch://DSP-1/comment/${message}`
+          );
+        }
+      });
+
       test("a comment block no current revision holds is an error naming the block and its comment", async () => {
         const absent = () => notFound(`no block "b9" in comment ${comment}`);
         await expect(readBlock(`${commentRef}#b-b9`, absent, absent).result).rejects.toThrow(

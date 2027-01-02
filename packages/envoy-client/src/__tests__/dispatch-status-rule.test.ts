@@ -556,6 +556,21 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(stdout).not.toContain("did not take effect");
   });
 
+  test("a close whose write landed with its answer lost names the other changes and says that the close was made", async () => {
+    patchAnswer = fieldsAnswer;
+    closeAnswer = { status: 409, body: { code: "KEY_COMMITTED", error: "the answer was lost" } };
+
+    const { code, stdout } = await run(closeWithFields);
+
+    expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, fieldsPatch, closeWrite]);
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("was made, but its answer was lost on the way back (KEY_COMMITTED)");
+    expect(stdout).toContain(
+      `${capitalized(fieldsWritten)}; that write holds the close and its reason`
+    );
+    expect(stdout).toContain("Recipients: unknown; known recipients: session:ses-9 (routed).");
+  });
+
   test("a closing reason over the limit as a whole is refused before anything is read or written", async () => {
     const paragraph = "x".repeat(DISPATCH_EVENT_BODY_MAX / 2);
 

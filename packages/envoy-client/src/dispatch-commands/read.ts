@@ -428,7 +428,7 @@ async function blockAtCut(
   ref: ParsedDispatchRef,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
-  const { client, resolveDocument } = context;
+  const { args, client, input, resolveDocument } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
     new Error(`No block ${blockID} in ${ref.holder} at ${cut.asOf}.${clause}`);
@@ -466,6 +466,14 @@ async function blockAtCut(
     );
   } else {
     const post = (await client.getComment(item.id, cut).catch(orMissing)).comment;
+    await refuseItemOffRef(
+      input.tool,
+      "comment",
+      ref,
+      stringArg(args, "ref"),
+      post,
+      async () => (await resolveDocument(ref.owner, ref.artifact)).artifact.id
+    );
     if (post.deleted_at != null) throw missing(` This ${item.kind} is deleted.`);
     cut.leave(LEFT_OUT.postBlock);
     const body: string | undefined = post.body;
