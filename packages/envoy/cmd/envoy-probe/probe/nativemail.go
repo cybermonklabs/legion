@@ -51,17 +51,23 @@ type nativeMail struct {
 	asksTopic bool
 }
 
+func (m *nativeMail) receives(body string, answer func(nativeclient.Answer) uint64) {
+	m.n.receives(frame{data: []byte(body), mailPath: MailPathNative, reply: func(word string) error {
+		if word == bus.RelayReplyDone {
+			answer(nativeclient.Handled)
+		}
+		return nil
+	}})
+}
+
 func (m *nativeMail) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
 	switch mail := item.Mail; {
 	case item.RecordOnly:
 		answer(nativeclient.Never)
+	case mail == nil:
+		m.giveRoleItem(item, answer)
 	case mail.Message != nil:
-		m.n.receives(frame{data: []byte(mail.Message.Mail.Body), mailPath: MailPathNative, reply: func(word string) error {
-			if word == bus.RelayReplyDone {
-				answer(nativeclient.Handled)
-			}
-			return nil
-		}})
+		m.receives(mail.Message.Mail.Body, answer)
 	case mail.Gap != nil:
 		m.saysGap(mail.Gap.Gap)
 		answer(nativeclient.Handled)
@@ -200,6 +206,9 @@ func (n *nativeSession) start() {
 		return
 	}
 	n.session = session
+	if n.roleName != "" {
+		_ = session.Claim(n.role, true)
+	}
 }
 
 func (n *nativeSession) stop() {

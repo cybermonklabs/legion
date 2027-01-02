@@ -54,9 +54,10 @@ const (
 	PathDirect        = "direct"
 	PathRole          = "role"
 	PathNativeSession = "native_session"
+	PathNativeRole    = "native_role"
 )
 
-var paths = [...]string{PathDirect, PathRole, PathNativeSession}
+var paths = [...]string{PathDirect, PathRole, PathNativeSession, PathNativeRole}
 
 // The mail paths, as the broker names them and as the probe's standard output says over which one a
 // message came: the listener's, and the one of the read service.
@@ -104,8 +105,11 @@ type series struct {
 	duplicates       *metrics.FixedCounter
 }
 
-func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *series {
-	pathLabel := metrics.Label{Name: "path", Values: served}
+func newSeries(registry *metrics.Registry, clk clock.Clock, served []int) *series {
+	pathLabel := metrics.Label{Name: "path"}
+	for _, path := range served {
+		pathLabel.Values = append(pathLabel.Values, paths[path])
+	}
 	s := &series{
 		lastSend: registry.NewFixedGauge(LastSendMetric,
 			"The probe-clock time of the path's last send the listener accepted, in Unix seconds", pathLabel),
@@ -122,8 +126,10 @@ func newSeries(registry *metrics.Registry, clk clock.Clock, served []string) *se
 		duplicates: registry.NewFixedCounter(DuplicatesMetric,
 			"Copies of a message the probe had already received", pathLabel),
 	}
-	if slices.Contains(served, PathNativeSession) {
-		s.lastSend.Set(unixSeconds(clk.Now()), PathNativeSession)
+	for _, path := range []int{nativeSessionPath, nativeRolePath} {
+		if slices.Contains(served, path) {
+			s.lastSend.Set(unixSeconds(clk.Now()), paths[path])
+		}
 	}
 	return s
 }

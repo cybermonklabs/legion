@@ -18,6 +18,7 @@ const (
 	directPath = iota
 	rolePath
 	nativeSessionPath
+	nativeRolePath
 )
 
 const messagePrefix = "envoy-probe"

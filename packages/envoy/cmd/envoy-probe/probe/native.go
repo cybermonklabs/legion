@@ -62,12 +62,15 @@ type nativeSession struct {
 	receives     func(frame)
 	listens      func(ctx context.Context)
 	topic        string
+	roleName     string
+	role         nativeclient.Role
 	turn         chan struct{}
 	ended        chan struct{}
 
 	mu          sync.Mutex
 	over        bool
 	topicsSaid  string
+	roleSaid    string
 	session     *nativeclient.Session
 	rights      nativeclient.Rights
 	open        *nativeConnection
@@ -81,7 +84,8 @@ func (p *Probe) newNativeSession(client *cipherclient.Client, presence native.Pr
 	id := p.settings.NativeSessionID
 	n := &nativeSession{
 		id: id, instance: p.instance, presence: presence, clock: p.clock, log: p.log, out: p.out, client: client,
-		receives: p.handleFrame, listens: p.receiveFromListener, topic: topicPrefix + id, turn: make(chan struct{}, 1), ended: make(chan struct{}),
+		receives: p.handleFrame, listens: p.receiveFromListener, topic: topicPrefix + id,
+		roleName: p.settings.NativeRole, role: nativeRoleOf(p.settings.NativeRole), turn: make(chan struct{}, 1), ended: make(chan struct{}),
 	}
 	n.option, n.keeper = natscred.Session(client)
 	n.series = newNativeSeries(p.registry, n.missingSince)

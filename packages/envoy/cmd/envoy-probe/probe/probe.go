@@ -81,6 +81,7 @@ type Deps struct {
 // Probe is one run of the probe.
 type Probe struct {
 	settings  Settings
+	served    []int
 	clock     clock.Clock
 	lookup    func(string) (string, bool)
 	log       *slog.Logger
@@ -114,13 +115,6 @@ type Probe struct {
 	stopped           bool
 }
 
-func (p *Probe) served() []string {
-	if p.settings.NativeSessionID == "" {
-		return paths[:nativeSessionPath]
-	}
-	return paths[:]
-}
-
 // New is a probe of settings: it registers its series and readies each session's credential, the
 // token file's bearer or, with none, a broker session credential traded for each session, whose
 // first trade it makes here. The session on the native path makes its first trade in Run, so that
@@ -140,37 +134,20 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 		log = slog.Default()
 	}
 	p := &Probe{
-		settings: settings, clock: deps.Clock, lookup: deps.Lookup, log: log,
+		settings: settings, served: settings.paths(), clock: deps.Clock, lookup: deps.Lookup, log: log,
 		out: &output{w: deps.Stdout}, registry: registry, heartbeat: heartbeat,
 		instance: id.New(), epoch: id.New(), run: id.New(), wantRole: true, ctx: context.Background(),
 		afterRetry: func(delay time.Duration, fire func()) { deps.Clock.AfterFunc(delay, fire) },
 	}
-	p.series = newSeries(registry, deps.Clock, p.served())
+	p.series = newSeries(registry, deps.Clock, p.served)
 	for i := range p.paths {
 		p.paths[i].pending = map[uint64]*message{}
 	}
-	p.holder = &listenerSession{id: settings.SessionID, passes: &p.passes, resume: &resumePoint{}}
-	p.sender = &listenerSession{id: settings.SenderID, passes: &p.passes}
-	if settings.TokenFile != "" {
-		reader := natscred.ServiceFile(settings.TokenFile, TokenFileSetting)
-		if _, err := reader.Read(); err != nil {
+	if settings.SessionID != "" {
+		if err := p.newListenerSessions(deps.Getenv); err != nil {
 			return nil, err
 		}
-		client := listenerClient(bearer{reader: reader, base: http.DefaultTransport})
-		p.holder.http, p.sender.http = client, client
-		return p, nil
 	}
-	holder, err := sessionClient(deps.Getenv, settings.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	sender, err := sessionClient(deps.Getenv, settings.SenderID)
-	if err != nil {
-		return nil, err
-	}
-	p.session = holder
-	p.holder.http = listenerClient(cipherclient.NewTokenTransport(holder, nil))
-	p.sender.http = listenerClient(cipherclient.NewTokenTransport(sender, nil))
 	if settings.NativeSessionID != "" {
 		client, err := tradingClient(deps.Getenv, settings.NativeSessionID, MailPathLegacy, MailPathNative)
 		if err != nil {
@@ -180,6 +157,32 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 		p.third = p.native.onListener(listenerClient(cipherclient.NewTokenTransport(client, nil)))
 	}
 	return p, nil
+}
+
+func (p *Probe) newListenerSessions(getenv func(string) string) error {
+	p.holder = &listenerSession{id: p.settings.SessionID, passes: &p.passes, resume: &resumePoint{}}
+	p.sender = &listenerSession{id: p.settings.SenderID, passes: &p.passes}
+	if p.settings.TokenFile != "" {
+		reader := natscred.ServiceFile(p.settings.TokenFile, TokenFileSetting)
+		if _, err := reader.Read(); err != nil {
+			return err
+		}
+		client := listenerClient(bearer{reader: reader, base: http.DefaultTransport})
+		p.holder.http, p.sender.http = client, client
+		return nil
+	}
+	holder, err := sessionClient(getenv, p.settings.SessionID)
+	if err != nil {
+		return err
+	}
+	sender, err := sessionClient(getenv, p.settings.SenderID)
+	if err != nil {
+		return err
+	}
+	p.session = holder
+	p.holder.http = listenerClient(cipherclient.NewTokenTransport(holder, nil))
+	p.sender.http = listenerClient(cipherclient.NewTokenTransport(sender, nil))
+	return nil
 }
 
 func listenerClient(transport http.RoundTripper) *http.Client {
@@ -205,7 +208,7 @@ func tradingClient(getenv func(string) string, own string, paths ...string) (*ci
 		return nil, err
 	}
 	if subject == nil {
-		return nil, fmt.Errorf("%s is unset and %s names no identity, so neither session has a credential to present the listener: name a bearer file, or the machine identity whose broker tokens both sessions trade", TokenFileSetting, cipherclient.IdentityVar)
+		return nil, fmt.Errorf("%s is unset and %s names no identity, so no session has a credential to present the listener: name a bearer file, or the machine identity whose broker tokens the sessions trade", TokenFileSetting, cipherclient.IdentityVar)
 	}
 	projects, err := cipherclient.TradeProjects(getenv)
 	if err != nil {
@@ -269,22 +272,25 @@ func (p *Probe) Run(ctx context.Context) error {
 	defer server.Close()
 	p.out.write(line{Event: "listening", Server: "metrics", Addr: listener.Addr().String()})
 
-	var options []bus.DialOption
-	if p.session != nil {
-		option, keeper := natscred.Session(p.session)
-		options = append(options, bus.WithCredential(option, keeper))
+	if p.holder != nil {
+		var options []bus.DialOption
+		if p.session != nil {
+			option, keeper := natscred.Session(p.session)
+			options = append(options, bus.WithCredential(option, keeper))
+		}
+		conn, err := p.dialListenersHub(ctx, p.holder, options...)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
 	}
-	conn, err := p.dialListenersHub(ctx, p.holder, options...)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
 	if p.native != nil {
 		go p.native.run(ctx, nativeDials(nativeServers, p.native.id, p.lookup))
 	}
-	p.registerAll(ctx)
-	go p.keepRegistered(ctx)
+	if p.holder != nil {
+		p.registerAll(ctx)
+		go p.keepRegistered(ctx)
+	}
 	p.startSending()
 	<-ctx.Done()
 	p.stop()
@@ -478,8 +484,12 @@ func (p *Probe) tick() {
 		return
 	}
 	var sends sync.WaitGroup
-	for path := range p.served() {
-		sends.Go(func() { p.send(path) })
+	for _, path := range p.served {
+		sends.Go(func() {
+			if path != nativeRolePath || p.holdsNativeRole() {
+				p.send(path)
+			}
+		})
 	}
 	sends.Wait()
 }
@@ -497,8 +507,11 @@ func (p *Probe) send(path int) {
 	case rolePath:
 		response, err = p.post(ctx, p.sender.http, publishRoute, listenerwire.PublishRequest{MessageBody: body, Topic: contracts.RoleTopicPrefix + p.settings.Role})
 	case nativeSessionPath:
-		body.SourceSession = p.settings.SessionID
-		response, err = p.post(ctx, p.holder.http, sendRoute, listenerwire.SendRequest{MessageBody: body, TargetSession: p.settings.NativeSessionID})
+		body.SourceSession = p.settings.NativeSessionID
+		response, err = p.post(ctx, p.third.http, sendRoute, listenerwire.SendRequest{MessageBody: body, TargetSession: p.settings.NativeSessionID})
+	case nativeRolePath:
+		body.SourceSession = p.settings.NativeSessionID
+		response, err = p.post(ctx, p.third.http, publishRoute, listenerwire.PublishRequest{MessageBody: body, Topic: contracts.RoleTopicPrefix + p.settings.NativeRole})
 	}
 	result, status, detail := ResultFailed, 0, ""
 	switch {
