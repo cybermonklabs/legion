@@ -1123,6 +1123,13 @@ function journaled(files: [string, string][]): Map<string, string | undefined> {
   );
 }
 
+function allNamed(names: Map<string, string>, why = ""): Map<string, string> {
+  const unknown = [...names].flatMap(([slot, name]) => (place.test(name) ? slot : []));
+  if (unknown.length > 0)
+    throw new Error(`nobody can say which agent is in ${unknown.join(", ")}${why}`);
+  return names;
+}
+
 async function namesBy(
   slots: string[],
   work: Workflow,
@@ -1135,11 +1142,16 @@ async function namesBy(
     away = error;
   });
   if (claimed) return namedBy(slots, work, claimed);
-  const names = namedBy(slots, work, await disk());
-  const unknown = slots.filter((slot) => place.test(names.get(slot) ?? slot));
-  if (unknown.length > 0)
-    throw new Error(`nobody can say which agent is in ${unknown.join(", ")}: ${away}`);
-  return names;
+  return allNamed(namedBy(slots, work, await disk()), `: ${away}`);
+}
+
+function ownIn(files: [string, string][], work: Workflow, role: string) {
+  const slots = files.map(([path]) => path.split("/")[1]);
+  const names = namedBy(slots, work, journaled(files));
+  const agents = agentsIn(work, role);
+  const own = slots.filter((slot) => agents.includes(names.get(slot) ?? ""));
+  if (own.length === 0) throw new Error(`the disk has no journal of an agent of ${role}`);
+  return { names, own, watched: [...new Set([...agents, ...own])] };
 }
 
 async function runningIn(issue: string, work: Workflow, processes: Process[]) {
@@ -1424,16 +1436,11 @@ async function recordsOf(issue: string, token: string) {
 
 type TurnEnd = { turn: string; number: number; at: string; reason: string; confirmed?: boolean };
 function turnsIn(files: [string, string][], work: Workflow, role: string) {
+  const { names, own } = ownIn(files, work, role);
+  allNamed(names);
   const slotIn = (path: string) => path.split("/")[1];
-  const names = namedBy(
-    files.map(([path]) => slotIn(path)),
-    work,
-    journaled(files)
-  );
-  const agents = agentsIn(work, role);
-  const own = files.filter(([path]) => agents.includes(names.get(slotIn(path)) ?? ""));
-  if (own.length === 0) throw new Error(`the disk has no journal of an agent of ${role}`);
-  return own.map(([path, text]) => {
+  const ofRole = files.filter(([path]) => own.includes(slotIn(path)));
+  return ofRole.map(([path, text]) => {
     const { open, ends = [] } = JSON.parse(text);
     return {
       agent: names.get(slotIn(path)),
@@ -2031,9 +2038,12 @@ function slotsOf(running: { slot: string; agent: string }[], keys: string[]): st
   const own = running.filter(({ agent }) => keys.includes(agent));
   return [...new Set([...keys, ...own.map(({ slot }) => slot)])];
 }
-async function targetOf(issue: string, who: string, role: string, pod: Pod): Promise<Target> {
+function mustKnow(who: string): void {
   if (!["agent", "envoy-agent", "launcher", "daemon"].includes(who))
     throw new Error(`nobody is called ${who}`);
+}
+async function targetOf(issue: string, who: string, role: string, pod: Pod): Promise<Target> {
+  mustKnow(who);
   const work = await workOf(issue);
   const running = await runningIn(issue, work, processesIn(await inPod(pod, "bun", "-e", listing)));
   return { who, role, agents: slotsOf(running, agentsIn(work, role)) };
@@ -2130,25 +2140,27 @@ const watchIn = (watched: Watched) =>
     `await (${killAfterWrite})(${JSON.stringify(watched)});`,
   ].join("\n");
 
-async function takesCommands(issue: string): Promise<Pod> {
-  const until = Date.now() + 10 * 60 * 1000;
+async function insist<T>(act: () => Promise<T>, seconds = 600, pause = 1000): Promise<T> {
+  const until = Date.now() + seconds * 1000;
   for (;;)
     try {
-      const pod = await needPod(issue);
-      await inPod(pod, "true");
-      return pod;
+      return await act();
     } catch (error) {
       if (Date.now() > until) throw error;
-      await Bun.sleep(1000);
+      await Bun.sleep(pause);
     }
 }
 
 // The end of the launcher ends this call too, so its exit says nothing once the line is there.
 async function killAfter(issue: string, step: string, who: string, role: string) {
   if (!writes.includes(step)) throw new Error(`nothing is written as ${step}`);
-  const pod = await takesCommands(issue);
-  const target = await targetOf(issue, who, role, pod);
-  const dirs = target.agents.map((agent) => `${stateDir}/${agent}/agent`);
+  mustKnow(who);
+  const { pod, agents } = await insist(async () => {
+    const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
+    return { pod, agents: ownIn(await filesOf(pod, findJournals), work, role).watched };
+  });
+  const target = { who, role, agents };
+  const dirs = agents.map((agent) => `${stateDir}/${agent}/agent`);
   const command = ["bun", "-e", watchIn({ target, dirs, step, seconds: 1800, later: 120 })];
   const line = await firstLine(
     "exec",
@@ -2758,17 +2770,43 @@ async function selfTest() {
       { agent: "a-2", open: null, ends: [] },
     ]
   );
-  for (const [what, journals] of [
-    ["the turns without a journal", []],
-    ["the turns with the journal of another role", [ofTester]],
-    ["the turns with a journal that names no agent", [journalOf("place-1", {})]],
+  const ofOne = journalOf("place-2", { conversation: { id: "s1" } });
+  const nameless = journalOf("place-1", {});
+  const nobodyOf = "the disk has no journal of an agent of implementer";
+  for (const [what, journals, want] of [
+    ["the turns without a journal", [], nobodyOf],
+    ["the turns with the journal of another role", [ofTester], nobodyOf],
+    ["the turns with a journal that names no agent", [nameless], nobodyOf],
+    [
+      "the turns with one journal that names no agent",
+      [ofOne, nameless],
+      "nobody can say which agent is in place-1",
+    ],
   ] as const)
     try {
       turnsIn([...journals], inTurns, "implementer");
-      same(what, "taken", "refused");
+      same(what, "taken", want);
     } catch (error) {
-      same(what, (error as Error).message, "the disk has no journal of an agent of implementer");
+      same(what, (error as Error).message, want);
     }
+  same(
+    "the directories to watch of an agent in a place where no process runs",
+    ownIn([ofOne, ofTester, nameless], inTurns, "implementer").watched,
+    ["implementer", "a-1", "a-2", "place-2"]
+  );
+  let tries = 0;
+  const late = async () => {
+    tries += 1;
+    return ownIn(tries < 3 ? [nameless] : [ofOne], inTurns, "implementer").own;
+  };
+  same("a place that gets its name late", [await insist(late, 60, 1), tries], [["place-2"], 3]);
+  same(
+    "a place that gets no name",
+    await insist(async () => ownIn([nameless], inTurns, "implementer"), 0, 1).catch(
+      (error: Error) => error.message
+    ),
+    nobodyOf
+  );
 
   same(
     "the doors",
