@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 _PARTS = {
     "rolescenarios_groups_test": ["TestARoleGoesOnWithOneStoreOfTheGroups"],
+    "rolescenarios_killed_leader_test": ["TestTheServerThatLeadsTheMailIsKilled"],
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
     "rolescenarios_older_test": ["TestAnOlderLeaseIsNotBelieved"],
     "rolescenarios_order_test": [
@@ -28,6 +29,7 @@ go_test(
         "clock_test.go",
         "end_test.go",
         "holder_test.go",
+        "killed_leader_test.go",
         "loss_test.go",
         "older_test.go",
         "order_test.go",
@@ -41,15 +43,27 @@ go_test(
         "-test.skip",
         anchored([test for tests in _PARTS.values() for test in tests]),
     ],  # keep
-    data = ["//packages/envoy/cmd/listener:testdata/dispatch-frames.json"],  # keep
+    data = [
+        "//bazel/tools:nats_server_2_15_4",
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
+    ],  # keep
     deadline = 60,  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+        }],
+        "command": "nats-server",
+    })},  # keep
     shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
@@ -58,6 +72,7 @@ go_test(
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/processhub",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/presence",
@@ -66,6 +81,7 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
