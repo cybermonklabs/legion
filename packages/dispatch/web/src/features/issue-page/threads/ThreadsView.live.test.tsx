@@ -15,7 +15,11 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import {
+  commentAnswer,
+  commentThreadsAnswer,
+  movedThreadPage,
+} from "../../../__tests__/comment-fixture";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
@@ -25,6 +29,7 @@ import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
+import type { CommentRead } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -77,6 +82,7 @@ const TEXT = commentThread("c1d04870");
 const FILLER = commentThread("678608f6");
 const QUIET = commentThread("cc70d974");
 const [OLDEST, POST] = (COMMENTS_NEXT.threads ?? []) as [CommentThreadRow, CommentThreadRow];
+const POST_READ = commentReplyToBody as unknown as CommentRead;
 const ASKED = (MESSAGES.threads ?? []).find((row) => row.message.id.startsWith("882e100d"));
 const AGENTS_ROW = AGENTS_PAGE.threads?.[0];
 const AGENTS = AGENTS_ROW?.message.id ?? "";
@@ -202,7 +208,7 @@ function unreadRow(thread: CommentThreadRow, reply: Comment): MyReplyRow {
 }
 
 interface ThreadRead {
-  readonly body: unknown;
+  readonly body: CommentRead;
   readonly held?: Promise<void>;
 }
 
@@ -233,21 +239,27 @@ function answerServer(start: Partial<Server>): Server {
     messages: MESSAGES,
     messagesHeld: undefined,
     replies: REPLIES,
-    threads: new Map([[POST.comment.id, { body: commentReplyToBody }]]),
+    threads: new Map([[POST.comment.id, { body: POST_READ }]]),
     threadReads: new Map(),
     ...start,
   };
   answerThreads();
   answerRequests(
-    http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+    http.get("/api/v2/issues/:key/comment-threads", async ({ request }) => {
       const query = new URL(request.url).searchParams;
-      if (query.get("person") === "none") return Response.json(movedThreadPage(server.agents));
+      if (query.get("person") === "none") {
+        return Response.json(commentThreadsAnswer(movedThreadPage(server.agents)));
+      }
       if (query.has("before")) {
-        return server.commentsNext === null ? Response.error() : Response.json(server.commentsNext);
+        return server.commentsNext === null
+          ? Response.error()
+          : Response.json(commentThreadsAnswer(server.commentsNext));
       }
       await server.commentsHeld;
       await server.messagesHeld;
-      return Response.json(releaseOneFirstPage(server.comments, server.messages));
+      return Response.json(
+        commentThreadsAnswer(releaseOneFirstPage(server.comments, server.messages))
+      );
     }),
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
     http.get("/api/v1/issues/:key/events", async () => {
@@ -257,13 +269,13 @@ function answerServer(start: Partial<Server>): Server {
     http.get("/api/v1/me/replies", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
     ),
-    http.get("/api/v1/comments/:id", async ({ params }) => {
+    http.get("/api/v2/comments/:id", async ({ params }) => {
       const id = String(params.id);
       const answer = server.threads.get(id);
       if (answer === undefined) return undefined;
       server.threadReads.set(id, (server.threadReads.get(id) ?? 0) + 1);
       await answer.held;
-      return Response.json(answer.body);
+      return Response.json(commentAnswer(answer.body));
     })
   );
   return server;
@@ -529,7 +541,7 @@ describe("live updates (R14)", () => {
     let commentReads = 0;
     answerRequests(
       http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
-      http.get("/api/v1/comments/:id", ({ params }) => {
+      http.get("/api/v2/comments/:id", ({ params }) => {
         if (params.id !== AGENTS) return undefined;
         commentReads += 1;
         return Response.json(comment404Body, { status: 503 });
@@ -741,7 +753,7 @@ describe("live updates (R14)", () => {
       replies: { ...REPLIES, rows: waiting, total: waiting.length },
     });
     answerRequests(
-      http.get("/api/v1/comments/:id", ({ params }) =>
+      http.get("/api/v2/comments/:id", ({ params }) =>
         params.id === OLDEST.comment.id ? Response.error() : undefined
       )
     );
@@ -768,7 +780,7 @@ describe("live updates (R14)", () => {
     const threadRead = Promise.withResolvers<void>();
     const drawn = drawAt(threadsAt(), undefined, {
       replies: { ...REPLIES, rows: waiting, total: waiting.length },
-      threads: new Map([[POST.comment.id, { body: commentReplyToBody, held: threadRead.promise }]]),
+      threads: new Map([[POST.comment.id, { body: POST_READ, held: threadRead.promise }]]),
     });
     const scroll = stubWindowScroll();
     const scrollBy = spyOn(window, "scrollBy");

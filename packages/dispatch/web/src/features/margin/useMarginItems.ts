@@ -362,7 +362,6 @@ async function readIssueMarginComments(
       api.listCommentThreads(
         key,
         { artifact, before: cursor, limit: MAX_THREAD_PAGE_LIMIT },
-        undefined,
         signal
       )
     );

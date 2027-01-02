@@ -1,4 +1,6 @@
-import type { AskThreadPage, CommentThreadPage } from "@legion/contracts";
+import type { AskThreadPage } from "@legion/contracts";
+import { commentThreadPage } from "../web/src/api/comment-pages";
+import { routeUrl } from "../web/src/api/paths";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
 import { nextFrames } from "./frames";
@@ -52,6 +54,11 @@ const LIST_READS = ["comments", "asks"] as const;
 
 type ListRead = (typeof LIST_READS)[number];
 
+const LIST_ROUTES = {
+  asks: "/api/v1/issues/{key}/asks",
+  comments: "/api/v2/issues/{key}/comment-threads",
+} as const;
+
 interface ListPage {
   readonly read: ListRead;
   readonly asked: string | null;
@@ -70,7 +77,7 @@ interface Watch {
 
 async function pageOf(read: ListRead, response: Response) {
   if (read === "comments") {
-    const answer: CommentThreadPage = await response.json();
+    const answer = commentThreadPage(await response.json());
     return { ids: (answer.threads ?? []).map((row) => row.comment.id), next: answer.before };
   }
   const answer: AskThreadPage = await response.json();
@@ -101,9 +108,7 @@ async function watchPage(page: Page, key: string): Promise<Watch> {
   const pages: Promise<ListPage>[] = [];
   page.on("response", (response) => {
     const url = new URL(response.url());
-    const read = LIST_READS.find(
-      (name) => url.pathname === `/api/v1/issues/${encodeURIComponent(key)}/${name}`
-    );
+    const read = LIST_READS.find((name) => url.pathname === routeUrl(LIST_ROUTES[name], { key }));
     if (
       read === undefined ||
       response.request().method() !== "GET" ||

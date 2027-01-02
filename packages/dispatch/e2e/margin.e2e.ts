@@ -79,11 +79,14 @@ test("the Spec margin reads its thread and replies without downloading unanchore
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const path = `/api/v1/issues/${issue.key}/comments`;
-    const reads: URL[] = [];
+    const path = `/api/v2/issues/${issue.key}/comment-threads`;
+    const listed = new RegExp(`^/api/v\\d/issues/${issue.key}/comment(?:s|-threads)$`, "u");
+    const reads: string[] = [];
     page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (request.method() === "GET" && url.pathname === path) reads.push(url);
+      const { pathname, searchParams } = new URL(request.url());
+      if (request.method() === "GET" && listed.test(pathname)) {
+        reads.push(`${pathname} ${searchParams.get("artifact")}`);
+      }
     });
     const [answer] = await Promise.all([
       page.waitForResponse(
@@ -101,9 +104,7 @@ test("the Spec margin reads its thread and replies without downloading unanchore
     await expect(card.getByText("Visible margin reply", { exact: true })).toBeVisible();
     const bytes = (await answer.body()).length;
     console.log(`Spec margin: ${reads.length} comment reads, ${bytes} decoded body bytes`);
-    expect(reads.map((url) => url.searchParams.get("artifact"))).toEqual([
-      issue.primary_artifact_id,
-    ]);
+    expect(reads).toEqual([`${path} ${issue.primary_artifact_id}`]);
     expect(bytes).toBeLessThan(50_000);
   } finally {
     await context.close();
