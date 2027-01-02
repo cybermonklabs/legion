@@ -58,17 +58,14 @@ func readMergeBotGroupPageSight(ctx context.Context, q store.Queryer, records me
 	}
 	slices.Sort(numbers)
 	numbers = slices.Compact(numbers)
-	ranked, err := readMergeBotGroupRanks(ctx, records, viewer, repo, day, numbers)
+	ranked, err := readMergeBotGroupRanks(ctx, records, repo, day, numbers)
 	if err != nil {
 		return mergeBotSight{}, err
 	}
 	return readMergeBotSight(ctx, q, viewer, repo, ranked, numbers)
 }
 
-func readMergeBotGroupRanks(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, numbers []int) ([]mergebot.Member, error) {
-	if viewer.All {
-		return nil, nil
-	}
+func readMergeBotGroupRanks(ctx context.Context, records mergebotstore.Reader, repo string, day time.Time, numbers []int) ([]mergebot.Member, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	return records.DayGroupRanks(ctx, repo, day, numbers)
 }
