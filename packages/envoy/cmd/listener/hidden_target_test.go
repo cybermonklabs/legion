@@ -158,8 +158,9 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 		return reads
 	}
 	drain()
+	asked := h.moves.reads.asked.Load()
 	do()
-	return drain()
+	return append(drain(), fmt.Sprintf("%d requests for a record of moves", h.moves.reads.asked.Load()-asked))
 }
 
 func loseSessionBucket(t *testing.T, rig *edgeRig, held ...string) {
@@ -229,14 +230,14 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 	knownNotOpen := func(_ *testing.T, h *hiddenTargetRig) { h.deps.known = new(session.KnownSessions) }
 	noList := func(_ *testing.T, h *hiddenTargetRig) { h.offset.Store(int64(privateProjectsStale + time.Minute)) }
 	movesUnanswered := func(_ *testing.T, h *hiddenTargetRig) { h.moves.reads.fail.Store(true) }
+	damagedMove := func(t *testing.T, h *hiddenTargetRig) { h.moves.damage(t, hiddenOnNewPath) }
 	lookedAtMoves := func(t *testing.T, h *hiddenTargetRig) {
-		h.moves.damage(t, hiddenOnNewPath)
 		h.moves.put(t, hiddenStopped, moveEnded(native.SideLegacy, true))
 		h.putListEntry(t, hiddenStopped, "PRIV", func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) })
 		h.moves.look(t)
 	}
-	const movesSeen = "every record of moves seen"
-	askedAlways := []string{hiddenOnNewPath, hiddenStopped}
+	const unreadableMove, movesSeen, movesSeenThenLost = "a record of moves that does not decode", "every record of moves seen", "every record of moves seen, and then no answer"
+	readsApart := map[string][]string{unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
 	type fault = func(*testing.T, *hiddenTargetRig)
 	for _, state := range []struct {
 		name   string
@@ -277,8 +278,9 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		{"the log without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) { h.losesTheLog(t) }}, false,
 			statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"the records of moves without an answer", []fault{movesUnanswered}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
-		{movesSeen, []fault{lookedAtMoves}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
-		{movesSeen + ", and then no answer", []fault{lookedAtMoves, movesUnanswered}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{unreadableMove, []fault{damagedMove}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{movesSeen, []fault{damagedMove, lookedAtMoves}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{movesSeenThenLost, []fault{damagedMove, lookedAtMoves, movesUnanswered}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
@@ -287,7 +289,6 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHiddenTargetRig(t)
-			seen := strings.HasPrefix(state.name, movesSeen)
 			for _, set := range state.faults {
 				set(t, h)
 			}
@@ -335,7 +336,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 					got := cells[i][j+1]
 					switch {
 					case !slices.Contains(shown[target], route.name):
-						if got.answered != missing.answered || got.counted != missing.counted || !slices.Equal(got.reads, missing.reads) && !(seen && slices.Contains(askedAlways, target)) {
+						if got.answered != missing.answered || got.counted != missing.counted || !slices.Equal(got.reads, missing.reads) && !slices.Contains(readsApart[state.name], target) {
 							t.Errorf("%s of %s answers %s (counted %t) after %q\nwant the answer of a missing one, %s (counted %t) after %q",
 								route.name, target, got.answered, got.counted, got.reads, missing.answered, missing.counted, missing.reads)
 						}

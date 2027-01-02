@@ -144,7 +144,7 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 	if unread {
 		return n.pathUnread(sessionID, &sideNotKnownError{lack: sessionpath.LacksRead})
 	}
-	return nativeRecipient{path: away.path, asked: true, logged: true}
+	return nativeRecipient{path: away.path, logged: true}
 }
 
 func (r nativeRecipient) woken(sessionID string, read legionEntryRead) (string, legionEntryRead) {
