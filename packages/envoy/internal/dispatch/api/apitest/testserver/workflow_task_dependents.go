@@ -56,6 +56,7 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client
 		outbox.New(outbox.Deps{
 			Store:              tour.Database,
 			Publisher:          client,
+			RoleSender:         api.ServerDepsForTest(tour.Served).RoleSender,
 			Broker:             api.ServerDepsForTest(tour.Served).Events,
 			Listen:             tour.Database.Pool.Listener,
 			Events:             wake,

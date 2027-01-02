@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -34,6 +35,11 @@ func (UnclaimedRoles) Holder(context.Context, string) (dispatchenvoy.RoleHolder,
 
 func (UnclaimedRoles) Session(context.Context, string) (dispatchenvoy.Session, error) {
 	return dispatchenvoy.Session{}, dispatchenvoy.ErrNotFound
+}
+
+// Send answers that the message is kept for the role's next holder.
+func (UnclaimedRoles) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
 }
 
 // HeldRoles resolves each role to the session that Hold gave it last, and every other role as one that nobody claims.
@@ -60,6 +66,15 @@ func (h *HeldRoles) Silence(session string, lastSeen int64) {
 		h.silent = map[string]int64{}
 	}
 	h.silent[session] = lastSeen
+}
+
+// Send answers that the role's holder has the message, or that it is kept where no live session holds the role.
+func (h *HeldRoles) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	holder := h.Of(request.Role)
+	if held, err := h.Session(ctx, holder); holder == "" || err != nil || held.State != dispatchenvoy.StateLive {
+		return UnclaimedRoles{}.Send(ctx, request)
+	}
+	return rolesend.Answer{Outcome: rolesend.Delivered, EventID: request.Envelope.EventID, Holder: holder}
 }
 
 func (h *HeldRoles) Of(role string) string {

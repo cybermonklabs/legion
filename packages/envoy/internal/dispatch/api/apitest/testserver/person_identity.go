@@ -148,7 +148,7 @@ func (r *IdentityRig) Publish(t *testing.T, issue string) {
 			Store: r.Database, Publisher: apitest.AcceptingPublisher{}, Broker: r.Deps.Events,
 			Listen:      r.Database.Pool.Listener,
 			Intents:     RelayOf(r.Deps),
-			RoleHolders: holder, Sessions: holder,
+			RoleHolders: holder, Sessions: holder, RoleSender: holder,
 		}).Run(ctx)
 	}()
 	defer func() {

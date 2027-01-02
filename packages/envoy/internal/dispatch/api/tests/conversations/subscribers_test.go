@@ -1965,6 +1965,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: rig.database, Publisher: client, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
+			RoleSender: rig.deps.RoleSender,
 		}).Run(ctx)
 	}()
 	defer func() {

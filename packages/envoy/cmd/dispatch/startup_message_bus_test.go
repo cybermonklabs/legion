@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 type windowSender interface {
@@ -145,8 +146,12 @@ func startWithOutbox(t *testing.T, urls ...string) (state *startupState, exit fu
 
 func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (state *startupState, exit func()) {
 	t.Helper()
+	caller, err := dispatchenvoy.NewRoleCaller(testMachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
-	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
+	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: testMachineID, RoleCaller: caller}, met: metrics.New(),
 		natsTries: envoybustest.StartTries{Clock: startClock}, natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeNATS := state.connectMessageBus()

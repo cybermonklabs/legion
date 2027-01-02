@@ -4,7 +4,6 @@ package writes_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,9 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -31,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -159,42 +154,27 @@ func requireOneLeftOutWarning(t *testing.T, logs *logtest.Buffer, event int64, r
 	}
 }
 
-// longRoles drives an issue's events to its route's role through a real outbox, its stream and
-// its kept lanes.
+// longRoles drives an issue's events to its route's role through a real outbox and the role service's stand-in.
 type longRoles struct {
 	handler  http.Handler
 	database *store.Store
-	client   *envoybustest.Client
 	issue    string
-	// held resolves every role to one live holder, and unheld to none that lives.
-	held, unheld outbox.Deps
-	unheldBy     *envoytest.Envoy
+	roles    *envoytest.Envoy
+	deps     outbox.Deps
 }
 
 func newLongRoles(t *testing.T) *longRoles {
 	t.Helper()
-	_, url := testnats.Start(t)
-	client, err := envoybustest.ConnectOwningStream([]string{url})
-	if err != nil {
-		t.Fatalf("connect the bus client: %v", err)
-	}
-	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	rig := &longRoles{handler: handler, database: database, client: client,
+	rig := &longRoles{handler: handler, database: database, roles: envoytest.New(t),
 		issue: apitest.CreateInteractionIssue(t, handler, "TEST", "A role past the subject bound", "A spec").Key}
-	rig.held = outbox.Deps{
-		Store: database, Publisher: client, Broker: deps.Events, Listen: database.Pool.Listener,
-		RoleHolders: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{}, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
+	rig.deps = outbox.Deps{
+		Store: database, Publisher: apitest.AcceptingPublisher{}, Broker: deps.Events, Listen: database.Pool.Listener,
+		RoleHolders: rig.roles.Roles(nil), Sessions: rig.roles.Direct(), RoleSender: rig.roles.RoleSends(nil, time.Minute),
+		Intents:     api.ServerBackgroundForTest(served).RelayIntent,
 		Undelivered: api.ServerBackgroundForTest(served).Undelivered,
 	}
-	rig.unheld = rig.held
-	rig.unheldBy = envoytest.New(t)
-	rig.unheld.RoleHolders, rig.unheld.Sessions = rig.unheldBy.Roles(nil), rig.unheldBy.Direct()
 	return rig
-}
-
-func (rig *longRoles) claimForAGoneHolder(role string) {
-	rig.unheldBy.Hold(role, "long-role-holder-gone")
 }
 
 func (rig *longRoles) routeTo(t *testing.T, role string) {
@@ -245,24 +225,19 @@ func (rig *longRoles) childAdded(t *testing.T) int64 {
 	return event
 }
 
-func (rig *longRoles) runOutbox(t *testing.T, deps outbox.Deps, what string, done func() (string, bool)) {
+func (rig *longRoles) Publish(t *testing.T, events ...int64) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(deps).Run(ctx)
+		outbox.New(rig.deps).Run(ctx)
 	}()
 	defer func() {
 		cancel()
 		testwait.Receive(t, "the outbox to stop once cancelled", stopped)
 	}()
-	testwait.Until(t, what, done)
-}
-
-func (rig *longRoles) Publish(t *testing.T, deps outbox.Deps, events ...int64) {
-	t.Helper()
-	rig.runOutbox(t, deps, fmt.Sprintf("the outbox to publish the events %v", events), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the outbox to publish the events %v", events), func() (string, bool) {
 		var left int
 		if err := rig.database.Pool.QueryRow(context.Background(),
 			`select count(*) from event_delivery where id = any($1) and published_at is null`, events).Scan(&left); err != nil {
@@ -272,150 +247,69 @@ func (rig *longRoles) Publish(t *testing.T, deps outbox.Deps, events ...int64) {
 	})
 }
 
-// copies is every copy of event the stream holds on subject.
-func (rig *longRoles) Copies(t *testing.T, subject string, event int64) []envoybustest.StoredMessage {
+// requireOneCopy reads what the role service stored: one message of event for role, which holder has, or which is kept where
+// holder is empty.
+func (rig *longRoles) requireOneCopy(t *testing.T, role, holder string, event int64) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	var copies []envoybustest.StoredMessage
-	for seq := uint64(1); ; {
-		stored, err := rig.client.NextStoredMessage(ctx, subject, seq)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return copies
-		}
-		if err != nil {
-			t.Fatalf("read the stream after %d: %v", seq, err)
-		}
-		if rig.envelope(t, stored).SourceEventID == strconv.FormatInt(event, 10) {
-			copies = append(copies, stored)
-		}
-		seq = stored.Sequence + 1
+	copies := slices.DeleteFunc(rig.roles.Sends(), func(send envoytest.Send) bool {
+		return send.Role != role || send.Post != strconv.FormatInt(event, 10) || send.Duplicate
+	})
+	if len(copies) != 1 || copies[0].Session != holder {
+		t.Errorf("the role of %d bytes got %d messages of event %d, want one with the session %q", len(role), len(copies), event, holder)
+	}
+	if !rig.Recorded(t, event, subjectnamestest.RoleTopic(role)) {
+		t.Errorf("event %d does not record the role's subject", event)
 	}
 }
 
-func (rig *longRoles) envelope(t *testing.T, stored envoybustest.StoredMessage) contracts.Envelope {
+func (rig *longRoles) Recorded(t *testing.T, event int64, subject string) bool {
 	t.Helper()
-	var item contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &item); err != nil {
-		t.Fatalf("decode the copy at %d: %v", stored.Sequence, err)
-	}
-	return item
-}
-
-// recorded is whether event's record names subject reached, and whether it names it refused.
-func (rig *longRoles) Recorded(t *testing.T, event int64, subject string) (reached, refused bool) {
-	t.Helper()
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select $2 = any(published_destinations), coalesce(refused_destinations ? $2, false) from event_delivery where id = $1
-	`, event, subject).Scan(&reached, &refused); err != nil {
+	var reached bool
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select $2 = any(published_destinations) from event_delivery where id = $1`, event, subject).Scan(&reached); err != nil {
 		t.Fatalf("read event %d's record: %v", event, err)
 	}
-	return reached, refused
+	return reached
 }
 
-// expireKeptCopy stores the listener's notice that role's kept copy of event expired.
-func (rig *longRoles) expireKeptCopy(t *testing.T, role string, event int64) {
-	t.Helper()
-	copies := rig.Copies(t, envoybustest.KeptRoleSubject(role), event)
-	if len(copies) != 1 {
-		t.Fatalf("the lane of the role of %d bytes holds %d copies of event %d, want one", len(role), len(copies), event)
-	}
-	item := rig.envelope(t, copies[0])
-	if err := rig.client.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
-		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   envoybustest.KeptCopyAttempt(copies[0].MsgID, item.DedupeKey, role),
-		DedupeKey: item.DedupeKey, Sequence: copies[0].Sequence,
-		KeptAt: copies[0].Time.UnixMilli(), DroppedAt: copies[0].Time.Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatalf("store the expiry notice of the kept copy: %v", err)
-	}
-}
-
-func (rig *longRoles) expiries(t *testing.T, event int64) int {
-	t.Helper()
-	var count int
-	if err := rig.database.Pool.QueryRow(context.Background(),
-		`select count(*) from outbox_role_copy_expiries where event_id = $1`, event).Scan(&count); err != nil {
-		t.Fatalf("count the expiries of event %d: %v", event, err)
-	}
-	return count
-}
-
-// A route bounds no role's name. A role of 3,000 bytes gets its row and its copy, the event records its
-// subject, and nothing waits behind it: a repeat of the batch gives the holder no second copy, the
-// owner's next event goes out, and the notice that its kept copy expired is passed over and leaves the
-// next role's notice handled. Such a copy is kept only while a claim of the role stands.
+// A route bounds no role's name. A role of 3,000 bytes gets its row and its message, the event records its
+// subject, and nothing waits behind it: a repeat of the batch brings the holder no second message, and the
+// owner's next event goes out, also where the role is kept for its next holder.
 func TestALongRoleGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	t.Parallel()
 	rig := newLongRoles(t)
-	holder := contracts.LegacyAgentSubject("role-holder")
+	const holder = "role-holder"
 	role := apitest.RandText(3000)
+	rig.roles.Set(envoytest.Live(holder, "Holder"))
+	rig.roles.Hold(role, holder)
 	rig.routeTo(t, role)
 	event := rig.Comment(t)
 	if reason := recordedReasonOf(t, rig.database, event, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
 		t.Errorf("the comment's event records the role with the reason %q, want %q", reason, model.RecipientReasonRoute)
 	}
-	rig.Publish(t, rig.held, event)
-	if copies := rig.Copies(t, holder, event); len(copies) != 1 {
-		t.Errorf("the holder has %d copies of the comment's event, want one", len(copies))
-	}
-	if reached, _ := rig.Recorded(t, event, subjectnamestest.RoleTopic(role)); !reached {
-		t.Error("the comment's event does not record the role's subject")
-	}
+	rig.Publish(t, event)
+	rig.requireOneCopy(t, role, holder, event)
 
-	// A process that dies between the stream's answers and its record leaves the event as it was
-	// read, and the next one sends every copy again.
+	// A process that dies between the role service's answer and its record leaves the event as it was
+	// read, and the next one sends it again.
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		update event_delivery_state set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1
 	`, event); err != nil {
 		t.Fatalf("leave the event as a batch that never recorded it: %v", err)
 	}
 	next := rig.Comment(t)
-	rig.Publish(t, rig.held, event, next)
+	rig.Publish(t, event, next)
 	for _, sent := range []int64{event, next} {
-		if copies := rig.Copies(t, holder, sent); len(copies) != 1 {
-			t.Errorf("after the repeated batch the holder has %d copies of event %d, want one", len(copies), sent)
-		}
+		rig.requireOneCopy(t, role, holder, sent)
 	}
 
-	long, other := apitest.RandText(3000), "the-next-role"
-	rig.claimForAGoneHolder(long)
-	rig.routeTo(t, long)
+	kept := apitest.RandText(3000)
+	rig.roles.Hold(kept, "long-role-holder-gone")
+	rig.routeTo(t, kept)
 	persons, agents := rig.Comment(t), rig.childAdded(t)
-	rig.Publish(t, rig.unheld, persons, agents)
-	for _, event := range []int64{persons, agents} {
-		if reached, _ := rig.Recorded(t, event, subjectnamestest.RoleTopic(long)); !reached {
-			t.Errorf("event %d, whose copy is kept, does not record the role's subject", event)
-		}
-	}
-	rig.expireKeptCopy(t, long, persons)
-	rig.expireKeptCopy(t, long, agents)
-	rig.routeTo(t, other)
-	last := rig.Comment(t)
-	rig.Publish(t, rig.unheld, last)
-	rig.expireKeptCopy(t, other, last)
-	rig.runOutbox(t, rig.unheld, "the outbox to handle the next role's expiry notice", func() (string, bool) {
-		handled := rig.expiries(t, last)
-		return fmt.Sprintf("%d expiries recorded", handled), handled == 1
-	})
-	for _, event := range []int64{persons, agents} {
-		if recorded := rig.expiries(t, event); recorded != 0 {
-			t.Errorf("the long role's notice of event %d recorded %d expiries, want it passed over", event, recorded)
-		}
-	}
-
-	// Past NATS's own limit on a subject no lookup or keep can name the role, which refuses it for
-	// good.
-	unsendable := apitest.RandText(contracts.SubjectMaxBytes + 100)
-	rig.routeTo(t, unsendable)
-	refused := rig.Comment(t)
-	rig.routeTo(t, other)
-	after := rig.Comment(t)
-	rig.Publish(t, rig.unheld, refused, after)
-	if reached, refused := rig.Recorded(t, refused, subjectnamestest.RoleTopic(unsendable)); reached || !refused {
-		t.Errorf("a role no subject can name reads reached: %t and refused: %t, want it refused for good", reached, refused)
-	}
-	if copies := rig.Copies(t, envoybustest.KeptRoleSubject(other), after); len(copies) != 1 {
-		t.Errorf("the next role's lane has %d copies of the owner's next event, want one", len(copies))
+	rig.Publish(t, persons, agents)
+	for _, sent := range []int64{persons, agents} {
+		rig.requireOneCopy(t, kept, "", sent)
 	}
 }
 

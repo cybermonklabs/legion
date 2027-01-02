@@ -19,7 +19,7 @@ func RunOutboxBeside(t *testing.T, deps core.Deps, publisher outbox.Publisher) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: publisher, Broker: deps.Events,
+			Store: deps.Store, Publisher: publisher, Broker: deps.Events, RoleSender: deps.RoleSender,
 			Listen: deps.Store.Pool.Listener, Intents: RelayOf(deps), Logger: deps.Logger,
 		}).Run(ctx)
 	}()

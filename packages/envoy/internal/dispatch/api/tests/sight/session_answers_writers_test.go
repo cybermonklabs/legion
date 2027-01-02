@@ -598,7 +598,7 @@ func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher out
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: rig.Database, Publisher: publisher, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener,
-			RoleHolders: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{}, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
+			RoleHolders: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{}, RoleSender: apitest.UnclaimedRoles{}, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
 		}).Run(ctx)
 	}()
 	defer func() {

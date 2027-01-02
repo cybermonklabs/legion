@@ -91,7 +91,7 @@ func relayBesideDeps(served *api.ServerForTest, publisher outbox.Publisher) outb
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:      api.ServerDepsForTest(served).Events,
 		Listen:      api.ServerDepsForTest(served).Store.Pool.Listener,
-		RoleHolders: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
+		RoleHolders: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{}, RoleSender: apitest.ClaimedRole{},
 		Intents:         api.ServerBackgroundForTest(served).RelayIntent,
 		Undelivered:     api.ServerBackgroundForTest(served).Undelivered,
 		SessionCopyForm: api.ServerDepsForTest(served).SessionCopyForm,

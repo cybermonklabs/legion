@@ -38,7 +38,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: client, Broker: api.ServerDepsForTest(served).Events, Listen: database.Pool.Listener,
-			RoleHolders: stand.Roles(nil), Sessions: stand.Direct(), KeptLanes: client,
+			RoleHolders: stand.Roles(nil), Sessions: stand.Direct(), RoleSender: api.ServerDepsForTest(served).RoleSender, KeptLanes: client,
 			Intents: api.ServerBackgroundForTest(served).RelayIntent, Undelivered: api.ServerBackgroundForTest(served).Undelivered,
 		}).Run(ctx)
 	}()

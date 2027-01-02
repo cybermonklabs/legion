@@ -101,7 +101,7 @@ func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func())
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: apitest.AcceptingPublisher{}, Broker: deps.Events,
 			Listen: deps.Store.Pool.Listener, Clock: timers, Intents: testserver.RelayOf(deps),
-			RoleHolders: roles, Sessions: roles,
+			RoleHolders: roles, Sessions: roles, RoleSender: roles,
 		}).Run(ctx)
 	}()
 	return func() {

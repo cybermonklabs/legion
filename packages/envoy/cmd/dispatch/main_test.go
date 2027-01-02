@@ -104,6 +104,7 @@ func headerIdentityEnvironment(overrides map[string]string) map[string]string {
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		machineIDSetting:                   testMachineID,
 	}
 	for name, value := range overrides {
 		values[name] = value
@@ -120,6 +121,7 @@ func iapIdentityEnvironment(overrides map[string]string) map[string]string {
 		"DISPATCH_IDENTITY":      "iap",
 		"DISPATCH_IAP_AUDIENCE":  testIAPAudience,
 		"DISPATCH_SIGNIN_DOMAIN": "example.com",
+		machineIDSetting:         testMachineID,
 	}
 	for name, value := range overrides {
 		values[name] = value
@@ -227,6 +229,7 @@ func noSignInEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DATABASE_URL":         "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN": "agent-token",
+		machineIDSetting:       testMachineID,
 	}
 	for name, value := range overrides {
 		values[name] = value

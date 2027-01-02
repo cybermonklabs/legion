@@ -35,7 +35,7 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 			Store: database, Publisher: AcceptingPublisher{}, Broker: events.NewBroker(),
 			Listen:      database.Pool.Listener,
 			Events:      wake,
-			RoleHolders: UnclaimedRoles{}, Sessions: UnclaimedRoles{},
+			RoleHolders: UnclaimedRoles{}, Sessions: UnclaimedRoles{}, RoleSender: UnclaimedRoles{},
 		}).Run(ctx)
 	}()
 	defer func() {
