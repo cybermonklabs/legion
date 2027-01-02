@@ -505,7 +505,7 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 
 	began := time.Now()
 	s.deliver(t, credentialSession, floodHost, flood-restart)
-	t.Logf("%d requests opened in %s, %d at a time", flood-restart, time.Since(began), cap(s.service.opening))
+	t.Errorf("%d requests opened in %s, %d at a time", flood-restart, time.Since(began), cap(s.service.opening))
 	testwait.Until(t, "each request of the flood to wait, be refused or be dropped", func() (int64, bool) {
 		n := room.waiting.Load() + room.refusing.Load() + int64(droppedFor(t, s.registry, dropPastBounds))
 		return n, n == flood
