@@ -1,6 +1,7 @@
 import { createHash, type Hash, randomBytes, randomUUID } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, mkdir, open, stat } from "node:fs/promises"
+import { constants as osConstants } from "node:os"
 import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -28,7 +29,7 @@ import {
   sameBinding,
   type Unavailable,
 } from "@legion/envoy-client/host/records"
-import { lockCalls } from "./advisory-lock"
+import { LOCK_EX, LOCK_NB, lockCalls, wouldBlock } from "./advisory-lock"
 
 export interface HostFileRecordsOptions {
   readonly file: string
@@ -136,9 +137,9 @@ async function lockedStep<T>(
     const system = lockCalls()
     for (;;) {
       check()
-      if (system.flock(lock.fd, 2 | 4) === 0) break
+      if (system.flock(lock.fd, LOCK_EX | LOCK_NB) === 0) break
       const errno = system.errno()
-      if (errno !== 4 && errno !== 11 && !(process.platform === "darwin" && errno === 35))
+      if (errno !== osConstants.errno.EINTR && !wouldBlock(errno))
         throw new Error(`Host record advisory lock failed with errno ${errno}`)
       await delay(5)
     }
