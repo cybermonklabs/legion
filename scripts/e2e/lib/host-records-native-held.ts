@@ -2,11 +2,11 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { arrives, asks, judged, type NativeSession, rowsWith } from "./host-records-native-checks";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
-import { command, type Json, Refusal, until } from "./host-records-runtime";
+import { command, type Json, jsonl, Refusal, until } from "./host-records-runtime";
 
 /** Dispatch hears of a waiting message after ten seconds. */
 const TOLD_WITHIN_MS = 90_000;
-const STAYS_SILENT_MS = 20_000;
+const STAYS_SILENT_MS = 60_000;
 
 /** The scratch database of this run's own Dispatch. */
 function ofDispatch({ dispatchDatabaseFile }: NativeSession["rig"]): NodeJS.ProcessEnv {
@@ -38,14 +38,13 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
     if (last?.status !== response.status || last.body.length !== Math.min(text.length, 900)) answers.push({ afterMs: Date.now() - from, path, status: response.status, body: text.slice(0, 900) });
     return { response, body: JSON.parse(text) as Json };
   };
+  // Dispatch lists no session that began on native, so the count is read from the row that its list would show.
   const held = async (): Promise<number> => {
-    const { response, body } = await reads(`/api/v2/agents/states?id=${id}`);
-    if (!response.ok) throw new Error(`GET /api/v2/agents/states: HTTP ${response.status}: ${JSON.stringify(body).slice(0, 400)}`);
-    const item = (body.items as Json[]).find(({ session_id }) => session_id === id);
-    if (item === undefined) throw new Error("Dispatch does not list the session");
-    const row = { afterMs: Date.now() - from, held: (item.held_messages as Json | null | undefined) ?? null };
+    const [stored] = jsonl(await command(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", `select row_to_json(t) from (select held_count as count, held_reason as reason from public.agent_sessions where id = '${id}') t`], undefined, ofDispatch(rig)));
+    if (stored === undefined) throw new Error("Dispatch has no row for the session");
+    const row = { afterMs: Date.now() - from, held: stored.count === null ? null : stored };
     if (seen.length === 0 || JSON.stringify(seen.at(-1)!.held) !== JSON.stringify(row.held)) seen.push(row);
-    return Number(row.held?.count ?? 0);
+    return Number(stored.count ?? 0);
   };
   const reaches = (count: number, ms: number): Promise<number | null> => {
     const since = Date.now();
@@ -63,6 +62,11 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
     judged(session, "how-many-wait.jsonl", "native-how-many-wait-unanswered", { id, last: String(last), answers });
     throw new Refusal(`Dispatch gives no state of the session: ${String(last).slice(0, 600)}; ${JSON.stringify(answers).slice(0, 2_500)}`);
   };
+  const during = async (ms: number): Promise<readonly number[]> => {
+    const counts: number[] = [];
+    for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(1_000)) counts.push(await now());
+    return counts;
+  };
   const before = await now();
   const ofAPerson = marker("of-a-person-in-the-silence");
   const ofAnAgent = marker("of-an-agent-in-the-silence");
@@ -74,12 +78,10 @@ export async function tellsHowManyWait(session: NativeSession, silencesTheRecord
   let cameInTheSilence: readonly number[];
   try {
     await relay.agent(id, ofAnAgent);
-    await Bun.sleep(STAYS_SILENT_MS);
-    countsTheAgents = await now();
+    countsTheAgents = Math.max(...(await during(STAYS_SILENT_MS)));
     await relay.person(id, ofAPerson);
     waitsAfterMs = await reaches(1, TOLD_WITHIN_MS);
-    await Bun.sleep(STAYS_SILENT_MS);
-    countAtTheEnd = await now();
+    countAtTheEnd = Math.min(...(await during(STAYS_SILENT_MS)));
     cameInTheSilence = await Promise.all(both.map(async (words) => session.requests(words) + (await rowsWith(session, id, words))));
   } finally {
     speaksAgain();

@@ -152,7 +152,7 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
     const says = await Promise.all(all.map(async ({ words }) => (await cardsOf(words)).map((card) => (card.includes(HANDLED_ELSEWHERE) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing"))));
     const told = await Promise.all(all.map(({ id }) => attemptsOf(session, id)));
     const outcome = mark === undefined ? null : ((await relay.commandOutcome(old, all.at(-1)!.id).catch((error: unknown) => `unread: ${String(error).slice(0, 200)}`)) ?? null);
-    found = { then, old, fresh, all, inTheNew, readInTheNew, savedOnNative, givenBack: await givenBackNow(), moved: { code: end.code, tookMs: end.tookMs }, before, savedAtTheStop, waits, isSaved, toldAtTheStop, stopped, after, atTheEnd, says, ranInTheNew, ranAtTheEnd: ran(), toldBefore, told, outcome, first: await inTheOld(first), probe: await inTheOld(probe), late: await inTheOld(late), lateFrames: relayFrames(session, [old], [late]) };
+    found = { then, isSentLater, old, fresh, all, inTheNew, readInTheNew, savedOnNative, givenBack: await givenBackNow(), moved: { code: end.code, tookMs: end.tookMs }, before, savedAtTheStop, waits, isSaved, toldAtTheStop, stopped, after, atTheEnd, says, ranInTheNew, ranAtTheEnd: ran(), toldBefore, told, outcome, first: await inTheOld(first), probe: await inTheOld(probe), late: await inTheOld(late), lateFrames: relayFrames(session, [old], [late]) };
   } finally {
     goesOn();
     unwatch();
@@ -171,6 +171,7 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
   assert.deepEqual([found.first, found.late], [1, 1], "Another message does not show once");
   if (Number(found.lateFrames) === 0) throw new Refusal("The relay did not carry the last message, so the program was not on it");
   assert.equal(found.ranAtTheEnd, found.ranInTheNew, "The saved command ran in the old conversation");
+  if (found.isSentLater === true) assert.equal(found.ranInTheNew, 1, "The command does not run once in the newer conversation");
   if (then === "stop") {
     assert.equal((found.stopped as Json).outcome, "stopped", JSON.stringify(found.stopped));
     const says = found.says as string[][];

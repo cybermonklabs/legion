@@ -179,6 +179,7 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack, is
     await until("the newer conversation to save Envoy's answer for the older one", answerFor, MAIL_MS, session.log).catch((error: unknown) => {
       throw new Refusal(`Envoy did not answer the newer conversation for the older one: ${String(error).slice(0, 900)}`);
     });
+    if ((await stores.lists()).every(({ isHandover }) => isHandover !== true)) throw new Refusal("Envoy has answered, and has not given the older conversation's place to the newer one");
   }
   const answerBeforeTheReturn = (await answerFor()) ?? null;
   const namedBeforeTheReturn = await isNamed();
@@ -187,6 +188,7 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack, is
   const listsOfTheOlder = async (): Promise<number> =>
     (await session.records(old)).filter((row) => JSON.stringify(row).replaceAll('\\"', '"').includes('"payload":{"list":{')).length;
   const listsBeforeTheReturn = await listsOfTheOlder();
+  if (isAnswered && listsBeforeTheReturn === 0) throw new Refusal("The record of the older conversation has no list, so a new one can't be told from it");
   let back: Json;
   if (how === "in a new program for each") {
     await session.stopInOrder();
@@ -331,6 +333,8 @@ export async function clearsAfterASecondProgram(session: NativeSession): Promise
   const openFrom = Date.now();
   await Bun.sleep(LATE_COPY_MS);
   const ended = await closes();
+  const { ends } = ended as { ends?: readonly Json[] };
+  if (ends?.some(({ session_id }) => session_id !== old)) throw new Refusal(`The second program had another conversation: ${JSON.stringify(ended)}`);
   const wasOpenForMs = Date.now() - openFrom;
   await Bun.sleep(LATE_COPY_MS);
   const between = marker("for-the-first-program-again");
