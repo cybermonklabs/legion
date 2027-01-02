@@ -348,7 +348,7 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, through graphstore.Wr
 	write.Pointer.Changes = true
 	switch write.Action {
 	case PointerRetarget:
-		return graphstore.RetargetThrough(ctx, tx, through, write.Pointer, write.ToKind, write.ToID)
+		return graphstore.Retarget(ctx, tx, through, write.Pointer, write.ToKind, write.ToID)
 	case PointerRetract:
 		held, err := holdsPointer(ctx, tx, write.Pointer)
 		if err != nil {

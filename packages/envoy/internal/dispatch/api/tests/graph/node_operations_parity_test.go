@@ -58,14 +58,16 @@ type likeAnswer struct {
 
 type likeRig struct {
 	testserver.WriteRig
-	t    *testing.T
-	pair [2]*likeIssue
-	seen map[string]bool
+	t      *testing.T
+	people http.Handler
+	pair   [2]*likeIssue
+	seen   map[string]bool
 }
 
 func newLikeRig(t *testing.T) *likeRig {
 	t.Helper()
 	rig := &likeRig{WriteRig: testserver.NewWriteRig(t, testserver.TestServerOptions{}), t: t, seen: map[string]bool{}}
+	rig.people, _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database})
 	for index := range rig.pair {
 		rig.pair[index] = rig.seed()
 	}
@@ -90,7 +92,7 @@ func (r *likeRig) as(class apitest.CredentialClass, method, path string, body ma
 
 func (r *likeRig) created(what, login, path string, body map[string]any) string {
 	r.t.Helper()
-	response := apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, path, body, login)
+	response := apitest.DispatchRequest(r.t, r.people, http.MethodPost, path, body, login)
 	apitest.RequireTaken(r.t, what, response, http.StatusCreated)
 	written := apitest.DecodeBody[struct {
 		Address string `json:"address"`
@@ -103,7 +105,7 @@ func (r *likeRig) lens(issue, on, kind, login string, more map[string]any) issue
 	r.t.Helper()
 	body := map[string]any{"on": on, "kind": kind}
 	maps.Copy(body, more)
-	response := apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", body, login)
+	response := apitest.DispatchRequest(r.t, r.people, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", body, login)
 	apitest.RequireTaken(r.t, login+"'s "+kind+" lens", response, http.StatusCreated)
 	return apitest.DecodeBody[issues.LensInvokedForTest](r.t, response)
 }
@@ -111,24 +113,24 @@ func (r *likeRig) lens(issue, on, kind, login string, more map[string]any) issue
 func (r *likeRig) seed() *likeIssue {
 	r.t.Helper()
 	const question = "Ship the cache this week?"
-	filed := apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
+	filed := apitest.DispatchRequest(r.t, r.people, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "One of two like issues", "force": true,
 		"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n\n" +
 			":::ask{#q1 urgency=\"med\" multiple=\"false\"}\n" + question + "\n\n- Ship: Now.\n- Hold: Later.\n:::\n",
 	}, "alice")
 	issue := apitest.CreatedIssue(r.t, "file a like issue", filed)
-	apitest.AwaitIndexedAskBlock(r.t, r.Handler, issue.PrimaryArtifactID, "q1", question)
+	apitest.AwaitIndexedAskBlock(r.t, r.people, issue.PrimaryArtifactID, "q1", question)
 	like := &likeIssue{key: issue.Key, nodes: map[string]string{}}
 	under, spec := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key+"/spec"
-	like.alike = append(like.alike, issue.PrimaryArtifactID, "<the spec>", apitest.BlockAskID(r.t, r.Handler, issue.Key, "q1"), "<the block's ask>")
+	like.alike = append(like.alike, issue.PrimaryArtifactID, "<the spec>", apitest.BlockAskID(r.t, r.people, issue.Key, "q1"), "<the block's ask>")
 	like.nodes["the issue"], like.nodes["the spec"] = "dispatch://"+issue.Key, spec
 	like.nodes["a requirement block"], like.nodes["an ask block"] = refs.BlockRef(spec, "r1"), refs.BlockRef(spec, "q1")
 
-	checks := apitest.UploadDocument(r.t, r.Handler, under, "verification.md", apitest.TwoChecks).Artifact
+	checks := apitest.UploadDocument(r.t, r.people, under, "verification.md", apitest.TwoChecks).Artifact
 	like.alike = append(like.alike, checks.ID, "<the checks>")
 	document := "dispatch://" + issue.Key + "/artifact/" + checks.Slug
 	like.nodes["a check block"], like.nodes["another check block"] = refs.BlockRef(document, "k1"), refs.BlockRef(document, "k2")
-	like.holds("a result", refs.StoreRef(refs.ResultNodeKind, apitest.RecordResultAsSession(r.t, r.Handler, issue.Key, apitest.BrokerTestSession,
+	like.holds("a result", refs.StoreRef(refs.ResultNodeKind, apitest.RecordResultAsSession(r.t, r.people, issue.Key, apitest.BrokerTestSession,
 		apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{})).ID))
 
 	earlier := r.lens(issue.Key, spec, "trade-off", "alice", nil)
@@ -144,13 +146,13 @@ func (r *likeRig) seed() *likeIssue {
 	for _, name := range []string{"a constraint", "another constraint"} {
 		like.holds(name, r.created(name, "alice", under+"/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}))
 	}
-	like.holds("an ask", "dispatch://"+issue.Key+"/ask/"+apitest.CreateIssueAsk(r.t, r.Handler, issue.Key, "Is the cache on?"))
-	comment := apitest.CreateThreadComment(r.t, r.Handler, issue.Key, map[string]any{"body": "The first remark.\n\nThe second remark."}, "alice").ID
+	like.holds("an ask", "dispatch://"+issue.Key+"/ask/"+apitest.CreateIssueAsk(r.t, r.people, issue.Key, "Is the cache on?"))
+	comment := apitest.CreateThreadComment(r.t, r.people, issue.Key, map[string]any{"body": "The first remark.\n\nThe second remark."}, "alice").ID
 	like.holds("a comment", "dispatch://"+issue.Key+"/comment/"+comment)
 	like.nodes["a comment's block"] = like.nodes["a comment"] + "#b-b1"
 	like.holds("a message", "dispatch://"+issue.Key+"/message/"+r.created("a message", "alice", under+"/messages", map[string]any{"body": "Every write keeps its order."}))
 
-	written := apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/node-operations", map[string]any{"ops": []map[string]any{
+	written := apitest.DispatchRequest(r.t, r.people, http.MethodPost, "/api/v2/issues/"+issue.Key+"/node-operations", map[string]any{"ops": []map[string]any{
 		{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": like.nodes["a message"]},
 		{"op": "create", "kind": "check", "text": "Two writes read back in order.", "serves": []string{"op:1"}, "fields": map[string]string{"when": "after_merge"}},
 		{"op": "create", "kind": "supersession", "under": like.nodes["a comment"]},
@@ -167,13 +169,11 @@ func (r *likeRig) seed() *likeIssue {
 
 	gone := r.lens(issue.Key, spec, "trade-off", "alice", nil).Address
 	like.holds("a gone lens", gone)
-	apitest.RequireTaken(r.t, "take a lens to gone", apitest.WriteStateAs(r.t, r.Handler, issue.Key, gone, graphstore.StateGone, "alice"), http.StatusOK)
-	deleted := apitest.UploadDocument(r.t, r.Handler, under, "notes.md", "The notes of the cache.\n").Artifact
+	apitest.RequireTaken(r.t, "take a lens to gone", apitest.WriteStateAs(r.t, r.people, issue.Key, gone, graphstore.StateGone, "alice"), http.StatusOK)
+	deleted := apitest.UploadDocument(r.t, r.people, under, "notes.md", "The notes of the cache.\n").Artifact
 	like.alike = append(like.alike, deleted.ID, "<the notes>")
 	like.holds("a lens on a deleted document", r.lens(issue.Key, "dispatch://"+issue.Key+"/artifact/"+deleted.Slug, "trade-off", "alice", nil).Address)
-	if answer := apitest.DispatchRequest(r.t, r.Handler, http.MethodDelete, "/api/v1/artifacts/"+deleted.ID, nil, "alice"); answer.Code >= http.StatusBadRequest {
-		r.t.Fatalf("delete the notes: status=%d body=%s", answer.Code, answer.Body.String())
-	}
+	apitest.MarkDeleted(r.t, r.Database, deleted.ID, 1)
 	return like
 }
 
@@ -254,6 +254,15 @@ func (r *likeRig) compare(class apitest.CredentialClass, what string, old func(l
 	return routed
 }
 
+func (r *likeRig) sawRefused(codes ...apicode.Code) {
+	r.t.Helper()
+	for _, code := range codes {
+		if !r.seen[code.Name()] {
+			r.t.Errorf("no request of this test is refused %s, so it compares no such refusal", code.Name())
+		}
+	}
+}
+
 func (r *likeRig) state(class apitest.CredentialClass, name, asked string) likeAnswer {
 	r.t.Helper()
 	return r.compare(class, asked+" on "+name, func(like *likeIssue) (string, string, map[string]any) {
@@ -294,7 +303,7 @@ func (r *likeRig) pointer(class apitest.CredentialClass, name string, pointer li
 // TestAStateOrPointersOperationDoesWhatItsRouteDoes sends each request to the state route and the
 // pointers route of one issue, and as an operation of node-operations to the same node of an issue
 // seeded alike: both give one status, code and wording, and write the same tuples, node rows and
-// events, for each kind of node and each class of credential.
+// events, for each kind of node.
 func TestAStateOrPointersOperationDoesWhatItsRouteDoes(t *testing.T) {
 	t.Parallel()
 	rig := newLikeRig(t)
@@ -364,6 +373,18 @@ func TestAStateOrPointersOperationDoesWhatItsRouteDoes(t *testing.T) {
 		}
 	}
 
+	rig.sawRefused(apicode.NotFound, apicode.NodeGone, apicode.ArtifactDeleted, apicode.InvalidAttributeValue, apicode.NodeNotProposed,
+		apicode.NodeStateNotWritable, apicode.AskHoldsState, apicode.PointerInput, apicode.InvalidPointer, apicode.PointerAlreadyAsserted)
+}
+
+// TestAStateOrPointersOperationAnswersEachCredentialAsItsRouteDoes compares the same two ways for
+// each class of credential, on a person's lens and on the lens that the credential invoked.
+func TestAStateOrPointersOperationAnswersEachCredentialAsItsRouteDoes(t *testing.T) {
+	t.Parallel()
+	rig := newLikeRig(t)
+	browser := rig.Class(t, "browser")
+	const has, triggered = graphstore.TupleHasKind, graphstore.TupleTriggeredBy
+
 	for _, class := range rig.Classes {
 		own := 0
 		for _, like := range rig.pair {
@@ -379,8 +400,8 @@ func TestAStateOrPointersOperationDoesWhatItsRouteDoes(t *testing.T) {
 			if own != len(rig.pair) && strings.HasPrefix(name, "the own") {
 				continue
 			}
-			rig.pointer(class, name, likePointer{has, retargets, lensKinds[2], lensKinds[0]})
-			rig.pointer(class, name, likePointer{triggered, appends, "an earlier lens", ""})
+			rig.pointer(class, name, likePointer{has, issuekit.PointerRetarget, lensKinds[2], lensKinds[0]})
+			rig.pointer(class, name, likePointer{triggered, issuekit.PointerAppend, "an earlier lens", ""})
 			for _, asked := range []string{
 				graphstore.StateOvertaken, graphstore.StateProposed, graphstore.StateSettled, graphstore.StateLive, graphstore.StateGone, graphstore.StateLive,
 			} {
@@ -392,15 +413,7 @@ func TestAStateOrPointersOperationDoesWhatItsRouteDoes(t *testing.T) {
 		}
 	}
 
-	for _, code := range []apicode.Code{
-		apicode.NotFound, apicode.NodeGone, apicode.ArtifactDeleted, apicode.InvalidAttributeValue, apicode.NodeNotProposed, apicode.SettleNotPermitted,
-		apicode.StateNotPermitted, apicode.NodeStateNotWritable, apicode.AskHoldsState, apicode.PointerInput, apicode.InvalidPointer,
-		apicode.PointerAlreadyAsserted, apicode.ActorKind,
-	} {
-		if !rig.seen[code.Name()] {
-			t.Errorf("no request of this test is refused %s, so it compares no such refusal", code.Name())
-		}
-	}
+	rig.sawRefused(apicode.SettleNotPermitted, apicode.StateNotPermitted, apicode.ActorKind)
 }
 
 // TestAnOperationOnABlockWhoseIndexIsOwedIsRefusedAsItsRouteRefusesIt: the refusal keeps its words and
