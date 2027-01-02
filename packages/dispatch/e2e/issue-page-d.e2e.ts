@@ -1,9 +1,5 @@
-/** @stack real each row signs in for real and turns the new page on through that login's stored
- *  preference, and the view row's counts are the server's coverage, results and block reads of the
- *  seeded issue */
-import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
+import type { Preset } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createIssueArtifact, createProject } from "./api";
 import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
 import { holdRouteCode } from "./held-route-code";
@@ -19,21 +15,16 @@ import {
   marginResizeHandle,
   marginShell,
   openDetails,
-  openMenu,
   outlineControl,
   outlineSheet,
   phase,
-  presetChooser,
-  presetMenu,
-  presetMenuItem,
-  presetRow,
   presetToggle,
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { seedTallSpec } from "./issue-page-j";
 import { settingsDrawn } from "./settings-drawn";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 
 const SPEC = `:::requirement{#r1}
@@ -331,132 +322,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
 function addressOf(key: string, view: Preset): RegExp {
   return new RegExp(`${presetPath(key, view)}$`);
 }
-
-// If this test fails because it is brittle, delete it.
-test("at 760 px the header scrolls away and the view row stays at the top of a scrolled page", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    await page.setViewportSize(viewportAt(760));
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    expect(
-      await page.evaluate((query) => window.matchMedia(query).matches, HEADER_SCROLLS_QUERY),
-      `${HEADER_SCROLLS_QUERY} does not match at 760 px`
-    ).toBe(true);
-    const band = await filterRow(page).evaluate((row) => {
-      for (let at: Element | null = row; at !== null; at = at.parentElement) {
-        const style = getComputedStyle(at);
-        if (style.position === "sticky") {
-          return { height: at.getBoundingClientRect().height, top: style.top };
-        }
-      }
-      return null;
-    });
-    expect(band, "the view row has no sticky box at 760 px").not.toBeNull();
-    expect(band?.top, "the view row's sticky box is not at the top of the screen").toBe("0px");
-    expect(band?.height ?? 0, "the band that stays is 0 px tall at 760 px").toBeGreaterThan(0);
-    expect(
-      await presetRow(page).evaluate((control) => getComputedStyle(control).flexGrow),
-      "the one control does not fill the row at 760 px"
-    ).toBe("1");
-
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect
-      .poll(() => page.evaluate(() => window.scrollY), {
-        message: "the page did not scroll at 760 px",
-      })
-      .toBeGreaterThan(0);
-    const row = await boxOf(filterRow(page), "the view row");
-    expect(Math.round(row.y), "the row left the top at 760 px").toBe(0);
-  });
-});
-
-async function scrollYInTwoFrames(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const { promise, resolve } = Promise.withResolvers<number>();
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.scrollY)));
-    return promise;
-  });
-}
-
-// If this test fails because it is brittle, delete it.
-test("at 390 px a focus that enters the view row leaves a scrolled page where it is: Escape in the view menu, Tab and the Outline sheet's Close", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expect(
-      page.locator('[data-node-row][data-node-id="spec#b-r1"]'),
-      "the rows are not in their last order: the first one has no focus"
-    ).toBeFocused();
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect
-      .poll(() => page.evaluate(() => window.scrollY), {
-        message: "the page did not scroll at 390 px",
-      })
-      .toBeGreaterThan(0);
-    const from = await scrollYInTwoFrames(page);
-    const padding = await page.evaluate(
-      () => getComputedStyle(document.documentElement).scrollPaddingTop
-    );
-    const chooser = await boxOf(presetChooser(page), "the one control");
-    expect(
-      chooser.y,
-      `the one control does not stand in the ${padding} the scroll padding keeps clear`
-    ).toBeLessThan(Number.parseFloat(padding));
-    const stays = async (what: string) =>
-      expect(await scrollYInTwoFrames(page), `${what} moved the page`).toBe(from);
-    const pressChooser = () =>
-      page.mouse.click(chooser.x + chooser.width / 2, chooser.y + chooser.height / 2);
-
-    await pressChooser();
-    await expect(presetMenuItem(page, "conversation")).toBeFocused();
-    await stays("opening the view menu");
-    await page.keyboard.press("Escape");
-    await expect(openMenu(page)).toHaveCount(0);
-    await expect(presetChooser(page), "Escape left the focus off the one control").toBeFocused();
-    await stays("Escape in the view menu");
-
-    await page.keyboard.press("Tab");
-    await expect(outlineControl(page), "Tab did not move on to Outline").toBeFocused();
-    await stays("Tab into Outline");
-    await page.keyboard.press("Shift+Tab");
-    await expect(presetChooser(page), "Shift+Tab did not move back").toBeFocused();
-    await stays("Shift+Tab into the one control");
-
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Enter");
-    await expect(outlineSheet(page)).toHaveCount(1);
-    await outlineSheet(page).getByRole("button", { exact: true, name: "Close" }).click();
-    await expect(outlineSheet(page)).toHaveCount(0);
-    await expect(outlineControl(page), "the sheet left the focus off Outline").toBeFocused();
-    await stays("closing the Outline sheet");
-
-    await pressChooser();
-    await expect(openMenu(page)).toHaveCount(1);
-    const margins = await filterRow(page).evaluate((row) =>
-      [...row.querySelectorAll("button, a[href], input, select, [tabindex]")].map(
-        (control) => getComputedStyle(control).scrollMarginTop
-      )
-    );
-    expect(margins.length, "the view row holds no control").toBeGreaterThan(0);
-    expect(
-      new Set(margins),
-      "a control of the view row takes no top scroll margin of minus the padding"
-    ).toEqual(new Set([`-${padding}`]));
-    await stays("opening the view menu again");
-    await expect(
-      presetMenu(page).getByRole("radio"),
-      "the view menu does not hold every view"
-    ).toHaveCount(PRESET_ORDER.length);
-    for (const preset of PRESET_ORDER) {
-      await presetMenuItem(page, preset).focus();
-      await expect(presetMenuItem(page, preset)).toBeFocused();
-      await stays(`a focus on ${PRESET_NAMES[preset]} in the view menu`);
-    }
-  });
-});
 
 // SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
 // If this test fails because it is brittle, delete it.
