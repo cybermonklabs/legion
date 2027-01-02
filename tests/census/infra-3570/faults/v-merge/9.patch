@@ -1,0 +1,13 @@
+Fault: the implementer that waits for a protected delivery never starts, so one of the two recorded starts is missing
+Expect: [cf] did not become ready on m's protected delivery
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..8ab951cfcaf 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -625,5 +625,5 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 			return false
+ 		}
+-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
++		if w.needsTaskDelivery(task, *p) {
+ 			return false
+ 		}
