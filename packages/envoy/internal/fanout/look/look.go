@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -145,7 +146,7 @@ func knownOf(standing *route.Message, log Bounds) *Known {
 	if standing == nil {
 		return nil
 	}
-	return &Known{LogID: log.ID, Seq: standing.Seq, StoredAt: standing.StoredAt}
+	return &Known{LogID: log.ID, Seq: standing.Seq, StoredAt: standing.StoredAt, Write: listentry.WriteOf(standing.Subject, standing.Header)}
 }
 
 // Number looks at one log number that fan-out knows, and returns a Sign only confirmed.
