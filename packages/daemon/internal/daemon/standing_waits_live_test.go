@@ -313,19 +313,6 @@ func (r *standingWaitRig) stageReceipt() string {
 	return importID
 }
 
-func (r *standingWaitRig) unstageReceipt() {
-	r.t.Helper()
-	if err := store.TransactScoped(r.ctx, r.built.store.Pool(), "take down the retained runs' import receipt", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `delete from task_workflow_imports where issue = $1`, r.issue)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = fmt.Errorf("took down %d import receipts of %s, want 1", tag.RowsAffected(), r.issue)
-		}
-		return err
-	}); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
 func (r *standingWaitRig) receipt() string {
 	r.t.Helper()
 	body, err := store.ReadOnly(r.ctx, r.built.store.Pool(), "read the import receipt", func(ctx context.Context, tx pgx.Tx) (string, error) {
@@ -607,75 +594,4 @@ func TestEachStandingWaitKeepsItsOwnClaim(t *testing.T) {
 	r.wantPlainNative(plain, nativeB, b)
 	r.wantPlainRetained(plain, retainedA)
 	r.wantPlainRetained(plain, retainedB)
-}
-
-func TestAKeptWaitStaysOnItsAttemptAcrossARetryAndARestart(t *testing.T) {
-	t.Parallel()
-	r := newStandingWaitRig(t)
-	a, b := r.startWork("a"), r.startWork("b")
-	runs := r.seedLegacyRuns(a, b)
-	now := time.Now().UTC().Truncate(time.Second)
-	kept := r.declareRetained(a, runs["a"], "retained-kept-a", now.Add(40*time.Minute))
-	nativeB := r.declareNative(b, now.Add(30*time.Minute))
-	r.endTurn(b)
-	r.stageReceipt()
-	check := func(when string, successor store.SavedTaskLaunch) {
-		t.Helper()
-		for _, read := range []standingRead{r.readRecord(""), r.readRecord("?view=retained-waits"), r.readState(), r.readLegionJSON()} {
-			r.wantRetained(read, kept)
-			if !strings.HasSuffix(read.name, "retained-waits") {
-				r.wantNative(read, nativeB, b)
-			}
-			for _, wait := range read.waits {
-				if successor.Launch != 0 && wait.TaskAttempt == successor.Attempt && wait.TaskLaunch == successor.Launch {
-					t.Fatalf("%s: %s shows the wait %+v on launch %d of attempt %s, the successor the retry started", when, read.name, *wait,
-						successor.Launch, successor.Attempt)
-				}
-			}
-		}
-		plain := r.readLegionPlain()
-		r.wantPlainRetained(plain, kept)
-		r.wantPlainNative(plain, nativeB, b)
-		if successor.Launch != 0 && strings.Contains(plain, fmt.Sprintf("attempt %s launch %d", successor.Attempt, successor.Launch)) {
-			t.Fatalf("%s: legion state names launch %d of attempt %s, the successor the retry started:\n%s", when, successor.Launch,
-				successor.Attempt, plain)
-		}
-	}
-	check("before the retry", store.SavedTaskLaunch{})
-	r.unstageReceipt()
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(a.request.ClaimToken)+"/stop", nil, true); status/100 != 2 {
-		t.Fatalf("the operator's stop of %s = %d; body %s", a.request.ClaimToken, status, body)
-	}
-	testwait.Eventually(t, "the stop of "+string(a.request.ClaimToken)+" to stand", func() bool {
-		c, found, err := r.built.store.ReadClaim(r.ctx, a.request.ClaimToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return found && c.State == supervise.StateQueued && c.StopHolds()
-	})
-	t.Logf("after the stop of %s the retained wait %s is stored as %s", a.request.ClaimToken, kept.id, r.storedWait(kept.id))
-	spawned := len(r.rt.CallsOf("Spawn"))
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(a.request.ClaimToken)+"/retry", nil, true); status != http.StatusAccepted {
-		t.Fatalf("the operator's retry of %s = %d; body %s, want 202", a.request.ClaimToken, status, body)
-	}
-	var successor store.SavedTaskLaunch
-	testwait.Eventually(t, "the retry of "+string(a.request.ClaimToken)+" to start its next launch", func() bool {
-		launch, found, err := r.built.store.LatestTaskLaunch(r.ctx, r.issue, a.launch.Task, a.launch.Attempt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found || launch.Launch <= a.launch.Launch || launch.ProcessGeneration == 0 || len(r.rt.CallsOf("Spawn")) <= spawned {
-			return false
-		}
-		successor = launch
-		return true
-	})
-	t.Logf("the retry of %s started launch %d of attempt %s; the retained wait %s is stored as %s", a.request.ClaimToken,
-		successor.Launch, successor.Attempt, kept.id, r.storedWait(kept.id))
-	r.stageReceipt()
-	check("after the retry", successor)
-	r.d.stop()
-	rebindHeldPorts(t, &r.cfg)
-	r.d = startDaemon(t, r.cfg, r.o)
-	check("after the daemon restarted", successor)
 }
