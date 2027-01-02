@@ -1,3 +1,4 @@
+import type { ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 import { Button, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -11,7 +12,6 @@ import {
 import { useAnyPendingMutation } from "../../api/pending-writes";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
