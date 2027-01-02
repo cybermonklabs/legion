@@ -52,6 +52,7 @@ go_library(
         "staging_recovery.go",
         "staging_refs.go",
         "staging_selection.go",
+        "staging_started_limit.go",
         "tester.go",
         "testhooks.go",
         "types.go",

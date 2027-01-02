@@ -769,7 +769,8 @@ that a bot sees on the build service while the end holds the row is written afte
 lock of the store holds the build service back. A Job that is only intended or created has not
 started. This rule does not end a started build whose reads fail.
 
-A test that started has a test limit, which the bot checks only after a pass in which its own read
+A test that started has a test limit, [StartedTestLimit](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_started_limit.go),
+which the bot checks only after a pass in which its own read
 of the test failed: the read of the bound GitHub run, its build tester's read of the build, or any
 pass of a bot with no build tester. A pass whose reads answer ends no test, and neither does a pass
 that failed on another read or write, such as the read of the run's jobs or of the queue, or the
