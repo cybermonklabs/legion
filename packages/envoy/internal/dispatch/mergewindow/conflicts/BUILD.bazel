@@ -61,6 +61,7 @@ go_test(
         "sha256_test.go",
         "stage_push_again_test.go",
         "stage_test.go",
+        "stage_workflows_test.go",
         "staging_refs_test.go",
         "stall_test.go",
         "step3_compare_test.go",

@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -31,13 +30,11 @@ func TestAnUpgradeRunsNoStepAgainThatTheReleaseBeforeFinished(t *testing.T) {
 				return len(textRows(t, r.st.Pool(), `select event_id from processed_events where source = 'daemon' and event_id = $1`,
 					bootPassEvent(r.cfg.Project, 1))) == 1
 			})
+			r.converted()
 			resumed := []claim.Token{r.token(claim.RoleArchitect), r.token(tc.left.role())}
 			if testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool { return len(r.launchedClaimsBut(resumed...)) > 0 }) {
 				t.Fatalf("the upgrade of %s, which the release before left at its finished %s and its %s's step %d, launched %v beside the architect and the %s it resumed: want no step run again",
 					r.key, tc.left.steps[0], tc.left.role(), tc.left.place, r.launchedClaimsBut(resumed...), tc.left.role())
-			}
-			if stage, err := store.ReadTaskWorkflowImport(t.Context(), r.st.Pool(), r.key); err != nil || !stage.Imported {
-				t.Fatalf("the import of %s = %+v, %v: want it sealed by Dispatch's receipt", r.key, stage, err)
 			}
 			view := readTypedPlan(t, typedPlanDispatchClient(t, r.cfg), r.key)
 			finished := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Role == tc.left.steps[0] })

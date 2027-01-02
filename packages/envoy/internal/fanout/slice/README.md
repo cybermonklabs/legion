@@ -56,8 +56,11 @@ A session that came back leads nowhere by its newest entry, so the comparison le
 A duty whose record cannot be read counts as one that has not compared them.
 A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
+`Entries` reads the records of all its sessions in one pass (`stores.Pass`): it asks for the state of the session records once before and once after, and once for the sessions that replaced others.
+Asked for after each record, those answers alone would hold up a slice of thousands of sessions for more than ten seconds, since the servers give them one at a time.
+Where the store or a connection changed on the way, the whole pass counts for nothing, and the slice reads again.
 A slice without a place starts where `look` says, and its place gets a new `began`.
-Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
+Each owner logs the number at which it begins with the log's last number, how much it read for that and how long each step took (`took_ms`), and its own number once it has first read to the log's end.
 A mark of an earlier stay is dropped: the move back began the old side at it, so its mail is settled there.
 A gap that it still owes goes on under the new stay.
 Each standing mark reaches the old-log pass before the first log message is read, so owed mail goes before later mail.

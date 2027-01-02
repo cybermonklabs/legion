@@ -154,6 +154,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 		"milestone.recorded:expected_change",
 		"milestone.recorded:status_change",
 		"result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran",
+		"comment.created:check_in_report", "comment.edited:check_in_report", "comment.resolved:check_in_report", "comment.deleted:check_in_report",
 	}
 	for i, row := range read {
 		if row.commit != commits[i] {

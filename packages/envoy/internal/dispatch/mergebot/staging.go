@@ -66,26 +66,6 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
 }
 
-const workflowDir = ".github/workflows/"
-
-func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
-	if b.StagingGitHub == nil {
-		return false, errors.New("the bot reads no member's changed files")
-	}
-	inWorkflowDir := func(path string) bool { return strings.HasPrefix(path, workflowDir) }
-	for _, m := range members {
-		change, err := b.StagingGitHub.Changes(ctx, repo, m.Number, m.Head)
-		if err != nil {
-			return false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
-		}
-		if change.Truncated || slices.ContainsFunc(change.Files, inWorkflowDir) ||
-			slices.ContainsFunc(change.Added, inWorkflowDir) || slices.ContainsFunc(change.Removed, inWorkflowDir) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {
 		return
@@ -268,7 +248,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			}
 			continue
 		}
-		if _, ok := b.membersAccess(ctx, repo, members); !ok {
+		if _, _, access := b.membersAccess(ctx, repo, group.BaseSHA, members); access != accessGiven {
 			return false, nil
 		}
 		// The bot compares the live rules with the rules of the judgment it holds, so it starts no
@@ -315,41 +295,6 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) (StagingAccess, bool) {
-	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
-	if err != nil {
-		b.logTokenRefusal(repo, "its members' changed files", err)
-		return StagingAccess{}, false
-	}
-	access, err := b.Tokens.StagingAccess(ctx, repo, workflows)
-	if err != nil {
-		b.logTokenRefusal(repo, "Contents: write", err)
-		return StagingAccess{}, false
-	}
-	return access, true
-}
-
-func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	access, ok := b.membersAccess(ctx, s.Repo, s.Members)
-	if !ok {
-		return conflicts.StageRequest{}, false
-	}
-	req := conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
-	for _, m := range s.Members {
-		below := ""
-		if m.Lower != 0 {
-			lower, found := memberNumber(s.Members, m.Lower)
-			if !found || lower.Head == "" {
-				b.log().WarnContext(ctx, "dispatch: merge bot: staging request has no lower-layer head",
-					"repo", s.Repo, "staging", s.ID, "number", m.Number, "lower", m.Lower)
-				return conflicts.StageRequest{}, false
-			}
-			below = lower.Head
-		}
-		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
-	}
-	return req, true
-}
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
@@ -364,7 +309,19 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if moved {
 		return moved, err
 	}
+	if errors.Is(err, errUnrecordedStagingSend) {
+		return false, err
+	}
 	if reason := stagingStallReason(s, dbNow); reason != "" {
+		last := ""
+		if err != nil {
+			last = err.Error()
+		}
+		if s.SHA != "" && len(s.Pushes) > 0 && s.Pushes[len(s.Pushes)-1].SentAt.IsZero() {
+			if sent, marked, sentErr := b.sentPastBudget(ctx, s, s.Pushes[len(s.Pushes)-1], last); sent {
+				return marked, sentErr
+			}
+		}
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
@@ -435,18 +392,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 	}
 	if s.SHA == "" {
-		req, ok := b.stagingRequest(ctx, s)
-		if !ok {
-			return false, nil
-		}
-		answer, err := b.Builder.Stage(ctx, req)
-		if err != nil {
-			return b.stagingWorkerError(ctx, s, err)
-		}
-		if answer.Conflict != nil {
-			return b.endStaging(ctx, s, 0, 0, StagingConflict, stagingLefts(s, []int{answer.Conflict.Number}, LeftConflict, 0, strings.Join(answer.Conflict.Files, ", "), nil), nil)
-		}
-		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
+		return b.buildStaging(ctx, s)
 	}
 	if len(s.Pushes) == 0 {
 		return b.intendStagingPush(ctx, s, 0, 0, PushFirst)
@@ -456,24 +402,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
 	}
 	if push.SentAt.IsZero() {
-		req, ok := b.stagingRequest(ctx, s)
-		if !ok {
-			return false, nil
-		}
-		req.Push = true
-		req.Ref = push.Ref
-		req.ExpectSHA = s.SHA
-		answer, err := b.Builder.Stage(ctx, req)
-		if err != nil {
-			return b.stagingWorkerError(ctx, s, err)
-		}
-		if answer.Changed {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingBuildChanged, nil, nil)
-		}
-		if !answer.Pushed || answer.SHA != s.SHA {
-			return false, errors.New("staging worker did not confirm the intended SHA push")
-		}
-		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
+		return b.sendStagingPush(ctx, s, push, dbNow)
 	}
 	return b.stepTester(ctx, s, push, dbNow, cache)
 }

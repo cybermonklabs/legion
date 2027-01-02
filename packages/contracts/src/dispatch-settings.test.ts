@@ -43,10 +43,6 @@ const OMITTED: Record<string, string> = {
     "Removes both parts of one source; dispatch config removes each part as a setting at its older address.",
   "PUT /api/v2/projects/{key}/privacy-state/acks/{store}":
     "A listed store's acknowledgement of the project's open privacy revision, an operational publication rather than a setting.",
-  "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
-    "Names one spec source; dispatch config writes the setting on /api/v1.",
-  "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
-    "Removes one spec source; dispatch config writes the setting on /api/v1.",
 };
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;

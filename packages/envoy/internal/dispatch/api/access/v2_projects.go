@@ -94,24 +94,24 @@ func collectProjectsV2(rows pgx.Rows, withDefault bool) ([]projectV2, error) {
 
 func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[projectListV2Query](r)
-	viewer, err := s.RequestViewer(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	visibility := access.VisibilityArgument(viewer)
 	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListV2SQL, visibility, query.Limit, query.Offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	projects, err := collectProjectsV2(rows, slices.Contains(query.Include, "default_assignee"))
-	if err != nil {
+	var projects []projectV2
+	if err := s.StoreOf(r.Context()).Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
+		if err != nil {
+			return err
+		}
+		visibility := access.VisibilityArgument(viewer)
+		if err := tx.QueryRow(ctx, projectCountV2SQL, visibility).Scan(&total); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, projectListV2SQL, visibility, query.Limit, query.Offset)
+		if err != nil {
+			return err
+		}
+		projects, err = collectProjectsV2(rows, slices.Contains(query.Include, "default_assignee"))
+		return err
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

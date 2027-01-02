@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,7 +18,7 @@ import (
 // daemon keeps itself, so the daemon's own record holds the plan it last recorded. These tests
 // hold the two answers of one server apart: the plain record answers that older local plan and
 // its locally recorded tasks, and the goal view answers the plan Dispatch selected together with
-// the state of the tasks of that plan. The second test names the two cases where Dispatch adds
+// the state of the tasks of that plan. The second test names the cases where Dispatch adds
 // nothing, and the goal view has to answer the local record unchanged.
 
 const (
@@ -175,11 +176,11 @@ func TestTheGoalViewOfARecordAnswersTheSelectedPlanWhileThePlainReadAnswersTheSt
 	}
 }
 
-// TestTheGoalViewOfARecordKeepsTheLocalRecordWhereDispatchSelectsNoTaskState names the two cases
+// TestTheGoalViewOfARecordKeepsTheLocalRecordWhereDispatchSelectsNoTaskState names the cases
 // the overlay steps over for an issue the daemon never imported into Dispatch's task workflow:
-// Dispatch holds no workflow for the issue, and Dispatch holds a selected plan whose tasks have no
-// state yet. Both answer the record the daemon holds itself, so neither case turns on whether the
-// goal view is applied.
+// Dispatch holds no workflow for the issue, Dispatch serves no address for one, and Dispatch holds a
+// selected plan whose tasks have no state yet. Each answers the record the daemon holds itself, so no
+// case turns on whether the goal view is applied.
 func TestTheGoalViewOfARecordKeepsTheLocalRecordWhereDispatchSelectsNoTaskState(t *testing.T) {
 	t.Parallel()
 	stateless := goalViewSelectedSnapshot()
@@ -196,6 +197,16 @@ func TestTheGoalViewOfARecordKeepsTheLocalRecordWhereDispatchSelectsNoTaskState(
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusNotFound)
 				if _, err := w.Write([]byte(`{"error":"no workflow"}`)); err != nil {
+					panic(err)
+				}
+			},
+		},
+		{
+			name: "Dispatch serves no address for the workflow",
+			answer: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				if _, err := fmt.Fprintf(w, `{"code":"NO_ROUTE","error":"no route for GET %s"}`, r.URL.Path); err != nil {
 					panic(err)
 				}
 			},

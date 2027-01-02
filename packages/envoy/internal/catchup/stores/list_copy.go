@@ -188,11 +188,15 @@ func (s *Store) ReadListCopyAgain(ctx context.Context, session string) (Record, 
 }
 
 func (s *Store) readListCopy(ctx context.Context, session string, again bool) (Record, ListCopy, error) {
+	return listCopyIn(session, func(key string) (Record, error) { return s.readRecord(ctx, key, again) })
+}
+
+func listCopyIn(session string, read func(key string) (Record, error)) (Record, ListCopy, error) {
 	key, err := recordKey("list", session)
 	if err != nil {
 		return Record{}, ListCopy{}, err
 	}
-	record, err := s.readRecord(ctx, key, again)
+	record, err := read(key)
 	if err != nil || record.Value.Data == nil {
 		return record, ListCopy{}, err
 	}

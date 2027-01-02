@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -28,7 +29,7 @@ const (
 
 type ciRepairsClient interface {
 	CIConsumerInfo(ctx context.Context, durable string) (bus.CIConsumerState, error)
-	CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) error
+	CreateCIDurable(ctx context.Context, want jetstream.ConsumerConfig) error
 	FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]bus.CIMessage, error)
 }
 
@@ -113,6 +114,7 @@ func (r *ciRepairs) bind(ctx context.Context) error {
 
 func (r *ciRepairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
+		// arch: receives id=dispatch-listener-ci-repairs at="Envoy listener"
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
 		for _, together := range foldedTogether(messages) {
 			var folding sync.WaitGroup

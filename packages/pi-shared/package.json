@@ -113,6 +113,10 @@
       "types": "./src/goal-context.ts",
       "bun": "./src/goal-context.ts"
     },
+    "./launcher-process": {
+      "types": "./src/launcher-process.ts",
+      "bun": "./src/launcher-process.ts"
+    },
     "./handoff-record": {
       "types": "./src/handoff-record.ts",
       "bun": "./src/handoff-record.ts"
