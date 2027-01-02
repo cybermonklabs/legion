@@ -18,6 +18,7 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
     ],
 )

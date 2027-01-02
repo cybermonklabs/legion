@@ -128,7 +128,8 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 		p.agentRuns.limits = callLimits(cfg)
 		p.agentProgramOf = agentPrograms(cfg.ACPRole, cfg.BackendFor)
 		if len(cfg.ACPRoles) > 0 {
-			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+			log.Info("taskway: the launcher runs the program of these roles; an issue role's agent reads its task from Dispatch, and the controller's reads none",
+				"roles", cfg.ACPRoles)
 		}
 	}
 	if p.setAgentRuns != nil {

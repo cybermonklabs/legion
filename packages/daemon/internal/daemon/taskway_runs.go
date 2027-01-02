@@ -804,12 +804,19 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 
 type agentWay struct{ program, oldPod string }
 
+// agentPrograms gives the program that the launcher runs for a role that moves to the way of agent programs, and none
+// for a role that keeps its start. The controller runs a program only on Oh My Pi: Claude Code does not run it
+// (runtime.Backends), and its program reads no task, so it takes its start message over Envoy from its keeper.
 func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runtime.Backend) func(claim.Role) string {
 	return func(role claim.Role) string {
-		if role == claim.RoleController || moves == nil || !moves(role) {
+		if moves == nil || !moves(role) {
 			return ""
 		}
-		return runtime.Backends[runtime.Of(backendFor(role))].AgentProgram
+		backend := runtime.Of(backendFor(role))
+		if role == claim.RoleController && backend != runtime.BackendOmp {
+			return ""
+		}
+		return runtime.Backends[backend].AgentProgram
 	}
 }
 
