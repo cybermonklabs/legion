@@ -112,8 +112,9 @@ type brokerTokenCredential struct {
 	held    *hookkit.Held
 	stderr  io.Writer
 
-	mu        sync.Mutex
-	presented string
+	mu           sync.Mutex
+	presented    string
+	presentedKey *clientKey
 }
 
 func brokerCredential(env Env, session string, read *readTrade, held *hookkit.Held, stderr io.Writer) (*brokerTokenCredential, error) {
@@ -242,8 +243,10 @@ func (b *brokerTokenCredential) Headers(ctx context.Context, method, url, acting
 	if err != nil {
 		return nil, err
 	}
+	presentedKey := keyOf(b.env, traded.session, b.read)
 	b.mu.Lock()
 	b.presented = traded.token
+	b.presentedKey = &presentedKey
 	b.mu.Unlock()
 	proof, err := traded.key.proof(method, url, "", traded.token)
 	if err != nil {
@@ -257,9 +260,12 @@ func (b *brokerTokenCredential) Stale() {
 		return
 	}
 	b.mu.Lock()
-	presented := b.presented
+	presented, told := b.presented, b.presentedKey
 	b.mu.Unlock()
 	key := keyOf(b.env, b.own(""), b.read)
+	if told != nil {
+		key = *told
+	}
 	brokerClients.mu.Lock()
 	var client *brokerTokenClient
 	if entry := brokerClients.sessions[key.session][key.variables]; entry != nil && entry.made != nil {
@@ -267,7 +273,7 @@ func (b *brokerTokenCredential) Stale() {
 	}
 	brokerClients.mu.Unlock()
 	if client != nil {
-		client.drop(presented, true)
+		client.drop(presented, told != nil)
 	}
 }
 
@@ -308,7 +314,8 @@ func makeBrokerClient(env Env, own string, read *readTrade, held *hookkit.Held, 
 		}
 		return &madeClient{client: client, signIn: signIn}, nil
 	}
-	if device, ok := machine.(keyedSource); ok {
+	if _, isDevice := machine.(*deviceLoginIdentity); isDevice {
+		device := machine.(keyedSource)
 		off, err := personTradeOff(env)
 		if err != nil {
 			return nil, err

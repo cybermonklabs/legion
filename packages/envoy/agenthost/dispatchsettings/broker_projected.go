@@ -23,17 +23,12 @@ func projectedToken(path, variable, tokenType string) subjectSource {
 }
 
 func (p projectedSource) read(ctx context.Context) (subjectToken, error) {
-	raw, err := os.ReadFile(p.path)
-	if err == nil && ctx.Err() != nil {
-		err = ctxAbort(ctx)
+	if ctx.Err() != nil {
+		return subjectToken{}, errors.New("read " + p.named + ": ABORT_ERR")
 	}
+	raw, err := os.ReadFile(p.path)
 	if err != nil {
-		code := readErrorCode(err)
-		var abort *abortError
-		if errors.As(err, &abort) {
-			code = "an error"
-		}
-		return subjectToken{}, errors.New("read " + p.named + ": " + code)
+		return subjectToken{}, errors.New("read " + p.named + ": " + readErrorCode(err))
 	}
 	token := hookkit.TrimJS(decodeUTF8(raw))
 	if token == "" {

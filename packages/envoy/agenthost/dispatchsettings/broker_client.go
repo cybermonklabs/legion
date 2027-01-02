@@ -234,17 +234,27 @@ func (c *brokerTokenClient) outstanding() string {
 	case "unsent":
 		return "the trade of " + who + " has not got its request's body out yet: this machine is still signing its request to the secrets broker, resolving the broker's name, connecting or writing the request's headers"
 	case "sent":
-		return "the trade of " + who + " has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker " + toFixed1(float64(time.Since(sentAt).Milliseconds())/1000) + " s ago"
+		return "the trade of " + who + " has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker " + secondsToFixed1(time.Since(sentAt).Milliseconds()) + " s ago"
 	}
 	return "the secrets broker has begun answering the trade of " + who + "; this machine is still reading its answer"
 }
 
-func toFixed1(value float64) string { return strconv.FormatFloat(math.Round(value*10)/10, 'f', 1, 64) }
+func secondsToFixed1(ms int64) string {
+	if ms >= 0 && ms%500 == 250 {
+		ms += 50
+	}
+	return strconv.FormatFloat(float64(ms)/1000, 'f', 1, 64)
+}
 
 func (c *brokerTokenClient) start() {
 	c.running = true
+	var first *tradeProgress
+	if c.closed.Err() == nil && !time.Now().Before(c.nextAt) {
+		first = &tradeProgress{stage: "identity", startedAt: time.Now()}
+		c.progress = first
+	}
 	go func() {
-		token, err := c.run()
+		token, err := c.run(first)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.running = false
@@ -281,28 +291,32 @@ func (c *brokerTokenClient) gated() error {
 	return nil
 }
 
-func (c *brokerTokenClient) run() (brokerToken, error) {
+func (c *brokerTokenClient) run(first *tradeProgress) (brokerToken, error) {
 	for {
-		c.mu.Lock()
-		delay := time.Until(c.nextAt)
-		c.mu.Unlock()
-		if c.closed.Err() != nil {
-			return brokerToken{}, tokenClientClosedError{}
-		}
-		if delay > 0 {
-			select {
-			case <-time.After(delay):
-			case <-c.closed.Done():
+		progress := first
+		first = nil
+		if progress == nil {
+			c.mu.Lock()
+			delay := time.Until(c.nextAt)
+			c.mu.Unlock()
+			if c.closed.Err() != nil {
+				return brokerToken{}, tokenClientClosedError{}
 			}
-		}
-		if c.closed.Err() != nil {
-			return brokerToken{}, tokenClientClosedError{}
+			if delay > 0 {
+				select {
+				case <-time.After(delay):
+				case <-c.closed.Done():
+				}
+			}
+			if c.closed.Err() != nil {
+				return brokerToken{}, tokenClientClosedError{}
+			}
+			progress = &tradeProgress{stage: "identity", startedAt: time.Now()}
+			c.mu.Lock()
+			c.progress = progress
+			c.mu.Unlock()
 		}
 		attempt, cancel := context.WithTimeout(c.closed, time.Duration(c.attemptMs)*time.Millisecond)
-		progress := &tradeProgress{stage: "identity", startedAt: time.Now()}
-		c.mu.Lock()
-		c.progress = progress
-		c.mu.Unlock()
 		token, err := c.trade(attempt, progress)
 		timedOut := errors.Is(attempt.Err(), context.DeadlineExceeded)
 		cancel()
@@ -433,7 +447,7 @@ func (c *brokerTokenClient) failure(err error, timedOut *tradeProgress) *retried
 		case "unsent":
 			return &retried{kind: "unsent", said: "the trade of " + who + " did not get its request's body out " + within + ": this machine was still signing its request to the secrets broker, resolving the broker's name, connecting or writing the request's headers"}
 		case "sent":
-			return &retried{kind: "unanswered", said: "the trade of " + who + " had no answer " + within + ": this machine received no response headers after its runtime began reading the body of its request to the secrets broker " + toFixed1(float64(sentAt.Sub(startedAt).Milliseconds())/1000) + " s into that time"}
+			return &retried{kind: "unanswered", said: "the trade of " + who + " had no answer " + within + ": this machine received no response headers after its runtime began reading the body of its request to the secrets broker " + secondsToFixed1(sentAt.Sub(startedAt).Milliseconds()) + " s into that time"}
 		case "answered":
 			return &retried{kind: "unanswered", said: "the secrets broker began answering the trade of " + who + ", but this machine had not read its answer " + within}
 		}
