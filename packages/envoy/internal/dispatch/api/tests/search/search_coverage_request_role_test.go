@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -59,24 +58,24 @@ func requireNoCoverage(t *testing.T, when string, handler http.Handler, login st
 
 // TestTheSearchCoverageAnswersTheSameInEachStateOfRowSecurity: beside a request pool, with row security off, with it off
 // and a member limited, and with it on, GET /api/v2/search-coverage answers each open member who sees every project what
-// the route answers on the tables' owner's pool, from the older counts with every project public, and from the search
-// upkeep's with HIDDEN private, which no request may read. An open member who does not see HIDDEN, and a limited member
+// the route answers on the tables' owner's pool, with every project public, and with HIDDEN private once the search upkeep
+// applied its marks, which no request may read. An open member who does not see HIDDEN, and a limited member
 // who sees every project, get 404, and the database role shows that the route reads the caller's access as a request.
 func TestTheSearchCoverageAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
-	for _, upkeep := range []bool{false, true} {
-		name := "the older counts, every project public"
-		if upkeep {
-			name = "the search upkeep, HIDDEN private"
+	for _, private := range []bool{false, true} {
+		name := "every project public"
+		if private {
+			name = "the search upkeep applied, HIDDEN private"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			searchCoverageInEachStateOfRowSecurity(t, upkeep)
+			searchCoverageInEachStateOfRowSecurity(t, private)
 		})
 	}
 }
 
-func searchCoverageInEachStateOfRowSecurity(t *testing.T, upkeep bool) {
+func searchCoverageInEachStateOfRowSecurity(t *testing.T, private bool) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
@@ -94,9 +93,8 @@ func searchCoverageInEachStateOfRowSecurity(t *testing.T, upkeep bool) {
 		f.Project(t, project)
 	}
 	readers := []string{apitest.AccessOwner, apitest.AccessFull}
-	if upkeep {
+	if private {
 		f.MakePrivate(t, "HIDDEN")
-		apitest.SeedExec(t, database, "drop the kept count triggers", kepttriggers.DropSQL)
 		apitest.ApplySearchUpkeep(t, database)
 		readers = readers[:1]
 	}
@@ -111,7 +109,7 @@ func searchCoverageInEachStateOfRowSecurity(t *testing.T, upkeep bool) {
 				requireTheOwnersCoverage(t, "while "+state.Name, byRule, handler, login)
 			}
 		})
-		if upkeep {
+		if private {
 			state.RequireRole(t, "the search coverage", func() {
 				requireNoCoverage(t, "while "+state.Name+", an open member who does not see HIDDEN", handler, apitest.AccessFull)
 			})
@@ -122,7 +120,7 @@ func searchCoverageInEachStateOfRowSecurity(t *testing.T, upkeep bool) {
 			})
 		}
 	})
-	if upkeep {
+	if private {
 		requireNoCoverage(t, "on the tables' owner's pool, an open member who does not see HIDDEN", byRule, apitest.AccessFull)
 	}
 	requireNoCoverage(t, "on the tables' owner's pool, a limited member who sees every project", byRule, apitest.AccessRestricted)

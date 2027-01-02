@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -254,12 +253,16 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 		t.Fatalf("read the seeded ids: %v", err)
 	}
 	planted = append(planted, ids...)
-	mustExec(t, database.Pool, `update embeddings set embedding = $1::vector, model = $2, embedded_hash = content_hash, embedded_at = now()
-		where kind in ('document_block', 'ask_part')`, embed.Literal(oneVector()), configuredIdentity)
-	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '13 hours' where kind = 'comment_block'`)
-	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
+	for _, kind := range []string{"document_block", "ask_part"} {
+		var windows []string
+		if err := database.Pool.QueryRow(t.Context(), `select array_agg(id) from embedding_queue where kind = $1`, kind).Scan(&windows); err != nil {
+			t.Fatalf("read the %s windows: %v", kind, err)
+		}
+		embedWindowsAs(t, database.Pool, kind, windows, configuredIdentity)
+	}
+	mustExec(t, database.Pool, `update embedding_queue set pending_since = now() - interval '13 hours' where kind = 'comment_block'`)
+	mustExec(t, database.Pool, `update embedding_queue set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
 		where kind = 'message_block'`, configuredIdentity)
-	keepReleasedRecount(t, database)
 
 	ticks := clocktest.New(reportStart)
 	worker := startReport(t, ticks, database, database)
@@ -293,42 +296,6 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	}
 }
 
-func openCoverageBesideKeptCounts(t *testing.T) *store.Store {
-	t.Helper()
-	database := storetest.Open(t)
-	stop := headCoverageWorker(t, database, nil)()
-	waitForHeadCoverage(t, database)
-	stop()
-	return database
-}
-
-// Once the search upkeep's counts answer, a round asks nothing of the kept counts: no recount of
-// them has ended in the first case, and the contract step has dropped their table in the second.
-func TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		open func(t *testing.T) *store.Store
-	}{
-		{"no recount of the kept counts has ended", openCoverageBesideKeptCounts},
-		{"the kept counts are dropped", openHeadCoverage},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			database := row.open(t)
-			seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
-			ticks := clocktest.New(reportStart)
-			worker := startReport(t, ticks, database, database)
-			ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
-			worker.stop()
-			logged := worker.logs.String()
-			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
-				t.Errorf("the round wrote\n%s\nwant one whole report whose one issue lacks its vector", logged)
-			}
-		})
-	}
-}
-
 type gateReadKey struct{}
 
 type afterGateRead struct {
@@ -349,15 +316,12 @@ func (a *afterGateRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	}
 }
 
-// A reset clears the activation right after a round has read which counts answer. The kept counts are
-// empty, as a restore leaves them, and no recount of them has ended. The round still reports the
-// counts it chose, and the next one says that the counts are not filled: neither reports the empty
-// counts as a whole report.
+// A reset clears the activation right after a round has read that the counts answer. The round still reports the counts it
+// chose, and the next one says that the counts are not filled.
 func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	t.Parallel()
-	database := openCoverageBesideKeptCounts(t)
+	database := storetest.Open(t)
 	seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
-	mustExec(t, database.Pool, `truncate search_coverage_counts, search_coverage_deltas`)
 	resets := &afterGateRead{do: func() {
 		if _, err := database.Pool.Exec(context.Background(), `update search_upkeep_state set activated_at = null where id`); err != nil {
 			t.Errorf("clear the activation: %v", err)
@@ -378,15 +342,9 @@ func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	}
 }
 
-func keepReleasedRecount(t *testing.T, database *store.Store) {
-	t.Helper()
-	mustExec(t, database.Pool, `insert into search_coverage_counts (kind, model, matched, dead, items) values ($1, '', false, false, 0)`, recountedKind)
-}
-
 func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	keepReleasedRecount(t, database)
 	ticks := clocktest.New(reportStart)
 	const later = 5 * time.Minute
 	first := startReport(t, ticks, database, database)
@@ -412,7 +370,6 @@ func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 func TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	keepReleasedRecount(t, database)
 	ticks := clocktest.New(reportStart)
 	stalled, release := holdOnlyConnection(t, database)
 	defer release()

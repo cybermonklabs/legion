@@ -25,15 +25,14 @@ const twoSections = "# One\n\nThe first section.\n\n# Two\n\nThe second section.
 
 func openMovedPostsBase(t *testing.T) *store.Store {
 	t.Helper()
-	base := storetest.MovedPostsBaseMigration
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (docs' openMovedPostsBase)", base), func(databaseURL string) error {
+	database := storetest.OpenFrom(t, "the release before the copy of the posts (docs' openMovedPostsBase)", func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, base)
+		return storetest.MigrateToMovedPostsBase(ctx, database)
 	})
 	movedExec(t, database.Pool, `
 		insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice');
@@ -80,9 +79,10 @@ func writeIndexedBaseMessage(t *testing.T, database *store.Store, id, body strin
 func embedBaseWindows(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	movedExec(t, database.Pool, `
-		update embeddings set embedding = array_fill(0.5::real, array[1536])::vector, model = 'base-model',
-		       embedded_hash = content_hash, embedded_at = clock_timestamp()
-		where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
+		insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedding, model, embedded_hash, embedded_at)
+		select kind, id, text_snapshot, content_hash, covers, project_key, array_fill(0.5::real, array[1536])::vector, 'base-model',
+		       content_hash, clock_timestamp()
+		from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
 	movedExec(t, database.Pool, `delete from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
 }
 
@@ -120,8 +120,10 @@ type postWindow struct {
 func postWindowsOf(t *testing.T, q store.Queryer, kind, id string) []postWindow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select split_part(id, '#', 2), text_snapshot, embedding is not null and embedded_hash is not distinct from content_hash
-		from embeddings where kind = $1 || '_block' and split_part(id, '#', 1) = $1 || '/' || $2
+		select split_part(id, '#', 2), coalesce(q.text_snapshot, e.text_snapshot),
+		       q.id is null and e.embedding is not null and e.embedded_hash is not distinct from e.content_hash
+		from embeddings e full join embedding_queue q using (kind, id)
+		where kind = $1 || '_block' and split_part(id, '#', 1) = $1 || '/' || $2
 		order by id`, kind, id)
 	if err != nil {
 		t.Fatalf("read the %s windows of %s: %v", kind, id, err)

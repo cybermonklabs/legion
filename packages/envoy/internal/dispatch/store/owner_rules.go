@@ -58,28 +58,7 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
 	switchBackSQL    = `select ` + keptRoleSQL
-	lockAsOwnerSQL   = `set local role none`
 )
-
-// BeginLocked opens a transaction as BeginSet does, with lock, one LOCK statement, behind settings in the message of
-// the begin, where the tables' owner takes it under rule. On a request pool it comes before the statement that gives the
-// transaction its reader and its role, which takes the snapshot of a repeatable-read transaction. So such a transaction
-// reads nothing older than its lock, on a request pool as on the system pool.
-func (p *Pool) BeginLocked(ctx context.Context, options pgx.TxOptions, settings string, rule ownerrule.Rule, lock string) (pgx.Tx, error) {
-	if err := checkOwnerRule(ctx, rule); err != nil {
-		return nil, err
-	}
-	if statementClasses.of(lock).class != Lock || strings.Contains(lock, ";") {
-		return nil, fmt.Errorf("store: BeginLocked takes one LOCK statement, not %q", lock)
-	}
-	if err := p.guard(ctx); err != nil {
-		return nil, err
-	}
-	if settings != "" {
-		settings += "; "
-	}
-	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, Settings: settings + lockAsOwnerSQL + "; " + lock})
-}
 
 // AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // It does not ask the database for the role again, since a second answer could differ from the first.

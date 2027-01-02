@@ -35,7 +35,7 @@ func (s *Service) renderedRead(ctx context.Context, artifactID string, mode docu
 		s.serviceSeams.runAfterDocumentRead(artifactID)
 		switch {
 		case read != nil:
-			return &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks, unnamed: read.unnamed, loaded: read.stamp}, nil
+			return &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks, loaded: read.stamp}, nil
 		case tree == nil:
 			return nil, nil
 		}
@@ -278,7 +278,6 @@ type renderedDocument struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	blocks   []model.ArtifactBlock
-	unnamed  bool
 	token    string
 	tokenErr error
 	loaded   DocumentStamp
@@ -325,7 +324,7 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 		}
 		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, offsets: offsets, blocks: blocks, unnamed: pmdoc.BlockIDRepairCount(tree.Node()) > 0,
+	return renderedDocument{markdown: markdown, offsets: offsets, blocks: blocks,
 		token: tokens.document, tokenErr: tokens.documentErr}, nil
 }
 

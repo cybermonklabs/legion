@@ -486,7 +486,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	ctx, endRun := s.guardMigrationRun(ctx)
 	defer endRun()
 	run := s.migrationRun()
-	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
+	recorded, err := s.prepareVersionTableWith(ctx, run, migrations, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -512,7 +512,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
-		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
+		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations, selected); err != nil {
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
@@ -667,7 +667,7 @@ func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string) error {
 	return nil
 }
 
-func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration) (map[int]bool, error) {
+func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, selected func(int) bool) (map[int]bool, error) {
 	widen := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > math.MaxInt32 })
 	applied := map[int]bool{}
 	var fixes []pgmigrate.Fix
@@ -712,6 +712,9 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 			if err := s.refuseUncovered(ctx, tx, migrations, applied); err != nil {
 				return err
 			}
+			if err := refuseOlderUpkeep(ctx, tx, migrations, applied, selected); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, "delete from "+declarationsTable+" where version = any($1::bigint[])", pgmigrate.CoveredWithoutFile(migrations)); err != nil {
 				return fmt.Errorf("delete the declarations of the covered index builds: %w", err)
 			}
@@ -741,7 +744,7 @@ func coveredRefusal(what string) string {
 
 // CoveredFilesRemedy says, inside a sentence, which steps give database the work of the covered files that this build lacks.
 func CoveredFilesRemedy(database string) string {
-	return fmt.Sprintf("if a release before legion-envoy-v79.6.0 created %s, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true, then legion-envoy-v102.3.0 on every server", database, ReleasesWithCoveredFiles)
+	return fmt.Sprintf("if a release before legion-envoy-v79.6.0 created %s, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true, then legion-envoy-v102.3.0 on every server until both queries of step 6 there answer true", database, ReleasesWithCoveredFiles)
 }
 
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {

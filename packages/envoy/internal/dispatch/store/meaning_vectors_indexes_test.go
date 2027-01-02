@@ -49,8 +49,8 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	      values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`insert into issues (key, project_key, number, title, created_by, rank)
 	      values ('LABL-2', 'LABL', 2, 'Another', '{"kind":"user","id":"alice"}', '00000002')`)
-	exec(`update embeddings set embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector,
-	      model = 'test', embedded_at = now() where kind = 'issue' and id = 'LABL-2'`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
+	      values ('issue', 'LABL-2', 'test', 'hash', ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`insert into projects (key,name,default_assignee) values ('SMAL','Smaller','alice@example.test')`)
 	exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
 		values ('ZUNK','issue','ZUNK-1','ZUNK-1','user','test',

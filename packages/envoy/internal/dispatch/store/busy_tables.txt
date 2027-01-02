@@ -73,7 +73,6 @@ design_gates 92 100
 doc_closed_edit_sources 92 100
 backlink_marks 93 100
 check_states 93 100
-search_coverage_deltas 93 95
 artifact_reviews 93 100
 write_suggestions 93 95
 backlink_count_epochs 93 100

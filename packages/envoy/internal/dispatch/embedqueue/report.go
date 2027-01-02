@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
@@ -42,10 +41,7 @@ const (
 	causeOther        = "other"
 )
 
-var (
-	errNeverRecounted = errors.New("no recount of the counts has ended yet")
-	errKindWithoutAge = errors.New("a kind lacks items, and the report holds no age for them")
-)
+var errKindWithoutAge = errors.New("a kind lacks items, and the report holds no age for them")
 
 // CoverageWindow says when an item has waited too long for its vector: after one and a half times the
 // time in which every item could be embedded again at RateItemsPerMinute, and never before
@@ -82,9 +78,7 @@ type ReportDeps struct {
 // deps.Interval, one worker for each round, until ctx ends: one line for each kind, then one that
 // says that the round is whole. Its lines are written for an operator's alert rules, so a change
 // of their words or fields needs the rules changed first. A round that could not read the report,
-// or that runs before the counts are filled, writes one error and no counts. Once the search upkeep
-// answers, its activation has filled them. Until then the row that an earlier release's recount left
-// must stand, which the round reads in the snapshot that its counts come from (readCoverage). The
+// or that runs before the search upkeep is active, writes one error and no counts. The
 // report counts the items of every project for readers who may not see each project, so no line names
 // an item or a project or says how many projects there are. For the same reason the error gives its
 // cause from a closed list and the SQLSTATE, and never the text of the database's error, which can
@@ -97,25 +91,10 @@ func RunReport(ctx context.Context, deps ReportDeps) {
 func (d ReportDeps) round(ctx context.Context) {
 	bounded, cancel := d.Clock.WithTimeout(ctx, reportTimeout)
 	defer cancel()
-	report, err := d.read(bounded)
+	report, err := Coverage(bounded, d.Store, d.Identity)
 	if ctx.Err() == nil {
 		d.write(ctx, report, err)
 	}
-}
-
-func (d ReportDeps) read(ctx context.Context) (model.SearchCoverage, error) {
-	return readCoverage(ctx, d.Store, d.Identity, checkRecounted)
-}
-
-func checkRecounted(ctx context.Context, tx pgx.Tx) error {
-	var recounted bool
-	if err := tx.QueryRow(ctx, `select exists (select from search_coverage_counts where kind = $1)`, recountedKind).Scan(&recounted); err != nil {
-		return coverageFailed(ctx, fmt.Errorf("read whether a recount has ended: %w", err))
-	}
-	if !recounted {
-		return errNeverRecounted
-	}
-	return nil
 }
 
 func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage, err error) {
@@ -172,7 +151,7 @@ func logFailure(ctx context.Context, log *slog.Logger, err error) {
 }
 
 func failureCause(err error) string {
-	for _, known := range []error{ErrCoverageTimedOut, ErrCoverageFoldBehind, ErrCoverageNotFilled, errNeverRecounted, errKindWithoutAge} {
+	for _, known := range []error{ErrCoverageTimedOut, ErrCoverageFoldBehind, ErrCoverageNotFilled, errKindWithoutAge} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

@@ -120,6 +120,15 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 	return release
 }
 
+func (s *processSlots) refuseHeld(t testing.TB) {
+	t.Helper()
+	if holding := s.holding(t.Name()); holding > 0 {
+		t.Fatalf("%s opens a database that Dispatch processes build while it, or a test above it, holds %d process "+
+			"slots. The test that builds it waits for a slot, so tests that hold every slot and wait for the database "+
+			"never end: open it before dispatchSlots.reserve", t.Name(), holding)
+	}
+}
+
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()

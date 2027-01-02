@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -13,7 +13,7 @@ import (
 // the statement names as a literal and the index's predicate holds.
 func TestCoverageReadsTheStoredAgesThroughTheirIndex(t *testing.T) {
 	t.Parallel()
-	plan := explainRead(t, openHeadCoverage(t), upkeepCoverageReadStatement, []any{configuredIdentity, upkeep.OwnSources}, true, false)
+	plan := explainRead(t, storetest.Open(t), coverageReadStatement, reportArguments(configuredIdentity), false)
 	probes := map[string]int{}
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "search_upkeep_window_ages" {

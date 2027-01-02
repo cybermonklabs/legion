@@ -25,9 +25,8 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 
 // blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
 // QueueBlockEmbeddingStates queues, of the windows of kind $1 under owner key $2: each block a
-// window covers, and whether every window covering it holds a vector of its current text. While the
-// kept triggers stand, embeddings holds each window's current text, and an embedder of the release
-// before leaves the queue row of a window it stored, so the queue is read only once they do not.
+// window covers, and whether every window covering it holds a vector of its current text. A text that
+// waits for its vector stands in embedding_queue, so that row's text comes before the one in embeddings.
 const blockEmbeddingStatesStatement = `
 		select covered.block_id, bool_and(w.current)
 		from (
@@ -38,7 +37,6 @@ const blockEmbeddingStatesStatement = `
 				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
 			) e full join (
 				select id, covers, content_hash from public.embedding_queue_windows($1, $2)
-				where not public.search_upkeep_kept_triggers_stand()
 			) q using (id)
 		) w cross join unnest(w.covers) as covered(block_id)
 		group by covered.block_id

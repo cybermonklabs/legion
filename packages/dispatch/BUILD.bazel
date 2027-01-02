@@ -1460,7 +1460,6 @@ filegroup(
         "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
         "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -1673,7 +1672,6 @@ _REAL_SERVER_DATA = [
     "e2e/run-fake-broker.sh",
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     "//scripts/e2e/lib:held-port.py",
 ]
 
@@ -2370,65 +2368,54 @@ test_suite(
     ],
 )
 
-_CROSS_BUILD_RELEASE_PINS = {
-    "earlier_page": "EARLIER_PAGE_COMMIT",
-    "previous": "PREVIOUS_RELEASE_COMMIT",
-}
+genrule(
+    name = "cross_build_previous_pg_key",
+    testonly = True,
+    outs = ["cross-build-previous-pg.key"],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "key",
+        shell.quote(PINS["PREVIOUS_RELEASE_COMMIT"]),
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '> "$@"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
 
-[
-    genrule(
-        name = "cross_build_%s_pg_key" % build,
-        testonly = True,
-        outs = ["cross-build-%s-pg.key" % build],
-        cmd = " ".join([
-            "bash $(location e2e/build-cross-build-postgres.sh)",
-            '"$(location //bazel/postgres:bin_postgres)"',
-            "key",
-            shell.quote(PINS[pin]),
-            '"$(location //scripts/e2e/lib:held-port.py)"',
-            '> "$@"',
-        ]),
-        tools = [
-            "e2e/build-cross-build-postgres.sh",
-            "//bazel/postgres",
-            "//bazel/postgres:bin_postgres",
-            "//scripts/e2e/lib:held-port.py",
-        ],
-    )
-    for build, pin in _CROSS_BUILD_RELEASE_PINS.items()
-]
-
-[
-    genrule(
-        name = "cross_build_%s_pg_template" % build,
-        testonly = True,
-        srcs = [
-            ":cross_build_%s_pg_key" % build,
-            "//packages/envoy/scripts:dispatch_%s_release" % build,
-        ],
-        outs = [
-            "cross-build-%s-pg.sha256" % build,
-            "cross-build-%s-pg.tar.gz" % build,
-        ],
-        cmd = " ".join([
-            "bash $(location e2e/build-cross-build-postgres.sh)",
-            '"$(location //bazel/postgres:bin_postgres)"',
-            "build",
-            '"$(location //packages/envoy/scripts:dispatch_%s_release)"' % build,
-            '"$(location :cross_build_%s_pg_key)"' % build,
-            '"$(location //scripts/e2e/lib:held-port.py)"',
-            '"$(location :cross-build-%s-pg.tar.gz)"' % build,
-            '"$(location :cross-build-%s-pg.sha256)"' % build,
-        ]),
-        tools = [
-            "e2e/build-cross-build-postgres.sh",
-            "//bazel/postgres",
-            "//bazel/postgres:bin_postgres",
-            "//scripts/e2e/lib:held-port.py",
-        ],
-    )
-    for build in _CROSS_BUILD_RELEASE_PINS
-]
+genrule(
+    name = "cross_build_previous_pg_template",
+    testonly = True,
+    srcs = [
+        ":cross_build_previous_pg_key",
+        "//packages/envoy/scripts:dispatch_previous_release",
+    ],
+    outs = [
+        "cross-build-previous-pg.sha256",
+        "cross-build-previous-pg.tar.gz",
+    ],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "build",
+        '"$(location //packages/envoy/scripts:dispatch_previous_release)"',
+        '"$(location :cross_build_previous_pg_key)"',
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '"$(location :cross-build-previous-pg.tar.gz)"',
+        '"$(location :cross-build-previous-pg.sha256)"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
 
 cc_binary(
     name = "cross-build-chromium-netlink.so",
@@ -2558,14 +2545,12 @@ _CROSS_BUILD_PHASES = [
         "",
         "--grep-invert",
         "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
-        "previous",
     ),
 ] + [
     (
         suffix,
         "--grep",
         pattern,
-        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE else "previous",
     )
     for suffix, pattern in _CROSS_BUILD_MOVED
 ]
@@ -2583,27 +2568,27 @@ _CROSS_BUILD_PHASES = [
         command_case = False,
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
-            ":cross-build-%s-pg.sha256" % build,
-            ":cross-build-%s-pg.tar.gz" % build,
-            ":cross_build_%s_pg_key" % build,
+            ":cross-build-previous-pg.sha256",
+            ":cross-build-previous-pg.tar.gz",
+            ":cross_build_previous_pg_key",
             ":e2e_group_inputs",
-            "//packages/envoy/scripts:dispatch_%s_release" % build,
             "//packages/contracts:dist",
-        ] + (["//packages/envoy/scripts:dispatch_covered_migrations"] if build == "earlier_page" else []),
+            "//packages/envoy/scripts:dispatch_previous_release",
+        ] + (["//packages/envoy/scripts:dispatch_earlier_page_release"] if suffix in _CROSS_BUILD_EARLIER_PAGE else []),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % build,
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_%s_pg_key)" % build,
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-%s-pg.tar.gz)" % build,
-            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_%s_release)" % build,
-            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS[_CROSS_BUILD_RELEASE_PINS[build]],
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)",
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
         } | ({
             "DISPATCH_E2E_REQUIRE_ALL_CASES": "1",
         } if suffix in _CROSS_BUILD_EARLIER_PAGE or suffix == "_safe_delete" else {}) | ({
             "DISPATCH_E2E_TERMINAL_CASE": "1",
         } if suffix in _CROSS_BUILD_TERMINAL else {}) | ({
-            "BUN_RUNNER_RUNFILE_ONLY_COVERED_MIGRATIONS": "$(rlocationpath //packages/envoy/scripts:dispatch_covered_migrations)",
-        } if build == "earlier_page" else {}),
+            "BUN_RUNNER_RUNFILE_ONLY_EARLIER_PAGE": "$(rlocationpath //packages/envoy/scripts:dispatch_earlier_page_release)",
+        } if suffix in _CROSS_BUILD_EARLIER_PAGE else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -2612,7 +2597,7 @@ _CROSS_BUILD_PHASES = [
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
-    for suffix, filter_flag, pattern, build in _CROSS_BUILD_PHASES
+    for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
 ]
 
 bun_script_test(
@@ -2636,7 +2621,7 @@ bun_script_test(
                 flag,
                 pattern,
             )
-            for suffix, flag, pattern, _ in _CROSS_BUILD_PHASES
+            for suffix, flag, pattern in _CROSS_BUILD_PHASES
         ]),
         "DISPATCH_E2E_DASHBOARD_SHARDS": str(_MULTIPROCESS_DASHBOARD_SHARDS),
     },
@@ -2737,7 +2722,6 @@ genrule(
     srcs = [
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     ],
     outs = ["layout-postgres.tar"],
     cmd = " ".join([
@@ -2745,7 +2729,6 @@ genrule(
         '"$(location //bazel/postgres:bin_postgres)"',
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
-        '"$(location //packages/envoy/internal/dispatch/store/kepttriggers:drop.sql)"',
         '"$@"',
     ]),
     tools = [

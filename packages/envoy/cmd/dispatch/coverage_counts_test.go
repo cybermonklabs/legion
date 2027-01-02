@@ -3,14 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,35 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
-
-type coverageOracles struct{ before string }
-
-func readCoverageOracle(t *testing.T, name string) string {
-	t.Helper()
-	text, err := os.ReadFile(filepath.Join(embedqueueTestdata, name))
-	if err != nil {
-		t.Fatalf("read embedqueue's frozen coverage text: %v", err)
-	}
-	return string(text)
-}
-
-func readCoverageOracles(t *testing.T) coverageOracles {
-	t.Helper()
-	return coverageOracles{before: readCoverageOracle(t, "main_coverage_query.sql")}
-}
-
 func coverageDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.WithCoverageClock(t, storetest.Open(t))
 	for _, statement := range []string{
-		kepttriggers.DropSQL,
 		`insert into projects (key, name, default_assignee) values ('COV', 'Coverage', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
 		 select 'COV-' || g, 'COV', g, 'An issue the coverage counts count ' || g, '{"kind":"user","id":"alice"}', 'A'
@@ -67,7 +43,7 @@ func coverageDatabase(t *testing.T) *store.Store {
 			t.Fatalf("seed the coverage corpus: %v\n%s", err, statement)
 		}
 	}
-	activateUpkeep(t, database)
+	takeUpkeepLaneHold(t, database)
 	return database
 }
 
@@ -240,53 +216,24 @@ const upkeepCoveragePath = "/api/v2/search-coverage"
 
 func upkeepCoverageSource(t *testing.T) string {
 	t.Helper()
-	return readCoverageOracle(t, "head_coverage_query.sql")
-}
-
-func activateUpkeep(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := t.Context()
-	callers, err := database.Pool.Leases()
+	text, err := os.ReadFile("../../internal/dispatch/embedqueue/testdata/head_coverage_query.sql")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the count of the coverage's source: %v", err)
 	}
-	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker, stop := context.WithCancel(ctx)
-	defer stop()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		upkeep.Run(worker, upkeep.Config{Leases: leases})
-	}()
-	testwait.Eventually(t, "coverage to activate before the server starts", func() bool {
-		gate, err := upkeep.ReadGate(ctx, database.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return gate.On
-	})
-	stop()
-	testwait.Receive(t, "the search upkeep worker to stop", done)
-	takeUpkeepLaneHold(t, database)
+	return string(text)
 }
 
 func TestTheCoverageIsExactWhileTheUpkeepIsStopped(t *testing.T) {
 	database := storetest.WithCoverageClock(t, storetest.Open(t))
 	ctx := t.Context()
-	if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
-		t.Fatal(err)
-	}
-	activateUpkeep(t, database)
+	takeUpkeepLaneHold(t, database)
 
 	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	process.waitHealthy(t)
 	oracle := upkeepCoverageSource(t)
 	assert := func() {
 		t.Helper()
-		storetest.WithCoverageComparison(t, database, true, func(time.Time) {
+		storetest.WithCoverageComparison(t, database, func(time.Time) {
 			requireCoverageWriterLocks(t, database, true)
 			gate, err := upkeep.ReadGate(ctx, database.Pool)
 			if err != nil || !gate.On {
@@ -331,90 +278,17 @@ func TestTheCoverageIsExactWhileTheUpkeepIsStopped(t *testing.T) {
 	}
 }
 
-func fillUnswitchedDatabase(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	fake := startAzureEmbeddingsFake(t)
-	identity := fake.identity(t, "embed-x")
-	upkeepExec(t, database, `insert into projects (key, name, default_assignee) values ('OLD', 'Older', 'alice')`)
-	upkeepExec(t, database, `insert into issues (key, project_key, number, title, created_by, rank, created_at)
-		select 'OLD-' || number, 'OLD', number, 'An issue ' || state, '{"kind":"user","id":"alice"}', 'A', now() - interval '9 hours'
-		from unnest(array['waiting', 'stale', 'stored', 'dead']) with ordinality as s(state, number)`)
-	upkeepExec(t, database, `select embeddings_enqueue_window('document_block', 'document_block/older#' || state, 'A window ' || state, array['b1'])
-		from unnest(array['waiting', 'stale', 'stored', 'dead']) as s(state)`)
-	upkeepExec(t, database, `update embeddings set embedding = array_fill(1::real, array[1536])::vector, model = $1,
-		embedded_hash = content_hash, embedded_at = now() where text_snapshot ~ 'stale|stored'`, identity)
-	upkeepExec(t, database, `update issues set title = title || ' since its vector' where title ~ 'stale'`)
-	upkeepExec(t, database, `select embeddings_enqueue_window(kind, id, text_snapshot || ' since its vector', covers)
-		from embeddings where kind = 'document_block' and text_snapshot ~ 'stale'`)
-	upkeepExec(t, database, `update embeddings set dead = true, dead_model = $1, confirmed_failures = 10, attempt_count = 12
-		where text_snapshot ~ 'dead'`, identity)
-	upkeepExec(t, database, `update embeddings set next_attempt_at = now() + interval '1 day', pending_since = now() - interval '1 hour' *
-		array_position(array['waiting', 'stale', 'stored', 'dead'], substring(text_snapshot from 'waiting|stale|stored|dead'))`)
-	storetest.QueuePendingEmbeddings(t, database)
-	var waiting []string
-	upkeepRequire(t, database.Pool.QueryRow(t.Context(),
-		`select array_agg(text_snapshot) from embedding_queue where not dead`).Scan(&waiting))
-	_, release := fake.hold(func(text string) bool { return slices.Contains(waiting, text) })
-	t.Cleanup(release)
-	return fake.settings("embed-x")
-}
-
-func requireFilledUnswitched(t *testing.T, database *store.Store) {
-	t.Helper()
-	if !upkeepSQLBool(t, database, `select activated_at is null and not search_upkeep_has_switched()
-		and search_upkeep_kept_triggers_stand() from search_upkeep_state where id`) {
-		t.Fatal("the filled database has switched before the server starts")
-	}
-	const want = "document_block dead, document_block stale, document_block stored, document_block waiting, " +
-		"issue dead, issue stale, issue stored, issue waiting"
-	var states string
-	upkeepRequire(t, database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(kind || ' ' || state, ', ' order by kind, state), '')
-		from (select e.kind, case when e.dead then 'dead' when e.embedding is null then 'waiting'
-				when e.embedded_hash = e.content_hash then 'stored' else 'stale' end as state,
-				q.id is not null and (q.content_hash, q.dead) = (e.content_hash, e.dead) as queued
-			from embeddings e left join embedding_queue q using (kind, id)) item
-		where queued = (state <> 'stored')`).Scan(&states))
-	if states != want {
-		t.Fatalf("before the server starts the filled database holds %q, want %q, each but the stored ones queued", states, want)
-	}
-}
-
-func requireFilledStatesCounted(t *testing.T, process *dispatchProcess) {
-	t.Helper()
-	kinds := readUpkeepCoverage(t, process).Kinds
-	for kind, got := range map[string]model.SearchCoverageCounts{"issue": kinds.Issue, "document_block": kinds.DocumentBlock} {
-		if got.Current < 1 || got.Lacking < 2 || got.Failed != 1 {
-			t.Errorf("%s: the route counts %+v at the end, want the stored, the waiting, the stale and the dead one among them", kind, got)
-		}
-	}
-}
-
-func TestTheCoverageRoutesServeBeforeActivationWithEitherMigrateStep(t *testing.T) {
+func TestANewDatabaseServesExactCoverageWithEitherMigrateStep(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, step string
-		filled     bool
-	}{
-		{"on", "on", false},
-		{"off", "off", false},
-		{"on, filled", "on", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, step := range []string{"on", "off"} {
+		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.WithCoverageClock(t, storetest.Open(t))
 			env := stepEnvironment(t, database)
-			env["DISPATCH_MIGRATE_STEP"] = tc.step
-			var embedder map[string]string
-			if tc.filled {
-				embedder = fillUnswitchedDatabase(t, database)
-			}
-			if tc.step == "on" {
+			env["DISPATCH_MIGRATE_STEP"] = step
+			if step == "on" {
 				releaseResult(t, env, 0, "", "migrate")
 			}
-			if tc.filled {
-				requireFilledUnswitched(t, database)
-			}
-			maps.Copy(env, embedder)
 			env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
 			hold := takeUpkeepLaneHold(t, database)
 			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
@@ -422,72 +296,45 @@ func TestTheCoverageRoutesServeBeforeActivationWithEitherMigrateStep(t *testing.
 			})
 			process.waitHealthy(t)
 			waitReadyz(t, process)
-			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
+			assertUpkeepRoutes(t, database, process)
 			process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
 			process.call(t, http.MethodPost, "/api/v1/issues",
-				`{"project":"COV","title":"A write served before activation","force":true}`, http.StatusCreated)
-			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
+				`{"project":"COV","title":"A write served before a worker ran","force":true}`, http.StatusCreated)
+			assertUpkeepRoutes(t, database, process)
 			upkeepRequire(t, hold.Release(t.Context()))
-			testwait.Eventually(t, "the server to activate search upkeep", func() bool {
-				gate, err := upkeep.ReadGate(t.Context(), database.Pool)
-				upkeepRequire(t, err)
-				return gate.On
-			})
-			assertUpkeepRoutes(t, database, upkeepCoverageSource(t), process)
-			testwait.Eventually(t, "the activated server to retire the kept upkeep", func() bool {
-				_, err := database.RetireSearchUpkeep(t.Context())
-				if errors.Is(err, store.ErrUpkeepRetirementDeferred) || errors.Is(err, store.ErrIndexRetirementHeld) || errors.Is(err, store.ErrIndexRetirementDeferred) {
-					return false
-				}
-				upkeepRequire(t, err)
-				return true
-			})
-			assertUpkeepRoutes(t, database, upkeepCoverageSource(t), process)
-			if tc.filled {
-				requireFilledStatesCounted(t, process)
-			}
+			upkeepWaitFor(t, database, "the server to apply the marks of the write",
+				`select not exists (select from search_upkeep_marks where source = any($1))`, upkeep.OwnSources)
+			assertUpkeepRoutes(t, database, process)
 		})
 	}
 }
 
 func TestAnAPIOnlyServerKeepsCoverageExactWithoutAWorker(t *testing.T) {
 	t.Parallel()
-	for name, filled := range map[string]bool{"new": false, "filled": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.WithCoverageClock(t, storetest.Open(t))
-			env := stepEnvironment(t, database)
-			env["DISPATCH_MIGRATE_STEP"] = "off"
-			env["DISPATCH_ROLES"] = "api"
-			env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
-			if filled {
-				maps.Copy(env, fillUnswitchedDatabase(t, database))
-				requireFilledUnswitched(t, database)
-			}
-			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
-				WebDist: env["DISPATCH_WEB_DIST"], Env: env,
-			})
-			process.waitHealthy(t)
-			waitReadyz(t, process)
-			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
-			process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
-			var issue model.Issue
-			created := process.call(t, http.MethodPost, "/api/v1/issues",
-				`{"project":"COV","title":"An API-only write with no upkeep worker","force":true}`, http.StatusCreated)
-			if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
-				t.Fatalf("issue create returned %s: %v", created, err)
-			}
-			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
-			process.call(t, http.MethodPatch, "/api/v1/issues/"+issue.Key,
-				`{"title":"An API-only edit with no upkeep worker"}`, http.StatusOK)
-			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
-			if upkeepSQLBool(t, database, `select activated_at is not null from search_upkeep_state where id`) {
-				t.Fatal("the api-only process activated search upkeep without a worker")
-			}
-			if filled {
-				requireFilledStatesCounted(t, process)
-			}
-		})
+	database := storetest.WithCoverageClock(t, storetest.Open(t))
+	env := stepEnvironment(t, database)
+	env["DISPATCH_MIGRATE_STEP"] = "off"
+	env["DISPATCH_ROLES"] = "api"
+	env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
+	process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
+		WebDist: env["DISPATCH_WEB_DIST"], Env: env,
+	})
+	process.waitHealthy(t)
+	waitReadyz(t, process)
+	assertUpkeepRoutes(t, database, process)
+	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
+	var issue model.Issue
+	created := process.call(t, http.MethodPost, "/api/v1/issues",
+		`{"project":"COV","title":"An API-only write with no upkeep worker","force":true}`, http.StatusCreated)
+	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
+		t.Fatalf("issue create returned %s: %v", created, err)
+	}
+	assertUpkeepRoutes(t, database, process)
+	process.call(t, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		`{"title":"An API-only edit with no upkeep worker"}`, http.StatusOK)
+	assertUpkeepRoutes(t, database, process)
+	if !upkeepSQLBool(t, database, `select exists (select from search_upkeep_marks where source = any($1))`, upkeep.OwnSources) {
+		t.Fatal("the api-only process applied its own marks, so the routes did not count without a worker")
 	}
 }
 
@@ -499,7 +346,7 @@ func TestTheCoverageReadsTheHeldEpochAndReleasesIt(t *testing.T) {
 	const pending = "2001-02-03 04:05:06Z"
 	upkeepExec(t, database, `update embedding_queue set pending_since = $1::timestamptz where kind = 'document_block'`, pending)
 	var held time.Time
-	storetest.WithCoverageComparison(t, database, true, func(epoch time.Time) {
+	storetest.WithCoverageComparison(t, database, func(epoch time.Time) {
 		requireCoverageWriterLocks(t, database, true)
 		gate, err := upkeep.ReadGate(t.Context(), database.Pool)
 		if err != nil || !gate.On {
@@ -656,12 +503,13 @@ func upkeepAgent() http.Header {
 	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 }
 
-func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dispatchProcess) {
+func assertUpkeepRoutes(t *testing.T, db *store.Store, ps ...*dispatchProcess) {
 	t.Helper()
-	storetest.WithCoverageComparison(t, db, source == upkeepCoverageSource(t), func(time.Time) {
+	source := upkeepCoverageSource(t)
+	storetest.WithCoverageComparison(t, db, func(time.Time) {
 		gate, err := upkeep.ReadGate(t.Context(), db.Pool)
-		if err != nil || gate.On != (source == upkeepCoverageSource(t)) {
-			t.Fatalf("the selected oracle and protected coverage path disagree: gate=%+v, %v", gate, err)
+		if err != nil || !gate.On {
+			t.Fatalf("the comparison needs the upkeep coverage path: gate=%+v, %v", gate, err)
 		}
 		tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		upkeepRequire(t, err)

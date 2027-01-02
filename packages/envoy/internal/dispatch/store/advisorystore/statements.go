@@ -110,7 +110,6 @@ const (
 	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
 	dutyTransactionLeaseSQL  = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
-	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
 	filesBackfillUnlock      = `select pg_advisory_unlock($1)`
 	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`

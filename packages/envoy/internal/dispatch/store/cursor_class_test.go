@@ -16,7 +16,7 @@ func TestCursorStatementsCarryTheirQueriesClass(t *testing.T) {
 		{"declare c cursor for select 1", Read},
 		{`declare "cursor with spaces" binary insensitive no scroll cursor without hold for select 1`, Read},
 		{"declare c asensitive scroll cursor for with rows as (select 1) select * from rows", Read},
-		{"declare c cursor for select public.search_coverage_issue_refresh('missing')", Write},
+		{"declare c cursor for select public.search_upkeep_touch_issues(array['missing'])", Write},
 		{"declare c cursor for select * from things for update", Lock},
 		{"declare c cursor for select public.owner_lock('exclusive', 1, array['owner'], 2.0, 3.0)", Lock},
 		{"declare c cursor with hold for select 1", Write},
@@ -71,7 +71,7 @@ func TestACursorOverAWritingFunctionRecordsAWriteBeforeItsFirstFetch(t *testing.
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `declare writing_cursor cursor for select public.search_coverage_issue_refresh('not-fetched')`); err != nil {
+	if _, err := tx.Exec(ctx, `declare writing_cursor cursor for select public.search_upkeep_touch_issues(array['not-fetched'])`); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

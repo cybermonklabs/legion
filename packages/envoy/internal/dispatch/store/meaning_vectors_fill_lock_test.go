@@ -23,8 +23,8 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 		values ('LABL-2', 'LABL', 2, 'Another', '{"kind":"user","id":"alice"}', '00000002')`)
 	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
 		values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
-	exec(`update embeddings set embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector,
-		model = 'test', embedded_at = now() where kind = 'issue' and id = 'LABL-2'`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
+		values ('issue', 'LABL-2', 'test', 'hash', ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`truncate meaning_vectors`)
 	exec(`update meaning_vectors_fill set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`)
 	writer, err := db.Pool.Begin(ctx)

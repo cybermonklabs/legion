@@ -170,7 +170,7 @@ func declaredWindowPass(t *testing.T, v backgroundVariant) {
 	if _, err := joinedReplaceText(service, document, stored+"\nThe live paragraph.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("edit the document past its latest version: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2`,
+	if _, err := database.Pool.Exec(ctx, `delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2`,
 		refs.DocumentWindowKind, document); err != nil {
 		t.Fatalf("delete the document's windows: %v", err)
 	}

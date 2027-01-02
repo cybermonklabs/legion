@@ -19,7 +19,6 @@ var demotionSkippingTriggers = []string{
 	"artifact_versions_document_search",
 	"artifact_versions_question_revisions_changed",
 	"artifact_versions_search",
-	"search_coverage_artifact_versions_rows",
 	"search_upkeep_artifact_versions_update",
 	"zz_row_security_propagate",
 	"zz_row_security_stamp",
@@ -167,15 +166,15 @@ func rowsOf(t *testing.T, q interface {
 
 var demotionUntouchedTables = []string{
 	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
-	"search_coverage_issues", "search_upkeep_marks", "document_search", "document_block_versions",
+	"search_upkeep_marks", "document_search", "document_block_versions",
 }
 
 // A demotion in a transaction of its own writes one updated artifact_versions row, one
 // artifact_version_forms row, its issue's search upkeep slot and the text of the one upkeep mark
-// that waits on the version, and nothing else: no question revision, coverage row, upkeep mark,
+// that waits on the version, and nothing else: no question revision, upkeep mark,
 // document_search row or block index row moves. A second demotion of the row writes nothing, and a
 // repoint writes form rows alone. Its control, an update that sets markdown to another text, still
-// bumps the question revision and refreshes the coverage row.
+// bumps the question revision and writes an upkeep mark.
 func TestADemotionWritesOnlyItsRowsItsSlotAndAWaitingMarksText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -246,8 +245,8 @@ func TestADemotionWritesOnlyItsRowsItsSlotAndAWaitingMarksText(t *testing.T) {
 	if writes["question_version_revisions"][0] == 0 {
 		t.Errorf("the control's rewrite of markdown wrote %v, with no question revision", writes)
 	}
-	if counts := writes["search_coverage_issues"]; counts[0]+counts[1] == 0 {
-		t.Errorf("the control's rewrite of markdown wrote %v, with no coverage row", writes)
+	if writes["search_upkeep_marks"][0] == 0 {
+		t.Errorf("the control's rewrite of markdown wrote %v, with no upkeep mark", writes)
 	}
 }
 

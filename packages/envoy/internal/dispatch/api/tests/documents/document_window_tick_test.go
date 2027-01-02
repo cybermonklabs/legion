@@ -41,7 +41,7 @@ func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 func documentWindowTexts(t *testing.T, database *store.Store, artifactID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select text_snapshot from embeddings
+		select text_snapshot from embedding_queue
 		where kind = $1 and split_part(id, '#', 1) = $2 order by id
 	`, refs.DocumentWindowKind, artifactID)
 	if err != nil {

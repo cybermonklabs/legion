@@ -28,7 +28,6 @@ func openWokenWorker(t *testing.T, f *fixture) *wokenWorker {
 	t.Helper()
 	w := &wokenWorker{fixture: f, statements: &storetest.StatementRecorder{}, wake: make(chan struct{})}
 	worker, hold := (&fixture{Store: storetest.TracedStore(t, f.Store, w.statements)}).worker(t)
-	must(t, worker.Activate(t.Context()))
 	drain(t, worker, f)
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := async(func() error { return worker.UnderHoldWithNoTick(ctx, hold, w.wake) })
@@ -66,7 +65,7 @@ func TestTheReadOfTheGateEndsWithoutAnAnswer(t *testing.T) {
 
 func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	t.Parallel()
-	w := openWokenWorker(t, openFixture(t, false))
+	w := openWokenWorker(t, openFixture(t))
 	before, started := len(w.statements.Statements()), time.Now()
 	looks := 0
 	for ; looks < 20 || time.Since(started) < 2*time.Second; looks++ {
@@ -77,7 +76,7 @@ func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	asked, read := 0, 0
 	for _, sql := range sent {
 		switch {
-		case strings.Contains(sql, "older_seen_at is null or"):
+		case strings.Contains(sql, "select activated_at is not null from search_upkeep_state"):
 			asked++
 		case strings.Contains(sql, "from search_upkeep_marks") && strings.HasPrefix(strings.TrimSpace(sql), "select"):
 			read++
@@ -94,12 +93,10 @@ func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		open       func(*testing.T) *fixture
 		endAndMark func(*testing.T, *wokenWorker)
 		settle     func(*testing.T, *wokenWorker)
 	}{
 		"another holder took the hold": {
-			open: func(t *testing.T) *fixture { return openFixture(t, false) },
 			endAndMark: func(t *testing.T, w *wokenWorker) {
 				exec(t, w.Pool, `with taken as (update duty_holds set holder = $2 where name = $1)
 					insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, 3)`, upkeep.HoldName, uuid.New())
@@ -118,10 +115,9 @@ func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 				}
 			},
 		},
-		"an older process registered": {
-			open: openBeforeUpkeepSwitch,
+		"an offline reset cleared the activation": {
 			endAndMark: func(t *testing.T, w *wokenWorker) {
-				registerOlder(t, w.fixture)
+				w.clearActivation(t)
 				addMarks(t, w.fixture, 3)
 			},
 			settle: func(t *testing.T, w *wokenWorker) {
@@ -132,7 +128,7 @@ func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			w := openWokenWorker(t, tc.open(t))
+			w := openWokenWorker(t, openFixture(t))
 			tc.endAndMark(t, w)
 			tc.settle(t, w)
 			if left := number(t, w.fixture, ownMarks, upkeep.OwnSources); left != 3 {
@@ -142,18 +138,18 @@ func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 	}
 }
 
-func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
+func TestAnEmptyLookDeletesNothingOnceTheActivationIsCleared(t *testing.T) {
 	t.Parallel()
 	const old = `select count(*) from search_upkeep_mark_texts`
 	leave := func(w *wokenWorker) {
 		exec(t, w.Pool, `insert into search_upkeep_mark_texts (mark_id, markdown) values (-1, 'the text of a mark that is gone')`)
 	}
-	serving := openWokenWorker(t, openBeforeUpkeepSwitch(t))
+	serving := openWokenWorker(t, openFixture(t))
 	leave(serving)
 	serving.look(t)
 	serving.look(t)
 	if left := number(t, serving.fixture, old); left != 0 {
-		t.Fatalf("with no older process, an empty look left %d texts without a mark, want none", left)
+		t.Fatalf("with the upkeep active, an empty look left %d texts without a mark, want none", left)
 	}
 
 	deletes := func(w *wokenWorker) int {
@@ -166,14 +162,14 @@ func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
 		return sent
 	}
 	for range 5 {
-		w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
-		registerOlder(t, w.fixture)
+		w := openWokenWorker(t, openFixture(t))
+		w.clearActivation(t)
 		leave(w)
 		before := deletes(w)
 		w.look(t)
 		w.look(t)
 		if number(t, w.fixture, old) == 0 {
-			t.Fatal("an empty look deleted a text without a mark after an older process registered")
+			t.Fatal("an empty look deleted a text without a mark after the activation was cleared")
 		}
 		if deletes(w) > before {
 			return

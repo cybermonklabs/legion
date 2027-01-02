@@ -2,7 +2,6 @@ package upkeep
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -24,14 +23,6 @@ func lockInputs(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (r *runner) activate(ctx context.Context) error {
-	err := r.tryActivation(ctx)
-	if errors.Is(err, store.ErrOlderUpkeepOwed) {
-		return errors.Join(err, r.stopMarking(ctx))
-	}
-	return err
-}
-
-func (r *runner) tryActivation(ctx context.Context) error {
 	if err := r.write(ctx, func(tx pgx.Tx) error {
 		if err := lockState(ctx, tx); err != nil {
 			return err
@@ -40,11 +31,8 @@ func (r *runner) tryActivation(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if g.On || !g.canStart {
+		if g.On {
 			return errGateChanged
-		}
-		if err := store.RequireOlderUpkeepSettled(ctx, tx); err != nil {
-			return err
 		}
 		_, err = tx.Exec(ctx, `update search_upkeep_state set marking = true, holder = $1 where id`, r.holder)
 		return err
@@ -53,9 +41,6 @@ func (r *runner) tryActivation(ctx context.Context) error {
 	}
 	if err := r.awaitWriters(ctx); err != nil {
 		return err
-	}
-	if err := r.dropRemovedWindows(ctx); err != nil {
-		return fmt.Errorf("drop the queued windows whose text is gone: %w", err)
 	}
 	for {
 		done, held, err := r.fillAges(ctx)
@@ -75,19 +60,6 @@ func (r *runner) tryActivation(ctx context.Context) error {
 }
 
 const activatingQuery = `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`
-
-func (r *runner) stopMarking(ctx context.Context) error {
-	if err := r.write(ctx, func(tx pgx.Tx) error {
-		if err := lockState(ctx, tx); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update search_upkeep_state set marking = false where id and marking and activated_at is null`)
-		return err
-	}); err != nil {
-		return err
-	}
-	return r.gateOff(ctx)
-}
 
 func (r *runner) awaitWriters(ctx context.Context) error {
 	writers, err := store.OpenWriters(ctx, r.Leases, r.activity)
@@ -148,72 +120,6 @@ var windowKindAlternation = func() string {
 	}
 	return strings.Join(kinds, "|")
 }()
-
-var queuedWindows = `select q.kind, q.id, (select true from embeddings e where e.kind = q.kind and e.id = q.id) is null
-	from (select kind, id from embedding_queue
-		where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
-		order by kind, id limit $3) q
-	order by q.kind, q.id`
-
-const deleteRemovedWindows = `delete from embedding_queue q
-	using unnest($1::text[], $2::text[]) k(kind, id)
-	where q.kind = k.kind and q.id = k.id
-	  and not exists (select from embeddings e where e.kind = q.kind and e.id = q.id)`
-
-var errRemovedWindowHeld = errors.New("another writer holds the owner lock or the upkeep slot of a queued window whose text is gone, so the activation starts again at the next poll")
-
-func (r *runner) dropRemovedWindows(ctx context.Context) error {
-	for cursor := (item{}); ; {
-		last, err := r.dropRemovedWindowsAfter(ctx, cursor)
-		if err != nil || last == (item{}) {
-			return err
-		}
-		cursor = last
-	}
-}
-
-func (r *runner) dropRemovedWindowsAfter(ctx context.Context, cursor item) (last item, err error) {
-	err = r.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
-			return err
-		}
-		if err := r.requireActivation(ctx, tx, false); err != nil {
-			return err
-		}
-		kept, err := KeptTriggers(ctx, tx)
-		if err != nil || !kept {
-			return err
-		}
-		rows, err := tx.Query(ctx, queuedWindows, cursor.kind, cursor.id, batchSize)
-		if err != nil {
-			return err
-		}
-		var removed []item
-		var gone bool
-		if _, err := pgx.ForEachRow(rows, []any{&last.kind, &last.id, &gone}, func() error {
-			if gone {
-				removed = append(removed, last)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		kinds, ids := itemInputs(removed)
-		taken, err := TakeItems(ctx, tx, kinds, ids)
-		if err != nil {
-			return err
-		}
-		if len(taken) != len(removed) {
-			return errRemovedWindowHeld
-		}
-		if err := r.runBeforeWindowsDrop(ctx, func() error { return r.requireActivation(ctx, tx, true) }); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, deleteRemovedWindows, kinds, ids)
-		return err
-	})
-	return last, err
-}
 
 func collectItems(rows pgx.Rows) ([]item, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (item, error) {
@@ -321,8 +227,6 @@ const inputsLockTimeout = 80 * time.Second
 //
 // fillCounts is the counts fill of an activation of search upkeep. It locks its tables with
 // LockInputs before its first read, because that read takes the one snapshot of the whole fill.
-// Before them it takes search_upkeep_switched (HoldUpkeepSwitch), because its commit records the
-// switch there, and a removal of the older upkeep locks that table first and the inputs after it.
 // Keep that order. With the read first, the fill would miss what another session commits
 // between the snapshot and the lock, and a table that the session truncates, or rewrites with
 // alter table, would read as empty.
@@ -342,9 +246,6 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if err := HoldUpkeepSwitch(ctx, tx); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, LockInputs); err != nil {
 		return err
 	}
@@ -352,9 +253,6 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	if err := r.requireActivation(ctx, tx, false); err != nil {
-		return err
-	}
-	if err := store.RequireOlderUpkeepSettled(ctx, tx); err != nil {
 		return err
 	}
 	for _, statement := range []string{

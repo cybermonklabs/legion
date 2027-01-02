@@ -446,8 +446,6 @@ func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
 		{"a column the head lacks", "search_records", row("total_us", 174430), row(), "table search_records column total_us"},
 		{"a member of a column the head dropped", "ask_rewrites", row("calls", call("elapsed_ms", 5, "queued_ms", 0)), row("calls", call("elapsed_ms", 6)), "table ask_rewrites column calls"},
 		{"a member of a column turned null", "search_records", row("steps", call("us", 5)), row("steps", call("us", nil)), "table search_records column steps"},
-		{"a transaction id gone from a segmented column", "search_coverage_issues", row("inputs", "1798365600.0:ACME-1:771:-:-:dd44:t"),
-			row("inputs", "1798365600.0:ACME-1:-:-:-:dd44:t"), "table search_coverage_issues column inputs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
