@@ -1038,6 +1038,18 @@ func TestMailThatLeavesUnseenAfterAFrontGapIsToldUnlessTheSessionTakesLaterMailF
 		t.Cleanup(pull)
 		s.deps.consumers.consumers.SetPullObserver(heldPulls{release})
 		s.relays.setOwned(endlessTerm())
+		testwait.Eventually(t, "the session's relay to hold its consumer", func() bool {
+			s.relays.framesMu.Lock()
+			defer s.relays.framesMu.Unlock()
+			for record := range s.relays.records {
+				if run := record.owner; record.sessionID == s.sessionID && !record.ending && run != nil {
+					run.standingMu.Lock()
+					defer run.standingMu.Unlock()
+					return run.standing != nil
+				}
+			}
+			return false
+		})
 		s.awaitStartJudged(t)
 		leaves(t, s)
 		first()
