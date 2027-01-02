@@ -22,6 +22,8 @@ var errContended = errors.New("another write of the lease came first each time")
 // registry would write a second set beside the first and each engine would clean up by itself, and their
 // Charge, which takes one send off the limit of a session or says how long the session has to wait. A nil
 // Charge is no limit. PassEvery is the time from one pass of Run to the next, a minute if it is zero.
+//
+// A call waits for the end of a stop of its group for StopWait at the most, and not at all without one.
 type Options struct {
 	Now     func() time.Time
 	Logger  *slog.Logger
@@ -30,7 +32,6 @@ type Options struct {
 
 	PassEvery time.Duration
 
-	// StopWait is how long a call may wait for the end of a stop of its group. Without one, it waits for none.
 	StopWait time.Duration
 }
 

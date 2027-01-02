@@ -4789,6 +4789,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It leaves out a message for its age only once it has read the cutoff and the group is in no move.
   Where nobody knows how far the former holder had read, the age counts in a move too: the next holder would otherwise get up to 72 hours of messages that were read long ago.
 
+- While the record of a group says `moving`, a call for one of its roles waits up to four seconds, and is then served or passed on by the side that the record names (`roleservice.StopWait`).
+  The calls that wait share one read of the record every 200 milliseconds.
+  A group without a record is no stop, and its calls are `unavailable` at once.
+
+- Each process reads the groups' records every five seconds also without a call, and every 200 milliseconds while a move is under way (`Engine.follow`).
+  It gives up a stop that has had one number for a second, and the group goes back to the side that it was leaving.
+  That write and the one with which a mover opens the other side replace the same revision in the first store, so only one of them counts.
+
+- A call that a listener passed on goes to no listener again.
+  If a listener serves the role by then, the answer is `unavailable` and names the number of the record in `Envoy-Role-Side-Changed`, and the listener reads the record again.
+
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
   The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.

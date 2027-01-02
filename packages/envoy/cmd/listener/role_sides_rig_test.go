@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -140,6 +141,12 @@ func (r *sidesRig) startService(t *testing.T) {
 	r.stop = runRoleService(t, r.serviceLogs, dial(natsgrant.RoleServiceInbox), dial(natsgrant.RoleStorageInbox))
 }
 
+func openWithoutGivingUpStops(ctx context.Context, conn, calls *natsgo.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	stores, end, err := rolestore.Open(ctx, conn, calls, seen, signals, logger)
+	stores.GiveUpStop = func(context.Context, contracts.CutoffGroup, uint64, time.Duration) error { return nil }
+	return stores, end, err
+}
+
 func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func(context.Context) (*natsgo.Conn, error)) (end func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -147,7 +154,7 @@ func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func(conte
 		t.Fatal(err)
 	}
 	shifts := &server.Shifts{
-		Calls: calls, Stores: stores, Open: rolestore.Open,
+		Calls: calls, Stores: stores, Open: openWithoutGivingUpStops,
 		Hub:  func(context.Context, *natsgo.Conn) error { return nil },
 		Left: func(context.Context, *natsgo.Conn) (time.Duration, error) { return time.Hour, nil },
 	}

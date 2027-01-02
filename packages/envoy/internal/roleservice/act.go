@@ -36,8 +36,6 @@ var (
 	errClock  = errors.New("the clocks of this replica and of a store are too far apart")
 )
 
-// A stop ends within seconds, and a group without a record stays without one until somebody writes it. So a call waits
-// for the first alone.
 type stopped struct{ group contracts.CutoffGroup }
 
 func (stopped) Error() string { return errMoving.Error() }
@@ -200,6 +198,12 @@ func (e *Engine) begin(ctx context.Context, role rolelease.Role, usesTime bool) 
 func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool, sides ...Side) (context.Context, context.CancelFunc, Group, error) {
 	ctx, cancel := context.WithTimeout(ctx, ActLimit)
 	answer, asked, clockOK, err := e.groups.read(ctx)
+	passed := passedOn(ctx)
+	if err == nil && passed != nil && answer.Of(role).Side == SideListener {
+		if _, err = e.groups.atLeader(ctx); err == nil {
+			answer, asked, clockOK, err = e.groups.read(ctx)
+		}
+	}
 	group := answer.Of(role)
 	switch {
 	case err != nil:
@@ -211,6 +215,9 @@ func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool
 			err = errClock
 		}
 	case group.Side == SideListener:
+		if passed != nil {
+			passed.sideChanged(group.Number)
+		}
 		err = ErrListenerServes
 	case group.Side == SideMoving:
 		err = stopped{group.name}
@@ -225,8 +232,6 @@ func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool
 	return act, func() { end(); cancel() }, group, nil
 }
 
-// afterStop does an act, and does it again once a stop that it met is over. The second try finds what the first one
-// wrote, like the try of a caller that asks again.
 func afterStop[T any](ctx context.Context, e *Engine, act func() (T, error)) (T, error) {
 	waits, end := context.WithTimeout(ctx, e.stopWait)
 	defer end()

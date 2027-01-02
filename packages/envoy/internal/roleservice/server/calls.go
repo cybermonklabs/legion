@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -245,7 +246,7 @@ func AnswerCall(engine *roleservice.Engine, trusted TrustedScopes, logger *slog.
 	for _, c := range calls(NewPass(new(nats.Conn), logger, nil)) {
 		if strings.HasPrefix(subject, native.RoleServicePrefix+c.verb+".") {
 			if caller, ok := e.callerOfCall(c, subject, reply); ok {
-				return e.answerCall(c, engine, caller, header, request)
+				return e.answerCall(context.Background(), c, engine, caller, header, request)
 			}
 		}
 	}
@@ -271,7 +272,13 @@ func (e *Endpoint) takeCall(c call, engine func() *roleservice.Engine, message m
 		data, header := message.Data(), message.Headers()
 		go func() {
 			defer func() { <-e.places }()
-			e.reply(reply, e.answerCall(c, engine(), caller, header, data))
+			ctx, changed := context.Background(), neverChanged
+			if caller.Kind == native.RoleCallerListener {
+				ctx, changed = roleservice.PassedOn(ctx)
+			}
+			if answer := e.answerCall(ctx, c, engine(), caller, header, data); answer != nil {
+				e.publish(reply, saysChanged(&nats.Msg{Data: answer}, changed))
+			}
 		}()
 	default:
 		e.logger.Warn("role call turned away: every place for a call is taken", "call", c.verb, "caller", caller.Identity)
@@ -279,7 +286,7 @@ func (e *Endpoint) takeCall(c call, engine func() *roleservice.Engine, message m
 	}
 }
 
-func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.RoleServiceCaller, header micro.Headers, data []byte) []byte {
+func (e *Endpoint) answerCall(ctx context.Context, c call, engine *roleservice.Engine, caller native.RoleServiceCaller, header micro.Headers, data []byte) []byte {
 	by, err := e.caller(c, caller, header)
 	if err != nil {
 		e.logger.Error("role call refused for its scope", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
@@ -292,13 +299,25 @@ func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.
 	if engine == nil {
 		return e.written(c, func() ([]byte, error) { return c.unavailable(laterMs) })
 	}
-	answer, err := c.answer(context.Background(), engine, by, data)
+	answer, err := c.answer(ctx, engine, by, data)
 	if err != nil {
 		e.logger.Error("role call cannot be read", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
 		return e.written(c, func() ([]byte, error) { return c.unavailable(unreadableMs) })
 	}
 	if !engine.Stands() {
 		return e.written(c, func() ([]byte, error) { return c.unavailable(laterMs) })
+	}
+	return answer
+}
+
+func neverChanged() (uint64, bool) { return 0, false }
+
+func saysChanged(answer *nats.Msg, changed func() (number uint64, changed bool)) *nats.Msg {
+	if number, yes := changed(); yes {
+		if answer.Header == nil {
+			answer.Header = nats.Header{}
+		}
+		answer.Header.Set(native.RoleSideChangedHeader, strconv.FormatUint(number, 10))
 	}
 	return answer
 }

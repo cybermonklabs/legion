@@ -78,7 +78,7 @@ func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
 		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
 		Groups: groups{w}, Presence: presences{w}, Projects: projects{w}, Notices: notices{w}, LeasesTime: w.leasesTime,
-		LeasesCutoff: w.leasesCutoff,
+		LeasesCutoff: w.leasesCutoff, GiveUpStop: w.giveUpStop,
 	}
 }
 
@@ -127,6 +127,21 @@ func (w *World) CutOff(group contracts.CutoffGroup, number uint64) {
 func (w *World) leasesCutoff(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error) {
 	record, err := w.Leases.Read(ctx, contracts.CutoffKey(group))
 	return rolelease.Cutoff{Known: err == nil, Number: contracts.ReadCutoff(record.Value).Number}, err
+}
+
+func (w *World) giveUpStop(_ context.Context, name contracts.CutoffGroup, number uint64, known time.Duration) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	group := &w.groups.Rest
+	if name == contracts.CutoffSmall {
+		group = &w.groups.Small
+	}
+	from := map[roleservice.Side]rolelease.Side{roleservice.SideListener: rolelease.SideListener, roleservice.SideService: rolelease.SideService}[group.From]
+	note := rolelease.GroupNote{Side: from, Stopped: group.Side == roleservice.SideMoving, Number: group.Number}
+	if next, may := rolelease.GiveUpStop(note, true, known); may && group.Number == number {
+		group.Side, group.From, group.StartedAt, group.Number = group.From, roleservice.SideMissing, time.Time{}, next.Number
+	}
+	return nil
 }
 
 func (w *World) leasesTime(context.Context) (time.Time, error) {

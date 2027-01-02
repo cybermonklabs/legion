@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -227,6 +229,87 @@ func (s *groupScene) removesNewest(bucket, key string) {
 	if err := s.js.DeleteMsg("KV_"+bucket, newest.Sequence); err != nil {
 		s.Fatal(err)
 	}
+}
+
+func TestAStopThatLastsTooLongIsGivenUp(t *testing.T) {
+	r := start(t)
+	at := time.UnixMilli(1_798_000_000_000).UTC()
+	place := rolelease.Place{Number: 7, At: at}
+	stop := roles.Group{
+		Side: roles.GroupMoving, From: roles.GroupListener, StartedAt: at, LeasesLostAt: at, Number: 3, Goal: roles.GroupService, Read: []uint64{9}, Place: place,
+	}
+	back := roles.Group{Side: roles.GroupListener, LeasesLostAt: at, Number: 4, Place: place}
+	opened := roles.Group{Side: roles.GroupService, StartedAt: at, LeasesLostAt: at, Number: 4, Goal: roles.GroupService, Place: place}
+	for what, row := range map[string]struct {
+		number uint64
+		known  time.Duration
+		want   roles.Group
+	}{
+		"its second is not over":    {3, time.Second - 1, stop},
+		"its second is over":        {3, time.Second, back},
+		"it has another number now": {2, time.Minute, stop},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newGroupScene(t, r)
+			s.writesBoth(stop)
+			s.opens()
+			if err := s.stores.GiveUpStop(testwait.Context(t), contracts.CutoffSmall, row.number, row.known); err != nil {
+				t.Fatal(err)
+			}
+			s.holdBoth(what, bus.RoleGroupSmall, text(t, bus.RoleGroupSmall, row.want))
+			s.holdBoth(what, bus.RoleGroupRest, text(t, bus.RoleGroupRest, stop))
+		})
+	}
+	t.Run("the mover opens the other side first", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(stop)
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+firstBucket+"."+bus.RoleGroupSmall)
+		held, late := make(chan struct{}), make(chan error, 1)
+		relay.HoldNext(held)
+		if err := s.tries(relay.URL()); err != nil {
+			t.Fatal(err)
+		}
+		ctx := testwait.Context(t)
+		go func() { late <- s.stores.GiveUpStop(ctx, contracts.CutoffSmall, 3, time.Second) }()
+		testwait.Eventually(t, "the write that gives the stop up to be under way", func() bool { return relay.Sent() == 1 })
+		s.writes(firstBucket, bus.RoleGroupSmall, opened)
+		close(held)
+		if err := testwait.Receive(t, "the answer to the late write", late); err != nil {
+			t.Errorf("another writer was first, and the service hears %v", err)
+		}
+		for bucket, want := range map[string]roles.Group{firstBucket: opened, copyBucket: stop} {
+			if got := s.stored(bucket, bus.RoleGroupSmall); got != text(t, bus.RoleGroupSmall, want) {
+				t.Errorf("bucket %s holds %s, want %+v", bucket, got, want)
+			}
+		}
+	})
+	t.Run("the first store has lost the record", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(stop)
+		s.deletes(firstBucket, bus.RoleGroupSmall)
+		s.opens()
+		if err := s.stores.GiveUpStop(testwait.Context(t), contracts.CutoffSmall, 3, time.Minute); err != nil {
+			t.Error(err)
+		}
+		for bucket, want := range map[string]string{firstBucket: "", copyBucket: text(t, bus.RoleGroupSmall, stop)} {
+			if got := s.stored(bucket, bus.RoleGroupSmall); got != want {
+				t.Errorf("bucket %s holds %q, want %q", bucket, got, want)
+			}
+		}
+	})
+	t.Run("the first store is gone", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(stop)
+		s.opens()
+		rolestoretest.Delete(t, r.conn, groupsStream)
+		defer rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
+		if err := s.stores.GiveUpStop(testwait.Context(t), contracts.CutoffSmall, 3, time.Minute); err != nil {
+			t.Error(err)
+		}
+		if got := s.stored(copyBucket, bus.RoleGroupSmall); got != text(t, bus.RoleGroupSmall, stop) {
+			t.Errorf("the second store holds %s, want the stop", got)
+		}
+	})
 }
 
 func onService(number uint64) roles.Group {

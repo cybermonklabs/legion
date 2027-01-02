@@ -41,8 +41,10 @@ func TestTheBuiltProgramsFollowWhoServesARole(t *testing.T) {
 
 	role := p.role(openProject)
 	epoch := p.takes(t, holder, role)
-	p.leaveTo(t, roles.Group{Side: roles.GroupMoving, From: roles.GroupService, StartedAt: time.Now()})
+	goOn := rolestoretest.Stop(t, p.admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupMoving, From: roles.GroupService, StartedAt: time.Now()})
+	p.awaitSide(t, roles.GroupMoving)
 	t.Run("moving", func(t *testing.T) { p.nothingMoves(t, holder, role) })
+	goOn()
 	p.leaveTo(t, roles.Group{Side: roles.GroupService})
 	p.requireHolder(t, role, holder, epoch)
 }
@@ -78,18 +80,20 @@ func actsAfterAStop(t *testing.T, connection string) {
 func (p *programs) leaveTo(t *testing.T, group roles.Group) {
 	t.Helper()
 	rolestoretest.Serve(t, p.admin, roles.Group{Side: roles.GroupListener}, group)
-	side := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} ", bus.RoleGroupRest, group.Side)
-	testwait.Until(t, "the listener to read that the roles are on "+string(group.Side), func() (string, bool) {
-		_, metrics := p.call(t, nil, http.MethodGet, "/metrics", nil)
-		return string(metrics), strings.Contains(string(metrics), side)
-	})
-	if group.Side == roles.GroupMoving {
-		return
-	}
+	p.awaitSide(t, group.Side)
 	free := p.role(openProject)
 	testwait.Until(t, "the serving side to say that nobody holds "+free, func() (string, bool) {
 		status, body := p.lookup(t, free)
 		return fmt.Sprintf("%d %s", status, body), status == http.StatusNotFound
+	})
+}
+
+func (p *programs) awaitSide(t *testing.T, side roles.GroupSide) {
+	t.Helper()
+	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} ", bus.RoleGroupRest, side)
+	testwait.Until(t, "the listener to read that the roles are on "+string(side), func() (string, bool) {
+		_, metrics := p.call(t, nil, http.MethodGet, "/metrics", nil)
+		return string(metrics), strings.Contains(string(metrics), series)
 	})
 }
 
