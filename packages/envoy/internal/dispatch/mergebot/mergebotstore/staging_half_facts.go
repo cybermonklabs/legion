@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -36,6 +37,9 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	err = s.pool.InBackground(ctx, store.BackgroundStep{
 		Name: "staging-half-retirement", Subject: repo,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
 			return store.LockPullRequestHeads(ctx, tx, repo, numbers)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {

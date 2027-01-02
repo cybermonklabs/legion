@@ -103,7 +103,7 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 		Asks     []model.TextAsk `json:"asks"`
 	}
 	for _, path := range []string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text",
 		"/api/v1/issues/" + issue.Key + "/artifacts/spec/text",
 	} {
 		var forms [2]servedText
@@ -155,7 +155,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 		return documentService
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Agent written ask", "Context\n")
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{
 			"after":    "end",
@@ -188,7 +188,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 		optionSearch.Results[0].Href != "/issues/"+issue.Key+"/spec#b-agent-ask" {
 		t.Fatalf("option-label search results = %#v", optionSearch.Results)
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || strings.Contains(text.Body.String(), `state=\"answered\"`) {
 		t.Fatalf("agent-owned server state survived in document: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -202,7 +202,7 @@ func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Retype validation", "Question\n")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	if len(blocks) == 0 {
 		t.Fatal("document has no blocks")
 	}
@@ -215,7 +215,9 @@ func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
 		{name: "invalid attributes", op: map[string]any{"op": "retype", "block": blocks[0].ID, "type": "ask", "attributes": map[string]any{"urgency": "now"}}, field: "attributes"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]any{test.op}}, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				"ops": []map[string]any{test.op}, "precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+			}, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(response.Body.String(), test.field) {
 				t.Fatalf("retype response: status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -267,7 +269,7 @@ func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"?include=text", nil, "alice"))
 	if text.Markdown != "Notes.\n" {
 		t.Fatalf("notes after refused versions = %q, want them unchanged", text.Markdown)
 	}
@@ -292,7 +294,7 @@ func TestDocumentEditRejectsInvalidAskBlockAtomically(t *testing.T) {
 		return documentService
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reject malformed ask edit", "Context\n")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{
 			"after":    "end",
@@ -319,7 +321,7 @@ func TestDocumentEditRejectsInvalidAskBlockAtomically(t *testing.T) {
 		t.Fatalf("count versions before rejected edit: %v", err)
 	}
 
-	rejected := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	rejected := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "replace", "find": "Ship", "with": ""}},
 	})
@@ -356,7 +358,7 @@ func TestDocumentEditExplainsRenderedQuoteMiss(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rendered quote miss", "Use `config` with care.\n")
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{
 			"op":   "replace",
@@ -672,7 +674,7 @@ func TestOptionlessAskBlockCarriesEmptyOptionsNotNull(t *testing.T) {
 		return documentService
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Free-text decision", "Context\n")
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{
 			"after":    "end",
@@ -713,7 +715,7 @@ func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Attributed decision",
 		"Context\n\n:::ask{#seeded urgency=\"med\" multiple=\"false\"}\nSeeded question?\n:::\n")
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded", "Seeded question?")
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{
 			"after":    "end",

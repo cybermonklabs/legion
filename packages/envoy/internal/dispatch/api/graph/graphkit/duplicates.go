@@ -362,11 +362,10 @@ func (s *Server) readDuplicateCandidates(
 	if err != nil {
 		return nil, err
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return nil, err
 	}
-	tx, err := pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -395,27 +394,32 @@ func (s *Server) readDuplicateCandidates(
 	}
 	seen, sees := refs.VisibilityArg(who), access.VisibilityArgument(viewer)
 	scores := len(lexemes) >= duplicateMinTerms && picked.TextLexemes > duplicateMinTerms
-	if picked.Cut || !scores {
-		equal, err := queryDuplicateCandidates(ctx, tx, duplicateEqualLexemesQuery,
-			project, title, storedMarkdown(spec), ancestors, seen, sees)
-		if err != nil || !scores || len(equal) > 0 {
-			return equal, err
+	err = store.AsOwner(ctx, tx, store.OwnerReadsNearCopies, func(tx pgx.Tx) (err error) {
+		if picked.Cut || !scores {
+			equal, err := queryDuplicateCandidates(ctx, tx, duplicateEqualLexemesQuery,
+				project, title, storedMarkdown(spec), ancestors, seen, sees)
+			if err != nil || !scores || len(equal) > 0 {
+				candidates = equal
+				return err
+			}
 		}
-	}
-	if _, err := tx.Exec(ctx, core.SearchCustomPlans); err != nil {
-		return nil, err
-	}
-	arguments := []any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees}
-	if !picked.Cut {
-		return queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
-	}
-	_, err = core.ReadWithin(ctx, tx, core.DuplicateCutScoreBound, func(tx pgx.Tx) (err error) {
-		candidates, err = queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
+		if _, err := tx.Exec(ctx, core.SearchCustomPlans); err != nil {
+			return err
+		}
+		arguments := []any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees}
+		if !picked.Cut {
+			candidates, err = queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
+			return err
+		}
+		_, err = core.ReadWithin(ctx, tx, core.DuplicateCutScoreBound, func(tx pgx.Tx) (err error) {
+			candidates, err = queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
+			return err
+		})
+		for index := range candidates {
+			candidates[index].Refused = false
+		}
 		return err
 	})
-	for index := range candidates {
-		candidates[index].Refused = false
-	}
 	return candidates, err
 }
 

@@ -428,7 +428,7 @@ var productionPoolSizes = PoolLimits{
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-var minimumPoolSizes = PoolLimits{Shared: sharedPartFloor + systemPartFloor, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: sharedPartFloor + systemPartFloor, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
@@ -447,12 +447,13 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
-// 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
-// (LeaseCallers.Complete). Three lease connections already avoid a deadlock: each of the two
-// intakes' take-overs holds one and needs a second. The fourth lets them finish while a long leased
-// pass, such as the key fill, keeps one. The shared pool's minimum is the pool its setting's floor
-// opens in every process, the floors of its two parts together, and the background index builds'
-// pool is never scaled (unscaledConnections).
+// 2, and the lease pool at 5 below the lease callers its roles declare, whose callers take turns
+// (LeaseCallers.Complete). Four lease connections already avoid a deadlock: each of the two
+// intakes' take-overs holds one and needs a second, and so does a merge bot staging step, whose
+// landing takes the merge window's lease. The fifth lets them finish while a long leased pass, such
+// as the key fill, keeps one. The shared pool's minimum is the pool its setting's floor opens in
+// every process, the floors of its two parts together, and the background index builds' pool is
+// never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {

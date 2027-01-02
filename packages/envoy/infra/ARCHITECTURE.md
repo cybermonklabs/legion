@@ -133,8 +133,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Its rollout adds a new replica before it takes an old one, because the slices of a replica that goes stand still until another takes them.
   A replica has to stay ready for 30 seconds before the next one goes, because the program can end itself in its first 15.
 
-- `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
-  Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
+- `gcp:Dispatch.sourceCheck`, each clustered hub listener's `sourceCheck` and `gcp:Fanout.sourceCheck` are optional booleans, off by default.
+  The first two render `ENVOY_LISTENER_SOURCE_CHECK=true` in the listener's environment alone, and only when enabled.
+  Fan-out's renders `ENVOY_FANOUT_SOURCE_CHECK=true` in the same way.
   The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
 
 ## NATS authorization

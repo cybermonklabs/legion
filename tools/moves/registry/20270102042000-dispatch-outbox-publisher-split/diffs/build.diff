@@ -1,0 +1,37 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/BUILD.bazel b/packages/envoy/internal/dispatch/outbox/BUILD.bazel
+index b67044d22599a580eaaee144f2fdfbcb59d05875..de1e4192bf5e8f49268f9457a999d1569a4906ab 100644
+--- a/packages/envoy/internal/dispatch/outbox/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/outbox/BUILD.bazel
+@@ -234,11 +234,13 @@ ROLE_ORDERS = {
+ go_library(
+     name = "outbox",
+     srcs = [
++        "author_routes.go",
+         "backlog.go",
+         "batch.go",
+         "batch_read.go",
+         "controller_wake.go",
+         "delivered_graph.go",
++        "destinations.go",
+         "dispatch_form.go",
+         "doc.go",
+         "envelope_metadata.go",
+@@ -256,8 +258,10 @@ go_library(
+         "nohooks.go",
+         "notice_origins.go",
+         "oldest_unsent.go",
++        "outcomes.go",
+         "owed.go",
+         "owed_plans.go",
++        "payloads.go",
+         "plan_chains.go",
+         "prior_sends.go",
+         "publisher.go",
+@@ -276,6 +280,7 @@ go_library(
+         "session_copies.go",
+         "stand_in.go",
+         "stop_pass.go",
++        "task_wake_targets.go",
+         "testhooks.go",
+         "write_recipients.go",
+     ],

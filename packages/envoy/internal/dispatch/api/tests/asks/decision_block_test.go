@@ -435,7 +435,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice").Body.String()
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice").Body.String()
 	if !strings.Contains(text, ":::ask{") || !strings.Contains(text, "Which transport should we expose?") {
 		t.Fatalf("the document reads back %q, want the ask block it was written with", text)
 	}

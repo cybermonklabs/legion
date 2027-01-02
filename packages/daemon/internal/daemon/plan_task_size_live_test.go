@@ -158,7 +158,7 @@ func v16StoresDocument(r *ownerStepsRig, conn *pgx.Conn, issue string, document 
 	document.id = r.document(document.name, sizeMarkdown(document.tasks...))
 	for version := 2; version <= document.versions; version++ {
 		var live sizeText
-		if err := r.personRead("/api/v1/artifacts/"+document.id+"/text", &live); err != nil {
+		if err := r.personRead("/api/v2/artifacts/"+document.id+"?include=text", &live); err != nil {
 			t.Fatalf("the version-16 build's text read of %s: %v", document.name, err)
 		}
 		document.tasks[0].body = fmt.Sprintf("Count the minutes, version %d.", version)
@@ -326,11 +326,11 @@ func ordinaryKeepsAnchoredSize(r *ownerStepsRig, conn *pgx.Conn, issue string, a
 	var comment struct {
 		ID string `json:"id"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	r.person(http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "Is the estimate right?", "anchor": map[string]any{"artifact": anchored.id, "quote": sizeAnchoredQuote}}, http.StatusCreated, &comment)
 	requireAnchoredComment(r, "the comment anchored on "+anchored.name, comment.ID)
 	var live sizeText
-	if err := r.personRead("/api/v1/artifacts/"+anchored.id+"/text?blocks=true", &live); err != nil {
+	if err := r.personRead("/api/v2/artifacts/"+anchored.id+"?include=text,blocks", &live); err != nil {
 		t.Fatalf("the live text of %s holding the comment: %v", anchored.name, err)
 	}
 	token := live.Token
@@ -347,20 +347,18 @@ func ordinaryKeepsAnchoredSize(r *ownerStepsRig, conn *pgx.Conn, issue string, a
 func requireAnchoredComment(r *ownerStepsRig, what, id string) {
 	r.t.Helper()
 	var read struct {
-		Comment struct {
-			Resolved bool `json:"resolved"`
-			Anchor   *struct {
-				Quote    string `json:"quote"`
-				Orphaned bool   `json:"orphaned"`
-			} `json:"anchor"`
-		} `json:"comment"`
+		Resolved bool `json:"resolved"`
+		Anchor   *struct {
+			Quote    string `json:"quote"`
+			Orphaned bool   `json:"orphaned"`
+		} `json:"anchor"`
 	}
-	if err := r.personRead("/api/v1/comments/"+id, &read); err != nil {
+	if err := r.personRead("/api/v2/comments/"+id, &read); err != nil {
 		r.t.Fatalf("%s: read comment %s: %v", what, id, err)
 	}
-	anchor := read.Comment.Anchor
-	if read.Comment.Resolved || anchor == nil || anchor.Orphaned || anchor.Quote != sizeAnchoredQuote {
-		r.t.Fatalf("%s: comment %s reads resolved %t, anchor %+v, want it open and anchored on %q", what, id, read.Comment.Resolved, anchor, sizeAnchoredQuote)
+	anchor := read.Anchor
+	if read.Resolved || anchor == nil || anchor.Orphaned || anchor.Quote != sizeAnchoredQuote {
+		r.t.Fatalf("%s: comment %s reads resolved %t, anchor %+v, want it open and anchored on %q", what, id, read.Resolved, anchor, sizeAnchoredQuote)
 	}
 	r.note("%s: comment %s is open, its anchor quoting %q, not orphaned", what, id, anchor.Quote)
 }
@@ -395,7 +393,7 @@ func awaitSizeVersion(r *ownerStepsRig, what, artifact string, version int) {
 	var err error
 	settled := testwait.Holds(sizeSettleWithin, 100*time.Millisecond, func() bool {
 		live = sizeText{}
-		err = r.personRead("/api/v1/artifacts/"+artifact+"/text", &live)
+		err = r.personRead("/api/v2/artifacts/"+artifact+"?include=text", &live)
 		return err == nil && !live.Unsettled && live.Version >= version
 	})
 	if !settled || live.Version != version {
@@ -413,7 +411,7 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 	if cli == "" {
 		r.note("%s is unset: the deployed dispatch command's doc-read --blocks of the document that holds size=\"90\" was not run, and stays a person's record", sizeDispatchCLIEnv)
 	} else {
-		readSizeBlocksWithCLI(r, cli, issue, "size-values.md", latest.Listed)
+		readSizeBlocksWithCLI(r, cli, issue, "size-values.md", latest.Live.Blocks)
 	}
 	for _, size := range sizeChanges {
 		status, body := sizeEdit(r, plan, "a", size)
@@ -465,7 +463,7 @@ func readSizeBlocksWithCLI(r *ownerStepsRig, cli, issue, name string, listed []s
 	}
 	for _, block := range listed {
 		if !printed[block.ID] {
-			r.t.Fatalf("the deployed dispatch command's doc-read --blocks of %s prints no line for block %s (%s), which GET /api/v1/artifacts/{id}/blocks lists",
+			r.t.Fatalf("the deployed dispatch command's doc-read --blocks of %s prints no line for block %s (%s), which Dispatch's live read lists",
 				name, block.ID, block.Type)
 		}
 	}

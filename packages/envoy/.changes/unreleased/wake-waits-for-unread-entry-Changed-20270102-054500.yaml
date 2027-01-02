@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  While a project is private, the listener stores the wake of a session on `notifications.legion.wake` only after it has tried again to read the session's Legion agent registry entry.
+  - It stored the wake there at the first read that failed, and the daemon of every project reads that subject. The session could be a private project's.
+  - It waits 30 seconds for the entry where a request raised the wake. The wake of a stored message waits until the last delivery of that message.
+  - After that the wake goes on the shared subject with the session's id and no topic of a private project, so that the session's own daemon still hears of it.
+  - Where no project is private, nothing changes. A registry that is not open, and an entry that does not decode, still send the wake to the shared subject at once.
+  - The wake of a private project's role goes on that project's own wake subject where the role's name has another project's Legion token.
+time: 2027-01-02T05:45:00Z
+custom:
+  Issue: INFRA-7181

@@ -51,8 +51,6 @@ func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTre
 
 type IssueTreeQueryForTest = IssueTreeQuery
 
-const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
-
 func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *StatusChangeRun {
 	return &StatusChangeRun{CallerName: f.CallerName, Key: f.Key, Moved: f.Moved, Resumed: f.Resumed}
 }

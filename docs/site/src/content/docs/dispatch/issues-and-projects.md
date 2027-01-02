@@ -492,8 +492,8 @@ and the change may be made twice. The corner says so. A change whose answer was 
 refused on its next try before Dispatch has looked for the first one, for example because you may no
 longer see the issue. The first try may have been saved then, so the corner lists the change as
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
-some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
-refusal shown after a lost answer reads that way.
+some changes, such as a pin, Dispatch does not look for the first try at all, so every refusal shown
+after a lost answer reads that way.
 
 The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
 **Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
@@ -814,8 +814,10 @@ A task of the issue that needs a task of an issue under it has no expected day u
 #### Time shown
 
 The **Legion's agents** strip on top shows how many of Legion's agents worked at once.
+Where agents outside Legion wrote on the issue or on the issues under it, the strip reads **Agents** and counts them too, in grey.
+Their writes do not show whether they still work, so when no step of Legion runs, the strip gives only the most at once.
 If Dispatch could not read the runs of the issues under it, the strip says **not known**;
-if it read only some of them, or left some tasks or issues out, it says **at least**, such as **at least 3 at once**.
+if it read only some of them or of the writes of agents outside Legion, or left some tasks or issues out, it says **at least**, such as **at least 3 at once**.
 If the issue's work began more than 4 days ago and a step ran in the last 4 days, the timeline opens on those days;
 otherwise it opens on the last 2 weeks by the same rule, or else on all of the issue's time.
 **Time shown** changes how much time it shows.
@@ -824,9 +826,18 @@ When the finish or the due date falls outside that time, its day stands at the e
 On a narrow screen it reads **Changed in the last**, or **Changed** on the narrowest phones, and **Show all** reads **All**.
 On a closed issue, the timeline ends where the issue closed and expects nothing more.
 
-For an issue that Legion does not run, the rows are the plan document's tasks, none of them with steps.
-So there is no **Legion's agents** strip, and the tasks are expected one at a time, starting now.
+For an issue that Legion does not run, the rows are the plan document's tasks, none of them with steps,
+and the tasks are expected one at a time, starting now.
 The issue's pull requests and documents are all in **Not tied to a task**.
+
+Each agent outside Legion that wrote on the issue or its documents has a row after the tasks and the issues under it.
+Its name opens its session. Each bar is a span of its writes: writes less than 2 hours apart make one span.
+Press the row, or press `Enter` or `Space` on it, to see its newest three spans, with a button for the earlier ones.
+Each span gives its number of writes and the issue's documents and pull requests dated within it.
+Dispatch does not record who wrote those, so they are what came out in that span, not what that agent made.
+These rows count in neither the line of counts nor the finish.
+The agents outside Legion that wrote on the issues under it count in the **Agents** strip, but their rows do not draw those writes.
+If Dispatch left older spans out, the line of counts says how many; if it could not read the writes, it says so.
 
 ### What references the issue
 

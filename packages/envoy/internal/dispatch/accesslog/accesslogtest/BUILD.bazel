@@ -4,5 +4,8 @@ go_library(
     name = "accesslogtest",
     srcs = ["accesslogtest.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
