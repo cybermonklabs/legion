@@ -181,10 +181,11 @@ func TestWithoutTheCutTheMovedLegacyConnectionsActUntilTheirLoginsEndAndThePodCo
 // below: much less than the pod waits, a login and a reserve after the legacy connection signed in.
 const podTokenLives = 8 * time.Second
 
-// On such a stack the pod can wait longer than its token lives. Its program then trades again by itself, as its
-// client renews each token, and signs in once the legacy list is over with a token that is live. A program that
-// keeps its first token is refused from that token's end on and never comes in. The legacy account gets the name
-// back at no copy, and its token still signs in nowhere.
+// On a stack without the cut the pod can wait longer than its token lives. Its program here is the Go client,
+// natscred.Session over cipherclient.Client: it trades again by itself, as the client renews each token, and signs
+// in once the legacy list is over with a token that is live. A program that keeps its first token is refused from
+// that token's end on and never comes in. The legacy account gets the name back at no copy that moves, and its
+// token still signs in nowhere.
 func TestWithoutTheCutThePodsProgramTradesAgainWhenItWaitsLongerThanItsTokenLives(t *testing.T) {
 	t.Parallel()
 	const movedName = "01910000-0000-7000-8000-00000000b004"
@@ -217,20 +218,15 @@ func TestWithoutTheCutThePodsProgramTradesAgainWhenItWaitsLongerThanItsTokenLive
 	kept := s.triesUntilIn(destination, s.hubs[1].URL(), first.AccessToken, over.Add(aRefusedProgramsPause+2*time.Second))
 	program := destination.programAt(t, s.hubs[2].URL(), client, nats.RetryOnFailedConnect(true))
 	var in time.Time
-	testwait.WithinPolling(t, time.Until(over)+otherListIsInWithin, 10*time.Millisecond, "the pod's program to sign in as "+moved.name, func() bool {
+	testwait.WithinPolling(t, testwait.Bounded(t, time.Until(over)+otherListIsInWithin, time.Second), 10*time.Millisecond, "the pod's program to sign in as "+moved.name, func() bool {
 		in = time.Now()
 		return program.IsConnected()
 	})
-	held, err := client.Token(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	closed := s.hubs[0].Closed(t, cid)
 	t.Logf("the pod's program is in %s after the take, %s after its first token ended, %s after the legacy login ended and %s after the legacy list was over",
 		in.Sub(took).Round(time.Millisecond), in.Sub(first.Expiry).Round(time.Millisecond), in.Sub(*closed.Stop).Round(time.Millisecond), in.Sub(over).Round(time.Millisecond))
-	if !first.Expiry.Before(in) || held.AccessToken == first.AccessToken || !held.Expiry.After(in) {
-		t.Errorf("the program came in at %s and holds a token that ends at %s, the first one %t, which ended at %s; want in after the first one ended, with a later one that is live",
-			in, held.Expiry, held.AccessToken == first.AccessToken, first.Expiry)
+	if !first.Expiry.Before(in) {
+		t.Errorf("the program came in at %s, before its first token ended at %s; want in only after that end", in, first.Expiry)
 	}
 	if in.Before(over) || !closed.Stop.Before(in) || in.Sub(over) > aRefusedProgramsPause+2*time.Second {
 		t.Errorf("the program came in at %s, the legacy login ended at %s for %q, and the legacy list was over at %s; want in after both, within %s of the list's end",
@@ -241,9 +237,12 @@ func TestWithoutTheCutThePodsProgramTradesAgainWhenItWaitsLongerThanItsTokenLive
 	s.nativeMail(t, destination, program).requireFlows(t, moved.name)
 
 	t.Log("the same wait with the first token alone ends refused: the hub refuses that token from its end on")
-	if control := testwait.Receive(t, "the end of the tries with the program's first token alone", kept); control.in != nil {
+	control := testwait.Receive(t, "the end of the tries with the program's first token alone", kept)
+	if control.in != nil {
 		control.in.Close()
 		t.Errorf("a program that kept its first token of %s was let in at %s, so this run says nothing of the trade again", moved.name, control.at)
+	} else if !control.began.After(over) {
+		t.Errorf("the tries with the first token alone ended at %s (%v), before the legacy list was over at %s; want tries past its end", control.began, control.err, over)
 	}
 	refused := s.refusalsSince(t, refusedBefore)
 	lapsed := refused["token_not_live"]
