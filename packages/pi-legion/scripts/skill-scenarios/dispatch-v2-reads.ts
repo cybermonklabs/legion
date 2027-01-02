@@ -725,9 +725,11 @@ function me(read: Read): Json {
     kind: who.kind,
     person: who.login ?? who.owner ?? null,
     ...Object.fromEntries(nullable.map((member) => [member, who[member] ?? null])),
-    scopes: who.scopes,
+    scopes: who.scopes ?? null,
     sign_in_required: who.sign_in_required ?? false,
     admin: STAND_INS.adminOfRun,
+    ...(who.project_lost === undefined ? {} : { project_lost: who.project_lost }),
+    ...(who.origins === undefined ? {} : { origins: who.origins }),
   };
 }
 
