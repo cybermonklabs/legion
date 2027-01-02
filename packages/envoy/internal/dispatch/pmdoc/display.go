@@ -191,6 +191,7 @@ func displaySpans(body []byte, root ast.Node) []textRange {
 }
 
 func displayBlockByBlock(body []byte, spans []textRange, definitions displayDefinitions, mode DisplayMode, visit displayVisitor) []*Node {
+	definitions = definitions.usedWhereDrawn(body, spans, mode)
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {

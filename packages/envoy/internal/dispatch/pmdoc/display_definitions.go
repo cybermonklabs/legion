@@ -1,14 +1,17 @@
 package pmdoc
 
 import (
+	"maps"
+
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/util"
 )
 
 type displayDefinitions struct {
 	document parser.Context
-	spelled  map[int]bool
+	spelled  map[int]string
 }
 
 func readDisplayDefinitions(root ast.Node, source []byte, context parser.Context) displayDefinitions {
@@ -19,11 +22,48 @@ func readDisplayDefinitions(root ast.Node, source []byte, context parser.Context
 	if len(uses.definitions) == 0 {
 		return displayDefinitions{}
 	}
-	read := displayDefinitions{document: context, spelled: map[int]bool{}}
+	read := displayDefinitions{document: context, spelled: map[int]string{}}
 	for definition := range uses.spelledInline() {
-		read.spelled[definition.Pos()] = true
+		read.spelled[definition.Pos()] = util.ToLinkReference(definition.Label)
 	}
 	return read
+}
+
+func (d displayDefinitions) usedWhereDrawn(body []byte, spans []textRange, mode DisplayMode) displayDefinitions {
+	for range 2 {
+		drawn := d.spelledByDrawn(body, spans, mode)
+		if len(drawn) == len(d.spelled) {
+			return d
+		}
+		d.spelled = drawn
+	}
+	d.spelled = nil
+	return d
+}
+
+func (d displayDefinitions) spelledByDrawn(body []byte, spans []textRange, mode DisplayMode) map[int]string {
+	if len(d.spelled) == 0 {
+		return d.spelled
+	}
+	budget, labels := NewWriteBudget(), map[string]bool{}
+	for _, span := range spans {
+		part := body[span.start:span.stop]
+		root, context, err := displayRoot(part, false, budget, d)
+		if err != nil {
+			continue
+		}
+		uses := definitionUsesIn(root, part)
+		if _, err := displayChildren(part, root, context, d, span.start, mode); err == nil {
+			maps.Copy(labels, uses.labels)
+		}
+	}
+	spelled := map[int]string{}
+	for position, label := range d.spelled {
+		if labels[label] {
+			spelled[position] = label
+		}
+	}
+	return spelled
 }
 
 type documentReferences struct {
@@ -42,7 +82,10 @@ func (d displayDefinitions) settle(root ast.Node, source []byte, lines sourceLin
 	if d.document == nil {
 		return nil
 	}
-	spelled := func(definition *ast.LinkReferenceDefinition) bool { return d.spelled[offset+definition.Pos()] }
+	spelled := func(definition *ast.LinkReferenceDefinition) bool {
+		_, used := d.spelled[offset+definition.Pos()]
+		return used
+	}
 	count, definitions := countedElements(context), definitionUsesIn(root, source).definitions
 	sent, settled := count.made(), readSettledItems(root, lines, spelled)
 	for _, definition := range definitions {

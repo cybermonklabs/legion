@@ -76,6 +76,24 @@ func TestDisplayKeepsALinkBesideABlockItCannotRead(t *testing.T) {
 	}
 }
 
+func TestDisplayKeepsTheLineOfADefinitionThatNoDrawnBlockUses(t *testing.T) {
+	t.Parallel()
+	const undrawn = "> ```x&amp;\n> ```\n>\n> see [a]\n\n"
+	for _, row := range []struct{ name, markdown, last string }{
+		{"a use in a block shown as it was sent", undrawn + "[a]: https://x.test/v\n", "\\[a]: [https://x.test/v](https://x.test/v)\n"},
+		{"a use in a drawn block too", undrawn + "[a]: https://x.test/v\n\nsee [a]\n", "see [a](https://x.test/v)\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			want := parseFixture(t, row.last).Children[0]
+			shown := ReadForDisplay(row.markdown, DisplayLatest).Children
+			if got := shown[len(shown)-1]; len(shown) != 2 || !got.Equal(want) {
+				t.Errorf("the display draws %d blocks and ends with %s, want 2 and %s", len(shown), treeText(t, got), treeText(t, want))
+			}
+		})
+	}
+}
+
 func TestDisplaySpacesAnItemThatHeldADefinitionBesideAComment(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
