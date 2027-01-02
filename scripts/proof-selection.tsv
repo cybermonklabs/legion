@@ -10,7 +10,7 @@ TestCommittedFoldRecoversAfterParentClaimExpiresLive	unrun	it skips without the 
 TestCommittedFoldRecoversHeldRetroAfterParentClaimExpiresLive	unrun	it skips without the listener and fixturebuckets binaries in LEGION_E2E_FOLD_LISTENER and LEGION_E2E_FOLD_FIXTURE_BUCKETS, which no script sets
 TestComposedBlockerDeliveryCutover	bazel	//packages/daemon/internal/daemon:composed_blocker_delivery_cutover_test
 TestComposedCancelLastTaskLive	bazel	//packages/daemon/internal/daemon:composed_cancel_last_task_test
-TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive	bazel	//packages/daemon/internal/daemon:composed_handover_joined_test
+TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive	bazel	//packages/daemon/internal/daemon:composed_handover_joined_before_test
 TestComposedOutsideGrantDeliversVerifiedClose	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedOutsideScopedWakeReachesWorkerReceipt	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand

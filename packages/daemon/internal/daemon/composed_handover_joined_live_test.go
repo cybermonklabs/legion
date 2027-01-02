@@ -14,13 +14,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const handoverJoinedCase = "handover-joined"
@@ -56,26 +60,39 @@ func TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive(t *tes
 		}
 		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", evidence)
 	}
-	f := newComposedOutside(t, handoverJoinedCase)
+	for _, row := range []struct {
+		name          string
+		restartBefore bool
+	}{{"restart-before-custody", true}, {"restart-after-custody", false}} {
+		t.Run(row.name, func(t *testing.T) { composedHandoverJoinedRow(t, row.name, row.restartBefore) })
+	}
+}
+
+func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
+	f := newComposedOutside(t, handoverJoinedCase+"-"+row)
 	f.launchFailure = &composedLaunchFailure{}
 	f.home.boot()
 	f.other.boot()
-	former := f.team(f.home, "Original workflow that its own project planned and ran")
+	parent := f.issue(f.home, "Existing parent of the original workflow", "backlog", "")
+	child := f.issue(f.home, "Original workflow that its own project planned and ran", "backlog", parent.Key)
+	f.handoverAdmit(f.home, child)
+	former := f.planTeam(f.home, child.Key)
 	incoming := f.team(f.other, "Team of another project that takes the plan and the unheld work")
 	foreign := f.team(f.other, "Team of another project that already works on one original task")
 	source := f.home.addLabel(former.issue, asPerson, "legion", "kept-by-handover")
+	if source.Parent == nil || *source.Parent != parent.Key {
+		t.Fatalf("UNKNOWN: the source issue %s has parent %v, want %s", source.Key, source.Parent, parent.Key)
+	}
 
-	checkedWork := composedOutsideRef(source.Key, "working") + " " + composedOutsideRef(source.Key, "foreign-work")
 	markdown := composedPlanMarkdown("prior-check", "working", "foreign-work") +
-		fmt.Sprintf(":::plan_task{#unheld role=\"tester\" merges=\"false\" needs=%q attests=%q}\nCheck both original changes.\n:::\n\n", checkedWork, checkedWork) +
+		composedCheckMarkdown(source.Key, "unheld", "working") + composedCheckMarkdown(source.Key, "foreign-check", "foreign-work") +
 		composedPlanMarkdown("failed-launch")
-	unheldCheck := composedTaskAs("unheld", "tester", "working", "foreign-work")
-	unheldCheck["attests"] = []string{"working", "foreign-work"}
 	tasks := []map[string]any{
 		composedTaskAs("prior-check", "reviewer"),
 		composedOutsideTask("working", "prior-check"),
 		composedOutsideTask("foreign-work", "prior-check"),
-		unheldCheck,
+		composedCheckingTask("unheld", "working"),
+		composedCheckingTask("foreign-check", "foreign-work"),
 		composedTaskAs("failed-launch", "reviewer"),
 	}
 	artifact := f.publishPlan("original-plan-published", former, source.Key, markdown)
@@ -136,7 +153,9 @@ func TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive(t *tes
 		t.Fatalf("the refused take moved the plan away from the former holder: %+v", held)
 	}
 
-	f.home.restart()
+	if restartBefore {
+		f.home.restart()
+	}
 	f.releasePlan("former-holder-release", former, source.Key)
 	available := f.workflow("released-plan", source.Key)
 	if available.PlanTask == nil || available.PlanTask.Attempt != "" {
@@ -144,7 +163,9 @@ func TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive(t *tes
 	}
 	grant := f.takeFor("incoming-plan-grant", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner",
 		available.PlanTask.ReadinessRevision, http.StatusOK)
-	f.home.restart()
+	if !restartBefore {
+		f.home.restart()
+	}
 
 	after := f.handoverState("after-custody-change", source.Key, branch)
 	planGrant, found := handoverAttemptOf(after.snap, grant.Attempt)
@@ -229,7 +250,7 @@ func TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive(t *tes
 	if remaining.Attempt == "" {
 		f.takeUnheld("remaining-unheld-grant", incoming, source.Key, remaining, composedSourceRepo, "tester")
 	}
-	next := f.worker(f.other, source.Key, claim.RoleTester)
+	next := f.workerFor(f.other, source.Key, claim.RoleTester, remaining.Key)
 	unheld := f.workflow("remaining-work-started", source.Key).slot(t, "unheld")
 	f.assertStart(next, source.Key, unheld)
 	if executing, ok := next.start.Claim.Issue(); !ok || executing != incoming.issue || unheld.TeamRun != incoming.run {
@@ -239,6 +260,20 @@ func TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive(t *tes
 	final := f.handoverState("after-completion", source.Key, branch)
 	if len(final.branch) <= len(before.branch) || !slices.Equal(final.branch[len(final.branch)-len(before.branch):], before.branch) {
 		t.Fatalf("the retained branch lost or rewrote its earlier commits: before %q, after %q", before.branch, final.branch)
+	}
+	if !strings.HasPrefix(final.branch[0], workingHead+" ") {
+		t.Fatalf("the retained branch does not end at the original worker's finished commit %s: %q", workingHead, final.branch)
+	}
+	var placed *report.Placement
+	for _, a := range final.snap.Attempts {
+		for _, launch := range a.Launches {
+			if a.ID == next.start.Attempt && launch.Number == next.start.Launch {
+				placed = launch.Placement
+			}
+		}
+	}
+	if placed == nil || final.snap.Repository == nil || placed.Repository != *final.snap.Repository || placed.Revision != workingHead {
+		t.Fatalf("the new holder's remaining check does not start on the retained work %s in %v: placement %+v", workingHead, final.snap.Repository, placed)
 	}
 	for _, id := range []string{checked.start.Attempt, working.start.Attempt, foreignWorker.start.Attempt, failed.Attempt} {
 		was, _ := handoverAttemptOf(before.snap, id)
@@ -469,4 +504,20 @@ func handoverJSON(value any) string {
 		return "unencodable: " + err.Error()
 	}
 	return string(encoded)
+}
+
+func (f *composedOutside) handoverAdmit(r *personHandoverRig, issue scratchIssue) {
+	f.t.Helper()
+	review := r.approve(issue.PrimaryArtifactID)
+	composedCapture(f.t, f.name+"-approved-spec-"+issue.Key+".json", review)
+	r.addLabel(issue.Key, asPerson, "legion")
+	r.admit(issue.Key)
+	r.ready(issue.Key)
+	if err := registerGateFact(f.t.Context(), r.apply, r.baseURL, r.scratch.token, issue.Key, record.DesignStepSpec, issue.PrimaryArtifactID, review.Version); err != nil {
+		f.t.Fatalf("register the approved spec of %s: %v", issue.Key, err)
+	}
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the design gate of "+issue.Key+" to open", r.d.stateMeets(func(s api.State) bool {
+		gate := s.Issues[issue.Key].DesignGate
+		return gate != nil && gate.ApprovedVersion != nil && *gate.ApprovedVersion == review.Version
+	}))
 }
