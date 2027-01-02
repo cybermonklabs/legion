@@ -150,20 +150,48 @@ def read_varint(blob, index):
     return None, index
 
 
+def grpc_log_records(blob):
+    """Splits Bazel's gRPC log into its records: each is a varint length and that many bytes.
+
+    Run 53257189635 read the file as one message and found 7 strings in 23 MB, which is the shape of a
+    reader that stopped at the first record's length rather than an answer about the log.
+    """
+    records, index, broken = [], 0, 0
+    while index < len(blob):
+        size, after = read_varint(blob, index)
+        if size is None or size == 0 or after + size > len(blob):
+            broken += 1
+            break
+        records.append(blob[after:after + size])
+        index = after + size
+    return records, broken
+
+
 def workers_from_grpc_log(path):
     """Reads ActionResult.execution_metadata.worker (field 9 then field 1) out of Bazel's gRPC log.
 
-    Returns UNKNOWN when the log is absent or holds no such field, never an empty answer as a fact.
+    Returns UNKNOWN when the log is absent, when no record could be read, or when the records hold no
+    such field. An answer of 'no worker' is never given as a fact about the route on its own: the count
+    of records read says whether this reader saw the log at all.
     """
     if not path or not Path(path).exists():
         return {'workers': 'UNKNOWN', 'why': 'the client wrote no gRPC log'}
     blob = Path(path).read_bytes()
-    strings = walk_proto(blob)
-    workers = sorted({text for route, text in strings if route[-2:] == (9, 1)})
-    if not workers:
-        return {'workers': 'UNKNOWN', 'why': 'the gRPC log holds no ActionResult.execution_metadata.worker',
-                'log_bytes': len(blob), 'strings_read': len(strings)}
-    return {'workers': workers, 'log_bytes': len(blob), 'strings_read': len(strings)}
+    records, broken = grpc_log_records(blob)
+    found, strings = {}, 0
+    for number, record in enumerate(records):
+        for route, text in walk_proto(record):
+            strings += 1
+            if route[-2:] == (9, 1):
+                found.setdefault(text, []).append(number)
+    note = {'log_bytes': len(blob), 'records_read': len(records), 'unreadable_tail': bool(broken),
+            'strings_read': strings}
+    if not records:
+        return {'workers': 'UNKNOWN', 'why': 'no record could be read from the gRPC log', **note}
+    if not found:
+        return {'workers': 'UNKNOWN', 'why': 'the records hold no ActionResult.execution_metadata.worker',
+                **note}
+    return {'workers': {name: len(where) for name, where in sorted(found.items())}, **note}
 
 
 def attempts_of(helper, bep, names):
@@ -278,7 +306,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--inputs', type=Path, default=Path('/work/in'))
     parser.add_argument('--out', type=Path, default=Path('/work/tmp/art/realhub-1481-overlap'))
+    parser.add_argument('--only', default='', help='run only these arms, comma separated; default all')
     args = parser.parse_args()
+    only = {name.strip() for name in args.only.split(',') if name.strip()}
+    if only - set(BUDGET):
+        raise ValueError(f'--only names no such arm: {sorted(only - set(BUDGET))}')
 
     verify_checkout()
     for name, digest in DRIVER_PINS.items():
@@ -304,6 +336,9 @@ def main():
                'skipped': [], 'record': run.record}
 
     def afford(arm):
+        if only and arm not in only:
+            summary['skipped'].append(f'{arm}: --only asked for {sorted(only)}')
+            return False
         if run.left() - BUDGET[arm] < RESERVE:
             summary['skipped'].append(f'{arm}: {int(run.left())} s left, it needs {BUDGET[arm]} s')
             print(f'SKIPPED {arm}: {int(run.left())} s left', flush=True)
@@ -361,25 +396,37 @@ def main():
     else:
         summary['skipped'].append(f'c-pair: warm-ups {ready}, {int(run.left())} s left')
 
-    # The reading row 1481 asks for: realhub's own remote attempt, beside a sibling's, on the same route.
-    verdict, both = {}, [summary['arms'].get('c1-realhub'), summary['arms'].get('c2-siblings')]
-    if all(isinstance(part, dict) and 'attempts' in part for part in both):
-        rows = [row for part in both for row in part['attempts']]
-        shared = overlaps(rows)
-        real = [row for row in rows if row['label'] == REALHUB]
+    # The reading row 1481 asks for: realhub's own remote attempt beside a sibling's, on the same route.
+    # Every source that can hold one is judged: each single invocation on its own, and the concurrent
+    # pair as one clock. A source counts only if every attempt in it is a first, uncached, remote PASS.
+    def judge(rows):
         qualified = [row for row in rows if row['attempt'] == 1 and row['strategy'] == 'remote'
                      and not row['cached_locally'] and not row['cached_remotely']
                      and row['status'] == 'PASSED' and row['start_ms'] > 0 and row['duration_ms'] > 0]
+        shared = overlaps(rows)
         with_realhub = {pair: ms for pair, ms in shared.items() if REALHUB in pair}
-        verdict = {'attempts': rows, 'overlap_ms': shared, 'realhub_overlap_ms': with_realhub,
-                   'all_attempts_remote_uncached_passed': len(qualified) == len(rows),
-                   'delivered': bool(with_realhub) and len(qualified) == len(rows) and len(real) == 1}
-    else:
-        verdict = {'delivered': False, 'why': 'UNKNOWN: the concurrent pair did not both report'}
+        return {'attempts': rows, 'overlap_ms': shared, 'realhub_overlap_ms': with_realhub,
+                'all_attempts_remote_uncached_passed': len(qualified) == len(rows),
+                'delivered': bool(with_realhub) and len(qualified) == len(rows)
+                and sum(row['label'] == REALHUB for row in rows) == 1}
+
+    sources, pair = {}, [summary['arms'].get('c1-realhub'), summary['arms'].get('c2-siblings')]
+    for name in ('a-single-three', 'b-single-pair'):
+        arm = summary['arms'].get(name)
+        if isinstance(arm, dict) and 'attempts' in arm:
+            sources[f'{name} (one invocation)'] = judge(arm['attempts'])
+    if all(isinstance(part, dict) and 'attempts' in part for part in pair):
+        sources['c-pair (two invocations started together)'] = judge(
+            [row for part in pair for row in part['attempts']])
+    delivered = [name for name, reading in sources.items() if reading['delivered']]
+    verdict = {'sources': sources, 'delivered_by': delivered, 'delivered': bool(delivered)}
+    if not sources:
+        verdict['why'] = 'UNKNOWN: no arm reported a set of attempts'
     summary['verdict'] = verdict
     (args.out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
-    print(json.dumps({'delivered': verdict.get('delivered'),
-                      'realhub_overlap_ms': verdict.get('realhub_overlap_ms'),
+    print(json.dumps({'delivered_by': verdict.get('delivered_by'),
+                      'realhub_overlap_ms': {name: reading['realhub_overlap_ms']
+                                             for name, reading in verdict.get('sources', {}).items()},
                       'skipped': summary['skipped']}), flush=True)
     if not verdict.get('delivered'):
         raise SystemExit('no overlapping realhub reading; see summary.json')

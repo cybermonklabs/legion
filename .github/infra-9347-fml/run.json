@@ -1,15 +1,15 @@
 {
-  "label": "realhub-1481-overlap",
+  "label": "realhub-1481-workers",
   "brief": {
     "artifact": "twobuild-realhub-1481-remote-pack-brief@1",
     "sha256": "f8e37122010fe0db41c928ede585784ef2f9d106721b617dbae5b2b058d54507"
   },
   "record": [
-    "Third run for row 1481. Run 53247285550 stopped before Bazel: the driver's option allow-list refused --remote_cache_compression, which cybermonklabs/legion #20506 (5da6e949, merged 2027-01-01T10:14:44Z) added to build-service.sh sign-in. Run 53249660064, with the widened driver, ran all three labels remote, uncached and PASSED, but one after the other: testnats 04:59:36.749Z for 3.827 s, realhub 05:00:18.190Z for 42.012 s, listener 05:01:10.506Z for 45.035 s. measure.py ended with 'the realhub action overlapped no remote sibling'.",
-    "Cause, from upstream: Bazel runs a test tagged exclusive-if-local in its exclusive bucket even when the test executes remotely (bazelbuild/bazel#17834, fixed by #29758 and released in 9.4 and 10.0). This tested commit pins Bazel 8.9.0 in .bazelversion, so one invocation cannot place realhub_test beside a sibling. realhub_test carries cpu:16 and exclusive-if-local; listener_serverchange_test carries cpu:1 only.",
-    "So this run keeps the brief's command as its control and adds the arms that settle the question: a-single-three is the brief's invocation unchanged and must reproduce the serial placement; b-single-pair is the same invocation without realhub and must show this client overlapping two remote tests; then c1-realhub and c2-siblings start together in two Bazel servers after a warm-up build, which gives realhub's remote attempt a remote sibling with every tag and target setting intact.",
-    "Each invocation keeps its Build Event Protocol file with the progress events dropped and a count per event key, and Bazel's gRPC log where the client accepts the option. Run 53249660064 recorded 'worker': 'UNKNOWN' for every attempt because Bazel's remote runner never sets the BEP's executionInfo.hostname; ActionResult.execution_metadata.worker in the gRPC log is the only place the worker's name appears.",
-    "Chosen by BUILDS (INFRA-9385 owner). The heap for the concurrent pair is -Xmx4g each, not CI's -Xmx8g, so two Bazel servers fit the 16 GiB client; every other option is the brief's."
+    "Fourth run for row 1481, and the narrowest: one invocation of the brief's three labels, as the brief writes it.",
+    "Run 53257189635 answered the placement question. Its arm a-single-three, the brief's command unchanged, placed realhub_test at 06:06:47.136Z for 34.606 s and testnats_test_shard_1 at 06:06:54.596Z for 3.706 s, so the sibling ran inside realhub's window: on this Bazel (8.9.0, the .bazelversion of the tested commit) a test tagged exclusive-if-local is not held alone when it executes remotely. Run 53249660064 saw no overlap for want of that timing, not for want of permission.",
+    "That run's worker answer was not an answer. The driver wrote a 22,995,160-byte gRPC log and its reader found 7 strings in it, because it read the file as one protobuf message instead of the stream of length-delimited records Bazel writes. Version 2 of the driver reads the records, counts them, and still says UNKNOWN when it reads none. Its controls are run against a stream, a cut stream, a stream with no worker field, an empty file and an absent file, and against a broken copy of the reader first.",
+    "So this run asks one question: which workers of rocq/legion-ci ran these three actions. It keeps the same Build Event Protocol evidence, which run 53257189635 already shows holds no hostname for a remote attempt (executionInfo has strategy and timingBreakdown only).",
+    "Chosen by BUILDS (INFRA-9385 owner). Nothing here changes the brief's command, its tags or its target settings."
   ],
   "head": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
   "second_ref": "0abe9deb01e1f82d73beea3edaf17ac0d1b21833",
@@ -21,11 +21,11 @@
   },
   "inputs": [
     {
-      "artifact": "realhub-1481-overlap-py@1",
+      "artifact": "realhub-1481-overlap-py@2",
       "file": "realhub-1481-overlap-py",
       "as": "measure.py",
-      "sha256": "3f9e838184d068e085ae538fbc26c7353f84283cde866ef69a795686483e2bc4",
-      "derived_from": "twobuild-realhub-1481-remote-pack-compression-py@1 sha256 26ab121e8a43cf5be4814eb74168b605c3a679cca6e1432f874562fe4316d4e6, which is the brief's twobuild-realhub-1481-remote-pack-py@1 with one pin changed; this file keeps the same checkout check, driver pins, labels and command, and adds the arms and the kept evidence"
+      "sha256": "06d8fab152faea41b223f83fdc8bd3145b0bfa574d216c146face8dc34e8bf7c",
+      "derived_from": "realhub-1481-overlap-py@1 sha256 3f9e838184d068e085ae538fbc26c7353f84283cde866ef69a795686483e2bc4; the worker reader reads the gRPC log's records, the verdict judges every arm that ran, and --only picks the arms"
     },
     {
       "artifact": "realhub-1481-packed-driver-compression-py@1",
@@ -46,14 +46,13 @@
     "--inputs",
     "/work/in",
     "--out",
-    "/work/tmp/art/realhub-1481-overlap"
+    "/work/tmp/art/realhub-1481-workers",
+    "--only",
+    "a-single-three"
   ],
-  "out": "/work/tmp/art/realhub-1481-overlap",
+  "out": "/work/tmp/art/realhub-1481-workers",
   "arms": [
-    "a-single-three",
-    "b-single-pair",
-    "c1-realhub",
-    "c2-siblings"
+    "a-single-three"
   ],
   "deadline_seconds": 7200
 }
