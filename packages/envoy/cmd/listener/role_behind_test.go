@@ -206,16 +206,17 @@ func TestAfterAWayBackAMessageThatTheLogHoldsFromBeforeTheMoveIsStoredForItsHold
 			}
 			first := row.first(t, rig, sender)
 			gives()
-			if got := rig.storedFor(t, sidesHolder); len(got) != 1 || got[0].EventID != first.EventID {
-				t.Fatalf("UNKNOWN: before the move the holder gets %+v, want %s alone", got, first.EventID)
+			before := rig.storedFor(t, sidesHolder)
+			if len(before) != 1 || before[0].EventID != first.EventID {
+				t.Fatalf("UNKNOWN: before the move the holder gets %+v, want %s alone", before, first.EventID)
 			}
 			rig.moves(t, onService())
 			place := rig.lastInLog(t)
 			rig.comesBack(t, place)
 			row.again(t, rig, sender, first)
 			gives()
-			if got := rig.storedFor(t, sidesHolder); len(got) != 2 || got[1].DedupeKey != first.DedupeKey {
-				t.Errorf("after the way back the holder gets %+v, want the message with the key %s once more", got, first.DedupeKey)
+			if got := rig.storedFor(t, sidesHolder); len(got) != 2 || got[1].DedupeKey != before[0].DedupeKey {
+				t.Errorf("after the way back the holder gets %+v, want the message with the key %s once more", got, before[0].DedupeKey)
 			}
 			last, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
 			if err != nil {

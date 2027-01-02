@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -381,26 +380,35 @@ func roleReadRequests(t *testing.T, reg *Registry) func() (together, each int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	var joint, single atomic.Int64
 	stream := "KV_" + bus.RoleClaimBucket
-	if _, err := conn.Subscribe("$JS.API.>", func(request *natsgo.Msg) {
-		switch {
-		case request.Subject == "$JS.API.DIRECT.GET."+stream:
-			joint.Add(1)
-		case strings.HasPrefix(request.Subject, "$JS.API.DIRECT.GET."+stream+"."), request.Subject == "$JS.API.STREAM.MSG.GET."+stream:
-			single.Add(1)
-		}
-	}); err != nil {
+	sub, err := conn.SubscribeSync("$JS.API.>")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	return func() (int, int) {
+	return func() (together, each int) {
 		t.Helper()
 		if err := errors.Join(reg.roleKV.Conn().Flush(), conn.Flush()); err != nil {
 			t.Fatal(err)
 		}
-		return int(joint.Load()), int(single.Load())
+		arrived, _, err := sub.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range arrived {
+			request, err := sub.NextMsg(time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case request.Subject == "$JS.API.DIRECT.GET."+stream:
+				together++
+			case strings.HasPrefix(request.Subject, "$JS.API.DIRECT.GET."+stream+"."), request.Subject == "$JS.API.STREAM.MSG.GET."+stream:
+				each++
+			}
+		}
+		return together, each
 	}
 }
