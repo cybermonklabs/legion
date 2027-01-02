@@ -623,9 +623,10 @@ func TestAConflictGitHubAnsweredAtAnOlderBaseIsPending(t *testing.T) {
 
 // A conflict at the tip counts as read only with its rules and head checks, as a MERGEABLE answer
 // does: the merge bot judges a staged member by them where its own merge of the head is clean. A
-// read whose rules fail leaves the census incomplete, and the next read completes it.
+// read whose rules fail leaves the pull request uncovered, so the window reads it unread on its own,
+// and the next read stores the conflict with its rules and head checks.
 //
-// Fails where the census counts a conflict at the tip as read without its rules.
+// Fails where a conflict at the tip counts as read without its rules.
 func TestACensusCountsAConflictAtTheTipOnlyWithItsRules(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -638,17 +639,22 @@ func TestACensusCountsAConflictAtTheTipOnlyWithItsRules(t *testing.T) {
 	fake.mu.Lock()
 	fake.pulls, fake.readinessRulesFail = []map[string]any{pull}, true
 	fake.mu.Unlock()
-	clearReadinessCoverage(t, r)
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readinessCoverage(t, r) != nil {
-		t.Fatalf("a read of a conflict at the tip whose rules failed = %v with coverage %v; want the census incomplete", err, readinessCoverage(t, r))
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("a read of a conflict at the tip whose rules failed = %v; want it incomplete", err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["rules"] != nil || got["head_checks"] != nil {
+		t.Fatalf("a read whose rules failed stored rules or head checks for #7: %v", got)
+	}
+	if _, _, got := readinessVerdicts(t, r); got[7].Ready || got[7].Unread == "" {
+		t.Fatalf("after a read whose rules failed the window reads #7 as %+v; want it unread", got[7])
 	}
 	fake.mu.Lock()
 	fake.readinessRulesFail = false
 	fake.mu.Unlock()
-	if err := r.sweepGitHubReadiness(ctx); err != nil || readinessCoverage(t, r) == nil {
-		t.Fatalf("a read of a conflict at the tip with its rules = %v with coverage %v; want the census complete", err, readinessCoverage(t, r))
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("a read of a conflict at the tip with its rules = %v; want it complete", err)
 	}
 	if got := readGitHubReadinessTest(t, r); got["conflict"] != "CONFLICTING" || got["rules"] == nil || got["head_checks"] == nil {
-		t.Fatalf("the census completed on a conflict at the tip without its rules or head checks: %v", got)
+		t.Fatalf("the read of a conflict at the tip left out its rules or head checks: %v", got)
 	}
 }

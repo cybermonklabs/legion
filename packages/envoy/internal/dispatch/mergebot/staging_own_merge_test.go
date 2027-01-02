@@ -153,11 +153,22 @@ func TestALandingWaitsOrLandsWhereTheWindowGaveAPendingMemberNoAdmission(t *test
 			r, g := newLandingRig(t)
 			s, e := &r.readiness.Snapshot, &r.readiness.Evaluation
 			pr := &s.PullRequests[slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+			app := s.Producer.DispatchApp
+			s.Producer, s.Admission, s.BotRoute = mergebot.CheckProducer(), mergewindow.RequireHeadCIOK, true
+			s.Producer.DispatchApp = app
 			ownMergeCase{pending: true}.answer(r, pr)
-			fact := mergewindow.AdmissionReadiness(*s, *pr, pr.GitHubReadiness.Base).Unread
-			if fact == "" {
-				t.Fatalf("setup: the window's readiness of #2 reads no unread conflict result: %+v", mergewindow.AdmissionReadiness(*s, *pr, pr.GitHubReadiness.Base))
+			held := mergewindow.AdmissionReadiness(*s, *pr, "base")
+			if held.Unread == "" || held.Fact != mergewindow.UnreadMergeability {
+				t.Fatalf("setup: the window's readiness of #2 is not its unread conflict result alone: %+v", held)
 			}
+			answered := *pr
+			o := *pr.GitHubReadiness
+			o.Conflict, o.MergeabilityPending, o.MergeChecks = mergewindow.MergeableYes, false, &mergewindow.GitHubReadinessChecks{Commit: "unanswered"}
+			answered.GitHubReadiness = &o
+			if got := mergewindow.AdmissionReadiness(*s, answered, "base"); !got.Ready {
+				t.Fatalf("setup: the window does not read #2 ready where GitHub answers MERGEABLE: %+v", got)
+			}
+			fact := held.Unread
 			unread := []string{fact}
 			if otherUnread {
 				unread = append(unread, "the queue of #2")
