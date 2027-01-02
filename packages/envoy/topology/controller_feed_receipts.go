@@ -12,9 +12,8 @@ import (
 //
 //   - at most 5,000 controller feeds in 72 hours: the larger of a floor of 5,000 and the 2,950
 //     feeds measured. The measure reads Dispatch's event log (GET /api/v1/events/log, through
-//     dispatch api) from 2026-12-29T20:47:20Z to 2027-01-01T20:47:20Z, with the person-scope
-//     credential of session 01a2a555-3eaf-769d-8f88-1d14f669b454 for sami@theorem.dev, which
-//     sees 30 projects; the read ended 2027-01-01T22:11:49Z. A feed comes from a new issue
+//     dispatch api) from 2026-12-29T20:47:20Z to 2027-01-01T20:47:20Z, with a person-scope
+//     credential that sees 30 projects; the read ended 2027-01-01T22:11:49Z. A feed comes from a new issue
 //     (issue_create.go), a closed issue (issue_patch.go), a write that moves an issue's own or
 //     resolved level (api/core/controller_feed.go, addLevel), a write that moves which issues
 //     serve a priority (addMembership), or a priority's title, rank or deletion
