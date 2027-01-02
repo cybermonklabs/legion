@@ -5,41 +5,54 @@ package issues_test
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
-type holdIssuePatchTransaction struct {
-	before atomic.Pointer[func()]
+const rankNeighbourRead = "select n.key, n.project_key, n.rank, n.created_at from issues n"
+
+type holdRankNeighbourRead struct {
+	mu      sync.Mutex
+	before  func()
+	resolve int
 }
 
-func (h *holdIssuePatchTransaction) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	names := strings.HasPrefix(data.SQL, "select set_config('application_name'") && slices.ContainsFunc(data.Args, func(argument any) bool {
-		name, ok := argument.(string)
-		return ok && strings.Contains(name, issuekit.IssuePatchApplicationName)
-	})
-	if names {
-		if before := h.before.Swap(nil); before != nil {
-			(*before)()
-		}
+func (h *holdRankNeighbourRead) arm(before func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.before, h.resolve = before, 0
+}
+
+func (h *holdRankNeighbourRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	h.mu.Lock()
+	before := h.before
+	if before != nil && strings.Contains(data.SQL, access.VisibleProjectsSQL) {
+		h.resolve++
+	}
+	fire := before != nil && (h.resolve > 1 || strings.Contains(data.SQL, rankNeighbourRead))
+	if fire {
+		h.before = nil
+	}
+	h.mu.Unlock()
+	if fire {
+		before()
 	}
 	return ctx
 }
 
-func (*holdIssuePatchTransaction) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*holdRankNeighbourRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction moves an issue of OPEN above an issue
-// of VAULT as bob, and makes VAULT private after the request read what bob sees and before the
-// write's transaction reads the neighbour. The move is then refused as a move above an issue no one
-// holds, and the moved issue keeps its rank. Without the change of access the same move lands.
+// of VAULT as bob, and makes VAULT private after the request read what bob sees: at the next read of
+// what he sees, or else at the read of the neighbour. The move is then refused as a move above an
+// issue no one holds, and the moved issue keeps its rank. Without the change of access the move lands.
 func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -51,7 +64,7 @@ func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			probe := &holdIssuePatchTransaction{}
+			probe := &holdRankNeighbourRead{}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
 			open := apitest.CreateListedIssues(t, handler, "OPEN", 2)
 			vault := apitest.CreateListedIssues(t, handler, "VAULT", 2)
@@ -81,10 +94,10 @@ func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 					testserver.MakeMessageProjectPrivate(t, deps)
 				}
 			}
-			probe.before.Store(&hold)
+			probe.arm(hold)
 			status, code, body := move(vault[1])
 			if !held {
-				t.Fatalf("the move of %s above %s sent no statement that names its write's transaction", open[0], vault[1])
+				t.Fatalf("the move of %s above %s read neither what bob sees again nor its neighbour", open[0], vault[1])
 			}
 			if !tc.revoked {
 				if status != http.StatusOK || rank() == before {
