@@ -1,0 +1,18 @@
+Fault: the close skips a merge that no result of a check covers while another merge of the issue has that check's pass, so the uncovered merge is ignored
+Expect: prodcov second-pass-at-the-first-merge: \S+ holds \[\] by CLOSE_CHECK_PENDING, want \["cov-a for 
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index b3e3e20df04e..cc41194d3c66 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -891,6 +891,11 @@ func closeCheckVerdicts(ctx context.Context, read *verifiedCloseCheckRead, merge
+ 				Check: check.BlockID, Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit,
+ 			}
+ 			stands := checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage)
++			if stands.Answer != model.PassStandsYes && slices.ContainsFunc(judging, func(other closeCheckMerge) bool {
++				return checkkit.ClosePassAtDelivery(check, other.repository, other.branch, other.commit, read.coverage).Answer == model.PassStandsYes
++			}) {
++				continue
++			}
+ 			subject.ResultID = newestOutstandingResult(ctx, check, stands)
+ 			add(check, stands, subject)
+ 		}

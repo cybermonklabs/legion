@@ -1,0 +1,18 @@
+Fault: the close reuses the pass that covers one delivery of a check for each other delivery of that check, so an uncovered merge counts as covered
+Expect: prodcov second-pass-at-the-first-merge: \S+ holds \[\] by CLOSE_CHECK_PENDING, want \["cov-a for 
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index b3e3e20df04e..6ee22b94c336 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -891,6 +891,11 @@ func closeCheckVerdicts(ctx context.Context, read *verifiedCloseCheckRead, merge
+ 				Check: check.BlockID, Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit,
+ 			}
+ 			stands := checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage)
++			for _, other := range judging {
++				if reused := checkkit.ClosePassAtDelivery(check, other.repository, other.branch, other.commit, read.coverage); stands.Answer != model.PassStandsYes && reused.Answer == model.PassStandsYes {
++					stands = reused
++				}
++			}
+ 			subject.ResultID = newestOutstandingResult(ctx, check, stands)
+ 			add(check, stands, subject)
+ 		}

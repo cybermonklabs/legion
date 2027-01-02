@@ -1,0 +1,19 @@
+Fault: the close lets a pass of any check of the issue stand for each other check at the same delivery, so one separate check covers both deliveries' checks
+Expect: prodcov first-one-check-on-the-joint-build: \S+ holds .* by CLOSE_CHECK_PENDING, want \["cov-b for 
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index b3e3e20df04e..877bcba48b72 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -881,7 +881,12 @@ func closeCheckVerdicts(ctx context.Context, read *verifiedCloseCheckRead, merge
+ 			pending.add(check, stands, delivery)
+ 		}
+ 	}
++	var pooled []displaymodel.CheckResult
+ 	for _, check := range read.checks {
++		pooled = append(pooled, check.Results...)
++	}
++	for _, check := range read.checks {
++		check.Results = pooled
+ 		judging := mergesJudging(check, merges)
+ 		for _, merge := range judging {
+ 			if !read.covers(merge) {
