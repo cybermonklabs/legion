@@ -177,9 +177,12 @@ func (s *Server) IssueMilestoneMembers(ctx context.Context, issue string) ([]Mil
 	if err != nil {
 		return nil, err
 	}
-	tasks, err := milestoneTaskKeys(ctx, tx, issue)
-	if err != nil {
-		return nil, err
+	var tasks []string
+	if slices.ContainsFunc(records, func(record workflowstore.Milestone) bool { return len(record.Tasks) > 0 }) {
+		tasks, err = milestoneTaskKeys(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
 	}
 	summaries, err := readMilestoneSummaries(ctx, tx, issue, records, nil)
 	if err != nil {

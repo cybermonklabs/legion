@@ -2833,6 +2833,26 @@ test.each([
   }
 );
 
+test("a claim plan change refreshes a capped ancestor without refreshing an unrelated capped timeline", () => {
+  const client = new QueryClient();
+  const parent = ["issue", "ROOT-1", "timeline"];
+  const unrelated = ["issue", "ROOT-2", "timeline"];
+  const complete = ["issue", "ROOT-3", "timeline"];
+  client.setQueryData(["issue", "CORE-1"], { parent: "MID-1" });
+  client.setQueryData(["issue", "MID-1"], { parent: "ROOT-1" });
+  client.setQueryData(["issue", "ROOT-1"], { parent: null });
+  client.setQueryData(parent, { child_issues: [], omitted_child_issues: 1, tasks: [] });
+  client.setQueryData(unrelated, { child_issues: [], omitted_child_issues: 1, tasks: [] });
+  client.setQueryData(complete, { child_issues: [], omitted_child_issues: 0, tasks: [] });
+
+  refreshQueries(client, eventRefreshTargets(eventsByType["issue.claim_plan_changed"], "alice"));
+
+  expect(client.getQueryState(parent)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+  expect(client.getQueryState(complete)?.isInvalidated).toBe(false);
+  client.clear();
+});
+
 test.each(["child.added", "child.removed", "child.status"] as const)(
   "a %s reads again a timeline that lists the child it names but not the child's parent, as past the cap on listed descendants",
   (type) => {

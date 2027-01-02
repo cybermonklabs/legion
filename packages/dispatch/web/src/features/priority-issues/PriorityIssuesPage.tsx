@@ -1,6 +1,6 @@
-import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
+import type { IssueListItemV2, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
 import { issuePatchRequest } from "../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../api/queries";
@@ -23,6 +23,12 @@ import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useMinute } from "../issue-page/plan-filter/gantt-clock";
 import { wallClock } from "../issue-page/plan-filter/gantt-time";
 import { useReader } from "../issue-page/timeline/milestone-asks";
+import {
+  type ForecastQueryResults,
+  type MilestoneForecast,
+  useMilestoneForecasts,
+} from "../issue-page/timeline/milestone-forecast";
+import { instant } from "../issue-page/timeline/timeline-arithmetic";
 import { rankMove } from "../priorities/priorities-model";
 import { TableToolbar } from "../priorities/priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "../priorities/priority-table-model";
@@ -36,6 +42,7 @@ import {
   issueMilestonesOf,
   namesTasks,
   PRIORITY_ISSUE_WORDS,
+  sameForecasts,
 } from "./priority-issue-lines";
 import {
   PRIORITY_ISSUE_COLUMN_DEFS,
@@ -103,6 +110,26 @@ function focusHandle(key: string): void {
 
 function keepAll(): void {}
 
+type Forecasts = ReadonlyMap<string, MilestoneForecast>;
+
+function ForecastReader({
+  issue,
+  milestones,
+  now,
+  onForecast,
+  reads,
+}: {
+  issue: string;
+  milestones: readonly MilestoneRead[];
+  now: number;
+  onForecast: (issue: string, forecasts: Forecasts) => void;
+  reads: ForecastQueryResults;
+}): ReactNode {
+  const forecasts = useMilestoneForecasts(issue, milestones, now, undefined, reads);
+  useEffect(() => onForecast(issue, forecasts), [forecasts, issue, onForecast]);
+  return null;
+}
+
 function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
   const { params, view, setFilters, setGrouping, setSearch, setSorting } =
     useTableAddress(VIEW_ADDRESS);
@@ -127,6 +154,14 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
     readonly from: readonly IssueListItemV2[];
     readonly order: readonly string[];
   }>();
+  const [forecasts, setForecasts] = useState<ReadonlyMap<string, Forecasts>>(new Map());
+  const onForecast = useCallback(
+    (key: string, next: Forecasts) =>
+      setForecasts((was) =>
+        sameForecasts(was.get(key), next) ? was : new Map(was).set(key, next)
+      ),
+    []
+  );
   const keys = useMemo(() => issues.map((issue) => issue.key), [issues]);
   const milestoneReads = useQueries({
     queries: keys.map((key) => {
@@ -144,21 +179,29 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
       return { ...options, queryFn: inTurn(options.queryFn) };
     }),
   });
+  const reads = useMemo(() => {
+    const milestones = new Map(keys.map((key, at) => [key, milestoneReads[at]]));
+    const timelines = new Map<string, (typeof timelineReads)[number] | undefined>(
+      timelineKeys.map((key, at) => [key, timelineReads[at]])
+    );
+    for (const [key, read] of milestones) {
+      if (read?.isPending !== false) timelines.set(key, undefined);
+    }
+    return { milestones, timelines };
+  }, [keys, milestoneReads, timelineKeys, timelineReads]);
   const milestones = useMemo(() => {
-    const timelines = new Map(timelineKeys.map((key, at) => [key, timelineReads[at]]));
     return new Map(
-      issues.map(({ closed_at, key }, at) => [
+      issues.map(({ closed_at, key }) => [
         key,
-        issueMilestonesOf(milestoneReads[at], timelines.get(key), {
-          clock,
-          closedAt: closed_at,
-          day: days.at,
-          now,
-          reader,
-        }),
+        issueMilestonesOf(
+          reads.milestones.get(key),
+          reads.timelines.get(key),
+          { clock, closedAt: closed_at, day: days.at, now, reader },
+          forecasts.get(key)
+        ),
       ])
     );
-  }, [clock, days, issues, milestoneReads, now, reader, timelineKeys, timelineReads]);
+  }, [clock, days, forecasts, issues, now, reader, reads]);
   const ordered = useMemo(() => {
     if (placed === undefined || placed.from !== issues) return issues;
     const byKey = new Map(issues.map((issue) => [issue.key, issue]));
@@ -273,6 +316,20 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
   const visibleColumns = table.getVisibleLeafColumns().length;
   return (
     <section aria-label="Priority issues" className="space-y-3">
+      {issues.map(({ closed_at, key }) => {
+        const read = reads.milestones.get(key);
+        if (read?.isError !== false || !read.data?.length) return null;
+        return (
+          <ForecastReader
+            issue={key}
+            key={key}
+            milestones={read.data}
+            now={instant(closed_at ?? null) ?? now}
+            onForecast={onForecast}
+            reads={reads}
+          />
+        );
+      })}
       <div className="space-y-3" ref={attachAbove}>
         {total > issues.length ? (
           <p className={`text-sm ${textSecondaryOnCanvas}`} role="note">

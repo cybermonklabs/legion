@@ -3,7 +3,11 @@ import { Fragment } from "react";
 import { Link } from "react-router-dom";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
-import { type MilestoneWaitLabel, openMilestoneWaitLabels } from "./milestone-waits";
+import {
+  hiddenWaitWords,
+  type MilestoneWaitLabel,
+  openMilestoneWaitLabels,
+} from "./milestone-waits";
 import { authorText } from "./page-marks";
 
 export function MilestoneWaitLabels({
@@ -61,7 +65,11 @@ export function MilestoneWaitLabelLine({
           <span {...authorText}>{name}</span>
         </Fragment>
       ))}
-      {omitted === 0 ? null : `${labels.length === 0 ? "" : " "}and ${omitted} more`}
+      {omitted === 0
+        ? null
+        : labels.length === 0
+          ? hiddenWaitWords("milestone", omitted)
+          : ` and ${omitted} more`}
     </span>
   );
 }

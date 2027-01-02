@@ -17,12 +17,17 @@ import { authorText, pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
 import { asksForReader, type MilestoneAsk, NeedsYouLink, useReader } from "./milestone-asks";
-import { lateAfterDue, milestonePieces, pastDue } from "./milestone-dates";
 import { MilestoneDueControl } from "./milestone-due-control";
+import { milestonePieces, pieceLook } from "./milestone-pieces";
 import { type MilestoneSign, SignGlyph, signLook } from "./milestone-sign";
 import { childIssueHref, type Frame, type RowParts, share } from "./TimelineRows";
 import { hoursWords, instant, type Span } from "./timeline-arithmetic";
-import type { MilestoneItem, MilestoneMember } from "./timeline-milestone-rows";
+import {
+  type MilestoneItem,
+  type MilestoneMember,
+  milestoneRed,
+  stillToDeliver,
+} from "./timeline-milestone-rows";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 const BAR = "absolute top-[13px] block h-3 rounded-xs max-[761px]:top-[3px]";
@@ -33,14 +38,6 @@ export const MILESTONE_LATE_EXPECTED_LOOK = pageTimelineExpectedLate;
 const DUE_SHAPE = "rotate-45 rounded-xs border-[1.5px]";
 export const MILESTONE_DUE_LOOK = `${DUE_SHAPE} border-page-ink bg-page-paper`;
 const MILESTONE_LATE_DUE_LOOK = `${DUE_SHAPE} border-page-failed ${pageTimelineLate}`;
-
-export function milestoneWords(item: MilestoneItem, frame: Frame): string {
-  return milestonePieces(item, frame)
-    .map((piece) => piece.text)
-    .join("");
-}
-
-const TONES = { failed: "whitespace-nowrap text-page-failed", quiet: "text-page-quiet" } as const;
 
 function askPath(ask: MilestoneAsk): string {
   return buildIssuePath({ id: ask.id, key: ask.issue_key, kind: "ask" });
@@ -68,14 +65,7 @@ function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
         return (
           <Fragment key={piece.text}>
             {piece.text.slice(0, piece.text.length - words.length)}
-            <span
-              aria-hidden={piece.silent}
-              className={
-                piece.tone === "blocked"
-                  ? `${signLook(item.sign).tone} wrap-anywhere`
-                  : TONES[piece.tone]
-              }
-            >
+            <span aria-hidden={piece.silent} className={pieceLook(piece, item.sign)}>
               {words}
             </span>
           </Fragment>
@@ -140,7 +130,6 @@ function Details({
   tabbable: boolean;
 }) {
   const { estimate, milestone, standing } = item;
-  const state = standing.state;
   const setAt = instant(milestone.due_date_set_at);
   return (
     <div
@@ -163,15 +152,6 @@ function Details({
           : null}
         .
       </span>
-      {state.kind === "open" && state.finish !== undefined ? (
-        <span className="block">
-          {TIMELINE_WORDS.milestone_tasks_point(
-            frame.day(state.finish.at),
-            state.finish.unestimated + state.finish.undated,
-            state.finish.sooner
-          )}
-        </span>
-      ) : null}
       {item.waitsForIssues.length === 0 && item.waitsMore === 0 ? null : (
         <span className="block">
           {TIMELINE_WORDS.milestone_waits_more(item.waitsForIssues, item.waitsMore)}
@@ -307,7 +287,7 @@ function Piece({
 
 function Bar({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   const { standing, spans } = item;
-  const due = lateAfterDue(standing) ? standing.due : undefined;
+  const due = stillToDeliver(standing) ? standing.due : undefined;
   const [worked, workedLate] = parts(spans.worked, due);
   const [expected, expectedLate] = parts(spans.expected, due);
   return (
@@ -331,7 +311,7 @@ function Diamond({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   if (due === undefined) return null;
   const place = share(frame.axis, due);
   if (place < 0 || place > 100) return null;
-  const late = pastDue(item, frame.now);
+  const late = milestoneRed(item, frame.now).late;
   const day = frame.day(due - 1);
   return (
     <>
@@ -427,7 +407,7 @@ export function milestoneKeyEntries(
     at !== undefined && at >= frame.axis.from && at <= frame.axis.to;
   const afterDue = items.some((item) => {
     const due = item.standing.due;
-    if (!lateAfterDue(item.standing) || due === undefined) return false;
+    if (!stillToDeliver(item.standing) || due === undefined) return false;
     return [item.spans.worked, item.spans.expected].some(
       (span) => span !== undefined && span.to > due && onAxis(Math.max(due, span.from))
     );

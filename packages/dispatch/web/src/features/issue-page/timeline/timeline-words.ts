@@ -1,3 +1,4 @@
+import { hiddenWaitWords } from "../milestone-waits";
 import type { Since, TaskState, TimelineRole, Zoom } from "./timeline-arithmetic";
 
 const TITLE_LENGTH = 40;
@@ -109,7 +110,6 @@ export const TIMELINE_WORDS = {
   finish_edge: (day: string, sooner = false) => `Finish ${orSooner(day, sooner)}`,
   finish_late: (due: string) => `Late: due ${due}.`,
   milestone_late: (due: string) => `Late: due ${due}.`,
-  milestone_may_be_late: (due: string) => `May be late: due ${due}.`,
   milestone_due: (due: string) => `Due ${due}.`,
   milestone_no_due: "No due day.",
   needs_you: "needs you",
@@ -127,16 +127,10 @@ export const TIMELINE_WORDS = {
   milestone_first_said: (day: string) => ` first said ${day}.`,
   milestone_expected_passed: (day: string) => ` Expected ${day}, not done.`,
   milestone_no_estimate: " No estimate.",
-  milestone_tasks_point: (day: string, none: number, sooner = false) =>
-    none === 0
-      ? `Its tasks point to ${orSooner(day, sooner)}.`
-      : `Its tasks point to ${orSooner(day, sooner)}; ${none} ${none === 1 ? "task has" : "tasks have"} no date.`,
-  milestone_forecast_late: (day: string, sooner = false) =>
-    ` Its tasks point to ${orSooner(day, sooner)}.`,
   milestone_estimate_set_by: (who: string, day: string) => `Estimate set by ${who} on ${day}.`,
   milestone_waits_more: (names: readonly string[], more: number) =>
     names.length === 0
-      ? `Waits for ${more} ${more === 1 ? "issue" : "issues"} not shown.`
+      ? hiddenWaitWords("issue", more)
       : more > 0
         ? `Waits for ${names.join(", ")} and ${more} more.`
         : `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,

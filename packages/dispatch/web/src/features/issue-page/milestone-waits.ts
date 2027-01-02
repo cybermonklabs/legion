@@ -28,3 +28,7 @@ export function openMilestoneWaitLabels(
   }
   return labels;
 }
+
+export function hiddenWaitWords(kind: "issue" | "milestone", count: number): string {
+  return `Needs ${count} ${kind}${count === 1 ? "" : "s"} not shown`;
+}
