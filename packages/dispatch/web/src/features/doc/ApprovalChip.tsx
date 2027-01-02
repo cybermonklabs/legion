@@ -61,7 +61,8 @@ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { pressStillReaders, useWriteSelection } from "../writes/write-store";
+import { useWriteSelection } from "../writes/useWrites";
+import { pressStillReaders } from "../writes/write-store";
 import { notConfirmedText, stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
@@ -448,7 +449,6 @@ function ActionsGroup({
   together: boolean;
 }): ReactNode {
   return together ? (
-    // A grid, since a text button takes an equal share of a flex row and would cut its words.
     <span className="inline-grid auto-cols-max grid-flow-col items-center gap-2 whitespace-nowrap">
       {children}
     </span>

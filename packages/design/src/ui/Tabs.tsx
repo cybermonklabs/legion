@@ -160,7 +160,6 @@ export type TabProps = Omit<ComponentPropsWithRef<"button">, "disabled" | "type"
   readonly value: string;
 };
 
-/** An `inert` tab names its panel and stands in no list: it is no stop of the arrow keys or Tab. */
 export function Tab({
   className,
   id,
@@ -214,7 +213,7 @@ export function Tab({
 
 export type TabPanelProps = ComponentPropsWithRef<"div"> & { readonly value: string };
 
-export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPanelProps) {
+export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
   const { selected, setPanelId, tabId } = useTabs();
   const paletteMark = usePaletteMark();
   const ownId = useId();
@@ -231,7 +230,6 @@ export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPa
       data-design-focus=""
       id={panelId}
       role="tabpanel"
-      tabIndex={tabIndex}
     />
   );
 }

@@ -35,6 +35,7 @@ import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { type PointMark, pointLook } from "./tree-point";
+import { type ThreadMark, TreeThreadRead } from "./tree-thread-read";
 import { stateWord, TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
@@ -84,6 +85,7 @@ export interface TreeRowProps {
   readonly pending: boolean;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
+  readonly told?: string | undefined;
   readonly editing: boolean;
   readonly draft: string;
   readonly serves: readonly ServedRow[];
@@ -97,6 +99,7 @@ export interface TreeRowProps {
   readonly asked: boolean;
   readonly menuOpen: boolean;
   readonly menuItems: readonly BulletItem[];
+  readonly threadRead?: ThreadMark;
 }
 
 export function rowDomId(id: string): string {
@@ -116,11 +119,6 @@ export function depthStyle(depth: number): CSSProperties {
   };
 }
 
-/**
- * An open question's answer field stands one level deeper than the question, where the words of
- * the answer it becomes will stand (styles.css): a step, or none where the levels stop at the cap.
- * It leaves out depthStyle's 40% limit, which only a tree some ten levels deep reaches.
- */
 function answerShift(depth: number): CSSProperties {
   return {
     "--tree-answer-shift": `calc(var(--tree-step) * (min(${depth + 1}, var(--tree-cap)) - min(${depth}, var(--tree-cap))))`,
@@ -158,8 +156,6 @@ export const SELECTED_FILL = "bg-page-selected";
 
 export const READING_PAPER = "bg-page-paper";
 
-/** A row's room above and below its words; an open question's answer field stands two of them
- *  under its choices (styles.css), where its answer's words will stand once it is sent. */
 export const ROW_SPACE =
   "[--tree-row-space:--spacing(2)] py-(--tree-row-space) md:[--tree-row-space:--spacing(1.5)]";
 
@@ -434,10 +430,6 @@ function menuWords(row: Row): string {
   return endingOf(row) !== undefined || state === "" ? kind : `${kind} · ${state}`;
 }
 
-/**
- * Who wrote the row and when, and who closed or took it away and when: the head of the row's
- * bullet menu says them, as the row itself carries no author and no time.
- */
 function MenuHead({ row }: { readonly row: Row }): ReactNode {
   const ending = endingOf(row);
   return (
@@ -500,6 +492,7 @@ function TreeRowView({
   pending,
   unsaved = false,
   note,
+  told,
   editing,
   draft,
   serves,
@@ -511,6 +504,7 @@ function TreeRowView({
   here,
   answering,
   asked,
+  threadRead,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
   const words = useRef<HTMLDivElement>(null);
@@ -684,6 +678,14 @@ function TreeRowView({
               {note}
             </span>
           )}
+          {told === undefined ? null : (
+            <span
+              className="col-span-full min-w-0 py-1 text-xs text-page-muted [overflow-wrap:anywhere]"
+              data-tree-told=""
+            >
+              {told}
+            </span>
+          )}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
             <TreeMentionFailures
               attempts={row.node.failed_deliveries}
@@ -711,13 +713,12 @@ function TreeRowView({
         </div>
       </div>
       <span className="sr-only" data-tree-note={row.id} role="status">
-        {note}
+        {note ?? told}
       </span>
+      {threadRead === undefined ? null : (
+        <TreeThreadRead issueKey={issueKey} mark={threadRead} words={words} />
+      )}
       {answerable ? (
-        // The Answer button's place, no wider and no higher than nothing, so the button hangs
-        // from it and the row keeps no line of its own for it: in a narrow tree at the end of the
-        // label's line, whose kind it covers while the person answers; in a wide one under the
-        // state, on the field's last line.
         <span
           className={`col-start-1 -col-end-1 row-start-2 mt-3 flex h-0 w-0 items-center justify-end self-start justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:mt-0 @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
           ref={setActionsSlot}

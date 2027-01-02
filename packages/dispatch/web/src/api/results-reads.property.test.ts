@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
 import { metTile, passedTile, type TileIssue } from "../features/dashboard/tiles";
-import { check, result } from "../features/issue-page/verification-filter/verification-fixtures";
+import { check, result } from "../features/issue-page/check-fixtures";
 import { checkStanding, namedCommit, stateAtCommit } from "../lib/check-state";
 
 const masks = Buffer.from(

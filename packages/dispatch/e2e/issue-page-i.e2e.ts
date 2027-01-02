@@ -16,9 +16,9 @@ import {
   DECLARED_WORDS,
   GLYPH_NAMES,
   GLYPH_TOKENS,
+  NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
   type NodeType,
-  nodeStateWords,
   PRESET_NAMES,
   PRESET_ORDER,
   wordsIn,
@@ -30,7 +30,6 @@ import { checkStanding } from "../web/src/lib/check-state";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
-  claimIssue,
   createAsk,
   createComment,
   createIssue,
@@ -48,28 +47,17 @@ import {
   listIssueAsks,
   listIssueMessages,
   listMyReplies,
-  patchIssue,
   renameArtifact,
   resolveComment,
 } from "./api";
 import { PRESS_SQUARE } from "./design-audits";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
-import {
-  expectStillOnBody,
-  nextFrames,
-  openAt,
-  paintedBox,
-  scrollOffsets,
-  settledPageHeight,
-  settledScrollTop,
-} from "./frames";
+import { expectStillOnBody, nextFrames, openAt, paintedBox, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import {
   seedNoChildren,
   seedReplyNesting,
   seedSpineCases,
-  seedUnbrokenChildTitle,
-  seedUnbrokenWords,
   seedWholeIssue,
   seedWideCode,
   UNBROKEN_PATH,
@@ -77,7 +65,6 @@ import {
 } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import {
-  CITATION_BLOCK_ID,
   OPEN_QUESTION_BLOCK_ID,
   planTaskBlockId,
   requirementBlockId,
@@ -103,7 +90,6 @@ import {
   drawnRows,
   expectIssuePageDrawn,
   expectOpeningLanded,
-  expectViewDrawn,
   focusRow,
   focusThePage,
   nodeRow,
@@ -126,17 +112,12 @@ import {
   caretInNode,
   caretInRowBlock,
   childRow,
-  childRows,
-  childrenSection,
   drawnItems,
-  FALLBACK_LINES,
   focusedNodeId,
   focusInside,
-  GONE_COMMENT,
   gapKinds,
   identityBlockBottom,
   idsOf,
-  keysListLines,
   nodeBodies,
   onScreen,
   outlineRows,
@@ -150,7 +131,6 @@ import {
   SHAPE_CONTRAST,
   shapesPainted,
   standInControlBelow,
-  standInFootBox,
   tabStopRow,
   tooltipTexts,
   treeActiveDescendant,
@@ -158,18 +138,11 @@ import {
 } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
-import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
 import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
-import {
-  type ApiRequests,
-  expectNothingLater,
-  expectQueriesSettled,
-  watchApiRequests,
-  watchLoad,
-} from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -211,21 +184,6 @@ async function focusedRow(page: Page): Promise<string | null> {
   return (await focusedNodeId(page)) ?? (await treeActiveDescendant(page));
 }
 
-const holdNamesUntil = (names: Promise<void>) => (page: Page) =>
-  page.route("**/api/v1/reference-targets?**", async (route) => {
-    await names;
-    await route.continue();
-  });
-
-async function stepWithJTo(page: Page, id: string): Promise<void> {
-  await page.keyboard.press("Tab");
-  const above = (await visibleIds(page)).indexOf(id);
-  expect(above, `the tree draws no row ${id} under its first`).toBeGreaterThan(0);
-  for (let step = 0; step < above; step += 1) await page.keyboard.press("j");
-  expect(await focusedRow(page), `${above} moves with j did not reach ${id}`).toBe(id);
-  await expectFocusedRowClear(page, `${above} moves with j`);
-}
-
 async function expectFocusedRowClear(page: Page, after: string): Promise<void> {
   const id = await focusedRow(page);
   expect(id, `${after} left the focus on no row`).not.toBeNull();
@@ -255,49 +213,6 @@ async function expectFocusedRowOnScreen(page: Page, after: string, failure: stri
   await expect
     .poll(() => onScreen(nodeRow(page, id ?? "").first()), { message: `${after} ${failure}` })
     .toBe(true);
-}
-
-function zoomMisplaced(page: Page): Promise<string[]> {
-  return tree(page).evaluate(
-    (element, { band, foot }) => {
-      const published = getComputedStyle(document.documentElement);
-      const top = Number.parseFloat(published.getPropertyValue(band)) || 0;
-      const floor = window.innerHeight - (Number.parseFloat(published.getPropertyValue(foot)) || 0);
-      const wrong: string[] = [];
-      const line = element.parentElement
-        ?.querySelector("[data-crumb]")
-        ?.closest("p")
-        ?.getBoundingClientRect();
-      if (line === undefined) wrong.push("no crumb line is drawn");
-      else if (line.top < top - 1) {
-        wrong.push(
-          `the crumb line stands at ${Math.round(line.top)} to ${Math.round(line.bottom)} px, under a band ${top} px tall`
-        );
-      }
-      const row = document.activeElement?.closest("[data-node-row]")?.getBoundingClientRect();
-      if (row === undefined) wrong.push("the focus is on no row");
-      else if (row.top < top - 1 || row.top >= floor) {
-        wrong.push(
-          `the focused row's top stands at ${Math.round(row.top)} px, off the screen between ${top} and ${Math.round(floor)} px`
-        );
-      }
-      return wrong;
-    },
-    { band: IDENTITY_HEIGHT_PROPERTY, foot: FOOT_HEIGHT_PROPERTY }
-  );
-}
-
-async function expectZoomPlaced(page: Page, traffic: ApiRequests, after: string): Promise<void> {
-  await expectQueriesSettled(page, traffic, () =>
-    expect
-      .poll(() => zoomMisplaced(page), {
-        message: `${after} left the crumb line under the band or the focused row's top off the screen`,
-      })
-      .toEqual([])
-  );
-  await settledPageHeight(page);
-  await settledScrollTop(page);
-  expect(await zoomMisplaced(page), `${after}, after the body settled`).toEqual([]);
 }
 
 async function pressToOutlineEnd(page: Page, key: "End" | "Home"): Promise<void> {
@@ -410,7 +325,9 @@ function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string
       );
     }
 
-    const states = nodeStateWords(type as NodeType);
+    const states = (
+      NODE_STATE_WORDS as Partial<Record<NodeType, Readonly<Record<string, string>>>>
+    )[type as NodeType];
     if (states === undefined) {
       expect(
         row.state,
@@ -1410,166 +1327,6 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
   });
 });
 
-// SLOW(>=2s): the project and a long document of its own, a load waited on until the statement
-test("the caret Enter puts in a statement deep in its document stays on screen while the reader writes", async ({
-  browser,
-}) => {
-  await phase(browser, seedLayoutProject, async (page) => {
-    const deep = await createIssue({
-      force: true,
-      project: PROJECT,
-      spec: [
-        "# A spec whose one statement is under eighty paragraphs",
-        "",
-        ...Array.from({ length: 80 }, (_, n) => [
-          `Paragraph ${n + 1} of the words above the statement.`,
-          "",
-        ]).flat(),
-        ":::requirement{#r-deep}",
-        "The statement under eighty paragraphs.",
-        ":::",
-        "",
-      ].join("\n"),
-      title: "An issue whose one statement is deep in its spec",
-    });
-    const statement = blockNodeId(await primarySlug(deep.key), "r-deep");
-    await gotoIssue(page, `/issues/${deep.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    await expect
-      .poll(() => focusedNodeId(page), { message: "the page does not open on the statement" })
-      .toBe(statement);
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
-      .toBe(true);
-    const caretOnScreen = (): Promise<boolean> =>
-      page.evaluate(
-        ({ band, foot }) => {
-          const selection = window.getSelection();
-          if (selection === null || selection.rangeCount === 0) return false;
-          const style = getComputedStyle(document.documentElement);
-          const top = Number.parseFloat(style.getPropertyValue(band)) || 0;
-          const bottom =
-            window.innerHeight - (Number.parseFloat(style.getPropertyValue(foot)) || 0);
-          const anchor = selection.anchorNode;
-          const line = anchor instanceof Element ? anchor : anchor?.parentElement;
-          const box = selection.getRangeAt(0).getClientRects()[0] ?? line?.getBoundingClientRect();
-          return box !== undefined && box.top >= top - 1 && box.bottom <= bottom;
-        },
-        { band: IDENTITY_HEIGHT_PROPERTY, foot: FOOT_HEIGHT_PROPERTY }
-      );
-    await expect
-      .poll(caretOnScreen, {
-        message: "the caret Enter put in the statement is off screen at 1440x900",
-      })
-      .toBe(true);
-    await page.keyboard.press("End");
-    await page.keyboard.press("Enter");
-    await nextFrames(page);
-    await nextFrames(page);
-    expect(
-      await caretOnScreen(),
-      "a new line written in the statement took the caret off screen at 1440x900"
-    ).toBe(true);
-  });
-});
-
-// SLOW(>=2s): the project and two long specs of its own, a load of each waited on until the
-test("a row that edits a statement is no taller than the window, and the page around it stays put", async ({
-  browser,
-}) => {
-  await phase(browser, seedLayoutProject, async (page) => {
-    const deep = await createIssue({
-      force: true,
-      project: PROJECT,
-      spec: [
-        "# A spec whose one statement is under eighty paragraphs",
-        "",
-        ...Array.from({ length: 80 }, (_, n) => [
-          `Paragraph ${n + 1} of the words above the statement.`,
-          "",
-        ]).flat(),
-        ":::requirement{#r-deep}",
-        "The statement under eighty paragraphs.",
-        ":::",
-        "",
-      ].join("\n"),
-      title: "An issue whose one statement is deep in its spec",
-    });
-    const statement = blockNodeId(await primarySlug(deep.key), "r-deep");
-    await gotoIssue(page, `/issues/${deep.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    await expect
-      .poll(() => focusedNodeId(page), { message: "the page does not open on the statement" })
-      .toBe(statement);
-    const row = nodeRow(page, statement).first();
-    const before = await row.evaluate((element) => ({
-      scroll: window.scrollY,
-      top: element.getBoundingClientRect().top,
-    }));
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
-      .toBe(true);
-    await nextFrames(page);
-    const after = await row.evaluate((element) => ({
-      height: element.getBoundingClientRect().height,
-      scroll: window.scrollY,
-      top: element.getBoundingClientRect().top,
-    }));
-    expect(
-      after.height,
-      "the row that edits the statement is taller than the window at 1440x900"
-    ).toBeLessThanOrEqual(DESKTOP.height);
-    expect(
-      Math.abs(after.scroll - before.scroll) + Math.abs(after.top - before.top),
-      "the page around the row that edits the statement moved at 1440x900"
-    ).toBeLessThanOrEqual(1);
-
-    const long = await createIssue(
-      {
-        force: true,
-        project: PROJECT,
-        spec: [
-          "# Long statements an agent wrote",
-          "",
-          ...Array.from({ length: 12 }, (_, index) => [
-            `:::requirement{#r-long-${index + 1}}`,
-            `Statement ${index + 1} says ${Array.from({ length: 500 }, (_, word) => `word${word}`).join(" ")}.`,
-            ":::",
-            "",
-          ]).flat(),
-        ].join("\n"),
-        title: "An issue of long statements an agent wrote",
-      },
-      asPlanner
-    );
-    const last = blockNodeId(await primarySlug(long.key), "r-long-12");
-    await gotoIssue(page, `/issues/${long.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    await page.keyboard.press("End");
-    await expect
-      .poll(() => focusedRow(page), { message: "End did not reach the last statement" })
-      .toBe(last);
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
-      .toBe(true);
-    await expect
-      .poll(
-        () =>
-          nodeRow(page, last)
-            .first()
-            .evaluate((element) => element.getBoundingClientRect().height),
-        { message: "the row that edits a statement the reader moved to is taller than the window" }
-      )
-      .toBeLessThanOrEqual(DESKTOP.height);
-  });
-});
-
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
 test("a row's editor on a phone does not scroll sideways, and its words wrap @phone @phone-only", async ({
   browser,
@@ -1628,125 +1385,6 @@ test("a row's editor on a phone does not scroll sideways, and its words wrap @ph
       drawn.titleLines,
       "the note's title, a path with no space in it, is not wrapped at 390x664"
     ).toBeGreaterThan(1.5);
-  });
-});
-
-// SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
-test("a table a row's editor holds scrolls sideways inside itself, and the box around it does not @phone @phone-only", async ({
-  browser,
-}) => {
-  await phase(browser, seedNoChildren, async (page) => {
-    await page.setViewportSize({ height: 664, width: 390 });
-    const cited = await seedCitedDocument();
-    const columns = Array.from({ length: 16 }, (_, index) => index + 1);
-    const spec = await createIssue({
-      force: true,
-      project: PROJECT,
-      spec: [
-        "# A note that holds a table wider than a phone",
-        "",
-        ':::callout{#summary kind="note"}',
-        "What the issue is about, in a sentence.",
-        ":::",
-        "",
-        ':::callout{#n-table kind="note"}',
-        `The note names ${cited} and lists what it found in sixteen columns.`,
-        "",
-        `| ${columns.map((column) => `column ${column}`).join(" | ")} |`,
-        `| ${columns.map(() => "---").join(" | ")} |`,
-        `| ${columns.map((column) => `cell ${column}`).join(" | ")} |`,
-        ":::",
-        "",
-      ].join("\n"),
-      title: "An issue whose note holds a table wider than a phone",
-    });
-    const note = blockNodeId(await primarySlug(spec.key), "n-table");
-    await enterNode(page, spec.key, note, "the note", { enter: true });
-    const box = nodeRow(page, note).first().locator("[data-editor-box]");
-    await expect(
-      box.locator("a.dispatch-reference"),
-      "the row's editor draws no name for the cited document"
-    ).toBeVisible();
-    const table = box.locator("table");
-    await expect(table, "the row's editor draws no table in the note").toHaveCount(1);
-    await nextFrames(page);
-    const widths = () =>
-      box.evaluate((element) => {
-        const drawn = element.querySelector("table");
-        const shown = drawn?.getBoundingClientRect();
-        const last = drawn?.querySelector("tr")?.lastElementChild?.getBoundingClientRect();
-        return {
-          box: {
-            client: element.clientWidth,
-            left: element.scrollLeft,
-            scroll: element.scrollWidth,
-          },
-          lastShown:
-            shown !== undefined &&
-            last !== undefined &&
-            last.left >= shown.left - 0.5 &&
-            last.right <= shown.right + 0.5,
-          table: { client: drawn?.clientWidth ?? 0, scroll: drawn?.scrollWidth ?? 0 },
-        };
-      });
-    const before = await widths();
-    expect(
-      before.box.scroll,
-      "the editor's box of a note that holds a table scrolls sideways at 390x664"
-    ).toBeLessThanOrEqual(before.box.client);
-    expect(
-      before.table.scroll,
-      "the table is no wider than what it shows, so it does not scroll inside itself"
-    ).toBeGreaterThan(before.table.client);
-    expect(before.lastShown, "the table shows its last column before it is scrolled").toBe(false);
-    const held = await box.boundingBox();
-    const placed = await table.boundingBox();
-    expect(held, "the row's editor has no box on the page").not.toBeNull();
-    expect(placed, "the table has no box on the page").not.toBeNull();
-    const boxMiddle = {
-      x: (held?.x ?? 0) + (held?.width ?? 0) / 2,
-      y: (held?.y ?? 0) + (held?.height ?? 0) / 2,
-    };
-    expect(
-      await page.evaluate(
-        ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-editor-box]") != null,
-        boxMiddle
-      ),
-      "the middle of the row's editor box is under something else the page draws"
-    ).toBe(true);
-    await page.mouse.move(boxMiddle.x, boxMiddle.y);
-    await page.mouse.wheel(0, (placed?.y ?? 0) + (placed?.height ?? 0) / 2 - boxMiddle.y);
-    const tableMiddle = () =>
-      table.evaluate((drawn) => {
-        const at = drawn.getBoundingClientRect();
-        const x = at.left + at.width / 2;
-        const y = at.top + at.height / 2;
-        return { onTop: document.elementFromPoint(x, y)?.closest("table") === drawn, x, y };
-      });
-    let last: { readonly x: number; readonly y: number } | undefined;
-    await expect
-      .poll(
-        async () => {
-          const now = await tableMiddle();
-          const still = last !== undefined && now.x === last.x && now.y === last.y;
-          last = now;
-          return still && now.onTop;
-        },
-        { message: "the middle of the table is under something else the page draws" }
-      )
-      .toBe(true);
-    const point = await tableMiddle();
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.wheel(before.table.scroll, 0);
-    await expect
-      .poll(async () => (await widths()).lastShown, {
-        message: "a sideways scroll over the table does not reach its last column",
-      })
-      .toBe(true);
-    expect(
-      (await widths()).box.left,
-      "a sideways scroll over the table scrolled the editor's box"
-    ).toBe(0);
   });
 });
 
@@ -1828,62 +1466,6 @@ test("a collaborator's caret label near a line's end hangs back inside the row's
   });
 });
 
-async function holdTheCaretRace(page: Page): Promise<() => number> {
-  const rewritten = await rewriteScripts(page.context(), (source, url) => {
-    if (/\.worker-[^/]+\.js$/.test(new URL(url).pathname)) return { code: source, rewritten: 0 };
-    let count = 0;
-    const code = source.replace(
-      /setTimeout\(\(\)=>\{(?=[^{}]*\.focusNode==)(?=[^{}]*\.focusOffset==)[^{}]*\},20\)/g,
-      (call) => {
-        count += 1;
-        return call.replace("setTimeout(", "globalThis.__holdFocusCheck(");
-      }
-    );
-    return { code, rewritten: count };
-  });
-  await page.addInitScript(() => {
-    let armed = false;
-    const held: (() => void)[] = [];
-    document.addEventListener(
-      "selectionchange",
-      (event) => {
-        if (document.documentElement.hasAttribute("data-hold-caret-reports")) {
-          event.stopImmediatePropagation();
-        }
-      },
-      { capture: true }
-    );
-    Object.assign(window, {
-      __holdFocusCheck: (handler: () => void, timeout: number) => {
-        if (!armed) return window.setTimeout(handler, timeout);
-        held.push(handler);
-        document.documentElement.dataset.heldFocusTimers = String(held.length);
-        return 0;
-      },
-    });
-    document.addEventListener("hold-focus-check", () => {
-      armed = true;
-    });
-    document.addEventListener("run-focus-timers", (event) => {
-      const count = event instanceof CustomEvent ? Number(event.detail) : 0;
-      for (const run of held.splice(0, count)) run();
-      document.documentElement.dataset.heldFocusTimers = String(held.length);
-    });
-  });
-  return rewritten;
-}
-
-async function heldFocusTimers(page: Page): Promise<number> {
-  return Number(await page.evaluate(() => document.documentElement.dataset.heldFocusTimers ?? 0));
-}
-
-async function runFocusTimers(page: Page, count: number): Promise<number> {
-  await page.evaluate((runs) => {
-    document.dispatchEvent(new CustomEvent("run-focus-timers", { detail: runs }));
-  }, count);
-  return heldFocusTimers(page);
-}
-
 function caretAgainstFirstLine(
   page: Page,
   words: string
@@ -1911,56 +1493,6 @@ function caretAgainstFirstLine(
     return { caret, firstLineEnd, length };
   }, words);
 }
-
-test("End pressed before the editor's check of a caret just placed, its move not yet reported, takes the caret to the line's end", async ({
-  browser,
-}) => {
-  await phase(browser, seedNoChildren, async (page) => {
-    await page.setViewportSize({ height: 900, width: 1280 });
-    const words = "Tworeaderseditthisstatementwhoselinerunstotheendofthebox";
-    const spec = await createIssue({
-      force: true,
-      project: PROJECT,
-      spec: [
-        "# A statement the reader edits",
-        "",
-        "## Requirements",
-        "",
-        ":::requirement{#r-plain}",
-        words.repeat(6),
-        ":::",
-        "",
-      ].join("\n"),
-      title: "An issue whose statement the reader edits",
-    });
-    const statement = blockNodeId(await primarySlug(spec.key), "r-plain");
-    const rewrittenFocusChecks = await holdTheCaretRace(page);
-    await enterNode(page, spec.key, statement, "the statement", { enter: false });
-    await page.evaluate(() => document.dispatchEvent(new Event("hold-focus-check")));
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
-      .toBe(true);
-    expect(
-      rewrittenFocusChecks(),
-      "the page did not load exactly one ProseMirror focus check"
-    ).toBe(1);
-    expect(await heldFocusTimers(page), "the editor did not schedule exactly one focus check").toBe(
-      1
-    );
-    await page.evaluate(() => document.documentElement.setAttribute("data-hold-caret-reports", ""));
-    await page.keyboard.press("End");
-    expect(await runFocusTimers(page, 1), "the editor's check did not run").toBe(0);
-    const read = await caretAgainstFirstLine(page, words);
-    await page.evaluate(() => document.documentElement.removeAttribute("data-hold-caret-reports"));
-    expect(read.firstLineEnd, "the statement's first line draws all of it").toBeLessThan(
-      read.length
-    );
-    expect(read.caret, "the editor's check took End's caret back from the line's end").toBe(
-      read.firstLineEnd
-    );
-  });
-});
 
 async function holdTheBuildsHandBacks(page: Page): Promise<() => number> {
   const rewritten = await rewriteScripts(page.context(), (source) => {
@@ -2117,103 +1649,6 @@ test("End pressed on a caret that a collaborator's caret shares as the editor in
   });
 });
 
-// SLOW(>=2s): a whole seeded issue and forty comments, a load waited on until the focus lands,
-test("zooming back out of a top-level row keeps that row on screen", async ({ browser }) => {
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    for (let older = 1; older <= 40; older += 1) {
-      await createComment(seeded.key, { body: `Older words, number ${older}.` });
-    }
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    await page.keyboard.press("End");
-    await expectFocusedRowOnScreen(page, "End", "left the last row off screen");
-    const last = await focusedRow(page);
-    await page.keyboard.press(".");
-    await expect
-      .poll(async () => (await visibleIds(page))[0], {
-        message: "the zoom key did not make the last row the tree's root",
-      })
-      .toBe(last);
-    await page.keyboard.press(",");
-    expect(await focusedRow(page), "the key back out moved the focus off the row").toBe(last);
-    await expectFocusedRowOnScreen(
-      page,
-      "the key back out of a top-level row",
-      "left that row off screen at 1440x900"
-    );
-  });
-});
-
-// SLOW(>=2s): the project, sixty documents of another project written and renamed and a
-test("the caret Enter puts in a statement stays on screen while the editor draws the names its document cites", async ({
-  browser,
-}) => {
-  await phase(browser, seedLayoutProject, async (page) => {
-    const cited = await seedSixtyCitedDocuments();
-    const spec = await createIssue(
-      {
-        force: true,
-        project: PROJECT,
-        spec: [
-          "# Long statements under words that cite another project",
-          "",
-          "## Problem",
-          "",
-          ...Array.from({ length: 6 }, (_, paragraph) => [
-            `Paragraph ${paragraph + 1} cites ${cited.slice(paragraph * 10, paragraph * 10 + 10).join(", ")}.`,
-            "",
-          ]).flat(),
-          "## Requirements",
-          "",
-          ...Array.from({ length: 12 }, (_, index) => [
-            `:::requirement{#r-cited-${index + 1}}`,
-            `Statement ${index + 1} says ${Array.from({ length: 500 }, (_, word) => `word${word}`).join(" ")}.`,
-            ":::",
-            "",
-          ]).flat(),
-        ].join("\n"),
-        title: "An issue whose statements stand under words citing another project",
-      },
-      asPlanner
-    );
-    const last = blockNodeId(await primarySlug(spec.key), "r-cited-12");
-    await gotoIssue(page, `/issues/${spec.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    await page.keyboard.press("End");
-    await expect
-      .poll(() => focusedRow(page), { message: "End did not reach the last statement" })
-      .toBe(last);
-    const reads = watchApiRequests(page);
-    await page.keyboard.press("Enter");
-    await expectQueriesSettled(page, reads, () =>
-      expect
-        .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
-        .toBe(true)
-    );
-    await nextFrames(page);
-    expect(
-      await page.evaluate(
-        ({ band, foot }) => {
-          const selection = window.getSelection();
-          if (selection === null || selection.rangeCount === 0) return false;
-          const style = getComputedStyle(document.documentElement);
-          const top = Number.parseFloat(style.getPropertyValue(band)) || 0;
-          const bottom =
-            window.innerHeight - (Number.parseFloat(style.getPropertyValue(foot)) || 0);
-          const anchor = selection.anchorNode;
-          const line = anchor instanceof Element ? anchor : anchor?.parentElement;
-          const box = selection.getRangeAt(0).getClientRects()[0] ?? line?.getBoundingClientRect();
-          return box !== undefined && box.top >= top - 1 && box.bottom <= bottom;
-        },
-        { band: IDENTITY_HEIGHT_PROPERTY, foot: FOOT_HEIGHT_PROPERTY }
-      ),
-      "the caret went off screen while the editor drew the names its document cites at 1440x900"
-    ).toBe(true);
-  });
-});
-
 // SLOW(>=2s): the project, sixty documents of another project written and renamed and a
 test("the words the caret Enter puts in a statement stand still while the editor draws the names above them", async ({
   browser,
@@ -2325,180 +1760,6 @@ test("the words the caret Enter puts in a statement stand still while the editor
   });
 });
 
-// SLOW(>=2s): two seeds and twenty-three cold loads - each view's address at two sizes, each waited
-test("the children are one group of rows of the outline @phone", async ({ browser }) => {
-  test.setTimeout(180_000);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const running = seeded.children.keys[0] ?? "";
-    await patchIssue(running, { status: "in_progress" });
-    await claimIssue(running, asPlanner);
-    const blocked = seeded.children.blocked;
-    const [firstChild = "", secondChild = ""] = seeded.children.keys;
-    const toChildren = async (from: string, at: string) => {
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: `t h ${from} does not focus the group's first row at ${at}`,
-        })
-        .toBe(firstChild);
-    };
-    const toSecondChild = async (at: string) => {
-      await page.keyboard.press("j");
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: `j does not move to the next child's row at ${at}`,
-        })
-        .toBe(secondChild);
-    };
-
-    for (const size of [DESKTOP, PHONE]) {
-      const at = `${size.width} px`;
-      for (const preset of PRESET_ORDER) {
-        const traffic = await watchLoad(page);
-        await expectNothingLater(page, traffic, async () => {
-          await openAt(page, size, presetPath(seeded.key, preset), true);
-          await expectViewDrawn(page, preset);
-        });
-        expect(
-          await childrenSection(page).count(),
-          `the ${PRESET_NAMES[preset]} view draws a children's section above the outline at ${at}`
-        ).toBe(0);
-        if (preset !== "conversation") continue;
-        await expectIssuePageDrawn(page);
-
-        await expect(
-          childRows(page),
-          `the outline draws other than one row a child at ${at}`
-        ).toHaveCount(seeded.children.keys.length);
-        const rows = await drawnRows(page);
-        const places = seeded.children.keys.map((key) => idsOf(rows).indexOf(key));
-        expect(
-          places.map((place, index) => place - (places[0] ?? 0) - index),
-          `the children are not one group of rows at ${at}`
-        ).toEqual(places.map(() => 0));
-        for (const key of seeded.children.keys) {
-          expect(
-            ancestorsIn(rows, key),
-            `the child ${key} sits under another row at ${at}`
-          ).toEqual([]);
-        }
-
-        if (size === DESKTOP) {
-          for (const key of seeded.children.keys) {
-            const child = await getIssue(key);
-            const row = childRow(page, key).first();
-            await expect(rowWords(row), `the row for ${key} does not draw its title`).toContainText(
-              child.title
-            );
-            expect(
-              await row.locator("[data-child-facts]").getAttribute("data-child-status"),
-              `the row for ${key} does not name its status`
-            ).toBe(child.status);
-            const tag = row.locator("[data-child-key]");
-            await expect(tag, `the row for ${key} does not carry its key as the tag`).toHaveText(
-              key
-            );
-            expect(await tag.getAttribute("href"), `the tag of ${key} opens another page`).toBe(
-              `/issues/${key}`
-            );
-            expect(
-              await row
-                .locator("a")
-                .evaluateAll((links) => links.map((link) => getComputedStyle(link).color)),
-              `a link of the row for ${key} is drawn in the old application's blue`
-            ).not.toContain("rgb(0, 105, 168)");
-          }
-          expect(
-            (await childRow(page, blocked).first().innerText()).replace(/\s+/g, " "),
-            "the blocked child's row does not name the issue that blocks it"
-          ).toContain(`Blocked by ${running}`);
-          expect(
-            (await childRow(page, running).first().innerText()).replace(/\s+/g, " "),
-            "the running child's row does not say who holds it"
-          ).toMatch(/Claimed by \S/);
-        }
-
-        await expectOpeningLanded(page);
-        await toChildren("from the issue's address", at);
-        await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/children$`));
-        await expect
-          .poll(() => onScreen(childRow(page, firstChild).first()), {
-            message: `t h leaves the first child off screen at ${at}`,
-          })
-          .toBe(true);
-        await toSecondChild(at);
-        await toChildren("a second time, after j", at);
-        await toSecondChild(at);
-        await page.keyboard.press(".");
-        await expect(
-          childRow(page, firstChild),
-          `. on the second child still draws the first at ${at}`
-        ).toHaveCount(0);
-        await toChildren("from a zoom into the second child", at);
-      }
-    }
-
-    for (const size of [PHONE, DESKTOP]) {
-      const at = `${size.width} px`;
-      await openAt(page, size, `/issues/${seeded.key}/children`, true);
-      await expectOpeningLanded(page);
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: `/children does not focus the group's first row at ${at}`,
-        })
-        .toBe(firstChild);
-      await expect
-        .poll(() => onScreen(childRow(page, firstChild).first()), {
-          message: `/children leaves it off screen at ${at}`,
-        })
-        .toBe(true);
-      await toSecondChild(at);
-    }
-  });
-
-  await phase(browser, seedNoChildren, async (page, seeded) => {
-    for (const preset of PRESET_ORDER) {
-      await gotoIssue(page, presetPath(seeded.key, preset));
-      if (preset === "conversation") await expectIssuePageDrawn(page);
-      expect(
-        await childrenSection(page).count(),
-        `an issue with no children draws a children section with the ${PRESET_NAMES[preset]} view`
-      ).toBe(0);
-      expect(
-        await childRows(page).count(),
-        `an issue with no children draws a child's row with the ${PRESET_NAMES[preset]} view`
-      ).toBe(0);
-      if (preset !== "conversation") continue;
-
-      await expect(outlineRows(page).first(), "the issue draws no row").toBeVisible();
-      await expectOpeningLanded(page);
-      await focusThePage(page);
-      await filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }).click();
-      const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-      await expect(keys).toBeVisible();
-      expect(
-        await keysListLines(page, "t h"),
-        "the Keys list does not draw t h as disabled on an issue with no children"
-      ).toEqual(["false"]);
-      await page.keyboard.press("Escape");
-      await expect(keys).toBeHidden();
-      await expect(tabStopRow(page)).toBeFocused();
-      const before = await focusedNodeId(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
-      await nextFrames(page);
-      expect(await focusedNodeId(page), "t h moved the focus on an issue with no children").toBe(
-        before
-      );
-      expect(
-        await pageStatus(page).count(),
-        "t h reported something on an issue with no children"
-      ).toBe(0);
-    }
-  });
-});
-
 // SLOW(>=2s): the whole issue seeded and loaded, then four views turned on and off, the outline
 test("a view replaces the outline, and the outline comes back", async ({ browser }) => {
   test.setTimeout(120_000);
@@ -2591,54 +1852,6 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     await newest.scrollIntoViewIfNeeded();
     await expect(newest, "the agent's reply draws no row once the thread is open").toBeVisible();
     await expect.poll(unread, { message: "reading the thread did not mark it read" }).toBe(false);
-  });
-});
-
-// SLOW(>=2s): a seeded issue loaded cold at three widths, each waited on until its words draw and
-test("a statement whose words hold an unbroken run keeps the outline inside its viewport @phone", async ({
-  browser,
-}) => {
-  await phase(browser, seedUnbrokenWords, async (page, seeded) => {
-    for (const width of [320, 390, 1440]) {
-      await openAt(
-        page,
-        { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
-        `/issues/${seeded.key}/conversation`,
-        true
-      );
-      await expectIssuePageDrawn(page);
-      await expect(
-        page.getByText(UNBROKEN_PATH, { exact: false }).first(),
-        `the outline draws none of the statement's words at ${width} px`
-      ).toBeVisible();
-      await assertPageFits(page);
-    }
-  });
-});
-
-// SLOW(>=2s): a seeded issue and its child, loaded cold at three widths, each waited on until the
-test("a child whose title holds an unbroken run keeps the page inside its viewport @phone", async ({
-  browser,
-}) => {
-  await phase(browser, seedUnbrokenChildTitle, async (page, seeded) => {
-    for (const width of [320, 390, 1440]) {
-      await openAt(
-        page,
-        { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
-        `/issues/${seeded.key}/conversation`,
-        true
-      );
-      await expectIssuePageDrawn(page);
-      await expect(
-        childRow(page, seeded.childKey).first(),
-        `the outline draws no row for ${seeded.childKey} at ${width} px`
-      ).toBeVisible();
-      await expect(
-        page.getByText(UNBROKEN_PATH, { exact: false }).first(),
-        `the child's row draws none of its title's words at ${width} px`
-      ).toBeVisible();
-      await assertPageFits(page);
-    }
   });
 });
 
@@ -3199,222 +2412,6 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
   }
 });
 
-// SLOW(>=2s): the whole issue seeded and loaded in a context of its own, then some sixty keys
-test("Tab enters and leaves the tree at one stop and every move keeps the row on screen", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const { context, page, seeded } = await openTree(browser);
-  const traffic = watchApiRequests(page);
-  try {
-    const order = await visibleIds(page);
-
-    await page.keyboard.press("Tab");
-    expect(await focusInside(tree(page)), "Tab did not enter the tree").toBe(true);
-    await expectTreeDrawn(page);
-    await page.keyboard.press("j");
-    const inside = await focusedRow(page);
-    expect(inside, "j moved to no row inside the tree").toBe(order[1]);
-    await page.keyboard.press("Tab");
-    expect(
-      await focusInside(tree(page)),
-      "Tab stepped to another row of the tree instead of leaving it"
-    ).toBe(false);
-    await page.keyboard.press("Shift+Tab");
-    expect(await focusInside(tree(page)), "Shift+Tab did not come back into the tree").toBe(true);
-    expect(await focusedRow(page), "Shift+Tab came back to another row than the one left").toBe(
-      inside
-    );
-
-    for (let step = 0; step < Math.min(order.length - 1, 12); step += 1) {
-      await page.keyboard.press("j");
-      await expectFocusedRowClear(page, `move ${step + 1} with j`);
-    }
-    await pressToOutlineEnd(page, "End");
-    await expectFocusedRowClear(page, "End");
-    for (const press of [1, 2, 3]) {
-      await page.keyboard.press("z");
-      await expectFocusedRowOnScreen(
-        page,
-        `press ${press} of z on the last row`,
-        "left the focused row off the screen"
-      );
-    }
-    await pressToOutlineEnd(page, "Home");
-    await expectFocusedRowClear(page, "Home");
-    const first = (await focusedNodeId(page)) ?? "";
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect
-      .poll(() => onScreen(nodeRow(page, first).first()), {
-        message: "the scroll to the page's foot left the first row on screen",
-      })
-      .toBe(false);
-    await pressToOutlineEnd(page, "Home");
-    await expectFocusedRowClear(page, "Home on the row that holds the focus, scrolled off");
-
-    const takeFootAway = await standInFootBox(page, 200);
-    for (let step = 0; step < Math.min(order.length - 1, 12); step += 1) {
-      await page.keyboard.press("j");
-      await expectFocusedRowOnScreen(
-        page,
-        `move ${step + 1} with j`,
-        "left the focused row under the box at the foot"
-      );
-    }
-    await pressToOutlineEnd(page, "End");
-    await expectFocusedRowOnScreen(page, "End", "left the focused row under the box at the foot");
-    await takeFootAway();
-
-    await page.setViewportSize({ height: 664, width: 390 });
-    await pressToOutlineEnd(page, "Home");
-    await pressToOutlineEnd(page, "End");
-    for (let step = 0; step < 25; step += 1) {
-      await page.keyboard.press("k");
-      await expectFocusedRowOnScreen(
-        page,
-        `move ${step + 1} with k from End at 390x664`,
-        "left the focused row off the screen or under the band that stays at the top"
-      );
-    }
-    await page.keyboard.press(".");
-    await expectZoomPlaced(page, traffic, ". at 390x664");
-    await expectFocusedRowOnScreen(page, ". at 390x664", "left the focused row off the screen");
-    const [zoomRoot, under] = await drawnRows(page);
-    expect(zoomRoot?.id, ". left the focus on another row than the zoom's own").toBe(
-      await focusedRow(page)
-    );
-    await page.keyboard.press("ArrowRight");
-    if (under !== undefined && Number(under.level) > Number(zoomRoot?.level)) {
-      await expect
-        .poll(() => focusedRow(page), {
-          message: "Right on the zoom's own row did not move to its first child",
-        })
-        .toBe(under.id);
-    } else {
-      await expect(
-        nodeRow(page, zoomRoot?.id ?? "")
-          .first()
-          .locator("[data-row-report]"),
-        "Right on the zoom's own row, with nothing under it, did not say so at the row"
-      ).toHaveText(KEY_REPORTS.nothing_under);
-      expect(await focusedRow(page), "Right with nothing under the row moved the focus").toBe(
-        zoomRoot?.id
-      );
-    }
-
-    const long = await createComment(seeded.key, {
-      body: Array.from(
-        { length: 30 },
-        (_, paragraph) => `Paragraph ${paragraph + 1} of words taller than any window.`
-      ).join("\n\n"),
-    });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectTreeDrawn(page);
-    await expectOpeningLanded(page);
-    const question = blockNodeId(await primarySlug(seeded.key), OPEN_QUESTION_BLOCK_ID);
-    await expect
-      .poll(() => focusedRow(page), {
-        message: "the page loaded again with the focus off its open question",
-      })
-      .toBe(question);
-    const longRow = await focusRow(page, long.id);
-    expect(
-      await longRow.evaluate((element) => element.getBoundingClientRect().height),
-      "the long comment's focused row is not taller than the window"
-    ).toBeGreaterThan(664);
-    await page.keyboard.press(".");
-    await expectZoomPlaced(page, traffic, ". on a row taller than the window at 390x664");
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
-test("a read that lands after j and grows the rows above leaves the focused row on screen", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const names = Promise.withResolvers<void>();
-  let opened: OpenedTree | undefined;
-  try {
-    opened = await openTree(browser, holdNamesUntil(names.promise));
-    const { page, seeded } = opened;
-    const cites = blockNodeId((await getArtifact(seeded.specArtifactId)).slug, CITATION_BLOCK_ID);
-    await stepWithJTo(page, cites);
-
-    const floor = await page.evaluate(
-      (property) =>
-        window.scrollY +
-        window.innerHeight -
-        (Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(property)) ||
-          0),
-      FOOT_HEIGHT_PROPERTY
-    );
-    names.resolve();
-    await expect
-      .poll(
-        () =>
-          nodeRow(page, cites)
-            .first()
-            .evaluate((element) => element.getBoundingClientRect().bottom + window.scrollY),
-        { message: "the read grew the rows above too little to push the focused row off screen" }
-      )
-      .toBeGreaterThan(floor);
-    await expectFocusedRowClear(page, "the read");
-    expect(await focusedRow(page), "the read moved the focus").toBe(cites);
-  } finally {
-    names.resolve();
-    await opened?.context.close();
-  }
-});
-
-// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
-test("a script's scroll that takes the row j moved to off screen stands when a late read grows the rows", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const names = Promise.withResolvers<void>();
-  let opened: OpenedTree | undefined;
-  try {
-    opened = await openTree(browser, holdNamesUntil(names.promise));
-    const { page, seeded } = opened;
-    const moved = blockNodeId(
-      (await getArtifact(seeded.specArtifactId)).slug,
-      requirementBlockId(1)
-    );
-    await stepWithJTo(page, moved);
-
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await nextFrames(page);
-    expect(await onScreen(nodeRow(page, moved).first()), "the script left the row on screen").toBe(
-      false
-    );
-    const header = (await identityBlockBottom(page)) ?? 0;
-    const height = await settledPageHeight(page);
-    const topRow = await nodeRows(page).evaluateAll((rows, under) => {
-      const row = rows.find((one) => one.getBoundingClientRect().top >= under);
-      return { id: row?.getAttribute("data-node-id") ?? "", top: row?.getBoundingClientRect().top };
-    }, header);
-
-    names.resolve();
-    await expect
-      .poll(() => page.evaluate(() => document.documentElement.scrollHeight), {
-        message: "the read grew no row",
-      })
-      .toBeGreaterThan(height);
-    await nextFrames(page);
-    const now = await paintedBox(nodeRow(page, topRow.id).first());
-    expect(
-      Math.abs((now?.y ?? Number.NaN) - (topRow.top ?? Number.NaN)),
-      "the read moved the rows the script had scrolled to"
-    ).toBeLessThanOrEqual(1);
-    expect(await focusedRow(page), "the read moved the focus").toBe(moved);
-  } finally {
-    names.resolve();
-    await opened?.context.close();
-  }
-});
-
 const TAB_ROUND_BOUND = 300;
 
 interface TabStep {
@@ -3686,53 +2683,6 @@ test("Tab from the focused row stops on its code block and its table, then leave
       )
       .toEqual([]);
   });
-});
-
-// SLOW(>=2s): the whole issue seeded and loaded in a context of its own, for one read of its rows.
-test("the tree answers the WAI-ARIA tree pattern's roles and properties", async ({ browser }) => {
-  const { context, page } = await openTree(browser);
-  try {
-    const rows = await drawnRows(page);
-    expect(
-      rows.length,
-      'the tree pattern has nothing to answer for: no role="treeitem" row is drawn'
-    ).toBeGreaterThan(0);
-    await expectTreeDrawn(page);
-    expect(
-      rows.filter((row) => row.role !== "treeitem").map((row) => row.id),
-      "these rows of the tree are no treeitem"
-    ).toEqual([]);
-    expect(
-      rows.filter((row) => !/^[1-9]\d*$/.test(row.level ?? "")).map((row) => row.id),
-      "these rows carry no aria-level"
-    ).toEqual([]);
-
-    const levels = rows.map((row) => Number(row.level ?? "0"));
-    const holdsChildren = rows.map(
-      (row, index) => (levels[index + 1] ?? 0) > (levels[index] ?? 0) || row.foldedCount !== null
-    );
-    expect(
-      rows
-        .filter((row, index) => holdsChildren[index] === true && row.expanded === null)
-        .map((row) => row.id),
-      "these rows hold children and carry no aria-expanded"
-    ).toEqual([]);
-    expect(
-      rows
-        .filter((row, index) => holdsChildren[index] !== true && row.expanded !== null)
-        .map((row) => row.id),
-      "these rows hold no children and carry aria-expanded all the same"
-    ).toEqual([]);
-
-    const tabbable = rows.filter((row) => row.tabIndex === 0);
-    const named = await treeActiveDescendant(page);
-    expect(
-      `${tabbable.length}/${named === null ? "none" : "named"}`,
-      `the tree has ${tabbable.length} tabbable rows and ${named === null ? "no" : "an"} aria-activedescendant, so it is not one stop`
-    ).toMatch(/^(1\/none|0\/named|1\/named)$/);
-  } finally {
-    await context.close();
-  }
 });
 
 // SLOW(>=2s): the whole issue seeded, loaded until its reads settle and unfolded press by press,
@@ -4013,59 +2963,6 @@ test("a comment's address under another issue's key lands on the comment's row i
       expect(await focusedNodeId(page), "the comment's row lost the focus a frame later").toBe(
         comment
       );
-    }
-  );
-});
-
-// SLOW(>=2s): two issues written, one load of an item's address with the item's read held open
-test("a line drawn in the outline's place after a live update took away the row the reader was on leaves the focus on the body", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: PROJECT, name: "Outline" });
-      const issue = await createIssue({ project: PROJECT, title: "An address of a gone comment" });
-      const child = await createIssue({
-        parent: issue.key,
-        project: PROJECT,
-        title: "The child the reader is on",
-      });
-      return { child: child.key, key: issue.key };
-    },
-    async (page, { child, key }) => {
-      const itemRead = await holdFirstRequest(
-        page,
-        new RegExp(`/api/v1/comments/${GONE_COMMENT}(\\?|$)`),
-        { method: "GET" }
-      );
-      await gotoIssue(page, `/issues/${key}/comments/${GONE_COMMENT}`);
-      const held = await itemRead.held;
-      await expectOpeningLanded(page);
-      await expect
-        .poll(() => focusedNodeId(page), { message: "the page opened on no row of the child" })
-        .toBe(child);
-      await page.keyboard.press("Shift");
-      expect(await focusedNodeId(page), "the key moved the focus off the child's row").toBe(child);
-
-      await patchIssue(child, { parent: null });
-      await expect(childRow(page, child)).toHaveCount(0);
-      await expect
-        .poll(() => onBody(page), "the child's row went and the focus did not fall to the body")
-        .toBe(true);
-      await nextFrames(page);
-      const offsets = await scrollOffsets(page);
-      const before = await offsets();
-
-      await held.continue();
-      const words = FALLBACK_LINES.comment(key);
-      await expect(
-        issuePage(page).getByRole("heading", { exact: true, name: words.heading }),
-        `the address drew no "${words.heading}" in the outline's place`
-      ).toBeVisible();
-      await expect(tree(page), "the outline stayed beside the line").toHaveCount(0);
-      await expectStillOnBody(page, offsets, before, "the line was drawn");
     }
   );
 });

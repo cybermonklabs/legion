@@ -1,7 +1,6 @@
+import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-
-import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { askUrgency } from "../../components/list/urgency-words";
 import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { approvalDocuments } from "../doc/approval-documents";

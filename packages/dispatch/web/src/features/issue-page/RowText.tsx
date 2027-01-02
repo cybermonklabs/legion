@@ -1,13 +1,5 @@
 import type { DisplayTree } from "@legion/contracts";
-import {
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
-import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -31,23 +23,16 @@ import {
   type RowReferenceNaming,
   rowReferenceNames,
   rowReferences,
-  rowReferenceWords,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
 export function RowText({
-  focused,
   markdown,
-  onRedrawn,
   source,
-  tabStops = false,
   tree,
 }: {
-  focused?: boolean;
   markdown: string;
-  onRedrawn?: () => void;
   source?: TextSource;
-  tabStops?: boolean;
   tree?: DisplayTree;
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
@@ -59,11 +44,8 @@ export function RowText({
   const reading = tree ?? parsed;
   return reading === undefined ? null : (
     <DrawnText
-      focused={focused}
       markdown={markdown}
-      onRedrawn={onRedrawn}
       source={source}
-      tabStops={tabStops}
       taskComments={blockTextScope(tree)}
       tree={reading}
     />
@@ -72,7 +54,6 @@ export function RowText({
 
 interface RowNames extends RowReferenceNaming {
   readonly deleted: ReadonlySet<string>;
-  readonly drawn: string;
   // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
   readonly reads: ReactNode;
 }
@@ -131,36 +112,10 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]
   );
-  const drawn = useMemo(
-    () =>
-      found
-        .map((one) => {
-          const drawn = rowReferenceWords(one, { edited, names, statuses, unread }, issue);
-          return drawn.key === undefined
-            ? ` ${drawn.words}`
-            : `${drawn.key} ${drawn.status} ${drawn.title}`;
-        })
-        .join("\n"),
-    [edited, found, issue, names, statuses, unread]
-  );
   return useMemo(
-    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses, unread }),
-    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses, unread]
+    () => ({ ambiguous, deleted, edited, issues, names, reads, statuses, unread }),
+    [ambiguous, deleted, edited, issues, names, reads, statuses, unread]
   );
-}
-
-function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
-  const first = useRef(true);
-  const called = useRef(onRedrawn);
-  called.current = onRedrawn;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
-  useLayoutEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
-    called.current?.();
-  }, [drawn]);
 }
 
 const ROW_CHIP = "data-row-chip";
@@ -195,58 +150,14 @@ function dropDirectiveLines(root: HTMLElement): void {
   }
 }
 
-export const FOCUSABLE =
-  "a[href], area[href], button, input, select, summary, textarea, iframe, [tabindex]";
-
-export function useOutOfTabOrder(
-  box: RefObject<HTMLElement | null>,
-  out: boolean,
-  { rowFocus }: { readonly rowFocus?: RowFocus } = {}
-): void {
-  const focus = out ? rowFocus : undefined;
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element === null) return;
-    if (!out) {
-      return observeScrollers(element, { mode: "name-only" });
-    }
-    return observeScrollers(element, {
-      mode: "out-of-tab-order",
-      onControls: (kept) => {
-        for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-          if (
-            !kept.has(control) &&
-            !control.hasAttribute(KEPT_SCROLLER) &&
-            control.getAttribute("tabindex") !== "-1"
-          ) {
-            control.tabIndex = -1;
-          }
-        }
-      },
-      rowFocus: focus,
-    });
-  }, [box, focus, out]);
-}
-
-function rowFocusOf(focused: boolean | undefined): RowFocus | undefined {
-  if (focused === undefined) return undefined;
-  return focused ? "held" : "elsewhere";
-}
-
 function DrawnText({
-  focused,
   markdown,
-  onRedrawn,
   source,
-  tabStops,
   taskComments,
   tree,
 }: {
-  focused: boolean | undefined;
   markdown: string;
-  onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
-  tabStops: boolean;
   taskComments: TaskCommentScope;
   tree: DisplayTree;
 }): ReactNode {
@@ -273,17 +184,14 @@ function DrawnText({
         anchor.classList.remove("italic");
         anchor.removeAttribute(POST_DELETED);
       }
-      if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [issue, rowNames]);
   useLayoutEffect(link, [link]);
   useLayoutEffect(() => {
     const element = box.current;
     if (element === null) return;
     return registerCopiedReferences(element, () => drawnRowReferences(element));
   }, []);
-  useRedrawn(rowNames.drawn, onRedrawn);
-  useOutOfTabOrder(box, !tabStops, { rowFocus: rowFocusOf(focused) });
   const follow = useFollowInPlace();
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.
@@ -297,7 +205,6 @@ function DrawnText({
             taskComments={taskComments}
             elementTiming="issue-page-row"
             markdown={markdown}
-            namesScrollers={false}
             onRendered={link}
             referenceText=""
             source={source}

@@ -3,8 +3,8 @@ import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/
 import { type ReactNode, useRef } from "react";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { ApprovalChip, ApprovalText, approvalRequested } from "../../doc/ApprovalChip";
-import { ApprovalSteps } from "../../issue/ApprovalSteps";
-import { gatedStepEntries } from "../../issue/gated-steps";
+import { ApprovalSteps, StepReason } from "../../issue/ApprovalSteps";
+import { gatedStepEntries, primaryStepEntry } from "../../issue/gated-steps";
 import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
@@ -46,9 +46,15 @@ export function ReviewGroup({
   ]);
   return (
     <PropertyGroup fold={fold} id={groupId("review")} title={GROUP_TITLES.review}>
-      <div className="contents" ref={review}>
-        {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
-      </div>
+      <Property
+        label={PROPERTY_LABELS.approval}
+        labelShown={false}
+        marks={rowMarks(PROPERTY_LABELS.approval)}
+      >
+        <div className="contents" ref={review}>
+          {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
+        </div>
+      </Property>
     </PropertyGroup>
   );
 }
@@ -69,20 +75,15 @@ function ReviewRows({
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
   return (
-    <Property
-      label={PROPERTY_LABELS.approval}
-      labelShown={false}
-      marks={rowMarks(PROPERTY_LABELS.approval)}
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-6"
+      data-node-words=""
+      data-testid="issue-review"
     >
-      <div
-        // The 44 px press areas of a 28 px chip and a 20 px text button need 20 px between them.
-        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-6"
-        data-node-words=""
-        data-testid="issue-review"
-      >
-        {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approvalRequested(
-            documentArtifact.approval
-          ) ? (
+      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approvalRequested(
+          documentArtifact.approval
+        ) ? (
+        <>
           <ApprovalChip
             artifact={documentArtifact}
             keepActionsTogether
@@ -92,23 +93,24 @@ function ReviewRows({
             size="compact"
             variant="header"
           />
-        ) : (
-          <ApprovalText size="page" wrap />
-        )}
-        {entries.length === 0 ? null : (
-          <ApprovalSteps
-            actionsOn={requested}
-            entries={entries}
-            layout="contents"
-            primaryArtifactId={issue.primary_artifact_id}
-            quietActions
-            reasons
-            size="compact"
-            testId="issue-details-approval-steps"
-            versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
-          />
-        )}
-      </div>
-    </Property>
+          <StepReason entry={primaryStepEntry(documentArtifact)} />
+        </>
+      ) : (
+        <ApprovalText size="page" wrap />
+      )}
+      {entries.length === 0 ? null : (
+        <ApprovalSteps
+          actionsOn={requested}
+          entries={entries}
+          layout="contents"
+          primaryArtifactId={issue.primary_artifact_id}
+          quietActions
+          reasons
+          size="compact"
+          testId="issue-details-approval-steps"
+          versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
+        />
+      )}
+    </div>
   );
 }

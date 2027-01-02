@@ -3,7 +3,6 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 
 import { moveTheScroll } from "../../doc/readers-place";
 import type { KeyBinding } from "../../shell/keymap";
 import { focusOnDocument } from "../../shell/roving";
-import { isBlurringKeptSlot } from "../focused-node";
 import { bringOnScreen, partToPlace, useHeldInRoom } from "../identity-block";
 import { DETAILS_ATTRIBUTE } from "../margin-slot";
 import { type Press, trackPress } from "../press-focus";
@@ -30,7 +29,7 @@ export function useReleaseFocus(
   }, [onLeave]);
   return useCallback(
     ({ currentTarget: tree, relatedTarget: to }) => {
-      if (isBlurringKeptSlot() || (to instanceof Node && tree.contains(to))) return;
+      if (to instanceof Node && tree.contains(to)) return;
       if (press.current?.pressing === true) {
         left.current = tree;
         return;

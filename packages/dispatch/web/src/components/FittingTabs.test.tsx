@@ -76,7 +76,6 @@ function resizeTo(width: number) {
   sizes.resize();
 }
 
-// happy-dom leaves an inert element in the accessibility tree, where a browser takes it out.
 const inReach = (elements: readonly HTMLElement[]) =>
   elements.filter((element) => element.closest("[inert]") === null);
 const tabNames = () => inReach(screen.getAllByRole("tab")).map((tab) => tab.textContent);

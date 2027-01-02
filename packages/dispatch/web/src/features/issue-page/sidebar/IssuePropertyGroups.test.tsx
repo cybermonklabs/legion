@@ -28,6 +28,7 @@ import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
 import { realClock } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
+import { framesByHand } from "../../../__tests__/held-frames";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { lateEndings } from "../../../__tests__/late-endings";
@@ -90,7 +91,6 @@ import {
   useMarginSlotFill,
 } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
-import { framesByHand } from "../outline-fixtures";
 import { HELP_LINES, PROPERTY_GROUP_NAMES, type PropertyGroupName } from "../page-structure";
 import {
   ANSWER_LINES,
@@ -5362,6 +5362,55 @@ test("a stale approval draws no approval control until a request for it waits on
         actions().length,
         "a request for the stale approval waiting on the reader drew no approval control"
       ).toBeGreaterThan(0)
+    );
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+test("Review's Approval row is a row of its group's list, as every other group's rows are", async () => {
+  const { restore } = stubIssueApi();
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await screen.findByTestId("issue-review");
+    const group = document.getElementById("issue-property-group-review");
+    expect(
+      [...(group?.querySelectorAll(":scope > dl > div > dt") ?? [])].map(
+        (term) => term.textContent
+      ),
+      "Review's Approval row is not a row of its group's list"
+    ).toEqual([PROPERTY_LABELS.approval]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+test("Review says why the primary document was sent back, after its chip", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "bob", kind: "user" as const },
+    carries_version: null,
+    latest_version: 1,
+    reason: "Name the limits.",
+    state: "changes_requested",
+    version: 1,
+  };
+  const sentBack: IssueDetails = { ...issue, artifacts: [{ ...specArtifact, approval }] };
+  getIssue.mockResolvedValue(sentBack);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    const review = await screen.findByTestId("issue-review");
+    expect(within(review).getByText("Changes requested")).not.toBeNull();
+    await waitFor(() =>
+      expect(
+        review.querySelector('[data-approval-step-reason="spec"]')?.textContent,
+        "Review draws no reason for the primary document's change request"
+      ).toBe("Spec: bob requested changes on v1 · Name the limits.")
     );
   } finally {
     unmount();

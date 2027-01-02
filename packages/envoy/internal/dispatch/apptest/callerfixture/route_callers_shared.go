@@ -31,9 +31,10 @@ type CallerMount struct {
 	Socket          bool
 	Hook            bool
 	Whole           bool
+	At              *MountedCase
 }
 
-func (mount CallerMount) Name() string { return mount.Method + " " + mount.Pattern }
+func (mount CallerMount) Name() string { return CallerMountName(mount.Address()) }
 
 type CallerDocumentService struct{ docs.API }
 
@@ -54,13 +55,16 @@ func CallerMounts(t *testing.T) []CallerMount {
 	listed := map[string]bool{}
 	var mounts []CallerMount
 	for _, route := range apptest.ReadOnlyTable() {
-		mount := CallerMount{Method: route.Method, Pattern: route.Pattern, Route: route}
-		mount.Hook = !deployed[mount.Name()]
-		listed[mount.Name()] = true
-		if entries := len(route.Entries); entries > 1 {
-			t.Errorf("%s has %d cases and dry runs, and the table of the callers has one row for a route and a caller: it would hold the rule of one alone", mount.Name(), entries)
+		name := route.Method + " " + route.Pattern
+		listed[name] = true
+		if testserver.MadeUp(route) {
+			continue
 		}
-		if !route.AtSecondAddress() {
+		if route.AtSecondAddress() {
+			continue
+		}
+		for _, mount := range CallerMountsOf(route) {
+			mount.Hook = !deployed[name]
 			mounts = append(mounts, mount)
 		}
 	}

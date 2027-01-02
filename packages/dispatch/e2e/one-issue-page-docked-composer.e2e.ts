@@ -10,7 +10,6 @@ const DESKTOP = { height: 900, width: 1440 } as const;
 const READER = "alice";
 
 // SLOW(>=2s): the seeded page loads, and its viewport is resized until its foot meets the
-// docked composer.
 // If this test fails because it is brittle, delete it.
 test("today's docked composer lifts nothing at the foot of a short wide window", async ({
   browser,

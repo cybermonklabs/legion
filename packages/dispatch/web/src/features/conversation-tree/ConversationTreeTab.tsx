@@ -19,11 +19,14 @@ import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
+import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrolls } from "../doc/readers-place";
+import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
+import { CONTENTS_BESIDE } from "../issue-page/frame-places";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
@@ -41,6 +44,7 @@ import {
   isOpenQuestion,
   isProposalKind,
   isRemoved,
+  rowIdOf,
   type TreeRow,
   treeMap,
   wroteBy,
@@ -66,6 +70,7 @@ import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
   drawnItems,
   editedRow,
@@ -95,12 +100,16 @@ import {
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
+import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
+import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
 import { keepStanding } from "./tree-standing";
+import { treeThreadMarks } from "./tree-thread-read";
+import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
-import { treeReadError, useConversationTree } from "./useConversationTree";
+import { treeReadError } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -109,7 +118,7 @@ const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
-  const box = whatScrolls(element);
+  const box = whatScrollsAt(element);
   if (box !== null) return box;
   const page = document.scrollingElement;
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
@@ -120,15 +129,13 @@ interface TreeTabProps {
   readonly isClosed: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
-  /** The page offers the list of the rows as a sheet where the window is under 1024 px. */
+  readonly turn?: TreeTurn;
   readonly contentsInSheet?: boolean;
 }
 
-// The issue's frame is the tab with the rail's 56 px and the two insets of 24 px. Contents takes a
-// quarter of it, and stands beside the rows from a frame of 64rem on, which leaves them 600 px.
 const CONTENTS_BY_THE_FRAME = {
   above: "@min-[57.5rem]/tab:hidden max-[1024px]:hidden!",
-  beside: "w-[clamp(280px,calc(25cqw+26px),420px)] @min-[57.5rem]/tab:block",
+  beside: CONTENTS_BESIDE,
 };
 const CONTENTS_BY_THE_TAB = {
   above: "@min-[600px]/tab:hidden",
@@ -146,10 +153,12 @@ function ReadersTree({
   isClosed,
   visible = true,
   target = null,
+  turn,
   contentsInSheet = false,
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
-  const read = useConversationTree(issueKey, visible);
+  const read = useTreeAfterAsks(issueKey, visible);
+  const first = useReaderFirst(read.first !== undefined, scrollerOf);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
@@ -225,11 +234,15 @@ function ReadersTree({
   standing.current = nodes;
   const tree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = tree;
+  const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [told, setTold] = useState<string | null>(null);
+  if (told !== null && told !== selected) setTold(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
+  const [copySaid, setCopySaid] = useState("");
   const liveNow = useRef(lines.live);
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
@@ -282,6 +295,10 @@ function ReadersTree({
     [askedBack, maySettle, reader, tree]
   );
   const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, maySettle);
+  const turned = useTurnLanding(issueKey, turn, tree);
+  const turnWaits = turned?.kind === "waits";
+  const turnRow =
+    turned?.kind === "row" ? (turned.row ?? hereOf(tree, reader, maySettle)) : undefined;
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -355,13 +372,13 @@ function ReadersTree({
     if (element === null) return;
     setShowing(null);
     if (!showing.into) {
-      focusRow(showing.id, true);
+      focusRow(showing.id, !first.scrolled(element));
       return;
     }
     element.focus({ preventScroll: true });
     (tab?.querySelector("[data-tree-crumbs]") ?? element).scrollIntoView({ block: "start" });
     afterOwnScroll.current();
-  }, [focusRow, itemOf, showing, tab]);
+  }, [first, focusRow, itemOf, showing, tab]);
 
   useLayoutEffect(() => {
     if (cameBack === null || !itemOf.has(cameBack)) return;
@@ -430,7 +447,15 @@ function ReadersTree({
 
   const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
+    if (
+      opened.current ||
+      read.loading ||
+      read.error !== null ||
+      read.first === undefined ||
+      turnWaits
+    ) {
+      return;
+    }
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
@@ -438,14 +463,17 @@ function ReadersTree({
     }
     if (lines.live === null) {
       const id =
-        target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
+        target !== null && tree.rows.has(target)
+          ? target
+          : (turnRow ?? hereOf(tree, reader, maySettle));
       if (id !== undefined) {
         setSelected(id);
-        focusRowSoon(id, !theReaderCameBack());
+        first.focusSoon(rowDomId(id), (scroll) => focusRow(id, scroll && !theReaderCameBack()));
       }
     }
   }, [
-    focusRowSoon,
+    first,
+    focusRow,
     lines,
     maySettle,
     mayWrite,
@@ -455,6 +483,8 @@ function ReadersTree({
     reader,
     target,
     tree,
+    turnRow,
+    turnWaits,
   ]);
 
   const shownTarget = useRef<string | null>(null);
@@ -465,8 +495,23 @@ function ReadersTree({
     }
     if (!visible || target === shownTarget.current || !tree.rows.has(target)) return;
     shownTarget.current = target;
-    if (!theReaderCameBack()) showRow(target);
-  }, [showRow, target, tree.rows, visible]);
+    if (!theReaderCameBack() && !first.chose()) showRow(target);
+  }, [first, showRow, target, tree.rows, visible]);
+
+  const shownTurn = useRef<string | undefined>(undefined);
+  const turnId = turn?.id;
+  const turnNote = turned?.kind === "row" && turned.note;
+  useEffect(() => {
+    if (turnId === undefined) {
+      shownTurn.current = undefined;
+      return;
+    }
+    if (!visible || turnRow === undefined || turnId === shownTurn.current) return;
+    shownTurn.current = turnId;
+    if (theReaderCameBack()) return;
+    showRow(turnRow);
+    if (turnNote) setTold(turnRow);
+  }, [showRow, turnId, turnNote, turnRow, visible]);
 
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {
@@ -905,6 +950,54 @@ function ReadersTree({
     [besidePost, lines]
   );
 
+  const repliesTo = useCallback(
+    (comment: string): boolean => {
+      const row = tree.rows.get(rowIdOf("comment", comment));
+      return (
+        mayWrite &&
+        row !== undefined &&
+        row.node.kind === "comment" &&
+        !isRemoved(row.state) &&
+        kindsAt(row.id).includes("post")
+      );
+    },
+    [kindsAt, mayWrite, tree.rows]
+  );
+  useOfferTreeReply(repliesTo, visible);
+  const pending = useTreeReplyPending();
+  const replying = pending?.comment ?? null;
+  const takeReply = pending?.take;
+  const treeRead = read.first !== undefined;
+  useEffect(() => {
+    if (!visible || !treeRead || replying === null) return;
+    takeReply?.();
+    if (!repliesTo(replying)) return;
+    const id = rowIdOf("comment", replying);
+    const { rows } = tree;
+    setFolded((before) => {
+      let after: Set<string> | undefined;
+      for (let up: string | null | undefined = id; up != null; up = rows.get(up)?.parent) {
+        if (!before.has(up)) continue;
+        after ??= new Set(before);
+        after.delete(up);
+      }
+      return after ?? before;
+    });
+    setZoom((now) => {
+      for (let at: string | null | undefined = id; at != null; at = rows.get(at)?.parent) {
+        if (at === now) return now;
+      }
+      return null;
+    });
+    const before = liveNow.current;
+    const last = rows.get(id)?.children.at(-1) ?? null;
+    setSelected(lines.open({ after: last, parent: id }, "post"));
+    if (before === null) return;
+    const edited = rowOfLineKey(before);
+    if (edited === undefined) leaveLine(before);
+    else leaveRow(edited);
+  }, [leaveLine, leaveRow, lines, repliesTo, replying, takeReply, tree, treeRead, visible]);
+
   const reopens = useCallback(
     (line: Line): boolean =>
       line.stored === undefined ||
@@ -992,6 +1085,17 @@ function ReadersTree({
           zoomTo(id);
           return;
         }
+        if (act === "copy") {
+          select(id, false);
+          const reference = rowReference(row.node, issueKey);
+          if (reference === undefined) return;
+          setCopySaid("");
+          void copyText(reference).then((copied) => {
+            acts.say(id, copied ? undefined : TREE_WORDS.notes.copyFailed);
+            setCopySaid(copied ? TREE_WORDS.notes.copied : "");
+          });
+          return;
+        }
         if (act === "edit") {
           startEdit(row);
           return;
@@ -1029,6 +1133,7 @@ function ReadersTree({
       acts,
       deleteRow,
       focusRowSoon,
+      issueKey,
       leaveRow,
       moveRow,
       openBeside,
@@ -1374,6 +1479,9 @@ function ReadersTree({
         words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
       });
     }
+    if (rowReference(row.node, issueKey) !== undefined) {
+      items.push({ act: "copy", words: TREE_WORDS.menu.copy });
+    }
     items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
     return items;
   };
@@ -1501,6 +1609,8 @@ function ReadersTree({
                             serves={serves.get(row.id) ?? NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
+                            threadRead={threadMarks.get(row.id)}
+                            told={told === item.id ? KEY_REPORTS.agents_thread : undefined}
                             unsaved={unsavedRows.has(row.id)}
                           />
                         );
@@ -1512,6 +1622,9 @@ function ReadersTree({
                 </div>
               </div>
             </div>
+            <span className="sr-only" data-tree-copied="" role="status">
+              {copySaid}
+            </span>
           </div>
         </TreeTitlesProvider>
       </TreeRowWordsHeld>

@@ -21,7 +21,6 @@ export async function expectView(page: Page, view: IssueView): Promise<void> {
   await expect(viewTab(page, view)).toHaveAttribute("aria-selected", "true");
 }
 
-/** The open tab of the new page's row, drawn in the row or named by the row's menu. */
 export async function expectOpenTab(page: Page, name: string): Promise<void> {
   const row = page.getByTestId("issue-tabs");
   const words = new RegExp(`^${name}(?:\\s*\\d+)?$`, "u");
@@ -50,7 +49,6 @@ export function writtenPlanStep(page: Page, words: string): Locator {
     .getByText(words, { exact: true });
 }
 
-/** The address, the steps of the history and the place read, once two frames read the same. */
 export async function settledPlace(
   page: Page
 ): Promise<{ address: string; steps: number; y: number }> {

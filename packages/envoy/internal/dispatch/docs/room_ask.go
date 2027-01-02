@@ -51,6 +51,13 @@ func (h *roomQuestionHistory) judge(id string, now time.Time) (first bool, err e
 	return true, nil
 }
 
+func (h *roomQuestionHistory) knows(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, judged := h.judged[id]
+	return judged
+}
+
 func (s *Service) askRoomOwner(ctx context.Context, standing roomowner.Standing, kind roombus.QueryKind) ([]roombus.Answer, error) {
 	if standing.Owner == "" || standing.Owner == s.processID {
 		return nil, nil
@@ -74,11 +81,68 @@ func (s *Service) probeRoomOwner(ctx context.Context, process string) error {
 	return s.roomBus.Probe(ctx, process)
 }
 
-// Queried gives up only the ownership fence the asker read, and only the first time it judges a
-// question, since the bus can bring a question late or again. It remembers each one for twice the
-// minute that a seal opens for, because an asker's clock can be ahead of this process's. Past its
-// bound it gives up nothing until it can tell a repeated question from a new one again.
-func (s *Service) Queried(ctx context.Context, query roombus.Query) (roombus.Answer, bool) {
+const rebuildCloseLimit = 8
+
+type rebuildCloses struct {
+	mu    sync.Mutex
+	rooms map[string]struct{}
+}
+
+func (c *rebuildCloses) enter(room string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, closing := c.rooms[room]; closing || len(c.rooms) >= rebuildCloseLimit {
+		return false
+	}
+	if c.rooms == nil {
+		c.rooms = make(map[string]struct{})
+	}
+	c.rooms[room] = struct{}{}
+	return true
+}
+
+func (c *rebuildCloses) leave(room string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.rooms, room)
+}
+
+func (s *Service) closeThenAnswer(ctx context.Context, room string, answer func()) bool {
+	if !s.roomHeld(room) || !s.rebuildCloses.enter(room) {
+		return false
+	}
+	if !s.admit(&s.evictions) {
+		s.rebuildCloses.leave(room)
+		return false
+	}
+	go func() {
+		defer s.evictions.Done()
+		s.closeForRebuild(ctx, s.store.Pool, room, nil)
+		s.rebuildCloses.leave(room)
+		answer()
+	}()
+	return true
+}
+
+// Queried closes the asked document first where a rebuild asks for it and only the time it stays open
+// after an agent's edit holds it. It gives up only the ownership fence the asker read, and only the
+// first time it judges a question, since the bus can bring a question late or again. It remembers
+// each one for twice the minute that a seal opens for, because an asker's clock can be ahead of this
+// process's. Past its bound it gives up nothing until it can tell a repeated question from a new one
+// again.
+func (s *Service) Queried(ctx context.Context, query roombus.Query, answer func(roombus.Answer)) {
+	reply := func() {
+		if judged, ok := s.judgeQuery(ctx, query); ok {
+			answer(judged)
+		}
+	}
+	if query.Kind == roombus.QueryHolds && !s.roomQuestionHistory.knows(query.ID) && s.closeThenAnswer(ctx, query.Room, reply) {
+		return
+	}
+	reply()
+}
+
+func (s *Service) judgeQuery(ctx context.Context, query roombus.Query) (roombus.Answer, bool) {
 	owner := query.Owner == s.processID
 	held := s.roomHeld(query.Room)
 	if !held && !owner {

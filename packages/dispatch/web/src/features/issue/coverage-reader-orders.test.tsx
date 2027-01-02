@@ -9,9 +9,8 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueCoverage } from "../../api/types";
 import DashboardTab from "../dashboard/DashboardTab";
-import { decisionsRead, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { coverageRead, decisionsRead, issueDetails } from "../issue-page/issue-read-fixtures";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { coverageRead } from "../issue-page/spec-filter/spec-fixtures";
 
 const coverageKey = ["issue", "CORE-1", "coverage"];
 const plainKey = [...coverageKey, "plain"];

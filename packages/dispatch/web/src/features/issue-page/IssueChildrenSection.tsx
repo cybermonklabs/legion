@@ -70,7 +70,6 @@ function nearerDone(left: IssueChild, right: IssueChild): number {
   );
 }
 
-/** The issue's children over the panels of its conversation and its documents. */
 export function ChildrenSection({ activeTab, issue }: IssueOverPanelsProps): ReactNode {
   const childIssues = issue.children ?? [];
   const { pathname } = useLocation();
@@ -111,7 +110,6 @@ function useLandAtAddress(addressed: boolean): RefObject<HTMLElement | null> {
     const landing = watch(
       (into) => isPageMainFocus(into) || section.current?.contains(into) === true
     );
-    // The page's main takes the focus after a move to another page, in the same frame.
     const frame = requestAnimationFrame(() => {
       if (!landing.signal.aborted) {
         section.current?.querySelector<HTMLElement>(TAKES_FOCUS)?.focus();
@@ -286,7 +284,7 @@ function ChildRow({ child }: { child: IssueChild }): ReactNode {
         <span {...pageChrome}> · </span>
         <span {...authorText}>{child.title}</span>
       </Link>
-      <ChildIssueFacts child={child} tabStops />
+      <ChildIssueFacts child={child} />
       <span
         className={`text-xs whitespace-nowrap ${pageQuietText}`}
         data-child-done=""

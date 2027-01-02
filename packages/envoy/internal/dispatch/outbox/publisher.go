@@ -2368,7 +2368,7 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, outcomes f
 // under a comment at the head of a thread anchored on it. The read is made all the same, so a
 // credit read that failed still ends the event's destinations and backs it off.
 //
-// A session that left the thread (comment_thread_follows, threadLeave) is left out of a reply,
+// A session that left the thread (recipients.Leaves, threadLeave) is left out of a reply,
 // its edit and its delete, of the edit and the delete of the thread's first comment, and of the
 // thread's resolution and reopening, whatever it wrote there or the thread's document credits it
 // for, except where a mention of the comment decides its copy, the same exemption the claim's
@@ -2616,7 +2616,7 @@ func undeliveredEventType(event model.Event) string {
 
 // unpublishedFields are the members of a stored event that no copy holds. A strategic priority belongs to no project, so a copy, which
 // names its receivers by the event's project, could show one to a limited member. Who wants an issue's priorities reads the issue.
-var unpublishedFields = slices.Concat(contracts.StoredOnlyFields(), contracts.IssuePriorityFields(), []string{"thread_logins"})
+var unpublishedFields = slices.Concat(contracts.StoredOnlyFields(), contracts.StrategicPriorityFields(), []string{"thread_logins"})
 
 func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {

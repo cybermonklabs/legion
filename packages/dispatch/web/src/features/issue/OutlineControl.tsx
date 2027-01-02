@@ -15,7 +15,6 @@ import { buildIssuePath, treeRowOf, treeRowPath } from "../refs/page-routes";
 import { AppDialog } from "../shell/AppDialog";
 import { keptConversationSwitch } from "./conversation-switch";
 
-/** The list of the conversation, which has no room beside it on a narrow window, as a sheet. */
 export function OutlineControl({ issue }: { readonly issue: IssueDetails }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
@@ -49,7 +48,6 @@ function OutlineSheet({
   }, [asks, maySettle, reader, tree]);
   const addressed = treeRowOf(search);
   const open = (row: string) => {
-    // The tree shows the row an address names once, so a second pick of it first leaves the row.
     const again = row === addressed;
     flushSync(() => {
       onClose();

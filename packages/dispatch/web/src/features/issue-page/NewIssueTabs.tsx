@@ -16,12 +16,10 @@ import { usePageEscape } from "./usePageEscape";
 import { useViewCounts } from "./useViewCounts";
 
 const ONE_CONTROL_QUERY = "(width <= 1024px)";
-// From here on the list of the conversation stands beside the tree (`contentsInSheet` of the tree).
 const OUTLINE_QUERY = "(width < 1024px)";
 
 const OFF_THE_ROW: ReadonlySet<IssueTab> = new Set(["activity", "children", "collaborators"]);
 
-/** The conversation and the views drawn from it. */
 const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "conversation",
   "spec",
@@ -30,7 +28,6 @@ const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "plan",
 ]);
 
-/** Today's page opens Dashboard by no key. */
 const CHORDS = tabBindings([{ keys: "t w", label: "Dashboard tab", tab: "dashboard" }]);
 
 export function NewIssueTabs(row: IssueTabRowProps): ReactNode {

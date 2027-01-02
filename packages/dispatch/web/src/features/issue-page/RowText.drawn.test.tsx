@@ -14,8 +14,6 @@ import { ApiError, api } from "../../api/client";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
-import { answerMermaidRequest, type MermaidRequest } from "../refs/mermaid-render.worker";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
@@ -25,8 +23,6 @@ import { AppProviders } from "./slots/stage-fixtures";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-const MARKED_LINK = "[the **HTTP** rule](https://example.com/x)";
 
 const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 
@@ -95,48 +91,6 @@ test("a click on a link stored at an old download address downloads the file and
   }
 });
 
-class DiagramWorker extends EventTarget {
-  constructor() {
-    super();
-    setTimeout(() => this.reply({ ready: true }), 0);
-  }
-
-  postMessage(request: MermaidRequest): void {
-    setTimeout(() => this.reply(answerMermaidRequest(request)), 0);
-  }
-
-  terminate(): void {}
-
-  private reply(data: unknown): void {
-    this.dispatchEvent(new MessageEvent("message", { data }));
-  }
-}
-
-test("a row's diagram gives its Mermaid source line no tab stop", async () => {
-  const pageWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
-  Object.defineProperty(globalThis, "Worker", { configurable: true, value: DiagramWorker });
-  resetMermaidDiagrams();
-  const view = drawComment(
-    `See ${MARKED_LINK}.\n\n\`\`\`mermaid\ngraph TD\n  Start --> Finish\n\`\`\`\n`
-  );
-  try {
-    const row = await drawnWords(view);
-    const source = await waitFor(() => {
-      const drawn = row.querySelector<HTMLElement>("figure.dispatch-mermaid summary");
-      expect(drawn?.textContent, "the row drew no diagram").toBe("Mermaid source");
-      return drawn;
-    });
-    await waitFor(() =>
-      expect(source?.getAttribute("tabindex"), "the source line keeps its tab stop").toBe("-1")
-    );
-  } finally {
-    view.unmount();
-    resetMermaidDiagrams();
-    if (pageWorker === undefined) Reflect.deleteProperty(globalThis, "Worker");
-    else Object.defineProperty(globalThis, "Worker", pageWorker);
-  }
-});
-
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [
@@ -187,7 +141,7 @@ test("a row drawn from the page's parse keeps its body container when a server t
   const markdown = "Read [the plan](https://example.com/plan) and keep **every word**.";
   const tree = displayTree(markdown);
   expect(tree, "the engine refused the row's words").toBeDefined();
-  const drawn = renderRowText(<RowText markdown={markdown} tabStops />);
+  const drawn = renderRowText(<RowText markdown={markdown} />);
   let parses: EngineParses | undefined;
   try {
     const body = await waitFor(() => {
@@ -205,7 +159,7 @@ test("a row drawn from the page's parse keeps its body container when a server t
 
     parses = countEngineParses();
     await act(async () => {
-      drawn.rerender(<RowText markdown={markdown} tabStops tree={tree} />);
+      drawn.rerender(<RowText markdown={markdown} tree={tree} />);
     });
     expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
     expect(parses.count(), "the row parsed when given a server tree").toBe(0);
@@ -223,7 +177,7 @@ test("unchanged excerpt markdown receiving a richer server tree draws the server
   const serverMarkdown = "Read [the plan](https://example.com/plan) and keep **every word**.";
   const serverTree = displayTree(serverMarkdown);
   expect(serverTree, "the engine refused the server words").toBeDefined();
-  const drawn = renderRowText(<RowText markdown={excerpt} tabStops />);
+  const drawn = renderRowText(<RowText markdown={excerpt} />);
   let parses: EngineParses | undefined;
   try {
     const body = await waitFor(() => {
@@ -235,7 +189,7 @@ test("unchanged excerpt markdown receiving a richer server tree draws the server
 
     parses = countEngineParses();
     await act(async () => {
-      drawn.rerender(<RowText markdown={excerpt} tabStops tree={serverTree} />);
+      drawn.rerender(<RowText markdown={excerpt} tree={serverTree} />);
     });
     expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
     expect(parses.count(), "the row parsed when given a server tree").toBe(0);
@@ -267,7 +221,6 @@ test("a row draws no address while the page reads its names, and keeps one that 
     <RowText
       markdown={text}
       source={{ document: null, id: "comment-1", issue: "CORE-1", kind: "comment" }}
-      tabStops
       tree={displayTree(text)}
     />
   );
@@ -293,7 +246,7 @@ test("a row draws an issue's key while it reads the issue itself, and the addres
   const answer = Promise.withResolvers<never>();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
   const text = `After ${CITING_ISSUE}.`;
-  const drawn = renderRowText(<RowText markdown={text} tabStops tree={displayTree(text)} />);
+  const drawn = renderRowText(<RowText markdown={text} tree={displayTree(text)} />);
   const words = () => drawn.view.container.querySelector(".dispatch-markdown")?.textContent;
   try {
     await waitFor(() => expect(getIssueSummary).toHaveBeenCalled());
@@ -418,7 +371,6 @@ test.each<[string, HeldRead]>([
       <RowText
         markdown={text}
         source={{ document: null, id: "comment-1", issue: "CORE-1", kind: "comment" }}
-        tabStops
         tree={displayTree(text)}
       />
     );
@@ -441,7 +393,7 @@ test("a large row refreshed with a new equal-content tree stays complete without
   const markdown = paragraphs.join("\n\n");
   const tree = displayTree(markdown);
   expect(tree, "the engine refused the large row's words").toBeDefined();
-  const drawn = renderRowText(<RowText markdown={markdown} tabStops tree={tree} />);
+  const drawn = renderRowText(<RowText markdown={markdown} tree={tree} />);
   let restoreTasks: (() => void) | undefined;
   try {
     await waitFor(() => {
@@ -458,7 +410,7 @@ test("a large row refreshed with a new equal-content tree stays complete without
     const clock = stepPageTasks();
     restoreTasks = clock.restore;
     act(() => {
-      drawn.rerender(<RowText markdown={markdown} tabStops tree={tree && { ...tree }} />);
+      drawn.rerender(<RowText markdown={markdown} tree={tree && { ...tree }} />);
     });
     expect(
       [...drawn.view.container.querySelectorAll(".dispatch-markdown p")].map(

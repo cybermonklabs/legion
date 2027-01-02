@@ -72,24 +72,15 @@ import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtu
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
-import {
-  artifact,
-  entryOf,
-  personDecision,
-} from "../issue-page/decisions-filter/decisions-fixtures";
-import {
-  COMMIT,
-  check,
-  result,
-  VERIFICATION_SLUG,
-} from "../issue-page/verification-filter/verification-fixtures";
+import { COMMIT, check, result, VERIFICATION_SLUG } from "../issue-page/check-fixtures";
+import { artifact, entryOf, personDecision } from "../issue-page/issue-read-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { IssuePage } from "./IssuePage";
 import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
@@ -272,7 +263,7 @@ function stubIssuePage(
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
   api.listAgentStates = statesOf(agents);
-  api.getIssueSubscribers = async () => subscribers;
+  api.getIssueSubscribers = async () => ({ rows: subscribers });
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
@@ -1327,7 +1318,7 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
-  api.getIssueSubscribers = async () => currentSubscribers;
+  api.getIssueSubscribers = async () => ({ rows: currentSubscribers });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
   });
@@ -3308,7 +3299,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
       "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     });
     api.getIssueEvents = async () => [];
-    api.getIssueSubscribers = async () => [];
+    api.getIssueSubscribers = async () => ({ rows: [] });
     api.listIssueAsks = async () => [];
 
     const view = render(

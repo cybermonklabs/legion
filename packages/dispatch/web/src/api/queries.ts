@@ -281,8 +281,6 @@ export const issueQuery = (key: string | undefined, full = false) =>
 
 const documentViews = new WeakMap<IssueDetails, IssueDetails>();
 
-// The new page reads the issue once, with every file. Its parts that show documents alone see that
-// read in the shape of the smaller one.
 export function documentsRead(issue: IssueDetails): IssueDetails {
   const artifacts = issue.artifacts;
   if (artifacts === null || artifacts === undefined) return issue;
@@ -438,6 +436,18 @@ export const issueStepsQuery = (key: string) =>
   });
 
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
+
+export const issueCommentsQuery = (key: string) =>
+  queryOptions({
+    queryKey: issueCommentsKey(key),
+    queryFn: () => api.listComments(key),
+  });
+
+export const issueMessagesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue-messages", key],
+    queryFn: () => api.listIssueMessages(key),
+  });
 
 export const issueAsksQuery = (key: string) =>
   queryOptions({

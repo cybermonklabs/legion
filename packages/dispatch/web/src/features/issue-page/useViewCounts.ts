@@ -16,7 +16,6 @@ import { EVENT_FRESH } from "../refs/reference-queries";
 const planTasksIn = (blocks: readonly ArtifactBlock[]): number =>
   blocks.filter((block) => block.type === "plan_task").length;
 
-/** How many entries each view of the issue draws. */
 export function useViewCounts(issue: IssueDetails, views: TreeViewsDrawn): TabCounts {
   const { key } = issue;
   const written = drawsWritten(views);

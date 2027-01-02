@@ -58,7 +58,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery } from "../../api/queries";
@@ -326,20 +326,6 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
   let unmount: (() => void) | undefined;
 
   try {
-    const alone = render(
-      <MemoryRouter>
-        <QueryClientProvider client={queryClient}>{history}</QueryClientProvider>
-      </MemoryRouter>
-    );
-    try {
-      await waitFor(() =>
-        expect(document.querySelector('[data-history-item="m-turn"]')).not.toBeNull()
-      );
-      expect(document.querySelectorAll("[data-history-reply]")).toHaveLength(0);
-    } finally {
-      alone.unmount();
-    }
-
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
@@ -359,6 +345,10 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
     await waitFor(() =>
       expect(writer?.reply).toMatchObject({ id: "m-turn", parentKind: "message" })
     );
+    expect(
+      document.querySelector("[data-history-reply-box]"),
+      "Reply with the outline's writer opened the history's own box"
+    ).toBeNull();
     expect(writer?.editing).toBeUndefined();
   } finally {
     unmount?.();
@@ -4975,7 +4965,7 @@ test("after the connection is lost, the history draws no entry read before, keep
 
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveAttribute("role", "status");
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveClass(pageQuietText);
@@ -5008,7 +4998,7 @@ test("after the connection is lost, an entry that the read again does not bring 
     gap.first = pageOf(PAGE_SIZE, 600);
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
 
     await act(async () => answer());
@@ -5033,7 +5023,7 @@ test("after the connection is lost with the focus on Show more, the focus moves 
     expect(more).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(screen.getByTestId("issue-history")).getByRole("heading", {
       name: CONTROL_LABELS.history,
@@ -5067,7 +5057,7 @@ test("after the connection is lost with the focus on the Retry of a page that fa
     expect(retry).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(heading);

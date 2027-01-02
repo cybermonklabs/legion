@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
+import { framesByHand } from "../../__tests__/held-frames";
 import { DETAILS_ROW_ATTRIBUTE } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
-import { framesByHand } from "./outline-fixtures";
 
 test("the opener passes over a control of its row that refuses a press with aria-disabled", async () => {
   const pressed: string[] = [];

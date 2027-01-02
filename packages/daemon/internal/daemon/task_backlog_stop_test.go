@@ -317,6 +317,7 @@ type backlogStopRig struct {
 	stream        jetstream.JetStream
 	logs          *syncBuffer
 	privateEvents bool
+	moves         int64
 }
 
 // newBacklogStopRig opens the workflow runtime with its task workflow wired as configureTaskWorkflow
@@ -394,13 +395,8 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 func (r *backlogStopRig) settle(t *testing.T) {
 	t.Helper()
 	q := r.w.taskIssues
-	idle := func() bool {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		return len(q.issues) == 0 && len(q.retryReads) == 0 && len(q.retryAdmissions) == 0 && len(q.retryReplays) == 0 && !q.retryRoster
-	}
 	testwait.Eventually(t, "the task queue and the issue reconcile to settle", func() bool {
-		if !idle() {
+		if !q.idle() {
 			q.retry(t.Context())
 			return false
 		}
@@ -408,7 +404,7 @@ func (r *backlogStopRig) settle(t *testing.T) {
 			r.w.reconcileOwed(t.Context())
 			return false
 		}
-		return idle() && !r.w.owesIssueReconcile()
+		return q.idle() && !r.w.owesIssueReconcile()
 	})
 }
 

@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesOf, Publisher } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";

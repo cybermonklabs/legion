@@ -11,8 +11,8 @@ import {
   stateAtCommit,
   statementState,
 } from "../../lib/check-state";
+import { COMMIT, check, OTHER_COMMIT, result } from "./check-fixtures";
 import { type CheckState, NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
-import { COMMIT, check, OTHER_COMMIT, result } from "./verification-filter/verification-fixtures";
 
 function atNamedCommit(checks: readonly CheckStateReads[]) {
   const commit = namedCommit(checks);

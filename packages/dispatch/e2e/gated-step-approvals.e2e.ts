@@ -465,8 +465,6 @@ test("the issue page follows a change of its project's gate", async ({ browser }
   }
 });
 
-// Below 1280 px by touch the app gives each button a box of 44 px. From 1280 px a chip is 28 px and a
-// text button one line of 20 px, and the press area around each is 44 px.
 function detailsHeights(width: number, requests: number): number[] {
   const reviews = Array.from({ length: 2 * requests }, () => (width < 1280 ? 44 : 20));
   return [...(width < 1280 ? [44, 44] : [28, 28]), ...reviews];

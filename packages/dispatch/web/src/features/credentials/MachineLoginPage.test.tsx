@@ -16,7 +16,7 @@ import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { MachineLoginPage } from "./MachineLoginPage";
 
 beforeAll(async () => {

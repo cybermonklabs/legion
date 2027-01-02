@@ -51,7 +51,6 @@ type Requested struct {
 	Documents []model.AskApprovalDocument
 	At        time.Time
 	Spec      string
-	Guarded   bool
 	// Project is whose people may see the request in the graph. Without one, its owner says who.
 	Project string
 }
@@ -67,8 +66,7 @@ type Requesting struct {
 var errApprovedAlready = errors.New("usecases: a person approved the requested documents already")
 
 // RequestApproval asks a person to approve documents. Where a request that names one of them is
-// open, it hands that request back with the documents and the summary of the new one. It fails with asks.Unread where
-// the request would wait on a person who does not read its project.
+// open, it hands that request back with the documents and the summary of the new one.
 func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who model.Actor, read ReadBack) (Requesting, error) {
 	var ask asks.Ask
 	var appended []*model.Event
@@ -89,15 +87,6 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 		waitsOn, err := request.Judge(joined, tx, open, documents)
 		if err != nil {
 			return err
-		}
-		if requested.Guarded {
-			waiting := asks.Ask{IssueKey: requested.Owner.IssueKey, ArtifactID: requested.Owner.ArtifactID}
-			if open != nil {
-				waiting = *open
-			}
-			if err := asks.RefuseUnread(ctx, tx, waiting); err != nil {
-				return err
-			}
 		}
 		if open == nil {
 			opened = true

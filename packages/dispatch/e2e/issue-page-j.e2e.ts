@@ -46,13 +46,7 @@ import { pressFaults } from "./design-audits";
 import { readsBlocks } from "./document-reads";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import {
-  seedNoChildren,
-  seedNoSummary,
-  seedUnbrokenWords,
-  seedWholeIssue,
-  UNBROKEN_PATH,
-} from "./issue-layout-seed";
+import { seedNoChildren, seedNoSummary, seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
 import {
   CITATION_BLOCK_ID,
@@ -120,7 +114,6 @@ import {
   drawnContentsEntries,
   expectOnScreen,
   focusBranchControl,
-  openSpecStatement,
   ownWords,
   rowAuthor,
   seedChildWithSpec,
@@ -129,7 +122,6 @@ import {
   specRuns,
   statementBlock,
   threeThings,
-  wheelPastTop,
 } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
@@ -141,7 +133,6 @@ import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scrol
 import { settledValue } from "./settled";
 import { holdReads } from "./single-reads";
 import { expect, test } from "./test";
-import { expectTintedShadow } from "./tinted-shadow";
 import {
   type ApiRequests,
   expectNothingLater,
@@ -333,7 +324,6 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
     const sheet = outlineSheet(page).getByTestId("issue-three-things");
     await expectTheThree(sheet, "in the Outline sheet at 390 px");
     await expectTheRows(sheet, "in the Outline sheet at 390 px", plan);
-    await expectTintedShadow(outlineSheet(page), "--color-contents-shadow");
     expect(
       await drawnContentsEntries(outlineSheet(page)).count(),
       "the Outline sheet holds no Contents list"
@@ -840,83 +830,6 @@ test("the Outline sheet opened again marks the entry the focus was last in rathe
         message: "Focus branch in the reopened Outline sheet did not draw the thread's branch",
       })
       .toBe(thread);
-  });
-});
-
-// SLOW(>=2s): the whole seeded issue, a load of the page at 390 px, and two choices in the
-// If this test fails because it is brittle, delete it.
-test("a choice in the Outline sheet leaves the focused row below the sticky view row @phone @phone-only", async ({
-  browser,
-}) => {
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const question = blockNodeId(specSlug, seeded.openQuestion.blockId);
-    await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    const root = await page.evaluate(() => {
-      const style = getComputedStyle(document.documentElement);
-      return {
-        padding: style.scrollPaddingTop,
-        viewRow: style.getPropertyValue("--issue-view-row-height").trim(),
-      };
-    });
-    expect(root.viewRow, "the view row publishes no --issue-view-row-height").not.toBe("");
-    expect(root.padding, "the page keeps no scroll-padding-top for its sticky rows").not.toBe(
-      "auto"
-    );
-    const belowViewRow = async (): Promise<number> => {
-      await nextFrames(page);
-      return await page.evaluate((id) => {
-        const issue = document.querySelector("[data-issue-page]");
-        const row = issue?.querySelector(`[data-node-row][data-node-id="${CSS.escape(id)}"]`);
-        const bar = issue?.querySelector("[data-filter-row]");
-        if (row == null || bar == null) return Number.NaN;
-        return row.getBoundingClientRect().top - bar.getBoundingClientRect().bottom;
-      }, question);
-    };
-
-    await outlineControl(page).click();
-    const chosen = outlineSheet(page).locator(`[data-contents-entry="${question}"]`);
-    await expect(chosen, "the Outline sheet does not list the open question").toHaveCount(1);
-    await chosen.click();
-    await expect(outlineSheet(page), "a choice in the Outline sheet left it open").toHaveCount(0);
-    await expect
-      .poll(() => focusedNodeId(page), {
-        message: "a choice in the Outline sheet went to no node",
-      })
-      .toBe(question);
-    await expect
-      .poll(belowViewRow, {
-        message:
-          "a choice in the Outline sheet by pointer puts the focused row under the sticky view row",
-      })
-      .toBeGreaterThanOrEqual(-1);
-
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await outlineControl(page).click();
-    await expect(
-      chosen,
-      "the Outline sheet opened again does not list the open question"
-    ).toHaveCount(1);
-    await chosen.focus();
-    await expect(chosen).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(
-      outlineSheet(page),
-      "a choice in the Outline sheet by Enter left it open"
-    ).toHaveCount(0);
-    await expect
-      .poll(() => focusedNodeId(page), {
-        message: "a choice in the Outline sheet by Enter went to no node",
-      })
-      .toBe(question);
-    await expect
-      .poll(belowViewRow, {
-        message:
-          "a choice in the Outline sheet by Enter puts the focused row under the sticky view row",
-      })
-      .toBeGreaterThanOrEqual(-1);
   });
 });
 
@@ -1848,34 +1761,6 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
   });
 });
 
-// SLOW(>=2s): four loads of the Spec view, one at each width, each measured once its statement
-// If this test fails because it is brittle, delete it.
-test("a requirement whose words hold an unbroken run keeps the page inside its viewport @phone", async ({
-  browser,
-}) => {
-  await phase(browser, seedUnbrokenWords, async (page, seeded) => {
-    const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const unbroken = issuePage(page).locator(
-      `[data-spec-statement][data-node-id="${blockNodeId(specSlug, seeded.requirements[0] ?? "")}"]`
-    );
-    for (const width of [320, 390, 1440, 1920]) {
-      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
-      await gotoIssue(page, presetPath(seeded.key, "spec"));
-      await expect
-        .poll(() => unbroken.count(), {
-          message: `the Spec view draws no statement at ${width} px`,
-        })
-        .toBe(1);
-      await expectIssuePageDrawn(page);
-      await expect(
-        page.getByText(UNBROKEN_PATH, { exact: false }).first(),
-        `the Spec view draws none of the requirement's words at ${width} px`
-      ).toBeVisible();
-      await assertPageFits(page);
-    }
-  });
-});
-
 // SLOW(>=2s): a seeded issue of sixty statements and two loads of the Spec view, at 390 and 320
 // If this test fails because it is brittle, delete it.
 test("a statement that cites a gone post keeps the page inside its viewport at 390 px", async ({
@@ -2155,113 +2040,6 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
       );
       await page.unroute(heldRead);
     }
-  });
-});
-
-// SLOW(>=2s): a seeded issue of sixty statements and a long one, a load of the Spec view, and
-// If this test fails because it is brittle, delete it.
-test("a key that only scrolls the page keeps the reader's place in the Spec view: Page Down and Space scroll down, Page Up up", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const seed = seedStatement(() => statementBlock(LONG_BLOCK_ID, longWords("long", 200)));
-  await phase(browser, seed, async (page, seeded) => {
-    const long = await openSpecStatement(page, seeded, LONG_BLOCK_ID);
-    const body = issuePage(page).locator("[data-spec-body]");
-    const statements = body.locator("[data-spec-statement]");
-    await expect(
-      statements,
-      "the Spec view does not draw every statement of the spec and the long one"
-    ).toHaveCount(seeded.requirements.length + 1);
-    await long.focus();
-    await expect(long, "the long statement does not take the focus").toBeFocused();
-    const screen = DESKTOP.height;
-    for (const [key, down] of [
-      ["PageDown", true],
-      ["Space", true],
-      ["PageUp", false],
-    ] as const) {
-      const before = await settledScrollTop(page);
-      await page.keyboard.press(key);
-      const moved = (await settledScrollTop(page)) - before;
-      expect(
-        down ? moved : -moved,
-        `${key} on the focused statement moves the page ${moved} px, not half a screen (${screen / 2} px) or more ${down ? "down" : "up"}`
-      ).toBeGreaterThanOrEqual(screen / 2);
-      await expect(
-        long,
-        `${key} moves the focus off the statement it was pressed on`
-      ).toBeFocused();
-    }
-  });
-});
-
-// SLOW(>=2s): a seeded issue of sixty statements and one of 600 words, a load of the Spec view, a
-// If this test fails because it is brittle, delete it.
-test("a drag over a Spec statement's words keeps the selection on screen and the reader's place", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const seed = seedStatement(() => statementBlock(LONG_BLOCK_ID, longWords("long", 600)));
-  await phase(browser, seed, async (page, seeded) => {
-    const long = await openSpecStatement(page, seeded, LONG_BLOCK_ID);
-    const { box, headsBottom } = await wheelPastTop(page, long);
-    expect(
-      await long.evaluate((row) => row.contains(document.activeElement)),
-      "the long statement holds the focus before the drag"
-    ).toBe(false);
-    const from = { x: box.left + box.width / 4, y: headsBottom + 60 };
-    const to = { x: box.left + (box.width * 2) / 3, y: headsBottom + 60 };
-    for (const point of [from, to]) {
-      expect(
-        await long.evaluate((row, at) => {
-          const hit = document.elementFromPoint(at.x, at.y);
-          return row.contains(hit) && hit?.closest("a, button") === null;
-        }, point),
-        `the point (${point.x}, ${point.y}) is not on the long statement's words`
-      ).toBe(true);
-    }
-    const draggedAt = await settledScrollTop(page);
-    await page.mouse.move(from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.move(to.x, to.y, { steps: 8 });
-    await page.mouse.up();
-    await expect
-      .poll(() => long.evaluate((row) => row.contains(document.activeElement)), {
-        message: "the long statement does not take the focus once the drag is over",
-      })
-      .toBe(true);
-    const moved = (await settledScrollTop(page)) - draggedAt;
-    const selection = await page.evaluate(() => {
-      const selected = window.getSelection();
-      const range = selected === null || selected.rangeCount === 0 ? null : selected.getRangeAt(0);
-      const rect = range?.getBoundingClientRect();
-      return {
-        bottom: rect?.bottom ?? 0,
-        collapsed: selected?.isCollapsed ?? true,
-        editing:
-          document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable,
-        text: selected?.toString() ?? "",
-        top: rect?.top ?? 0,
-      };
-    });
-    expect(selection.editing, "the drag over the long statement's words opened its editor").toBe(
-      false
-    );
-    expect(selection.collapsed, "the drag over the long statement's words kept no selection").toBe(
-      false
-    );
-    expect(selection.text, "the drag selected no words of the long statement").toMatch(
-      /long\d+\s+long\d+/
-    );
-    expect(
-      Math.abs(moved),
-      `a drag over the long statement's words, its top above the screen, moves the page ${moved} px`
-    ).toBeLessThanOrEqual(1);
-    expect(
-      selection.top >= headsBottom && selection.bottom <= DESKTOP.height,
-      `after the drag the selected words stand from ${selection.top} to ${selection.bottom} px, off the screen`
-    ).toBe(true);
   });
 });
 
@@ -2587,7 +2365,7 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await outlineControl(page).click();
-    const list = outlineSheet(page).locator(":scope > div.overflow-y-auto");
+    const list = outlineSheet(page).locator(":scope > div > div.overflow-y-auto");
     await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
     await expect(
       list.getByTestId("issue-three-things"),

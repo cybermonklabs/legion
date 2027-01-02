@@ -14,8 +14,8 @@ import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueCheckResults, IssueDetails } from "../../api/types";
 import { conversationPage } from "../conversation-tree/tree-fixtures";
 import { DocumentRuntime } from "../doc/runtime";
+import { VERIFICATION_SLUG } from "../issue-page/check-fixtures";
 import { IssuePage } from "../issue-page/IssuePage";
-import { VERIFICATION_SLUG } from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -87,7 +87,7 @@ beforeEach(() => {
       [issue.key]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),

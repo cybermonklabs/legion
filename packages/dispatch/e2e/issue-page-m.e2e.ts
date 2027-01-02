@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
-
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
+import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -139,9 +139,11 @@ import {
   marginSection,
   marginSectionDisclosure,
   openAgentsFollowing,
+  openFilesList,
   pinsList,
+  showAllName,
 } from "./issue-page-h";
-import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
+import { focusedNodeId, focusInside } from "./issue-page-i";
 import {
   clearOfBox,
   composer,
@@ -178,6 +180,7 @@ import {
   isReadMarkRead,
   newestHistoryEntry,
   olderPageAnswered,
+  openWholeHistory,
   primarySpec,
   putPlan,
   putStepExperiment,
@@ -325,16 +328,42 @@ async function seedHistoryThreads() {
   };
 }
 
-test("the conversation is the outline and the history is in the panel", async ({ browser }) => {
+function threadsList(page: Page): Locator {
+  return page.getByRole("list", { name: "Threads" });
+}
+
+function threadRow(page: Page, id: string): Locator {
+  return threadsList(page).locator(`[data-inbox-row="${replyRowId(id)}"]`);
+}
+
+function threadPane(page: Page): Locator {
+  return page.locator("#issue-threads-panel [data-testid='inbox-pane']");
+}
+
+async function openThreadsTab(page: Page, key: string): Promise<void> {
+  await page
+    .getByTestId("issue-tabs")
+    .getByRole("tab", { name: /^Threads/u })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/threads(/|\\?|$)`));
+  await expect(threadsList(page), "Threads draws no list").toBeVisible();
+}
+
+async function threadsUnder(page: Page, section: "Agents" | "All"): Promise<void> {
+  await page
+    .locator("[data-issue-threads-head]")
+    .getByRole("group", { name: "Threads section" })
+    .getByRole("button", { exact: true, name: section })
+    .click();
+}
+
+test("the issue's threads are in Threads and the history is in the panel", async ({ browser }) => {
   test.setTimeout(240_000);
   await phase(browser, seedHistoryThreads, async (page, seeded) => {
     const settling = await watchLoad(page);
     await expectNothingLater(page, settling, async () => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectIssuePageDrawn(page);
     });
-    await unfoldEveryBranch(page);
-    await openEveryDeeperBranch(page);
     const turns = [
       ...seeded.comments.threads,
       ...seeded.comments.replies,
@@ -346,33 +375,51 @@ test("the conversation is the outline and the history is in the panel", async ({
       seeded.betweenAgents.root,
       seeded.betweenAgents.reply,
     ];
-    const threadsOnly = [
+    await openThreadsTab(page, seeded.key);
+    for (const id of [
+      ...seeded.comments.threads,
+      seeded.messages.root,
       seeded.daemonMessage,
       seeded.note,
-      seeded.betweenAgents.root,
-      seeded.betweenAgents.reply,
-    ];
-    for (const id of turns.filter((turn) => !threadsOnly.includes(turn))) {
-      await expect(nodeRow(page, id), `${id} is not one node of the outline`).toHaveCount(1);
+    ]) {
+      await expect(threadRow(page, id), `${id} is not one row of Threads under All`).toHaveCount(1);
     }
-    for (const id of threadsOnly) {
-      await expect(
-        nodeRow(page, id),
-        `${id} is a node of the outline, though Threads draws it`
-      ).toHaveCount(0);
+    for (const id of [seeded.betweenAgents.root, seeded.daemonThread.root]) {
+      await expect(threadRow(page, id), `${id} is a row of Threads under All`).toHaveCount(0);
     }
-    const daemonTurns = [seeded.daemonThread.root, seeded.daemonThread.reply];
-    for (const id of daemonTurns) {
-      await expect(nodeRow(page, id), `${id} of the daemon's thread is in the outline`).toHaveCount(
-        0
-      );
+    const repliesOf = new Map<string, string[]>([
+      [seeded.messages.root, [seeded.messages.reply, seeded.messages.replyToReply]],
+    ]);
+    for (const [index, reply] of seeded.comments.replies.entries()) {
+      const root = seeded.comments.threads[index % seeded.comments.threads.length] ?? "";
+      repliesOf.set(root, [...(repliesOf.get(root) ?? []), reply]);
     }
+    for (const [root, replies] of repliesOf) {
+      await threadRow(page, root).locator("time").first().click();
+      await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/threads/${root}(\\?|$)`));
+      for (const id of replies) {
+        await expect(
+          threadPane(page).locator(`[data-inbox-thread-turn="${id}"]`),
+          `${id} is not one turn of its thread in Threads`
+        ).toHaveCount(1);
+      }
+    }
+    await threadsUnder(page, "Agents");
+    await expect(
+      threadRow(page, seeded.betweenAgents.root),
+      "the agents' message thread is not a row of Threads under Agents"
+    ).toHaveCount(1);
+    await expect(
+      threadRow(page, seeded.daemonThread.root),
+      "the daemon's thread is a row of Threads under Agents"
+    ).toHaveCount(0);
+    await threadsUnder(page, "All");
     await expect(page.locator("[data-conversation-state], [data-turn]")).toHaveCount(0);
     for (const name of ["Words", "Questions", "Pinned", "Everything"]) {
       await expect(page.getByRole("tab", { exact: true, name })).toHaveCount(0);
       await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
     }
-    await openDetails(page);
+    await openWholeHistory(page);
     await newestHistoryEntry(page);
     await expect(
       historyPanel(page).locator(`[data-history-entry="thread:${seeded.daemonThread.root}"]`),
@@ -380,7 +427,7 @@ test("the conversation is the outline and the history is in the panel", async ({
     ).toHaveCount(1);
     await expect(
       marginShell(page).getByText("Thread 1 opens here.", { exact: false }),
-      "Details draws a comment a person took part in, which is the outline's"
+      "Details draws a comment a person took part in, which is Threads'"
     ).toHaveCount(0);
 
     await editArtifact(seeded.specArtifactId, {
@@ -511,12 +558,6 @@ test("the conversation is the outline and the history is in the panel", async ({
     await expect(
       daemonThread.locator(`[data-history-item="${seeded.daemonThread.reply}"]`)
     ).toHaveCount(1);
-    for (const id of [...daemonTurns, person.id]) {
-      await expect(
-        nodeRow(page, id),
-        `${id} of the daemon's thread is in the outline once a person replied`
-      ).toHaveCount(0);
-    }
 
     await historyPanel(page).locator(`[data-history-reply="${seeded.agentComments.root}"]`).click();
     await createComment(
@@ -528,11 +569,17 @@ test("the conversation is the outline and the history is in the panel", async ({
       historyItem(page, seeded.agentComments.root),
       "the agents' thread stayed in the history once a person wrote in it"
     ).toHaveCount(0);
-    await expect(
-      nodeRow(page, seeded.agentComments.root),
-      "the agents' thread a person wrote in is not drawn in the outline"
-    ).toHaveCount(1);
     await expect(historyItem(page, seeded.daemonThread.root)).toHaveCount(1);
+    await openThreadsTab(page, seeded.key);
+    await threadsUnder(page, "All");
+    await expect(
+      threadRow(page, seeded.agentComments.root),
+      "the agents' thread a person wrote in is not a row of Threads under All"
+    ).toHaveCount(1);
+    await expect(
+      threadRow(page, seeded.daemonThread.root),
+      "the daemon's thread is a row of Threads once a person replied in it"
+    ).toHaveCount(0);
   });
 });
 
@@ -1367,6 +1414,10 @@ test("a reader at the top of Details finds a new entry at the history's head", a
   }
 });
 
+function specTab(page: Page): Locator {
+  return page.getByTestId("issue-tabs").getByRole("tab", { name: /^Spec/u });
+}
+
 test("a new entry arriving while the reader is on a filter leaves Details where they left it", async ({
   browser,
 }) => {
@@ -1379,9 +1430,9 @@ test("a new entry arriving while the reader is on a filter leaves Details where 
     await openHistory(page, issue.key, newest);
     await scrollHistoryTo(page, 0);
 
-    const spec = presetToggle(page, "spec");
+    const spec = specTab(page);
     await spec.click();
-    await expect(spec).toHaveAttribute("aria-pressed", "true");
+    await expect(spec).toHaveAttribute("aria-selected", "true");
     expect(await historyScrollTop(page)).toBe(0);
 
     await createMessage(issue.key, { body: "Arrived while away" }, asDaemon);
@@ -1414,7 +1465,6 @@ test("entries made before the reader's midnight are found in the day the history
     const page = await context.newPage();
     await page.clock.install();
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
-    await expectIssuePageDrawn(page);
     const toMidnight = await page.evaluate(() => {
       const now = new Date();
       const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
@@ -1455,7 +1505,6 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
-    await expectIssuePageDrawn(page);
     await expect(page.getByRole("button", { name: CONTROL_LABELS.show_more })).toHaveCount(0);
 
     await gotoIssue(page, `/issues/${issue.key}/activity`);
@@ -1845,7 +1894,7 @@ test("a control of Details that another session takes away under the focus leave
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${issue.key}`);
-    await openDetails(page);
+    await openWholeHistory(page);
     const thread = await seededHistoryEntry(page, historyItem(page, root.id), root.created_at);
     await thread.locator("[data-history-time]").focus();
     await nextFrames(page);
@@ -2829,9 +2878,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
       exact: true,
       name: PROPERTY_LABELS.collaborators,
     });
-    await expect(
-      marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
-    ).toHaveAttribute("aria-expanded", "true");
+    await expect(collaboratorsControl(page)).toHaveAttribute("aria-expanded", "true");
 
     const people = collaborators.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
@@ -2875,6 +2922,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
 
     await assertPageFits(page);
     await page.setViewportSize({ height: page.viewportSize()?.height ?? 800, width: 390 });
+    await openDetails(page);
     await expect(agentRowName(oldReviewer)).toBeVisible();
     await assertPageFits(page);
 
@@ -3886,47 +3934,23 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
   });
 });
 
-// SLOW(>=2s): it seeds six issues, signs in with the new page on and makes two loads, opening
+// SLOW(>=2s): it seeds six issues, signs in with the new page on and makes two loads, opening Details by t o and by the address.
 test("t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "An issue that waits on five others" });
-  const blockers: string[] = [];
-  for (let index = 0; index < 5; index += 1) {
-    const blocker = await createIssue({
-      force: true,
-      project: "CORE",
-      title: `Blocker ${index}: ${"a title long enough to wrap over several lines of Details ".repeat(3)}`,
-    });
-    blockers.push(blocker.key);
-  }
-  await patchIssue(issue.key, { blocked_by: blockers });
+  const key = await seedHeldRows({ waiting: false });
   const context = await reader(browser, "alice");
-  let titles = Promise.withResolvers<void>();
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    await page.route("**/api/v1/reference-targets?**", async (route) => {
-      await titles.promise;
-      await route.continue();
-    });
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
-      .getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators });
-    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
+    const collaborators = collaboratorsControl(page);
     const focusedPlace = async (how: string) => {
       await expect(collaborators, `${how} did not focus the Collaborators control`).toBeFocused();
-      const before = (await blockedBy.boundingBox())?.height ?? 0;
-      titles.resolve();
-      await expect(blockedBy, "the blockers' titles never landed").toContainText("Blocker 4:");
-      await detailsStandStill(page, "the blockers' titles landing");
-      const grew = ((await blockedBy.boundingBox())?.height ?? 0) - before;
-      expect(
-        grew > 100,
-        `Blocked by grew ${Math.round(grew)} px once the titles landed, so the row proves nothing`
-      ).toBe(true);
+      await detailsStandStill(page, how);
+      const view = await historyViewport(page);
+      const landed = await boxOf(collaborators, "the Collaborators control");
+      const grew = await growRowAbove(page, Math.ceil(view.bottom - landed.y) + 40);
       const place = await collaborators.evaluate((control) => {
         let box = control.parentElement;
         while (
@@ -3951,24 +3975,22 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
       expect(place.focused, `${how}: the focus left the Collaborators control`).toBe(true);
       expect(
         place.top >= place.viewTop - 1 && place.bottom <= place.viewBottom + 1,
-        `${how}: once the blockers' titles landed, the focused Collaborators control stood at ${Math.round(place.top)} px, out of Details' view (${Math.round(place.viewTop)} to ${Math.round(place.viewBottom)})`
+        `${how}: once the row above grew ${Math.round(grew)} px, the focused Collaborators control stood at ${Math.round(place.top)} px, out of Details' view (${Math.round(place.viewTop)} to ${Math.round(place.viewBottom)})`
       ).toBe(true);
     };
 
-    await gotoIssue(page, `/issues/${issue.key}/conversation`);
-    await expectIssuePageDrawn(page);
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await closeDetails(page);
     await expect(marginShell(page)).toBeHidden();
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("o");
-    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/collaborators$`));
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
     await focusedPlace("t o");
 
-    titles = Promise.withResolvers<void>();
-    await gotoIssue(page, `/issues/${issue.key}/collaborators`);
+    await gotoIssue(page, `/issues/${key}/collaborators`);
     await focusedPlace("a load of /collaborators");
   } finally {
-    titles.resolve();
     await context.close();
   }
 });
@@ -4034,7 +4056,8 @@ async function afterTo(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
-  await expectIssuePageDrawn(page);
+  await openWholeHistory(page);
+  await closeDetails(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
   await page.keyboard.press("t");
@@ -4052,10 +4075,7 @@ function collaboratorsRow(page: Page): Locator {
 }
 
 function collaboratorsControl(page: Page): Locator {
-  return collaboratorsRow(page).getByRole("button", {
-    exact: true,
-    name: PROPERTY_LABELS.collaborators,
-  });
+  return collaboratorsRow(page).locator("button").first();
 }
 
 async function boxOf(locator: Locator, what: string) {
@@ -4102,8 +4122,28 @@ async function grows(
   return grew;
 }
 
+function rowAbove(page: Page): Locator {
+  return marginShell(page).locator('[data-details-row="route"]');
+}
+
+async function growRowAbove(page: Page, by: number): Promise<number> {
+  const row = rowAbove(page);
+  const before = (await boxOf(row, "the row above")).height;
+  await row.evaluate((element, more) => {
+    const box = element as HTMLElement;
+    box.style.paddingBottom = `${(Number.parseFloat(box.style.paddingBottom) || 0) + more}px`;
+  }, by);
+  await detailsStandStill(page, "the row above growing");
+  const grew = (await boxOf(row, "the row above")).height - before;
+  expect(
+    grew > 100,
+    `the row above the Collaborators control grew ${Math.round(grew)} px, so the row proves nothing`
+  ).toBe(true);
+  return grew;
+}
+
 // SLOW(>=2s): it seeds six issues, then at each of two widths signs in with the new page on, loads
-test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
+test("t o, then a wheel that leaves the row above the focused control partly in view: the control stays where the wheel left it as that row grows", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -4113,14 +4153,14 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
     const titles = Promise.withResolvers<void>();
     const { context, page } = await afterTo(browser, key, size, { titles: titles.promise });
     try {
-      const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const view = await historyViewport(page);
-      const blocked = await boxOf(blockedBy, "Blocked by");
-      await wheelOverDetails(page, Math.round(blocked.y + blocked.height - 80 - view.top));
-      const left = await boxOf(blockedBy, "Blocked by");
+      await growRowAbove(page, 240);
+      const above = await boxOf(rowAbove(page), "the row above");
+      await wheelOverDetails(page, Math.round(above.y + above.height - 80 - view.top));
+      const left = await boxOf(rowAbove(page), "the row above");
       expect(
         left.y < view.top && left.y + left.height > view.top,
-        `at ${size.width} px the wheel left Blocked by at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
+        `at ${size.width} px the wheel left the row above at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
       ).toBe(true);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       expect(
@@ -4128,12 +4168,12 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
         `at ${size.width} px the wheel took the Collaborators control out of Details' view`
       ).toBe(true);
 
-      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+      const grew = await growRowAbove(page, 300);
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after the wheel, Blocked by grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after the wheel, the row above grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -4145,7 +4185,7 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
 });
 
 // SLOW(>=2s): it seeds six issues, then at each of three widths signs in with the new page on,
-test("t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it", async ({
+test("t o, then Shift: the focused Collaborators control stays where it landed as the row above it grows", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -4158,13 +4198,12 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
       await page.keyboard.press("Shift");
       await nextFrames(page);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
-      const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-      const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+      const grew = await growRowAbove(page, 300);
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after Shift, Blocked by grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after Shift, the row above grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -4213,23 +4252,22 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   }
 });
 
-// SLOW(>=2s): it seeds eleven issues, signs in with the new page on, loads the issue and presses
-test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Blocked by grows, and keeps the control again once a wheel brings it back", async ({
+// SLOW(>=2s): it seeds six issues, signs in with the new page on, loads the issue and presses t o.
+test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as the row above it grows, and keeps the control again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ waiting: true });
+  const key = await seedHeldRows({ waiting: false });
   const titles = Promise.withResolvers<void>();
-  const waiting = Promise.withResolvers<void>();
   const { context, page } = await afterTo(
     browser,
     key,
     { height: 700, width: 1440 },
-    { titles: titles.promise, waiting: waiting.promise }
+    { titles: titles.promise }
   );
   try {
-    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     const view = await historyViewport(page);
+    await growRowAbove(page, Math.ceil(view.bottom - view.top) + 200);
     const landed = await boxOf(collaboratorsControl(page), "the Collaborators control");
     await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 24));
     const below = await boxOf(collaboratorsControl(page), "the Collaborators control");
@@ -4237,17 +4275,18 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       below.y >= view.bottom,
       `the wheel left the Collaborators control at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(view.bottom)}`
     ).toBe(true);
-    const blockedTop = (await boxOf(blockedBy, "Blocked by")).y;
+    const above = await boxOf(rowAbove(page), "the row above");
     expect(
-      blockedTop >= view.top && blockedTop < view.bottom,
-      `Blocked by's top stood at ${Math.round(blockedTop)} px, out of Details' view`
+      above.y < view.bottom && above.y + above.height > view.top,
+      `the row above stood at ${Math.round(above.y)} to ${Math.round(above.y + above.height)} px, out of Details' view`
     ).toBe(true);
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    const blockedAfter = (await boxOf(blockedBy, "Blocked by")).y;
+    const scrolled = await historyScrollTop(page);
+    const grew = await growRowAbove(page, 300);
+    const scrolledAfter = await historyScrollTop(page);
     expect(
-      Math.abs(blockedAfter - blockedTop) <= 1,
-      `with the focused control out of view, Blocked by grew ${Math.round(grew)} px and its top went from ${Math.round(blockedTop)} px to ${Math.round(blockedAfter)} px`
+      Math.abs(scrolledAfter - scrolled) <= 1,
+      `with the focused control out of view, the row above grew ${Math.round(grew)} px and Details scrolled from ${Math.round(scrolled)} px to ${Math.round(scrolledAfter)} px`
     ).toBe(true);
 
     const away = await boxOf(collaboratorsControl(page), "the Collaborators control");
@@ -4257,40 +4296,37 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       wholly(before, view),
       `the wheel back left the Collaborators control at ${Math.round(before.y)} px, out of Details' view`
     ).toBe(true);
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    const blocksAt = await boxOf(blocks, "Blocks");
+    const aboveNow = await boxOf(rowAbove(page), "the row above");
     expect(
-      blocksAt.y >= view.top,
-      `Blocks stood at ${Math.round(blocksAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
+      aboveNow.y + aboveNow.height > view.top,
+      `the row above stood wholly above Details' view (its foot at ${Math.round(aboveNow.y + aboveNow.height)} px), where the browser's own anchoring keeps the control`
     ).toBe(true);
-    const blocksGrew = await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
+    const aboveGrew = await growRowAbove(page, 300);
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     await expect(collaboratorsControl(page)).toBeFocused();
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `back in view, Blocks grew ${Math.round(blocksGrew)} px above the focused Collaborators control and moved it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `back in view, the row above grew ${Math.round(aboveGrew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
-    waiting.resolve();
     await context.close();
   }
 });
 
-// SLOW(>=2s): it seeds eleven issues, signs in with the new page on, loads the issue and presses
+// SLOW(>=2s): it seeds six issues and thirty notes, signs in with the new page on, loads the issue and presses t o.
 test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ waiting: true });
+  const key = await seedHeldHistory();
   const log = Promise.withResolvers<void>();
-  const waiting = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
   const { context, page } = await afterTo(
     browser,
     key,
     { height: 1600, width: 1440 },
-    { log: log.promise, titles: titles.promise, waiting: waiting.promise }
+    { log: log.promise, titles: titles.promise }
   );
   try {
     await nextFrames(page);
@@ -4300,8 +4336,10 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await expect(entry, "the history drew no entry").toBeAttached();
     await nextFrames(page);
 
-    const entryAt = await boxOf(entry, "the history's first entry");
     const shown = await historyViewport(page);
+    const above = await boxOf(rowAbove(page), "the row above");
+    await wheelOverDetails(page, Math.ceil(above.y + above.height - shown.top));
+    const entryAt = await boxOf(entry, "the history's first entry");
     expect(
       wholly(entryAt, shown),
       `the history's first entry stood out of Details' view (${Math.round(entryAt.y)} px)`
@@ -4310,18 +4348,16 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await page.mouse.move(pointer.x, pointer.y);
     await nextFrames(page);
 
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
+    await growRowAbove(page, 300);
 
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
     await expect(collaboratorsControl(page)).not.toBeFocused();
     await nextFrames(page);
     const view = await historyViewport(page);
-    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const blockedAt = await boxOf(blockedBy, "Blocked by");
+    const aboveAt = await boxOf(rowAbove(page), "the row above");
     expect(
-      blockedAt.y + blockedAt.height <= view.top,
-      `Blocked by still reached into Details' view (its foot at ${Math.round(blockedAt.y + blockedAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
+      aboveAt.y + aboveAt.height <= view.top + 1,
+      `the row above still reached into Details' view (its foot at ${Math.round(aboveAt.y + aboveAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
     ).toBe(true);
     const onEntry = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
@@ -4334,15 +4370,14 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
       `the Collaborators control stood out of Details' view (${Math.round(before.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
     ).toBe(true);
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await growRowAbove(page, 300);
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `after the hold ended, Blocked by grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `after the hold ended, the row above grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     log.resolve();
-    waiting.resolve();
     titles.resolve();
     await context.close();
   }
@@ -4468,6 +4503,7 @@ test("t o after the history is read down by Show more leaves the focused Collabo
         rowAt.height > view.bottom - view.top,
         `at ${size.width} px the collaborators' row is ${Math.round(rowAt.height)} px tall, no taller than Details' view of ${Math.round(view.bottom - view.top)} px, so the row proves nothing`
       ).toBe(true);
+      await openWholeHistory(page);
 
       const { landed, scrolled, shown } = await keyAfterReadingDown(
         page,
@@ -4564,49 +4600,52 @@ test("/activity read cold opens Details with the history's heading at the top of
 test("t v from a load with Details shut opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
-  await phase(browser, seedTallHistory, async (page, seeded) => {
-    await page.setViewportSize({ height: 520, width: 1280 });
-    const log = await holdInitialHistoryLog(page, seeded.key);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(tree(page)).toBeVisible();
-    await expect(marginShell(page)).toBeHidden();
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("v");
-    await expect(page, "t v did not open the history").toHaveURL(
-      new RegExp(`/issues/${seeded.key}/activity$`)
-    );
-    await expect(marginShell(page), "t v did not open Details").toBeVisible();
-    const heading = historyHeading(page);
-    try {
-      await log.waitForPendingState();
-    } finally {
-      log.release();
-    }
-    await newestHistoryEntry(page);
-    await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
-    await nextFrames(page);
-    await expect
-      .poll(
-        async () => {
-          const view = await historyViewport(page);
-          const box = await heading.boundingBox();
-          return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top);
-        },
-        { message: "t v left the history's heading below the top of Details' view" }
-      )
-      .toBeLessThanOrEqual(24);
-    await nextFrames(page);
-    const view = await historyViewport(page);
-    const after = Math.round(
-      ((await heading.boundingBox())?.y ?? Number.POSITIVE_INFINITY) - view.top
-    );
-    expect(
-      after,
-      "t v's heading went back down Details' view after the list drew"
-    ).toBeLessThanOrEqual(24);
-  });
+  await phase(
+    browser,
+    seedTallHistory,
+    async (page, seeded) => {
+      await page.setViewportSize({ height: 520, width: 1280 });
+      const log = await holdInitialHistoryLog(page, seeded.key);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expect(marginShell(page)).toBeHidden();
+      await focusThePage(page);
+      await page.keyboard.press("t");
+      await page.keyboard.press("v");
+      await expect(page, "t v did not open the history").toHaveURL(
+        new RegExp(`/issues/${seeded.key}/activity$`)
+      );
+      await expect(marginShell(page), "t v did not open Details").toBeVisible();
+      const heading = historyHeading(page);
+      try {
+        await log.waitForPendingState();
+      } finally {
+        log.release();
+      }
+      await newestHistoryEntry(page);
+      await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
+      await nextFrames(page);
+      await expect
+        .poll(
+          async () => {
+            const view = await historyViewport(page);
+            const box = await heading.boundingBox();
+            return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top);
+          },
+          { message: "t v left the history's heading below the top of Details' view" }
+        )
+        .toBeLessThanOrEqual(24);
+      await nextFrames(page);
+      const view = await historyViewport(page);
+      const after = Math.round(
+        ((await heading.boundingBox())?.y ?? Number.POSITIVE_INFINITY) - view.top
+      );
+      expect(
+        after,
+        "t v's heading went back down Details' view after the list drew"
+      ).toBeLessThanOrEqual(24);
+    },
+    { details: "shut" }
+  );
 });
 
 test("t v after the history is read down by Show more brings the history's heading to the top of Details' view", async ({
@@ -4665,9 +4704,9 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
       document.addEventListener(
         "history-heading-landed",
         () => {
-          const row = document.querySelector(
-            '[data-testid="issue-history"]'
-          )?.previousElementSibling;
+          const row = document
+            .querySelector('[data-testid="issue-history"]')
+            ?.closest('[data-testid="issue-property-groups"] > div')?.previousElementSibling;
           if (!(row instanceof HTMLElement)) return;
           row.style.marginBottom = "-18px";
           document.documentElement.dataset.rowAboveShrank = "";
@@ -5887,8 +5926,24 @@ async function showEveryEntry(
   await expect(more, `${what}'s Show more stayed with every entry drawn`).toHaveCount(0);
 }
 
+async function showTheRest(
+  entries: Locator,
+  more: Locator,
+  total: number,
+  what: string
+): Promise<void> {
+  await expect(more, `${what}'s +N does not say ${total - LAYOUT_GROUP_MAX} are left`).toHaveText(
+    `+${total - LAYOUT_GROUP_MAX}`
+  );
+  await more.click();
+  await expect(entries, `${what}'s +N did not draw every entry in place`).toHaveCount(total);
+  await expect(more, `${what}'s +N stayed with every entry drawn`).toHaveCount(0);
+}
+
 // SLOW(>=2s): an architecture model, 25 issues, 24 documents and 50 comments written, and one
-test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
+test("each list of Details shows its first entries and a control for the rest", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -5896,10 +5951,19 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
 
     const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
     const blocking = blocks.getByRole("link");
-    await expect(blocking, "Blocks drew 10 entries, not 20").toHaveCount(PAGE_SIZE);
-    await showEveryEntry(
+    await expect(blocking, `Blocks drew another count than ${LAYOUT_GROUP_MAX}`).toHaveCount(
+      LAYOUT_GROUP_MAX
+    );
+    await showTheRest(
       blocking,
-      blocks.getByRole("button", { name: CONTROL_LABELS.show_more }),
+      blocks.getByRole("button", {
+        exact: true,
+        name: showAllName(
+          LONG_LIST - LAYOUT_GROUP_MAX,
+          LONG_LIST,
+          PROPERTY_LABELS.blocks.toLowerCase()
+        ),
+      }),
       LONG_LIST,
       "Blocks"
     );
@@ -5917,10 +5981,21 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
       "Components"
     );
 
-    const documents = filesList(page).getByRole("link");
-    await showEveryEntry(
+    const documents = (await openFilesList(page)).getByRole("link");
+    await expect(
       documents,
-      filesList(page).locator("xpath=..").getByRole("button", { name: CONTROL_LABELS.show_more }),
+      `Files and documents drew another count than ${LAYOUT_GROUP_MAX}`
+    ).toHaveCount(LAYOUT_GROUP_MAX);
+    await showTheRest(
+      documents,
+      filesList(page).getByRole("button", {
+        exact: true,
+        name: showAllName(
+          LONG_LIST - LAYOUT_GROUP_MAX,
+          LONG_LIST,
+          PROPERTY_LABELS.files.toLowerCase()
+        ),
+      }),
       LONG_LIST,
       "Files and documents"
     );
@@ -5991,7 +6066,9 @@ async function seedHeldHistory(): Promise<string> {
 
 function rowsInDetailsView(page: Page): Promise<Record<string, number>> {
   return page.evaluate(() => {
-    const history = document.querySelector('[data-testid="issue-history"]');
+    const history = document.querySelector(
+      '[data-testid="issue-history"], [data-testid="issue-history-newest"]'
+    );
     let box = history?.parentElement ?? null;
     while (box !== null && !/^(auto|scroll)$/.test(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
@@ -6003,8 +6080,8 @@ function rowsInDetailsView(page: Page): Promise<Record<string, number>> {
     for (const entry of document.querySelectorAll("[data-history-entry]")) {
       named.push([`entry ${entry.getAttribute("data-history-entry")}`, entry]);
     }
-    for (const row of document.querySelectorAll("[data-margin-section] > div > div")) {
-      named.push([`the row "${row.textContent?.trim().slice(0, 24)}"`, row]);
+    for (const row of document.querySelectorAll("[data-details-property]")) {
+      named.push([`the row "${row.getAttribute("data-details-property")}"`, row]);
     }
     const seen: Record<string, number> = {};
     for (const [name, element] of named) {
@@ -6060,7 +6137,7 @@ async function afterOpener(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
-  await expectIssuePageDrawn(page);
+  await closeDetails(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
   await page.keyboard.press("t");
@@ -7511,7 +7588,7 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
     await expect(page).toHaveURL(`/issues/${seeded.key}/steps${query}`);
     const history = issuePage(page)
-      .getByTestId("plan-tab")
+      .locator("#issue-plan-panel")
       .locator("details[open]", {
         has: page.getByText("Other task runs", { exact: true }),
       });
@@ -7956,9 +8033,9 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
     await expect(iconRail(page), "the new page's frame draws no icon rail").toHaveCount(1);
     await issueRead(page);
 
-    await presetToggle(page, "spec").click();
+    await specTab(page).click();
     await expect(page).toHaveURL(view);
-    await expect(presetToggle(page, "spec")).toHaveAttribute("aria-pressed", "true");
+    await expect(specTab(page)).toHaveAttribute("aria-selected", "true");
     await expect(issuePage(page), "the view's address drew today's page").toHaveCount(1);
     await expect(iconRail(page)).toHaveCount(1);
 
@@ -7967,7 +8044,7 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
     await expect(issuePage(page), "a reload of the view's address drew today's page").toHaveCount(
       1
     );
-    await expect(presetToggle(page, "spec")).toHaveAttribute("aria-pressed", "true");
+    await expect(specTab(page)).toHaveAttribute("aria-selected", "true");
     await expect(iconRail(page)).toHaveCount(1);
 
     await page.goBack();

@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index a969ced..a60cabb 100644
+index 3b5504be4e01..26c907b13feb 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -39,7 +39,13 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -40,7 +40,13 @@ export const LOAD_SETTLED_EXPECTED: Record<
      requests: PAGE_LOAD,
    },
    query: {
@@ -12,14 +12,14 @@ index a969ced..a60cabb 100644
 +    // more read of the issue.
 +    loaded: "[data-planted-late-query]",
 +    requests: [
-+      { count: 3, route: "/api/v1/issues/:id" },
 +      { count: 3, route: "/api/v1/issues/:id/asks" },
++      { count: 2, route: "/api/v1/issues/:id" },
 +      ...PAGE_LOAD.filter(({ route }) => !/^\/api\/v1\/issues\/:id(?:\/asks)?$/.test(route)),
 +    ],
    },
  };
 diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
-index fd7f129..6b64529 100644
+index 39468e16017a..3081b67ebecd 100644
 --- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 @@ -1,5 +1,5 @@
@@ -30,8 +30,8 @@ index fd7f129..6b64529 100644
  import { createPortal } from "react-dom";
  
  import { issueQuery } from "../../api/queries";
-@@ -23,6 +23,41 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
-   // The page reads the issue with its documents alone; Details lists its files too.
+@@ -26,10 +26,48 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
+   // The panels see the issue's documents alone; Details lists its files too.
    const whole = useQuery(issueQuery(route.key, true)).data;
    const issue = head === undefined ? undefined : (whole ?? head.issue);
 +  // Planted fault (e2e/planted-faults/b6): a query that depends on the first answer, started on a
@@ -72,13 +72,10 @@ index fd7f129..6b64529 100644
    const [dock, holdDock] = useKeptElement();
    useDrawerPage(issue, dock);
    return (
-@@ -33,6 +68,9 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
-         <TabsHoldHistoryProvider value>
-           <IssueWritesProvider issue={issue}>
-             {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
-+        {late.data === undefined
-+          ? null
-+          : createPortal(<p data-planted-late-query="">The late query answered.</p>, over)}
-             <DetailsSlot issue={issue} route={route} />
-           </IssueWritesProvider>
-         </TabsHoldHistoryProvider>
+     <>
++      {late.data === undefined || over === null
++        ? null
++        : createPortal(<p data-planted-late-query="">The late query answered.</p>, over)}
+       {/* The dock is there before the issue is, so the body has its width from the first draw. */}
+       {beside === null ? null : createPortal(<DrawerDock onDock={holdDock} />, beside)}
+       {issue === undefined || over === null ? null : (

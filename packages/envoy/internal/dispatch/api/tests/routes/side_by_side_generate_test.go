@@ -129,8 +129,10 @@ var sideBySideCallers = sync.OnceValue(func() []callerfixture.CapturedCaller {
 func credentialMounts() []string {
 	var mounts []string
 	for _, route := range apptest.ReadOnlyTable() {
-		if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
-			mounts = append(mounts, route.Method+" "+route.Pattern)
+		for _, mount := range callerfixture.CallerMountsOf(route) {
+			if mount.Route.CreatesCredential || len(mount.Route.CreatesCredentialStates) > 0 {
+				mounts = append(mounts, mount.Name())
+			}
 		}
 	}
 	return mounts
@@ -357,6 +359,7 @@ func noItemTarget(t *testing.T, w *callerfixture.CallerWorld, mount callerfixtur
 		}, "alice"))
 		opened := apitest.DispatchRequest(t, w.Handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]string{
 			"question": "Which way does this document go?",
+			"asked_of": "alice",
 		}, "alice")
 		if opened.Code != http.StatusCreated {
 			t.Fatalf("open the narrowing document's ask: %d %s", opened.Code, opened.Body)

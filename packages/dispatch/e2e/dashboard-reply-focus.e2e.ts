@@ -119,7 +119,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       const dashboardPath = `/issues/${issue.key}/dashboard`;
       const threadPath = buildIssuePath({ key: issue.key, kind: "threads", record: thread });
       const threadEditor = dashboard
-        .locator(`[data-thread-record="${thread}"]`)
+        .locator("#issue-threads-panel [data-testid='inbox-pane']")
         .getByRole("textbox", { exact: true, name: "Reply" });
       const reconnect = Promise.withResolvers<void>();
       const reconnectPaused = Promise.withResolvers<void>();
@@ -351,7 +351,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
         await header.getByRole("button", { exact: true, name: "Edit title" }).focus();
         await expect(row).toHaveCount(0);
         expect((await getComment(thread)).replies?.map((reply) => reply.body)).toEqual([answer]);
-        await dashboard.goto(`${threadPath}?threads=1`);
+        await dashboard.goto(threadPath);
         await expect(threadEditor).toHaveValue("");
         await threadEditor.fill("Draft for Threads");
         await gotoIssue(dashboard, dashboardPath);
@@ -363,7 +363,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       );
       await expect(editor).toHaveValue(outcome === "send" ? "" : before + after);
       if (outcome === "leave") {
-        await dashboard.goto(`${threadPath}?threads=1`);
+        await dashboard.goto(threadPath);
         await expect(threadEditor).toHaveValue("Draft for Threads");
       }
     } finally {

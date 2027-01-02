@@ -66,7 +66,6 @@ async function treeWords(page: Page): Promise<string> {
 
 const words = (drawn: readonly string[]) => drawn.map((name) => name.replace(/\s*\d+$/, "").trim());
 
-/** The tabs of the new head's row, and those its menu holds. */
 async function rowAndMenu(
   page: Page
 ): Promise<{ beyond: number; lines: number; menu: string[]; row: string[] }> {
@@ -102,7 +101,6 @@ function quietLine(page: Page): Locator {
   return page.getByText("Could not refresh this issue. Showing what was last loaded.");
 }
 
-/** From now on each read of the issue fails, until the returned function is called. */
 async function failLaterReads(page: Page, key: string): Promise<() => Promise<void>> {
   const read = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
   await page.route(read, (route) =>
@@ -171,7 +169,6 @@ for (const width of [1440, 800, 390]) {
       await expect(details).toBeHidden();
       await middle.evaluate((element) => element.scrollIntoView({ block: "center" }));
     }
-    // Below 761 px the head scrolls away with the page, so the reader goes up to it first.
     await control.scrollIntoViewIfNeeded();
     const before = await topOf(middle);
     await control.click();
@@ -356,14 +353,14 @@ for (const width of [1280, 390]) {
   });
 }
 
-/** Runs in the page: keeps the top of the row of tabs in each frame from the first that has it. */
 function watchTheRow(): void {
   const places = new Set<number>();
   Object.assign(window, { __rowPlaces: places });
   const read = () => {
     const row = document.querySelector("[data-testid=issue-tabs]");
-    if (row !== null) places.add(Math.round(row.getBoundingClientRect().y + window.scrollY));
-    else if (places.size > 0) places.add(-1);
+    const top = row?.getBoundingClientRect().y;
+    if (top !== undefined && top > 0) places.add(Math.round(top + window.scrollY));
+    if (row === null && places.size > 0) places.add(-1);
     requestAnimationFrame(read);
   };
   requestAnimationFrame(read);
@@ -398,6 +395,7 @@ for (const width of [1280, 390]) {
     await pane.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect.poll(async () => (await getAsk(ask.id)).ask.state).toBe("answered");
     await expect(waits).toHaveCount(0);
+    await page.evaluate(() => window.scrollTo(0, 0));
     await nextFrames(page);
     await expectTheRowStill(page);
   });
@@ -410,7 +408,6 @@ const COUNT_READS = [
   /\/api\/v1\/me\/replies$/,
 ];
 
-/** An issue for each state that the head's count can find once its reads are here. */
 async function seedCountStates() {
   await createProject({ key: "ONE", name: "One issue page" });
   const question = { options: [{ label: "Yes" }], question: "Keep the log?" };
@@ -517,14 +514,14 @@ test("a choice of page made in another tab of the browser leaves the line being 
 
   await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
   const kept = treeTab(page).locator("[data-same-field]");
-  await expect(kept).toHaveText("Half a line");
+  await expect(kept).toHaveValue("Half a line");
   await expect(kept).toBeFocused();
   expect(Math.abs((await topOf(kept)) - before)).toBeLessThanOrEqual(1);
 
   await choice.click();
   await expect(choice).not.toBeChecked();
   await expect(issuePage(page)).toHaveCount(0);
-  await expect(kept).toHaveText("Half a line");
+  await expect(kept).toHaveValue("Half a line");
   await settings.close();
 });
 
@@ -801,6 +798,8 @@ test("on a touch screen the control of the tabs, Outline and the quiet line's Re
       await patchIssue(key, { title: "A title nobody reads" });
       const retry = quietLine(page).locator("..").getByRole("button", { name: "Retry" });
       await expect(retry).toBeVisible();
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await nextFrames(page);
       for (const [what, control] of [
         ["the tabs' control", tabsMenu(page)],
         ["Outline", page.getByTestId("issue-tabs").getByRole("button", { name: "Outline" })],

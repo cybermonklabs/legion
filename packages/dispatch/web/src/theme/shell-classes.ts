@@ -7,7 +7,6 @@ export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_S
 
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
-export const skeletonBg = surfaceMutedBg;
 export const textPrimaryOnCanvas = "text-ink-primary";
 export const textSecondaryOnCanvas = "text-ink-secondary";
 export const textSecondaryOnSurface = "text-ink-secondary";
@@ -26,7 +25,6 @@ export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";
 export const pressClearanceAround = "xl:any-pointer-coarse:py-3";
 export const pressClearanceRow = "xl:any-pointer-coarse:py-3 xl:any-pointer-coarse:*:last:gap-y-6";
 export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
-export const pressClearanceInComposer = "any-pointer-coarse:in-data-issue-composer:py-3";
 export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {
   border: "border-focus",
@@ -55,7 +53,6 @@ export const stalledDotBorder = "border-dot-warning";
 export const offlineDotBorder = "border-ink-disabled";
 export const unknownDotBorder = "border-dot-unknown";
 export const primaryButtonBg = "bg-primary text-on-accent";
-export const primaryButtonHoverBg = "hover:bg-primary-hover";
 export const primaryButtonEnabledHoverBg = "not-refused:hover:bg-primary-hover";
 export const secondaryButtonText = "text-ink-secondary";
 export const secondaryButtonBorder = "border-line-strong";
@@ -95,6 +92,5 @@ export const pageSegmentDoneBg = "bg-page-passed";
 export const backdrop50 = "bg-backdrop/50";
 export const borderTransparent = "border-transparent";
 export const textareaBorderTransparent = "[&_textarea]:border-transparent";
-export const textTransparent = "text-transparent";
 export const card = "border-line bg-surface";
 export const canvasText = "bg-canvas text-ink-primary";
