@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -81,6 +82,43 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 	wait, err = scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	wait.Current = err == nil && w.taskWaitCurrent(wait)
 	return wait, err == nil, err == nil, err
+}
+
+func ReadTaskWaitAttemptIdentity(ctx context.Context, q store.Queryer, issue, attempt string) (task, project, teamRun string, err error) {
+	err = q.QueryRow(ctx, `select task_key, team_project, team_run::text
+		from workflow_task_attempts where issue_key = $1 and id = $2`, issue, attempt).
+		Scan(&task, &project, &teamRun)
+	return
+}
+
+// WorkerTaskWaitReply reads the accepted reply for this exact worker declaration.
+func WorkerTaskWaitReply(ctx context.Context, tx pgx.Tx, issue, id string, proof report.TaskWaitProof, digest []byte) ([]byte, error) {
+	var attempt, session string
+	var launch uint64
+	var keptDigest, reply []byte
+	err := tx.QueryRow(ctx, `select attempt::text, launch, session, worker_request_digest, worker_reply
+		from workflow_task_waits where issue_key = $1 and id = $2::uuid`, issue, id).
+		Scan(&attempt, &launch, &session, &keptDigest, &reply)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if attempt != proof.Attempt || launch != proof.Launch || session != proof.Session || !bytes.Equal(keptDigest, digest) {
+		return nil, ErrTaskStale
+	}
+	return reply, nil
+}
+
+// KeepWorkerTaskWaitReply saves the first response in the transaction that declares the wait.
+func KeepWorkerTaskWaitReply(ctx context.Context, tx pgx.Tx, issue, id string, digest, reply []byte) error {
+	kept, err := tx.Exec(ctx, `update workflow_task_waits set worker_request_digest = $3, worker_reply = $4
+		where issue_key = $1 and id = $2::uuid and worker_reply is null`, issue, id, digest, reply)
+	if err == nil && kept.RowsAffected() != 1 {
+		return ErrTaskStale
+	}
+	return err
 }
 
 func (w *TaskWorkflow) EndTaskWait(ctx context.Context, tx pgx.Tx, id string, end report.TaskWaitEnd, now time.Time) (report.TaskWait, bool, error) {

@@ -88,46 +88,14 @@ func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxR
 	if attempt == nil || converted.Plan == nil {
 		return fmt.Errorf("retained wait %s has no imported attempt %s", held.ID, held.Attempt)
 	}
-	i := slices.IndexFunc(converted.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == attempt.Task })
-	if i < 0 || len(attempt.Launches) == 0 {
-		return fmt.Errorf("retained wait %s has no imported launch for %s", held.ID, held.Attempt)
+	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", held.ID, held.WaitingOn)
+	told, err := r.tellRetainedWorker(ctx, row, *converted.Plan, *attempt, held.ID, held.Session, text)
+	if err != nil {
+		return err
 	}
-	binding := attempt.Launches[len(attempt.Launches)-1]
 	source := "its launch ended"
-	if binding.Session == held.Session && !binding.Retired {
-		client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
-		if !ok {
-			return fmt.Errorf("cannot read task authority for retained wait %s", held.ID)
-		}
-		key := claim.TaskLaunch{Issue: row.Issue, Task: importedTaskKey(converted.Plan.Tasks[i].WorkflowTask), Attempt: held.Attempt, Launch: binding.Number}
-		proof := claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: binding.BindingID}
-		eligible, err := client.TaskLaunchEligible(ctx, key, held.Session, proof)
-		if err != nil {
-			return err
-		}
-		if eligible {
-			paused, err := store.ReadOnly(ctx, r.pool, "read the project pause for the retained wait", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-				var paused bool
-				err := tx.QueryRow(ctx, `select exists (
-					select 1 from project_pauses where project = $1 and ended_at is null)`, r.dispatchProject).Scan(&paused)
-				return paused, err
-			})
-			if err != nil {
-				return err
-			}
-			if paused {
-				return wait.Errorf("retained wait %s waits for project %s to resume", held.ID, r.dispatchProject)
-			}
-			if r.reportSender == nil {
-				return fmt.Errorf("cannot deliver retained wait %s without a session sender", held.ID)
-			}
-			text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", held.ID, held.WaitingOn)
-			if err := r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-				Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
-				return err
-			}
-			source = "its time came"
-		}
+	if told {
+		source = "its time came"
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update step_starts set declared_wait = declared_wait ||
@@ -136,4 +104,93 @@ func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxR
 			row.Issue, held.ID, held.Session, r.now(), source, "wait-due:"+held.ID)
 		return err
 	})
+}
+
+func (r *outbox) tellRetainedWorker(ctx context.Context, row record.OutboxRow, plan dispatch.TaskImportPlan, attempt dispatch.TaskImportAttempt,
+	waitID, session, text string,
+) (bool, error) {
+	i := slices.IndexFunc(plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == attempt.Task })
+	if i < 0 || len(attempt.Launches) == 0 {
+		return false, fmt.Errorf("retained wait %s has no imported launch for %s", waitID, attempt.ID)
+	}
+	binding := attempt.Launches[len(attempt.Launches)-1]
+	if binding.Session != session || binding.Retired {
+		return false, nil
+	}
+	client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return false, fmt.Errorf("cannot read task authority for retained wait %s", waitID)
+	}
+	key := claim.TaskLaunch{Issue: row.Issue, Task: importedTaskKey(plan.Tasks[i].WorkflowTask), Attempt: attempt.ID, Launch: binding.Number}
+	proof := claim.TaskLaunchProof{TeamRun: attempt.TeamRun, BindingID: binding.BindingID}
+	eligible, err := client.TaskLaunchEligible(ctx, key, session, proof)
+	if taskCustodyRefusal(err) || err == nil && !eligible {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	paused, err := store.ReadOnly(ctx, r.pool, "read the project pause for the retained wait", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var paused bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from project_pauses where project = $1 and ended_at is null)`, r.dispatchProject).Scan(&paused)
+		return paused, err
+	})
+	if err != nil {
+		return false, err
+	}
+	if paused {
+		return false, wait.Errorf("retained wait %s waits for project %s to resume", waitID, r.dispatchProject)
+	}
+	if r.reportSender == nil {
+		return false, fmt.Errorf("cannot deliver retained wait %s without a session sender", waitID)
+	}
+	if err := r.reportSender(ctx, notify.Message{Target: session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
+	if payload.Op != "start" || payload.WaitID == "" || payload.Role == claim.RoleArchitect {
+		return false, nil
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, r.pool, row.Issue)
+	if err != nil || stage.ID == "" {
+		return false, err
+	}
+	if !stage.Imported {
+		return true, wait.Routine(wait.Errorf("the word of wait %s waits for the task import of %s", payload.WaitID, row.Issue))
+	}
+	var converted dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(stage.Payload, &converted); err != nil {
+		return true, err
+	}
+	run, err := store.ReadOnly(ctx, r.pool, "read the run of a retained wait", func(ctx context.Context, tx pgx.Tx) (store.LegacyTaskRun, error) {
+		var run store.LegacyTaskRun
+		var kept json.RawMessage
+		err := tx.QueryRow(ctx, `select to_jsonb(r) from retained_runs r where issue = $1 and declared_wait->>'id' = $2`,
+			row.Issue, payload.WaitID).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return run, nil
+		}
+		if err == nil {
+			err = json.Unmarshal(kept, &run)
+		}
+		return run, err
+	})
+	if err != nil {
+		return true, err
+	}
+	var told bool
+	attempt := findImportAttempt(converted.Attempts, run.ID(row.Issue))
+	if run.Wait != nil && attempt != nil && len(attempt.Launches) != 0 && converted.Plan != nil {
+		if told, err = r.tellRetainedWorker(ctx, row, *converted.Plan, *attempt, payload.WaitID, run.Wait.Session, payload.Task); err != nil {
+			return true, err
+		}
+	}
+	r.log.Info("outbox word of a wait from before the task import; nothing was started", "row", row.ID, "issue", row.Issue,
+		"wait", payload.WaitID, "role", payload.Role, "told", told)
+	return true, nil
 }

@@ -60,6 +60,7 @@ type Options struct {
 	OperatorToken        string
 	StateToken           string
 	Controller           ControllerStore
+	ControllerLock       *sync.Mutex
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
@@ -99,6 +100,7 @@ type Options struct {
 	Record               record.Store
 	Dispatch             dispatch.Client
 	TakeTask             TaskTaker
+	DaemonURL            string
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
@@ -168,7 +170,7 @@ type server struct {
 	backend              func(role claim.Role) runtime.Backend
 	agentRun             func(claim.Token, uint64) bool
 	agentOrders          AgentOrders
-	controllerMu         sync.Mutex
+	controllerMu         *sync.Mutex
 	tokens               appauth.Source
 	served               func(ghrepo.Repository) bool
 	renames              ghrepo.Renames
@@ -176,6 +178,7 @@ type server struct {
 	githubAPI            string
 	leakCheck            leakguard.Setting
 	grants               *credential.Grants
+	proofs               *agentProofs
 	releaser             store.TreeReleaser
 	trees                TreeLifecycles
 	experiments          []config.Experiment
@@ -262,6 +265,7 @@ func newServer(opts Options) *server {
 		project:              opts.Project,
 		dispatchProject:      opts.DispatchProject,
 		controller:           opts.Controller,
+		controllerMu:         cmp.Or(opts.ControllerLock, new(sync.Mutex)),
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,
 		repositoryRoles:      opts.RepositoryRoles,
@@ -286,6 +290,7 @@ func newServer(opts Options) *server {
 		source:               opts.ExperimentSource,
 		now:                  completion.now,
 		grants:               opts.Grants,
+		proofs:               newAgentProofs(opts.DaemonURL, completion.now),
 		pool:                 opts.Pool,
 		handlers:             opts.Handlers,
 		prepare:              opts.PrepareRepository,
@@ -401,15 +406,15 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.removedGateRoute},
-		{"POST /legion/v1/plans/register", s.registerPlan},
-		{"POST " + taskTakePath, s.takeTask},
+		{"POST /legion/v1/plans/register", s.byProof(s.registerPlan)},
+		{"POST " + taskTakePath, s.byProof(s.takeTask)},
 		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
 		{"POST /legion/v1/stall/stopped", s.stallStopped},
 		{"POST /legion/v1/signoff", s.signOff},
-		{"POST /legion/v1/roots/close", s.closeRoot},
+		{"POST /legion/v1/roots/close", s.byProof(s.closeRoot)},
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},

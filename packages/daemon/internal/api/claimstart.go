@@ -301,6 +301,23 @@ func (s *server) phaseForRetry(ctx context.Context, recorded *record.Issue, role
 	})
 }
 
+// startNeedsSlot reports whether the claim's phase runs on an admission slot that its issue does not hold.
+func (s *server) startNeedsSlot(ctx context.Context, c supervise.Claim) (bool, error) {
+	if !isPhaseWorker(c.Role) || s.pool == nil {
+		return false, nil
+	}
+	recorded, err := s.recordedIssue(ctx, c.Issue)
+	if err != nil {
+		return false, err
+	}
+	working, err := s.phaseForRetry(ctx, recorded, c.Role, c.Token)
+	if err != nil || working == "" {
+		return false, err
+	}
+	_, waits, err := s.restartedIssue(ctx, c.Issue, working)
+	return waits != nil, err
+}
+
 func (s *server) restartedIssue(ctx context.Context, issue string, working phase.Phase) (recorded *record.Issue, waits *slotWait, err error) {
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		waits = nil
