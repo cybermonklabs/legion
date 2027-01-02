@@ -2,7 +2,9 @@
 // cannot run (it fetches its source from github.com alone, and only a file:// backend takes a test's source): the
 // tool's publish of one built base to each bucket of the pair at once, under the generation name build gives a pod
 // (podGeneration), with the tip fetched when the pod starts. The tool is the one at spec.root: the tool itself, or a
-// negative control's copy. Prints { generation, state, buckets } as build does, and exits 1 when a bucket failed.
+// negative control's copy. When spec.branch names a file, the pod reads the branch again (publish's retip) from it:
+// the commit the file holds, or a failed read when the file cannot be read. Prints { generation, state, buckets } as
+// build does, and exits 1 when a bucket failed.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,6 +26,16 @@ fs.mkdirSync(spec.workdir, { recursive: true });
 const compressed = path.join(spec.workdir, "codegraph.db.zst");
 fs.writeFileSync(compressed, database);
 const names = objectNames(spec.repo, spec.repositoryId, spec.engine, generation);
+const retip = spec.branch
+  ? () => {
+      const readAt = Date.now();
+      try {
+        return { commit: fs.readFileSync(spec.branch, "utf8").trim(), readAt };
+      } catch {
+        return null;
+      }
+    }
+  : null;
 const buckets = {};
 await Promise.all(
   Object.entries(spec.buckets).map(async ([region, bucket]) => {
@@ -44,6 +56,7 @@ await Promise.all(
         opts: { repo: spec.repo, repositoryId: spec.repositoryId },
         engine: { cli: "1.6.4", settings: {} },
         hash: spec.engine,
+        retip,
       });
     } catch (error) {
       buckets[region] = { result: "failed", reason: String(error.message || error) };

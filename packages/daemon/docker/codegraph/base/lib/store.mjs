@@ -22,7 +22,9 @@ export { PreconditionFailed };
 export function openBackend(spec, env = process.env) {
   if (!spec || spec === "gcs") return createGcsBackend({ env });
   if (spec.startsWith("file://")) return createFileBackend(spec.slice("file://".length));
-  throw new Error(`unknown backend ${spec}: use gcs or file:///<dir>`);
+  throw Object.assign(new Error("unknown backend: use gcs or a file:// URL of a directory"), {
+    code: "unknown-backend",
+  });
 }
 
 // The live JSON object at name with the generation it was read at, or null when there is none.

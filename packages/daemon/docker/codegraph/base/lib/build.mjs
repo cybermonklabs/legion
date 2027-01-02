@@ -32,10 +32,13 @@ import {
   runReceiptName,
   SOURCES_NAME,
   usableEntries,
+  validGeneration,
+  validJobName,
   validRepo,
 } from "./model.mjs";
 import { indexDirName } from "./origin.mjs";
 import { removeTree } from "./podstore.mjs";
+import { errorReason } from "./reason.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -46,6 +49,19 @@ class Refusal extends Error {}
 function lineCount(text) {
   if (!text) return 0;
   return text.split("\n").filter(Boolean).length;
+}
+
+// What the build prints of an error. An error the tool threw itself, with no code (an Error, a Cloud Storage status
+// error, PreconditionFailed), keeps its text: fixed words with bucket and object names, generations, HTTP statuses, exit
+// codes and counts, such as "git fetch exited 128 (3 lines on stderr, not shown)". No such text holds a value a caller
+// gave: the build refuses a Job name or pod UID that is not one before it starts (review 3-7), and a name check of
+// model.mjs throws with a code. Any other error, whose message can name a path (a system error names its file), gives
+// errorReason: its code or name.
+function buildReason(error) {
+  return error?.code === undefined &&
+    (error?.name === "Error" || error instanceof PreconditionFailed)
+    ? error.message
+    : errorReason(error);
 }
 
 function fileBackend(opts) {
@@ -108,7 +124,9 @@ export function parseBuildArgs(args) {
         i++;
         break;
       default:
-        throw new Refusal(`unknown build argument ${flag}`);
+        throw new Refusal(
+          `unknown build argument ${/^--[a-z][a-z0-9-]*$/.test(flag) ? flag : "(not a flag name)"}`
+        );
     }
   }
   if (!validRepo(opts.repo))
@@ -155,10 +173,18 @@ async function measured(command, args, options) {
     peak = Math.max(peak, total);
   };
   const timer = setInterval(sample, 250);
-  const status = await new Promise((resolve) =>
-    child.on("close", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] || 0)))
-  );
-  clearInterval(timer);
+  let status;
+  try {
+    status = await new Promise((resolve, reject) => {
+      // A command that cannot start (a missing file, no execute bit) emits error and no exit status.
+      child.on("error", reject);
+      child.on("close", (code, signal) =>
+        resolve(code ?? 128 + (os.constants.signals[signal] || 0))
+      );
+    });
+  } finally {
+    clearInterval(timer);
+  }
   return { status, wallMs: Date.now() - start, peakRssBytes: peak, stderrLines };
 }
 
@@ -271,7 +297,7 @@ function sourceGit(label, args, { broker, repo, genv }) {
 // Fetches the tip of refs/heads/<branch> at depth 1 into dir: { commit, tree, observedAt }. observedAt is the time in
 // milliseconds when the fetch began: the entry's runSequence, which orders builds by when they saw the branch, not by
 // the commit's own time, which can repeat or go back. The start of a fetch does not order what the remote answered two
-// fetches, so a build reads the branch again before it gives its commit nothing for a later entry (place).
+// fetches, so a build reads the branch again before it places its commit against an entry of another commit (place).
 async function fetchTip({ dir, url, branch, broker, repo, env }) {
   const protocol = url.startsWith("file://") ? "file" : "https";
   const genv = sourceGitEnv(env, protocol);
@@ -338,7 +364,7 @@ function tipReader({ dir, url, branch, broker, repo, env }) {
       return { commit: /^[0-9a-f]{40}$/.test(named ?? "") ? named : null, readAt };
     } catch (error) {
       process.stderr.write(
-        `codegraph-base build: the branch could not be read again: ${error.message}\n`
+        `codegraph-base build: the branch could not be read again: ${buildReason(error)}\n`
       );
       return null;
     }
@@ -498,6 +524,16 @@ export async function build(args, env = process.env) {
     code: 2,
     result: { state: "error", repo: opts.repo, repositoryId: opts.repositoryId, reason },
   });
+  // The receipt's Job name and pod UID, before any request, fetch or bucket write: a value that is not one refuses the
+  // build, and the refusal names no part of it, which a caller gave and can be a path (review 3-7).
+  const job = opts.job || env.POD_JOB_NAME || "cgb-manual";
+  const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
+  if (!validJobName(job))
+    return refuse(
+      "--job (else POD_JOB_NAME) must be a Kubernetes Job name: lowercase letters, digits, '-' and '.', led by a letter or digit"
+    );
+  if (!validGeneration(podUID))
+    return refuse("--pod-uid (else POD_UID) must be a pod UID: a lowercase UUID");
   const config = loadConfig(env);
   // Who runs this, before anything else (c-r10): the builder's Google account, or the test builder's on the test pair.
   // A test with a file:// backend names the account in CODEGRAPH_BASES_TEST_IDENTITY instead of the metadata server.
@@ -534,8 +570,6 @@ export async function build(args, env = process.env) {
   }
   const backend = openBackend(opts.backend || "gcs", env);
   const { engine, hash } = readEngine(engineRoot(env), env);
-  const job = opts.job || env.POD_JOB_NAME || "cgb-manual";
-  const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
   const result = {
     state: "error",
     repo: opts.repo,
@@ -580,8 +614,8 @@ export async function build(args, env = process.env) {
       "00000000-0000-4000-8000-000000000000"
     ).index;
     // The same decision publish makes again at the compare-and-swap (place): a bucket whose newest usable entry names
-    // this commit is done; one whose newest usable entry came from a later tip fetch gets nothing from this one, unless
-    // the branch read again still names this commit. A usable entry's manifest and database live at the generations it
+    // this commit is done; one whose newest usable entry names another commit gets nothing from this one unless the
+    // branch read again still names this commit. A usable entry's manifest and database live at the generations it
     // names.
     const todo = [];
     for (const region of regions) {
@@ -595,7 +629,7 @@ export async function build(args, env = process.env) {
       } catch (error) {
         result.buckets[region] = { result: "failed" };
         process.stderr.write(
-          `codegraph-base build: cannot read the index in ${bucket}: ${error.message}\n`
+          `codegraph-base build: cannot read the index in ${bucket}: ${buildReason(error)}\n`
         );
       }
     }
@@ -678,7 +712,7 @@ export async function build(args, env = process.env) {
             } catch (error) {
               result.buckets[region] = { result: "failed" };
               process.stderr.write(
-                `codegraph-base build: publishing to ${bucket} failed: ${error.message}\n`
+                `codegraph-base build: publishing to ${bucket} failed: ${buildReason(error)}\n`
               );
             }
           })
@@ -699,7 +733,7 @@ export async function build(args, env = process.env) {
             if (error instanceof PreconditionFailed) return;
             result.buckets[region] = { result: "failed" };
             process.stderr.write(
-              `codegraph-base build: writing the list to ${bucket} failed: ${error.message}\n`
+              `codegraph-base build: writing the list to ${bucket} failed: ${buildReason(error)}\n`
             );
           }
         })
@@ -716,7 +750,7 @@ export async function build(args, env = process.env) {
     code = results.includes("failed") ? 1 : 0;
   } catch (error) {
     result.state = "failed";
-    result.reason = String(error.message || error);
+    result.reason = buildReason(error);
     for (const region of Object.keys(opts.buckets))
       if (result.buckets[region]?.result !== "published")
         result.buckets[region] = { result: "failed" };
@@ -747,22 +781,26 @@ export function ordering(index, commit, runSequence, gone = new Set()) {
 }
 
 // The place of a build of tip against index, as ordering gives it, and the runSequence of its entry: { decided,
-// runSequence }. Where the newest usable entry names another commit from a tip fetch at or after this build's, the
-// start of the two fetches need not order what the remote answered them (review finding 2), so the branch is read again
-// (retip). A branch that still names this build's commit names it after each entry of index was observed, since each
-// was listed before this read began: the build is the newest observation. Its entry then takes the time the read
-// began, or one more than the highest runSequence of the usable entries when a clock put that later, so that it orders
-// last by runSequence too. A branch that names another commit, or a read that fails, leaves the build superseded.
+// runSequence }. Where the newest usable entry names another commit, the branch is read again (retip) before the build
+// is placed either side of it: the start of two fetches does not order what the remote answered them, either way round
+// (review finding 2, review 3-2). A branch that still names this build's commit names it after each entry of index was
+// observed, since each was listed before this read began: the build is the newest observation, and appends. Its entry
+// takes the time its fetch began when that orders it last by runSequence already; else the time the read began, or one
+// more than the highest runSequence of the usable entries when a clock put that later, so that it orders last by
+// runSequence too. A branch that names another commit, or a read that fails, leaves the build superseded, whatever the
+// runSequence says. With no retip (none given) the index decides alone.
 async function place(index, tip, gone, retip) {
+  const usable = usableEntries(index).filter((entry) => !gone.has(entry.generation));
   const decided = ordering(index, tip.commit, tip.observedAt, gone);
-  if (decided?.result !== "superseded" || !retip) return { decided, runSequence: tip.observedAt };
+  if (!retip || usable.length === 0 || decided?.result === "skipped")
+    return { decided, runSequence: tip.observedAt };
   const again = await retip();
-  if (again?.commit !== tip.commit) return { decided, runSequence: tip.observedAt };
+  if (again?.commit !== tip.commit)
+    return { decided: { result: "superseded" }, runSequence: tip.observedAt };
+  if (!decided) return { decided, runSequence: tip.observedAt };
   const runSequence = Math.max(
     again.readAt,
-    ...usableEntries(index)
-      .filter((entry) => !gone.has(entry.generation))
-      .map((entry) => (entry.runSequence ?? 0) + 1)
+    ...usable.map((entry) => (entry.runSequence ?? 0) + 1)
   );
   return { decided: ordering(index, tip.commit, runSequence, gone), runSequence };
 }
@@ -914,7 +952,7 @@ export async function publish({
     });
   } catch (error) {
     process.stderr.write(
-      `codegraph-base build: the retention step in ${bucket} failed: ${error.message}\n`
+      `codegraph-base build: the retention step in ${bucket} failed: ${buildReason(error)}\n`
     );
   }
   return { result: "published", entry: generation };
@@ -1020,7 +1058,7 @@ async function writeReceipts({ backend, opts, hash, job, podUID, result, env, ac
   try {
     name = runReceiptName(opts.repo, opts.repositoryId, hash, job, podUID);
   } catch (error) {
-    process.stderr.write(`codegraph-base build: no receipt: ${error.message}\n`);
+    process.stderr.write(`codegraph-base build: no receipt: ${buildReason(error)}\n`);
     return;
   }
   const receipt = {

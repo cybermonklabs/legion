@@ -40,6 +40,8 @@ const AMOUNTS = { cpu: "4", memory: "16Gi", "ephemeral-storage": "60Gi" };
 const COMMIT = /^[0-9a-f]{40}$/;
 const REPOSITORY_ID = /^[1-9][0-9]*$/;
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9._/-]+(?<![./])$/;
+// A flag name: what an unknown-argument refusal echoes of its argument, which can be any text (a path).
+const FLAG = /^--[a-z][a-z0-9-]*$/;
 
 class HttpError extends Error {
   constructor(what, status) {
@@ -318,7 +320,7 @@ export function parseArgs(args) {
     } else if (Object.hasOwn(repeated, flag)) {
       repeated[flag].push(inline ?? args[++i] ?? "");
     } else {
-      throw new Error(`trigger: unknown argument ${flag}`);
+      throw new Error(`trigger: unknown argument ${FLAG.test(flag) ? flag : "(not a flag name)"}`);
     }
   }
   if (!flags.has("--once")) throw new Error("trigger runs one pass and exits: pass --once");

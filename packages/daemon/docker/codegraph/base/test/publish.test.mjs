@@ -255,16 +255,67 @@ test("publish lists a commit the branch still names above an entry whose runSequ
   );
 });
 
-test("publish reads the branch only to decide against an entry of a later tip fetch of another commit", async () => {
+test("publish gives a commit nothing above an entry of another commit from an earlier tip fetch when the branch read again names another commit or cannot be read, and removes its objects (review 3-2)", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  const listed = built(dir, backend, 2000);
+  assert.equal((await publish(listed)).result, "published", "CONTROL: the first base publishes");
+  // These builds' fetches began after the listed one's (3000), and fetched a commit the branch no longer names.
+  const stale = built(dir, backend, 3000);
+  const reads = [];
+  assert.deepEqual(
+    await publish({ ...stale, retip: branchAt(listed.tip.commit, 3500, reads) }),
+    { result: "superseded" },
+    "a branch that names the listed commit"
+  );
+  assert.equal(reads.length, 1, "one read of the branch");
+  const unread = built(dir, backend, 3000);
+  assert.deepEqual(
+    await publish({ ...unread, retip: () => null }),
+    { result: "superseded" },
+    "a read that fails"
+  );
+  for (const base of [stale, unread])
+    for (const part of ["manifest", "database"])
+      assert.equal(await backend.stat("west", base.names[part]), null, `its ${part} is removed`);
+  assert.deepEqual(
+    (await readJson(backend, "west", listed.names.index)).value.entries.map((e) => e.generation),
+    [listed.generation]
+  );
+  // CONTROL: a branch that names the build's commit lists it newest, last by runSequence.
+  const current = built(dir, backend, 3000);
+  assert.deepEqual(await publish({ ...current, retip: branchAt(current.tip.commit, 3500) }), {
+    result: "published",
+    entry: current.generation,
+  });
+  const [first, second] = (await readJson(backend, "west", listed.names.index)).value.entries;
+  assert.deepEqual([first.generation, second.generation], [listed.generation, current.generation]);
+  assert.ok(second.runSequence > first.runSequence, "the newest entry orders last by runSequence");
+});
+
+test("publish reads the branch only when the newest usable entry names another commit", async () => {
   const dir = tmpdir();
   const backend = createFileBackend(path.join(dir, "buckets"));
   const reads = [];
   const first = built(dir, backend, 2000);
-  const retip = branchAt(first.tip.commit, 0, reads);
-  assert.equal((await publish({ ...first, retip })).result, "published", "no index");
-  const later = built(dir, backend, 3000);
-  assert.equal((await publish({ ...later, retip })).result, "published", "a later tip fetch");
-  const same = built(dir, backend, 4000, later.tip.commit);
-  assert.equal((await publish({ ...same, retip })).result, "skipped", "the listed commit");
-  assert.deepEqual(reads, [], "no read of the branch");
+  assert.equal(
+    (await publish({ ...first, retip: branchAt(first.tip.commit, 2500, reads) })).result,
+    "published",
+    "no index"
+  );
+  assert.deepEqual(reads, [], "no read of the branch over no index");
+  const same = built(dir, backend, 3000, first.tip.commit);
+  assert.equal(
+    (await publish({ ...same, retip: branchAt(first.tip.commit, 3500, reads) })).result,
+    "skipped",
+    "the listed commit"
+  );
+  assert.deepEqual(reads, [], "no read of the branch for the listed commit");
+  const later = built(dir, backend, 4000);
+  assert.equal(
+    (await publish({ ...later, retip: branchAt(later.tip.commit, 4500, reads) })).result,
+    "published",
+    "a later tip fetch of another commit"
+  );
+  assert.deepEqual(reads, [4500], "one read of the branch above an entry of another commit");
 });

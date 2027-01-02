@@ -3,13 +3,16 @@
 //   no base   the launcher reports base-missing (3); CodeGraph runs nothing, neither a full build nor sync; no index.
 //   a base    the index comes from the base (ready), then CodeGraph's sync runs on it with the command as given; no
 //             full build.
+// A database without CodeGraph's schema, as an interrupted init leaves, is no index to the launcher, as it is none to
+// intercept (check.mjs indexReady; review 3-5).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { HISTORY, publish, REPO } from "./flow-helpers.mjs";
-import { checkoutAt, env, repo } from "./helpers.mjs";
+import { checkoutAt, env, FAKE_CLI, repo } from "./helpers.mjs";
 import { REAL } from "./mutant.mjs";
 import { fullBuilds, initOrIndex, launcherImage, withStub } from "./stub-argv/rows.mjs";
 
@@ -68,5 +71,35 @@ describe("c-r10 sync through the launcher", { concurrency: 2 }, () => {
       `the user's sync did not run last as given: ${JSON.stringify(calls)}`
     );
     assert.equal(fullBuilds(e, since, checkout), 0);
+  });
+
+  test("codegraph sync over a database that an interrupted init left, with no base, says base-missing and runs nothing (review 3-5)", () => {
+    const { stub, checkout, sync } = scene({ based: false });
+    const db = path.join(checkout, ".codegraph", "codegraph.db");
+    fs.mkdirSync(path.dirname(db));
+    const handle = new DatabaseSync(db);
+    handle.exec("CREATE TABLE left_behind (x INTEGER); INSERT INTO left_behind VALUES (1);");
+    handle.close();
+    const result = sync(["sync"], checkout);
+    assert.match(
+      result.stderr,
+      new RegExp(`CodeGraph base: base-missing for ${REPO} `),
+      result.stderr
+    );
+    assert.equal(result.code, 3, result.stderr);
+    assert.deepEqual(stub.calls(), [], "CodeGraph ran over a database without its schema");
+  });
+
+  test("CONTROL: codegraph sync over an index runs CodeGraph's sync alone", () => {
+    const { stub, checkout, sync } = scene({ based: false });
+    execFileSync(FAKE_CLI, ["init", checkout], { stdio: "ignore" });
+    const result = sync(["sync"], checkout);
+    assert.equal(result.code, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /CodeGraph base:/);
+    assert.deepEqual(
+      stub.calls().map((c) => c.args),
+      [["sync"]],
+      "the launcher did not run CodeGraph's sync alone over an index"
+    );
   });
 });

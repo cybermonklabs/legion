@@ -74,7 +74,9 @@ export function readEngine(root = engineRoot(), env = process.env) {
   const { EXTRACTION_VERSION } = require(path.join(dist, "extraction", "extraction-version.js"));
   const { CURRENT_SCHEMA_VERSION } = require(path.join(dist, "db", "migrations.js"));
   if (!cli || !Number.isInteger(EXTRACTION_VERSION) || !Number.isInteger(CURRENT_SCHEMA_VERSION))
-    throw new Error(`cannot read the engine's version at ${root}`);
+    throw Object.assign(new Error("cannot read the engine's version"), {
+      code: "engine-unreadable",
+    });
   const settings = {};
   for (const name of ENGINE_SETTINGS) {
     const value = env[name]?.trim();

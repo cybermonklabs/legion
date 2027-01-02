@@ -77,7 +77,13 @@ export function indexDirName(env = process.env) {
   return raw;
 }
 
-export class ClassifyError extends Error {}
+// A checkout that cannot be classified. Its code (not-a-directory, git-cannot-run) is what a log line prints.
+export class ClassifyError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
 
 // { state: "listed"|"unlisted", root, repo, repositoryId, defaultBranch, indexDir } of the checkout that holds dir. It is
 // listed when either of its origins is: the URL Git uses (insteadOf applied) or the configured remote.origin.url, so a
@@ -90,12 +96,12 @@ export function classify(dir, sources, env = process.env) {
     real = fs.realpathSync(dir);
     if (!fs.statSync(real).isDirectory()) throw new Error("not a directory");
   } catch {
-    throw new ClassifyError(`${dir} is not a directory`);
+    throw new ClassifyError("the path to classify is not a directory", "not-a-directory");
   }
   try {
     execFileSync("git", ["--version"], { stdio: "ignore" });
   } catch {
-    throw new ClassifyError("git cannot run");
+    throw new ClassifyError("git cannot run", "git-cannot-run");
   }
   const top = git(real, ["rev-parse", "--show-toplevel"]);
   const root = top ? fs.realpathSync(top) : real;

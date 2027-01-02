@@ -1,6 +1,8 @@
 // How prepare publishes the index: it copies, aligns and syncs in a staging directory beside the index directory and
 // renames the database into place, so a reader sees no index or a ready one (review H5), and the index directory keeps
-// its other files and prepare's write holder (review 13). indexReady is the launcher's test of "an index is here".
+// its other files and prepare's write holder (review 13). A receipt that cannot take its path leaves the index directory
+// as it was, never with a new database and no receipt of it (review 3-8). indexReady is the launcher's test of "an index
+// is here".
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -230,6 +232,108 @@ test("a failed stock sync leaves no index and no staging directory", () => {
   assert.equal(fs.existsSync(path.join(checkout, ".codegraph", "codegraph.db")), false);
   assert.deepEqual(stagingDirs(checkout), []);
 });
+
+// What the index directory holds of the files that publication replaces: the database, its sidecars and the receipt,
+// each by its bytes (base64), or "directory".
+function published(indexDir) {
+  const state = {};
+  for (const name of [
+    "codegraph.db",
+    "codegraph.db-wal",
+    "codegraph.db-shm",
+    "codegraph.db-journal",
+    "base-receipt.json",
+  ]) {
+    const file = path.join(indexDir, name);
+    if (!fs.existsSync(file)) continue;
+    state[name] = fs.statSync(file).isDirectory()
+      ? "directory"
+      : fs.readFileSync(file).toString("base64");
+  }
+  return state;
+}
+
+// A checkout at HISTORY's third commit whose buckets hold a base of its second, with earlier(indexDir) run first.
+function checkoutWith(earlier) {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const checkout = checkoutAt(dir, commits[2]);
+  const indexDir = path.join(checkout, ".codegraph");
+  fs.mkdirSync(indexDir);
+  earlier(indexDir);
+  return { e, checkout, indexDir };
+}
+
+const EARLIER = [
+  ["no database", () => {}],
+  [
+    "the database that an interrupted init left, with its log",
+    (indexDir) => interruptedInit(path.join(indexDir, "codegraph.db")),
+  ],
+];
+
+for (const [earlier, make] of EARLIER)
+  test(`a directory at the receipt's path fails prepare before it replaces the database: the checkout keeps ${earlier} (review 3-8)`, async () => {
+    const { e, checkout, indexDir } = checkoutWith((dir) => {
+      make(dir);
+      fs.mkdirSync(path.join(dir, "base-receipt.json"));
+    });
+    const before = published(indexDir);
+    // The publish pause point, let go in advance: prepare passes it on its way to replace the database, and writes
+    // publish.reached when it does.
+    const pause = pauseAt("publish");
+    release(pause.dir, "publish");
+    const result = await start(["prepare", checkout], { ...e, ...pause.env }).done;
+    assert.deepEqual(
+      published(indexDir),
+      before,
+      `prepare changed what the index directory held: ${result.stdout}`
+    );
+    assert.equal(
+      fs.existsSync(path.join(pause.dir, "publish.reached")),
+      false,
+      "prepare went on to replace the database with a directory at the receipt's path"
+    );
+    assert.equal(result.code, 2, result.stdout);
+    assert.equal(result.json.state, "error");
+    assert.deepEqual(stagingDirs(checkout), []);
+  });
+
+for (const [earlier, make] of [
+  ...EARLIER,
+  [
+    "the database that an interrupted init left, with its log and a receipt",
+    (indexDir) => {
+      interruptedInit(path.join(indexDir, "codegraph.db"));
+      fs.writeFileSync(path.join(indexDir, "base-receipt.json"), '{"state":"ready"}\n');
+    },
+  ],
+])
+  test(`a receipt whose rename fails after the database's puts back ${earlier} (review 3-8)`, async () => {
+    const { e, checkout, indexDir } = checkoutWith(make);
+    const before = published(indexDir);
+    const pause = pauseAt("publish");
+    const run = start(["prepare", checkout], { ...e, ...pause.env });
+    try {
+      await reached(pause.dir, "publish");
+      // prepare has checked the receipt's path; the staged receipt goes, so its rename fails after the database's.
+      const staging = stagingDirs(checkout);
+      assert.equal(staging.length, 1, JSON.stringify(staging));
+      fs.rmSync(path.join(checkout, staging[0], "base-receipt.json"));
+    } finally {
+      release(pause.dir, "publish");
+    }
+    const result = await run.done;
+    assert.deepEqual(
+      published(indexDir),
+      before,
+      `prepare left a database that its receipt does not name: ${result.stdout}`
+    );
+    assert.equal(result.code, 2, result.stdout);
+    assert.equal(result.json.state, "error");
+    assert.deepEqual(stagingDirs(checkout), []);
+  });
 
 test("indexReady (and dbExists, the same function) is true only for a database with CodeGraph's schema", () => {
   assert.equal(dbExists, indexReady);

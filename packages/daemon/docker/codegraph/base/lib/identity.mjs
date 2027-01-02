@@ -3,6 +3,7 @@
 // runs as, which must be the builder's (c-r10).
 import { spawn } from "node:child_process";
 import { REGIONS } from "./config.mjs";
+import { errorReason } from "./reason.mjs";
 
 export const GITHUB_API = "https://api.github.com";
 export const BROKER_PROFILE = "GITHUB_CODEGRAPH_BASES_READ";
@@ -116,7 +117,11 @@ export function githubRepositoryId({ repo, apiBase = GITHUB_API, broker, env }) 
       for (const byte of chunk) if (byte === 10) errLines++;
     });
     child.on("error", (error) =>
-      resolve({ status: 0, id: null, reason: `${command}: ${error.code}` })
+      resolve({
+        status: 0,
+        id: null,
+        reason: `${broker ? "agent-secrets" : "node"}: ${errorReason(error)}`,
+      })
     );
     child.on("close", (code) => {
       try {

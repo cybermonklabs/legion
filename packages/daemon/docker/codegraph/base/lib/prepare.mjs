@@ -11,7 +11,7 @@ import zlib from "node:zlib";
 import { alignStats, contentCheck, differences, forceReindex } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
 import { cowAttach, cowChildEnv, cowEnabled, openDatabase } from "./cow.mjs";
-import { digestFile } from "./digest.mjs";
+import { copyDigest, digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, loadEngine, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
 import { metadataRegion } from "./gcs.mjs";
@@ -38,6 +38,7 @@ import {
 } from "./podstore.mjs";
 import { pointedContainer, reapContainers } from "./pointer.mjs";
 import { markReader } from "./reader.mjs";
+import { errorReason } from "./reason.mjs";
 import { openBackend, readJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -438,8 +439,8 @@ const INTEGRITY = [
 
 // Whether the store's base may stand for entry of bucket (R14): the store's record of it, written when its download
 // passed the digest checks, names that bucket and the entry's whole integrity record, and its database still has the
-// raw size. Else prepare downloads the entry and checks it again. The raw database is not hashed again here: its record
-// was written after the download's checks.
+// raw size. Else prepare downloads the entry and checks it again. The raw database's SHA-256 is checked when install
+// copies it, under the base's hold: a copy whose bytes changed at the same size is refused there.
 function storedMatches(base, entry, bucket) {
   const record = base.entry ?? {};
   if (base.bucket !== bucket) return false;
@@ -553,13 +554,17 @@ const SIDECARS = ["-wal", "-shm", "-journal"];
 
 // Puts the staged index into the index directory and leaves the directory's other files as they are (the .gitignore,
 // the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database into it,
-// deletes the old database's sidecars, renames the database into place (one atomic rename over the old one), then the
-// receipt. The index directory and the write holder in it stay at their paths throughout. A shared-page index (cow.mjs)
-// is a pointer that names its container: the container, with its SQLite files and .base link, moves in first under its
-// own names, so the pointer in place always names a container that is there. After the rename, the containers that
-// the new codegraph.db does not name are removed as the layer removes them, except one that a handle still reads, and
-// their reader records go; a shared-page index that names its base by path gets its base-reader file (reader.mjs).
-function publishIndex(staging, indexDir, env) {
+// checks that the receipt can take its path (no directory holds it), sets the old database's sidecars aside, renames
+// the database into place (one atomic rename over the old one), then the receipt. When a step after the check fails,
+// the index directory gets back what it held: the old database (which a hard link in the staging directory keeps
+// until then), its sidecars and its receipt, or no database when it had none. So it never holds a database that its
+// receipt does not name. The index directory and the write holder in it stay at their paths throughout. A shared-page
+// index (cow.mjs) is a pointer that names its container: the container, with its SQLite files and .base link, moves in
+// first under its own names, so the pointer in place always names a container that is there. After the rename, the
+// containers that the new codegraph.db does not name are removed as the layer removes them, except one that a handle
+// still reads, and their reader records go; a shared-page index that names its base by path gets its base-reader file
+// (reader.mjs).
+async function publishIndex(staging, indexDir, env) {
   const db = path.join(staging, "codegraph.db");
   if (fs.existsSync(`${db}-wal`)) {
     // Through the layer: a pointer needs it, and plain SQLite would apply a container's log over its header.
@@ -572,14 +577,47 @@ function publishIndex(staging, indexDir, env) {
     if (fs.existsSync(`${db}-wal`) && fs.statSync(`${db}-wal`).size > 0)
       throw new Outcome("error", { reason: "the staged database's log did not fold into it" });
   }
+  const target = path.join(indexDir, "codegraph.db");
+  const receiptPath = path.join(indexDir, "base-receipt.json");
+  let occupied = false;
+  try {
+    occupied = fs.lstatSync(receiptPath).isDirectory();
+  } catch {}
+  if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
+  const receipt = JSON.parse(fs.readFileSync(path.join(staging, "base-receipt.json"), "utf8"));
+  await pausePoint("publish", env);
+  // A container moved in before a failed rename stays unnamed; the next publish removes it (reapContainers).
   for (const name of fs.readdirSync(staging))
     if (name.startsWith("codegraph.db.cgcow-"))
       fs.renameSync(path.join(staging, name), path.join(indexDir, name));
-  const target = path.join(indexDir, "codegraph.db");
-  for (const suffix of SIDECARS) fs.rmSync(`${target}${suffix}`, { force: true });
-  fs.renameSync(db, target);
-  const receipt = JSON.parse(fs.readFileSync(path.join(staging, "base-receipt.json"), "utf8"));
-  fs.renameSync(path.join(staging, "base-receipt.json"), path.join(indexDir, "base-receipt.json"));
+  const old = path.join(staging, "codegraph.db.old");
+  let kept = false;
+  let replaced = false;
+  const aside = [];
+  try {
+    try {
+      fs.linkSync(target, old);
+      kept = true;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    for (const suffix of SIDECARS) {
+      try {
+        fs.renameSync(`${target}${suffix}`, `${old}${suffix}`);
+        aside.push(suffix);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    fs.renameSync(db, target);
+    replaced = true;
+    fs.renameSync(path.join(staging, "base-receipt.json"), receiptPath);
+  } catch (error) {
+    if (replaced && kept) fs.renameSync(old, target);
+    else if (replaced) fs.rmSync(target, { force: true });
+    for (const suffix of aside) fs.renameSync(`${old}${suffix}`, `${target}${suffix}`);
+    throw error;
+  }
   fsyncPath(indexDir);
   reapContainers(indexDir);
   const current = pointedContainer(target);
@@ -625,13 +663,31 @@ async function staged(indexDir, env, fill) {
         path.join(staging, "base-receipt.json"),
         `${JSON.stringify(result.receipt)}\n`
       );
-      publishIndex(staging, indexDir, env);
+      await publishIndex(staging, indexDir, env);
       await pausePoint("published", env);
     }
     return result;
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
+}
+
+// Whether file has raw's size and SHA-256 (R14), read in chunks.
+function rawMatches(file, raw) {
+  if (fs.statSync(file).size !== raw.size) return false;
+  const fd = fs.openSync(file, "r");
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(8 << 20);
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (n === 0) break;
+      hash.update(buffer.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex") === raw.sha256;
 }
 
 function checkCounts(check) {
@@ -666,7 +722,7 @@ function checkCounts(check) {
 // sync runs again; when the check fails again, { fallback, forced } sends prepare to the full copy with those files
 // forced. Otherwise { receipt }.
 async function cowInstall(
-  { generation, where, env, t, root, indexDir, repoDir, d, finish },
+  { generation, where, raw, env, t, root, indexDir, repoDir, d, finish },
   staging,
   name
 ) {
@@ -679,6 +735,12 @@ async function cowInstall(
   let engine;
   let attached;
   let aligned;
+  // R14 before the store's base serves the checkout: a base whose bytes changed at the same size is refused (raw-digest)
+  // and deleted, as copyInstall refuses its copy. Cow mode reads it in place, so it reads the base once, for SHA-256.
+  if (!rawMatches(where.db, raw)) {
+    removeTree(where.dir);
+    throw new Outcome("refused", { reason: "raw-digest" });
+  }
   try {
     engine = loadEngine(engineRoot(env), env);
     attached = await t.step("install", () => cowAttach(db, where.db, env));
@@ -730,10 +792,18 @@ async function cowInstall(
 // Copy mode, and the fallback from cow mode: the stored base is copied, aligned with the forced files' rows
 // invalidated, and synced. After a fallback the receipt holds the content check of the copy; a copy that fails it is an
 // error, never a ready index, since no later step re-indexes the files it names.
-async function copyInstall({ where, env, t, root, d, forced, fallback, finish }, staging, name) {
+async function copyInstall(
+  { where, raw, env, t, root, d, forced, fallback, finish },
+  staging,
+  name
+) {
   const db = path.join(staging, "codegraph.db");
   const aligned = await t.step("install", () => {
-    fs.copyFileSync(where.db, db, fs.constants.COPYFILE_FICLONE);
+    const copied = copyDigest(where.db, db);
+    if (copied.size !== raw.size || copied.sha256 !== raw.sha256) {
+      removeTree(where.dir);
+      throw new Outcome("refused", { reason: "raw-digest" });
+    }
     fs.chmodSync(db, 0o644);
     return alignStats({ db, root, differences: d, forced });
   });
@@ -876,7 +946,6 @@ export async function prepare(dir, env = process.env) {
               repositoryId: where.repositoryId,
               engineHash: engine.hash,
               candidate: c,
-              candidates: list,
               cached: c.aboveLimit ? [] : cachedLeft(),
               checkoutRoot: where.root,
               reserveBytes: reserve,
@@ -908,6 +977,7 @@ export async function prepare(dir, env = process.env) {
               commit: c.commit,
               generation: c.generation,
               where: stored,
+              raw: c.entry.raw,
               env,
               t,
               root: where.root,
@@ -962,7 +1032,7 @@ export async function prepare(dir, env = process.env) {
     return {
       ...receipt,
       state: "error",
-      reason: error instanceof Outcome ? error.fields.reason : String(error.message || error),
+      reason: error instanceof Outcome ? error.fields.reason : errorReason(error),
       timesMs: t.total(),
     };
   }

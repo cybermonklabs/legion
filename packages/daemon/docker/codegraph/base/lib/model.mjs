@@ -13,6 +13,13 @@ const JOB = /^[a-z0-9][a-z0-9.-]*$/;
 
 export const validEngineHash = (s) => HASH.test(s);
 export const validGeneration = (s) => GENERATION.test(s);
+export const validJobName = (s) => typeof s === "string" && JOB.test(s);
+
+// A name check's refusal: fixed words and a code, never the value, which a caller gave (a flag, the environment, a
+// record) and can be an absolute path. Where the tool prints an error it prints its code (lib/reason.mjs).
+function invalid(what, code) {
+  return Object.assign(new Error(`invalid ${what}`), { code });
+}
 
 export function validRepo(repo) {
   return (
@@ -25,13 +32,13 @@ export function validRepo(repo) {
 
 function repositoryPrefix(area, repo, repositoryId) {
   if (!validRepo(repo) || !Number.isSafeInteger(repositoryId) || repositoryId <= 0)
-    throw new Error(`invalid repository identity ${repo}/${repositoryId}`);
+    throw invalid("repository identity", "invalid-repository");
   return `${area}v1/${repo}/repositories/${repositoryId}/`;
 }
 
 function enginePrefix(repo, repositoryId, engineHash) {
   const prefix = repositoryPrefix("", repo, repositoryId);
-  if (!validEngineHash(engineHash)) throw new Error(`invalid engine hash ${engineHash}`);
+  if (!validEngineHash(engineHash)) throw invalid("engine hash", "invalid-engine-hash");
   return `${prefix}engines/${engineHash}/`;
 }
 
@@ -47,7 +54,7 @@ export function generationsPrefix(repo, repositoryId, engineHash) {
 // The object names of one generation of a chain, and of the chain's index.
 export function objectNames(repo, repositoryId, engineHash, generation) {
   const prefix = enginePrefix(repo, repositoryId, engineHash);
-  if (!validGeneration(generation)) throw new Error(`invalid base generation ${generation}`);
+  if (!validGeneration(generation)) throw invalid("base generation", "invalid-generation");
   const dir = `${prefix}generations/${generation}/`;
   return {
     index: `${prefix}index.json`,
@@ -58,9 +65,9 @@ export function objectNames(repo, repositoryId, engineHash, generation) {
 
 export function runReceiptName(repo, repositoryId, engineHash, job, podUID) {
   const prefix = repositoryPrefix("runs/", repo, repositoryId);
-  if (!validEngineHash(engineHash)) throw new Error(`invalid run engine hash ${engineHash}`);
-  if (!JOB.test(job)) throw new Error(`invalid Job name ${job}`);
-  if (!validGeneration(podUID)) throw new Error(`invalid pod UID ${podUID}`);
+  if (!validEngineHash(engineHash)) throw invalid("run engine hash", "invalid-engine-hash");
+  if (!validJobName(job)) throw invalid("Job name", "invalid-job-name");
+  if (!validGeneration(podUID)) throw invalid("pod UID", "invalid-pod-uid");
   return `${prefix}${engineHash}/${job}/${podUID}.json`;
 }
 
