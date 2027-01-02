@@ -191,6 +191,7 @@ export function useThreadActions(
       const buttons = (unread ? [] : offeredActions(root, failure)).map((kind) => (
         <Button
           {...ACTION_BUTTONS[kind]}
+          data-design-dense=""
           data-thread-act={kind}
           key={kind}
           onClick={act(kind)}
