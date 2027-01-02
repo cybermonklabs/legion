@@ -149,9 +149,9 @@ func requireTheReadBefore(t *testing.T, run apitest.CliRun, stdout string) {
 }
 
 // TestDispatchReadPrintsEveryLinkSetOnPurpose reads an issue with the built dispatch command. A link
-// set on purpose to the issue is printed whatever the number of newer mentions, a refused summary
-// asks for no whole list, and an issue with few mentions, or a server with no summary, prints what
-// the command printed before.
+// set on purpose to the issue is printed whatever the number of newer mentions. A summary with few
+// mentions preserves the previous output. A refused or missing summary leaves the deliberate links
+// visible and sends no request to the legacy list.
 func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 	t.Parallel()
 	t.Run("older than 200 mentions", func(t *testing.T) {
@@ -222,10 +222,6 @@ func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 		if read.summaryReads != 1 || read.listReads != 0 {
 			t.Errorf("the read asked for the summary %d times and for the whole list %d times, want once and never", read.summaryReads, read.listReads)
 		}
-		read.summary = withoutSummary
-		if whole := read.run(t, "read", "--issue", read.rig.Issue); whole.Stdout != before+"\n"+after {
-			t.Errorf("the read of the summary prints\n%s\nwant, beside the lens, the lines and the order of the whole list:\n%s", run.Stdout, whole.Stdout)
-		}
 	})
 
 	t.Run("while the summary is refused", func(t *testing.T) {
@@ -245,12 +241,19 @@ func TestDispatchReadPrintsEveryLinkSetOnPurpose(t *testing.T) {
 	t.Run("on a server without the summary", func(t *testing.T) {
 		t.Parallel()
 		read := newReferencesReadCLI(t)
-		read.mentionAndLens(t)
+		lens := read.mentionAndLens(t)
 		read.summary = withoutSummary
 		run := read.run(t, "read", "--issue", read.rig.Issue)
-		requireTheReadBefore(t, run, run.Stdout)
-		if read.summaryReads != 1 || read.listReads != 1 {
-			t.Errorf("the read asked for the summary %d times and for the whole list %d times, want once each", read.summaryReads, read.listReads)
+		if run.Code != 0 {
+			t.Fatalf("read the issue: %s", run)
+		}
+		read.requireLine(t, run, "References:\n- unavailable\n")
+		read.requireLine(t, run, "- links from text, and links to this issue's documents: not read (unavailable).")
+		for _, line := range []string{lens, read.childLine, read.blockedLine} {
+			read.requireLine(t, run, line)
+		}
+		if read.summaryReads == 0 || read.listReads != 0 {
+			t.Errorf("the read asked for the summary %d times and for the legacy list %d times, want at least once and never", read.summaryReads, read.listReads)
 		}
 	})
 }
