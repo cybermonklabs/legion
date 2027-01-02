@@ -41,7 +41,7 @@ async function belowWhatStays(row: Locator): Promise<number | undefined> {
   });
 }
 
-const TREE_POSTS = 30;
+const TREE_POSTS = 80;
 
 async function seedLongTree(): Promise<{ readonly key: string }> {
   await createProject({ key: "STAY", name: "Rows that stay in sight" });
@@ -55,7 +55,7 @@ async function seedLongTree(): Promise<{ readonly key: string }> {
   return { key };
 }
 
-// SLOW(>=2s): thirty posts seeded and loaded at 390 px, a scroll, a focus and t s.
+// SLOW(>=2s): eighty posts seeded and loaded at 390 px, a scroll, a focus and t s.
 // If this test fails because it is brittle, delete it.
 test("at 390 px a focused row stands below the view row that stays at the top, after a focus that does not scroll, and t s leaves the focus on the Spec tab in sight", async ({
   browser,

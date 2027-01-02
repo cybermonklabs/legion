@@ -10,6 +10,7 @@ import {
   type LegionRole,
 } from "@legion/contracts";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
+import { TREE_WORDS } from "../web/src/features/conversation-tree/tree-words";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import {
   ANSWER_LINES,
@@ -115,7 +116,6 @@ import {
   focusThePage,
   nodeRow,
   PHONE,
-  tree,
 } from "./issue-page-g";
 import {
   detailsRow,
@@ -3160,12 +3160,12 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       const issue = await createIssue({ project: "CORE", title: "Facts that follow the focus" });
       const first = await createComment(
         issue.key,
-        { body: "The first row's words." },
+        { body: "The first row's words.", under: `dispatch://${issue.key}` },
         { login: "bob" }
       );
       const second = await createComment(
         issue.key,
-        { body: "The second row's words." },
+        { body: "The second row's words.", under: `dispatch://${issue.key}` },
         { login: "bob" }
       );
       return { first: first.id, key: issue.key, second: second.id };
@@ -3265,7 +3265,10 @@ async function seedAgentsThread(): Promise<{
 }> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "The history's addresses" });
-  await createComment(issue.key, { body: "A person's comment, a row of the outline." });
+  await createComment(issue.key, {
+    body: "A person's comment, a row of the outline.",
+    under: `dispatch://${issue.key}`,
+  });
   for (let index = 0; index < 12; index += 1) {
     await createComment(issue.key, { body: `An agent's earlier note ${index}.` }, asDaemon);
   }
@@ -3296,7 +3299,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
   test.setTimeout(120_000);
   await phase(browser, seedAgentsThread, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(tree(page)).toBeVisible();
+    await expect(issuePage(page).getByRole("tree", { name: TREE_WORDS.treeLabel })).toBeVisible();
     await expect(marginShell(page)).toBeHidden();
     await expectOpeningLanded(page);
 
@@ -5020,7 +5023,10 @@ test("what references the focused row names a code block that quotes it by the f
           `the note's code block never came to reference ${task}`
         )
         .toBe(true);
-      await createComment(issue.key, { body: `Run \`${QUOTING_CODE_SPAN}\` before the history.` });
+      await createComment(issue.key, {
+        body: `Run \`${QUOTING_CODE_SPAN}\` before the history.`,
+        under: `dispatch://${issue.key}`,
+      });
       return {
         key: issue.key,
         line: `open ${task}`,
@@ -5113,7 +5119,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       const issue = await createIssue({ project: "CORE", title: "A question reworded once" });
       const ask = await createAsk(
         issue.key,
-        { question: "Which store holds the drafts?" },
+        { question: "Which store holds the drafts?", under: `dispatch://${issue.key}` },
         factsAsker
       );
       await editAsk(ask.id, { question: "Which store holds a reply's drafts?" }, factsAsker);
