@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -21,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
+var errMovedElsewhere = fmt.Errorf("%w: %w", ErrServedElsewhere, ErrRoleMoved)
+
 type movingRoles struct {
 	t      *testing.T
 	bucket natsgo.KeyValue
@@ -34,7 +35,7 @@ func guardByMoves(t *testing.T, reg *Registry) *movingRoles {
 	m := &movingRoles{t: t, bucket: reg.roleKV.Legacy(), note: rolelease.GroupNote{Side: rolelease.SideListener, Number: 10}}
 	reg.GuardRoles(func(string) error {
 		if m.noteNow().Side != rolelease.SideListener {
-			return ErrServedElsewhere
+			return errMovedElsewhere
 		}
 		return nil
 	}, nil, m)
@@ -73,7 +74,7 @@ func (m *movingRoles) MayGoOn(ctx context.Context, act rolelease.Act, role strin
 		}
 		return sight, nil
 	case rolelease.GoOnElsewhere, rolelease.GoOnWait:
-		return sight, fmt.Errorf("%w: %w", ErrServedElsewhere, ErrRoleMoved)
+		return sight, errMovedElsewhere
 	default:
 		return sight, fmt.Errorf("the rule says %d of role %s", goOn, role)
 	}
@@ -197,7 +198,7 @@ func TestARenewalDuringWhichItsRoleMovesDoesNotCount(t *testing.T) {
 		}, 2, 6},
 		{"a copy that falls behind", func(t *testing.T, reg *Registry) {
 			serveNoDirectGets(t, reg)
-			answerWithTheFirstRead(t, reg)
+			answerWithTheRecordsOfNow(t, reg, both)
 		}, 7, 3},
 	} {
 		for _, row := range []struct {
@@ -278,7 +279,7 @@ func saysThatNoCopyAnswers(t *testing.T, reg *Registry) {
 	}
 }
 
-func answerWithTheFirstRead(t *testing.T, reg *Registry) {
+func answerWithTheRecordsOfNow(t *testing.T, reg *Registry, roles []string) {
 	t.Helper()
 	conn, err := natsgo.Connect(reg.roleKV.Conn().ConnectedUrl())
 	if err != nil {
@@ -290,26 +291,21 @@ func answerWithTheFirstRead(t *testing.T, reg *Registry) {
 		t.Fatal(err)
 	}
 	stream := "KV_" + bus.RoleClaimBucket
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upTo := strconv.FormatUint(info.State.LastSeq, 10)
 	var held []*natsgo.RawStreamMsg
-	upTo := ""
-	if _, err := conn.Subscribe("$JS.API.DIRECT.GET."+stream, func(request *natsgo.Msg) {
-		if upTo == "" {
-			var ask struct {
-				Last []string `json:"multi_last"`
-			}
-			info, err := js.StreamInfo(stream)
-			if err := errors.Join(err, json.Unmarshal(request.Data, &ask)); err != nil {
-				t.Errorf("read what the copy holds: %v", err)
-				return
-			}
-			for _, subject := range ask.Last {
-				if message, err := js.GetLastMsg(stream, subject); err == nil {
-					held = append(held, message)
-				}
-			}
-			slices.SortFunc(held, func(a, b *natsgo.RawStreamMsg) int { return int(a.Sequence) - int(b.Sequence) })
-			upTo = strconv.FormatUint(info.State.LastSeq, 10)
+	for _, role := range roles {
+		message, err := js.GetLastMsg(stream, "$KV."+bus.RoleClaimBucket+"."+role)
+		if err != nil {
+			t.Fatal(err)
 		}
+		held = append(held, message)
+	}
+	slices.SortFunc(held, func(a, b *natsgo.RawStreamMsg) int { return int(a.Sequence) - int(b.Sequence) })
+	if _, err := conn.Subscribe("$JS.API.DIRECT.GET."+stream, func(request *natsgo.Msg) {
 		last := "0"
 		for _, message := range held {
 			answer := natsgo.NewMsg(request.Reply)

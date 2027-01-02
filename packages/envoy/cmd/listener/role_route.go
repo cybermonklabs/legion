@@ -21,7 +21,13 @@ func (s *roleSides) route(ctx context.Context, call rolelease.Act, role string, 
 	if s == nil {
 		return s.of(role), nil
 	}
-	for atLeader, waited := false, false; ; {
+	var ends func()
+	defer func() {
+		if ends != nil {
+			ends()
+		}
+	}()
+	for atLeader := false; ; {
 		changed := s.waiting()
 		keys := s.now()
 		if atLeader {
@@ -46,10 +52,13 @@ func (s *roleSides) route(ctx context.Context, call rolelease.Act, role string, 
 			away.sideChanged = side.number
 			return side, away
 		case rolelease.RouteKeep:
-			if waited && ctx.Err() != nil {
+			if ends != nil && ctx.Err() != nil {
 				return side, s.away(role, side.away)
 			}
-			waited, atLeader = true, false
+			if ends == nil {
+				ends = s.keeps()
+			}
+			atLeader = false
 			select {
 			case <-changed:
 			case <-ctx.Done():

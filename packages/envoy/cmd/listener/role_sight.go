@@ -85,6 +85,34 @@ func (s *roleSides) tellWaiting() {
 	}
 }
 
+func (s *roleSides) keeps() (ends func()) {
+	since := s.clk.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kept == nil {
+		s.kept = map[*time.Time]struct{}{}
+	}
+	s.kept[&since] = struct{}{}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.kept, &since)
+	}
+}
+
+func (s *roleSides) keptNow() (calls int, longest time.Duration) {
+	if s == nil {
+		return 0, 0
+	}
+	now := s.clk.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for since := range s.kept {
+		longest = max(longest, now.Sub(*since))
+	}
+	return len(s.kept), longest
+}
+
 func inAStop(err error) bool {
 	away, is := awayOf(err)
 	return is && away.why == roleMoves

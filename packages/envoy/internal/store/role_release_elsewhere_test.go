@@ -91,8 +91,8 @@ func TestARemovalOfAllNamesTheRoleThatStopsItOnlyToACallerWhoMayKnowOfIt(t *test
 		guard, ready, release error
 		byScan                bool
 	}{
-		"nobody serves it":                   {guard: notNow, ready: notNow},
-		"nobody serves it, and a scan finds": {guard: notNow, ready: notNow, byScan: true},
+		"nobody serves it":                   {guard: notNow},
+		"nobody serves it, and a scan finds": {guard: notNow, byScan: true},
 		"its program is not ready":           {guard: ErrServedElsewhere, ready: notNow},
 		"its program does not release it":    {guard: ErrServedElsewhere, release: notNow},
 	} {

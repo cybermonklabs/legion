@@ -248,6 +248,10 @@ func TestADispatchClaimsNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 			if then.Side == roles.GroupMoving {
 				rig.serve(t, onListener(sidesSmall), then)
 			}
+			why := "Dispatch asks the listener for it"
+			if then.Side == roles.GroupMoving {
+				why = saysThatItMove
+			}
 			before, calls := rig.heldNow(t), rig.watchCalls(t)
 			for what, claim := range map[string][2]string{
 				"a hard claim":              {"/v1/roles/set", `false`},
@@ -256,7 +260,7 @@ func TestADispatchClaimsNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 				"a soft one with condition": {"/v1/roles/set-if-holder", `true`},
 			} {
 				answer := rig.callDispatch(t, http.MethodPost, claim[0], `{"session_id":"`+sidesOther+`","role":"`+sidesRole+`","soft":`+claim[1]+`}`)
-				requireTryAgain(t, answer, what+" by Dispatch", listenerwire.CodeRoleClaimNotWritten, "", "Dispatch asks the listener for it")
+				requireTryAgain(t, answer, what+" by Dispatch", listenerwire.CodeRoleClaimNotWritten, "", why)
 			}
 			rig.heardNothing(t, "a claim by Dispatch", calls)
 			if after := rig.heldNow(t); after != before {

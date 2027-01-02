@@ -51,6 +51,7 @@ type sidesRig struct {
 	stop        func()
 	readKeys    atomic.Pointer[readKey]
 	listAge     atomic.Int64
+	callsWait   atomic.Bool
 }
 
 type readKey = func(ctx context.Context, key string) (rolestore.GroupRead, error)
@@ -201,6 +202,7 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 		stop()
 		<-followed
 	})
+	r.endWaitingCalls(t, sides)
 	r.deps.sides, r.deps.delivery.sides, r.deps.lists = sides, sides, &roleLists{registry: r.deps.registry, sides: sides, dispatch: listenerListedSubject}
 	useDispatchPrincipal(r.deps, listenerListedSubject)
 	r.deps.roleSendsTooLarge = newRoleSendsTooLarge(r.met)
@@ -209,6 +211,38 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	r.deps.presence = &presenceWriter{client: r.harness.client, clock: r.deps.clk(), logger: r.harness.config.logger, writes: newPresenceWrites(r.met)}
 	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 	r.rebuildRoutes()
+}
+
+// endWaitingCalls lets the time of each call pass as soon as it waits for the end of a stop, unless callsWait is set.
+func (r *sidesRig) endWaitingCalls(t *testing.T, sides *roleSides) {
+	t.Helper()
+	held, ended := r.deps.clk().(*heldBounds), make(chan struct{})
+	var runs sync.WaitGroup
+	runs.Go(func() {
+		for seen := map[*time.Time]bool{}; ; {
+			select {
+			case <-ended:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			if r.callsWait.Load() {
+				continue
+			}
+			fresh := false
+			sides.mu.Lock()
+			for call := range sides.kept {
+				fresh, seen[call] = fresh || !seen[call], true
+			}
+			sides.mu.Unlock()
+			if fresh {
+				held.Advance(listenerSendRequestBudget)
+			}
+		}
+	})
+	t.Cleanup(func() {
+		close(ended)
+		runs.Wait()
+	})
 }
 
 func (r *sidesRig) signedIn(t *testing.T, session string, projects ...string) string {

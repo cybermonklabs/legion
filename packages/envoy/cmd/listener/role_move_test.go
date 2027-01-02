@@ -70,6 +70,14 @@ func (r *sidesRig) movesToTheService(t *testing.T, held bool) {
 	}
 }
 
+func (r *sidesRig) awaitKeptCall(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "a call to wait for the end of the stop", func() bool {
+		calls, _ := r.deps.sides.keptNow()
+		return calls == 1
+	})
+}
+
 func TestAMessageThatIsStoredLateReachesTheSideThatServesItsRoleByNow(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -142,14 +150,11 @@ func TestACallInAStopIsDoneOnWhicheverSideServesAfterIt(t *testing.T) {
 				t.Parallel()
 				rig := newSidesRig(t, onListener(sidesSmall), onListener())
 				token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+				rig.callsWait.Store(true)
 				rig.readsTheMove(t)
 				answered := make(chan *httptest.ResponseRecorder, 1)
 				go func() { answered <- act.do(rig, t, token) }()
-				testwait.Eventually(t, "the call to wait for the end of the stop", func() bool {
-					rig.deps.sides.mu.Lock()
-					defer rig.deps.sides.mu.Unlock()
-					return rig.deps.sides.changed != nil
-				})
+				rig.awaitKeptCall(t)
 				if after.Side == roles.GroupService {
 					rig.moves(t, after)
 				} else {

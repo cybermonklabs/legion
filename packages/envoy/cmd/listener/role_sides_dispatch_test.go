@@ -26,10 +26,12 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 	for _, row := range []struct {
 		name        string
 		held, asked roles.Group
+		why         string
+		cause       roleAway
 	}{
-		{"listener", onListener(), onListener()},
-		{"service", onService(), onService()},
-		{"moving", onService(), movingFrom(roles.GroupService)},
+		{"listener", onListener(), onListener(), "", roleDispatchLate},
+		{"service", onService(), onService(), "Dispatch asks the listener for it", roleDispatchLate},
+		{"moving", onService(), movingFrom(roles.GroupService), saysThatItMove, roleMoves},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -62,10 +64,9 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 					}
 					continue
 				}
-				const why = "Dispatch asks the listener for it"
-				requireTryAgain(t, lookup, "Dispatch's lookup of "+role, listenerwire.CodeBusUnanswered, "", why)
-				requireTryAgain(t, send, "Dispatch's send to "+role, listenerwire.CodeNotSent, notSentPrefix, why)
-				requireTryAgain(t, marked, "Dispatch's send to the session that held "+role, listenerwire.CodeNotSent, notSentPrefix, why)
+				requireTryAgain(t, lookup, "Dispatch's lookup of "+role, listenerwire.CodeBusUnanswered, "", row.why)
+				requireTryAgain(t, send, "Dispatch's send to "+role, listenerwire.CodeNotSent, notSentPrefix, row.why)
+				requireTryAgain(t, marked, "Dispatch's send to the session that held "+role, listenerwire.CodeNotSent, notSentPrefix, row.why)
 			}
 
 			want := map[string][]string{sidesHolder: {sidesPrivateSmall}, sidesOther: {sidesSmall}}
@@ -94,7 +95,7 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 			}
 
 			rig.heardNothing(t, "a call of Dispatch", calls)
-			if counted := strings.Contains(registryBody(t, rig.met), `envoy_listener_role_try_again_total{cause="dispatch_through_listener"} 6`); counted == (row.asked.Side == roles.GroupListener) {
+			if counted := strings.Contains(registryBody(t, rig.met), fmt.Sprintf("envoy_listener_role_try_again_total{cause=%q} 6", row.cause)); counted == (row.asked.Side == roles.GroupListener) {
 				t.Errorf("the metrics count six calls of Dispatch under their own cause: %t\n%s", counted, registryBody(t, rig.met))
 			}
 		})

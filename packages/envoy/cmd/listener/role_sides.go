@@ -173,6 +173,7 @@ type roleSides struct {
 	keys    map[string]roleKey
 	looks   map[string]*roleLooks
 	changed chan struct{}
+	kept    map[*time.Time]struct{}
 
 	stores roleStores
 }
@@ -590,6 +591,10 @@ func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Cou
 		}
 		return samples
 	})
+	met.NewGaugeFunc("envoy_listener_role_calls_waiting", "Calls for a role that wait now for the end of their group's stop",
+		func() int64 { calls, _ := s.keptNow(); return int64(calls) })
+	met.NewGaugeFunc("envoy_listener_role_call_longest_wait_seconds", "How long the call that has waited longest for the end of its role's stop waits by now, 0 while none waits",
+		func() int64 { _, longest := s.keptNow(); return int64(longest / time.Second) })
 	return met.NewCounter("envoy_listener_role_try_again_total",
 		"Answers that a role is served by nobody for a moment, so that the caller tries again, by cause: its group moves, no record says who serves it, the record cannot be read, every store of the records is lost, the role service gave no answer, or Dispatch asked the listener for a role that it has to ask the role service for")
 }

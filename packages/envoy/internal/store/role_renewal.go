@@ -221,6 +221,7 @@ type renewalRun struct {
 	registeredAt                int64
 	stated                      HolderStatement
 	failures                    []error
+	newest                      uint64
 }
 
 func (run *renewalRun) failed(r *Registry, role string, err error) {
@@ -239,7 +240,7 @@ func (r *Registry) renewInTurn(ctx context.Context, run *renewalRun, roles []str
 		if len(roles) == 0 {
 			return nil
 		}
-		read = r.readRoles(ctx, moves, roles, 0)
+		read = r.readRoles(ctx, moves, roles, run.newest)
 	}
 	type written struct {
 		role   string
@@ -247,7 +248,6 @@ func (r *Registry) renewInTurn(ctx context.Context, run *renewalRun, roles []str
 		claimRenewal
 	}
 	var writes []written
-	var newest uint64
 	for _, role := range roles {
 		var before RoleSight
 		var refusal error
@@ -267,7 +267,7 @@ func (r *Registry) renewInTurn(ctx context.Context, run *renewalRun, roles []str
 		if moves != nil {
 			switch {
 			case err == nil && renewed.sent != nil:
-				writes, newest = append(writes, written{role, before, renewed}), max(newest, renewed.sent.Revision)
+				writes, run.newest = append(writes, written{role, before, renewed}), max(run.newest, renewed.sent.Revision)
 				continue
 			case err == nil && renewed.superseded != nil:
 				if err = r.stillServes(ctx, role); err != nil {
@@ -288,7 +288,7 @@ func (r *Registry) renewInTurn(ctx context.Context, run *renewalRun, roles []str
 	for _, write := range writes {
 		stand = append(stand, write.role)
 	}
-	after, notes := r.readRoles(ctx, moves, stand, newest), sync.OnceValue(func() RoleNotes { return moves.Notes(ctx) })
+	after, notes := r.readRoles(ctx, moves, stand, run.newest), sync.OnceValue(func() RoleNotes { return moves.Notes(ctx) })
 	for _, write := range writes {
 		standing, record := after.claims[write.role], rolelease.WrittenUnknown
 		if standing.err == nil {
