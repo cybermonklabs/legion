@@ -1192,8 +1192,12 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	if err != nil {
 		t.Fatal("STEP3_MANY is no number")
 	}
+	parts, err := strconv.Atoi(cmp.Or(os.Getenv("STEP3_MANY_PARTS"), "4"))
+	if err != nil {
+		t.Fatal("STEP3_MANY_PARTS is no number")
+	}
 	run("more documents with many versions", `insert into public.step3_plan (d, versions, parts, project)
-		select 2000 + i, 45, 4 + i % 17, case when i % 13 < 3 then 'STPB' else 'STPC' end from generate_series(1, $1::int) i`, many)
+		select 2000 + i, 45, $2::int + i % 17, case when i % 13 < 3 then 'STPB' else 'STPC' end from generate_series(1, $1::int) i`, many, parts)
 	run("the documents", `insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
 		select id, project, 'chart-' || d, 'chart-' || d || '.md', 'doc', '{"kind":"user","id":"alice"}', now() - interval '10 minutes' from public.step3_plan`)
 	cuts := []asof.Cut{}
@@ -1577,6 +1581,15 @@ func TestStep3Explain(t *testing.T) {
 	step3Measure(t)
 }
 
+// TestStep3ExplainLong is TestStep3Explain with fewer documents whose word lists are as long as real ones: there today's form has
+// to fetch several pages for each of them.
+func TestStep3ExplainLong(t *testing.T) {
+	t.Setenv("STEP3_EXPLAIN", "40")
+	t.Setenv("STEP3_MANY", "104")
+	t.Setenv("STEP3_MANY_PARTS", "250")
+	step3Measure(t)
+}
+
 // step3Sent keeps the statements that the server sends, with their arguments and with how long each exchange took.
 type step3Sent struct {
 	mu   sync.Mutex
@@ -1797,6 +1810,9 @@ func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 		}
 		if err := b.pool.QueryRow(b.t.Context(), searchkit.Step3OpenedSQL(), search.words, projects, asked.Get("as_of"), b.plan.fold).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged); err != nil {
 			b.t.Fatalf("count what %d opens: %v", search.n, err)
+		}
+		if search.n == searches[0].n {
+			b.t.Logf("word lists of old versions, bytes as stored: %s", step3One[string](b, "how long the word lists are", `select percentile_disc(array[0.1, 0.5, 0.9]) within group (order by pg_column_size(search))::text || ', mean ' || avg(pg_column_size(search))::int from public.artifact_versions where search is not null`))
 		}
 		b.t.Logf("FOLDED,%d,%d,%d,%d,%d", search.n, one.Opened, one.Folded, one.Hold, len(strings.Fields(search.words)))
 	}
