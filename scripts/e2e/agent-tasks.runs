@@ -16,3 +16,6 @@ agent-tasks.sh --program claude-code --case idle --spec-file agent-tasks-texts/i
 agent-tasks.sh --program claude-code --case idle-dropped --spec-file agent-tasks-texts/idle.md
 alone agent-tasks.sh --program claude-code --case pause --spec-file agent-tasks-texts/pause.md
 alone agent-tasks.sh --program claude-code --case pause-kept --spec-file agent-tasks-texts/pause.md
+agent-tasks.sh --program claude-code --case start-other --spec-file agent-tasks-texts/start-other.md
+agent-tasks.sh --program claude-code --case start-taken --spec-file agent-tasks-texts/start-taken.md
+agent-tasks.sh --program claude-code --case busy-v1 --spec-file agent-tasks-texts/busy-v1.md

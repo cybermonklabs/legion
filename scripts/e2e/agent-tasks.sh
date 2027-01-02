@@ -5,10 +5,10 @@
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
-# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or idle-dropped; the guide
-# scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the project, and pause and
-# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code can be
-# read.
+# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle, idle-dropped, start-other,
+# start-taken or busy-v1; the guide scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of
+# the project, and pause and pause-kept pause the project, so each of them must be the only run there. busy-v1 needs a
+# project without the role implementer in acp_roles. Only the conversations of Claude Code can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -22,6 +22,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/agent-tasks-child.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-idle.sh
 . "$root/scripts/e2e/lib/agent-tasks-idle.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-start.sh
+. "$root/scripts/e2e/lib/agent-tasks-start.sh"
 
 judge_message() {
   local file files=()
@@ -337,6 +339,7 @@ self_test() {
       child) said=$(judge_child "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
+      other | taken | v1) said=$("judge_$judge" "$work/run") ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
@@ -580,6 +583,7 @@ self_test() {
   done
   test_child
   test_idle
+  test_start
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -600,6 +604,7 @@ case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
+  start-other | start-taken | busy-v1) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
@@ -679,6 +684,7 @@ begin_run "agent-tasks-$program-$case"
 case $case in
   live-child*) run_child ;;
   idle*) run_idle ;;
+  start-* | busy-v1) run_start ;;
 esac
 if [ "$case" = one-message ]; then
   faulty=yes began_at=$(date +%s)
