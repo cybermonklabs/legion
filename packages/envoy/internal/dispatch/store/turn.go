@@ -187,6 +187,27 @@ func turnRequestOf(ctx context.Context) *turnRequest {
 	return request
 }
 
+const turnCallerInterval = time.Second
+
+type turnCallerKey struct{}
+
+// WithTurnCaller has a request's write under ctx (WithTurnRequest) read its caller again after a wait in memory
+// (Pool.BeginInTurn). readAgain answers the context of the write's next transaction, and its error ends the write. A write that
+// is no part of the request's own change, and one after a commit of it, keeps its context. A busy row is tried every 10 to 30 ms,
+// so a write reads its caller at most once a second.
+func WithTurnCaller(ctx context.Context, readAgain func(ctx context.Context) (context.Context, error)) context.Context {
+	return context.WithValue(ctx, turnCallerKey{}, readAgain)
+}
+
+func (w *turnWriter) readCallerAgain(ctx, caller context.Context) (context.Context, error) {
+	readAgain, _ := ctx.Value(turnCallerKey{}).(func(ctx context.Context) (context.Context, error))
+	if readAgain == nil || !w.waited || !w.request.limited() || time.Since(w.callerRead) < turnCallerInterval {
+		return caller, nil
+	}
+	w.callerRead = time.Now()
+	return readAgain(ctx)
+}
+
 func (r *turnRequest) limited() bool {
 	if r == nil {
 		return false
@@ -323,6 +344,9 @@ type turnWriter struct {
 	firstHeld time.Time
 	onLine    accesslog.Edit
 	asked     map[turnLock]time.Time
+
+	waited     bool
+	callerRead time.Time
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
@@ -355,9 +379,12 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	if err := w.loadFirst(ctx); err != nil {
 		return nil, err
 	}
-	inLine, busy := false, turnLock{}
+	inLine, busy, caller := false, turnLock{}, ctx
 	for {
-		tx, elsewhere, err := w.try(ctx, inLine, busy)
+		if caller, err = w.readCallerAgain(ctx, caller); err != nil {
+			return nil, err
+		}
+		tx, elsewhere, err := w.try(caller, inLine, busy)
 		if err == nil {
 			granted = true
 			w.repeat.leavePlace()
@@ -397,6 +424,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if w.step != nil {
 		return w.awaitStep(ctx, elsewhere)
 	}
+	w.waited = true
 	defer w.onLine.AwaitTurn()()
 	if lock, admitted := w.queue.admit(w.turn); !admitted {
 		return false, &TurnRefusedError{Owner: lock.owner, Full: true, Limit: w.limits}
