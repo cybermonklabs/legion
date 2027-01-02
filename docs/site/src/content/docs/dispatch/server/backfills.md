@@ -325,16 +325,17 @@ To read where a copy stands, here `text_links`:
 
 - `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
 
-`why` says what happens next:
+`why` says what happens next.
+The job tries a text that is `failed` or `to_build` again every 30 seconds.
+A text that ran into the time limit it tries again after ten minutes, and then once an hour.
 
 - `failed`: a trigger met an error, whose code is in `detail`, and the save went on.
-  The job copies the text again each 30 seconds.
+  The job still has to copy the text.
 
 - `to_build`: the job still has to copy the text, and `detail` says why.
   For both tables, `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
   `commit` is a text of any size whose commit had used the half second for other texts.
   The next two parts name the reasons that only one table has.
-  The job tries it again each 30 seconds, but a text that ran into the time limit only after ten minutes and then once an hour.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
   The job repairs none of these, because a repair would hide the cause.

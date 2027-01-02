@@ -157,8 +157,8 @@ func TestAnUpdateOfTheKeysOfLinksWritesNoOtherTable(t *testing.T) {
 	w.mustRun(t)
 	const links = 1000
 	document := w.texts[0]
-	w.save(t, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version)
-		select 'artifact', $1, 'b' || n, 'mentions', 'issue', 'KEY-' || n, 1 from generate_series(1, $2::int) n`, document.ID, links)
+	w.save(t, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		select 'artifact', $1, 'b' || n, 'mentions', 'issue', 'KEY-' || n, now(), 1 from generate_series(1, $2::int) n`, document.ID, links)
 	tx := w.begin(t)
 	for _, set := range []string{`project_key = project_key`, `project_key = null, copied_parties = array['person:alice']`} {
 		if tag, err := tx.Exec(t.Context(), `update text_links set `+set+` where from_id = $1 and to_id like 'KEY-%'`, document.ID); err != nil || tag.RowsAffected() != links {
@@ -179,9 +179,9 @@ func TestTheLinksOfAMessageThatBecomesAComment(t *testing.T) {
 	w.mustRun(t)
 	message := w.texts[6]
 	comment := linkedText{"comment", message.ID}
-	w.save(t, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, source_seq, source_event) values
-		('message', $1, 'b1', 'mentions', 'issue', 'LNK-1', $2, $2), ('message', $1, 'b2', 'mentions', 'artifact', 'LNK/a-md', $2, $2),
-		('message', $1, '', 'mentions', 'person', 'alice', $2, $2)`, message.ID, w.events[0])
+	w.save(t, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq, source_event) values
+		('message', $1, 'b1', 'mentions', 'issue', 'LNK-1', now(), $2, $2), ('message', $1, 'b2', 'mentions', 'artifact', 'LNK/a-md', now(), $2, $2),
+		('message', $1, '', 'mentions', 'person', 'alice', now(), $2, $2)`, message.ID, w.events[0])
 	tx := w.begin(t)
 	w.exec(t, tx, `insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages where id = $1`, message.ID)
 	w.exec(t, tx, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
@@ -198,7 +198,7 @@ func TestTheLinksOfAMessageThatBecomesAComment(t *testing.T) {
 	}
 	for _, save := range []struct{ name, statement string }{
 		{"this build drops a link", `delete from text_links where from_kind = 'comment' and from_id = $1 and block_id = 'b2'`},
-		{"this build adds a link", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id) values ('comment', $1, 'b3', 'mentions', 'issue', 'LNK-1')`},
+		{"this build adds a link", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, 'b3', 'mentions', 'issue', 'LNK-1', now())`},
 		{"the build before drops a link", `delete from comment_block_refs where comment_id = $1 and block_id = 'b1'`},
 		{"the build before deletes the text", `delete from refs where from_kind = 'comment' and from_id = $1::text`},
 	} {

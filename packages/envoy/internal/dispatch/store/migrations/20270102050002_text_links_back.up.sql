@@ -148,6 +148,9 @@ begin
           and not exists (
             select from public.graph_nodes d
             where d.kind = 'block' and d.id = a.ref_key || '#' || s.block_id and d.supertag = 'decision' and d.state <> 'gone')
+          and not exists (
+            select from public.document_blocks d
+            where octet_length(a.ref_key || '#' || s.block_id) > most_bytes and d.node_id = a.ref_key || '#' || s.block_id and d.type = 'decision')
         limit 1
       ) asked on s.kind = 'shaped'
       left join lateral (

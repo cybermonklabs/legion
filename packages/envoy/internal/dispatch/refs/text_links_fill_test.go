@@ -269,6 +269,38 @@ func TestTheFillQueuesADocumentWhoseLinkNamesAGoneBlock(t *testing.T) {
 	}
 }
 
+// The step holds the lock of the document, so a save waits for it. A table that the step cannot read stands for
+// links that take too long to look through.
+//
+// Control: without the limit the step waits until the other transaction ends.
+func TestTheFillLooksForGoneBlocksOnlyForAWhile(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	document := w.texts[0]
+	w.withoutTriggers(t, func() {
+		w.save(t, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ($1, 'b1', '', 'issue', 'LNK-1', 1)`, document.ID)
+	})
+	w.save(t, `delete from refs_forms_owed`)
+	holder := w.begin(t)
+	w.exec(t, holder, `lock table document_blocks in access exclusive mode`)
+	stepped := make(chan error, 1)
+	go func() {
+		_, err := w.newJob().Step(t.Context())
+		stepped <- err
+	}()
+	if err := testwait.Receive(t, "a step that does not wait for the other transaction", stepped); err != nil {
+		t.Fatal(err)
+	}
+	if owed := w.lines(t, `select id::text from refs_forms_owed`); !slices.Equal(owed, []string{document.ID}) {
+		t.Errorf("the step queued %q, want the document %s", owed, document.ID)
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.mustRun(t)
+	w.requireEqual(t, "after the fill")
+}
+
 func (w *linkWorld) waitBlocked(t *testing.T, what string, count int) {
 	t.Helper()
 	w.waitBlockedOr(t, what, count, nil)

@@ -630,6 +630,7 @@ order:
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass person-nodes-fill` (while this build's receipt is missing),
+  `pass text-links-copy` (until the links of each stored text are in `text_links` or the text stands in `table_copy_open`),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.

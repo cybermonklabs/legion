@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -19,6 +20,7 @@ const (
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
 	PassPersonNodesFill             = "person-nodes-fill"
+	PassTextLinksCopy               = "text-links-copy"
 	PassParentStatusRepair          = "parent-status-repair"
 	PassProjectOwners               = "project-owners"
 	PassDashboardAssets             = "dashboard-assets"
@@ -144,6 +146,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassPersonNodesFill, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassPersonNodesFill, build.ReleaseBuild}},
+		{name: PassTextLinksCopy, table: "table_copies",
+			query: `select not exists (select from public.table_copies where copy = $1 and copied_at is null and ended_at is null)`,
+			args:  []any{refs.TextLinksCopy}},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},

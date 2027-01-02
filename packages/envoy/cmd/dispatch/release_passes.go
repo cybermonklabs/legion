@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
 	"github.com/sjawhar/envoy/poolguard"
@@ -42,6 +44,7 @@ const (
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
+	textLinksReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -97,6 +100,20 @@ var releasePasses = [...]releasePass{
 				}
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
+		},
+	},
+	textLinksReleasePass: {
+		Name: readiness.PassTextLinksCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			open, err := env.Database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), 0).End(ctx)
+			if err != nil {
+				return err
+			}
+			if open > 0 {
+				slog.Warn("dispatch: the links of some texts are not copied yet: the next save of each text or the job of a server copies them",
+					"pass", readiness.PassTextLinksCopy, "texts", open)
+			}
+			return nil
 		},
 	},
 	parentStatusReleasePass: {

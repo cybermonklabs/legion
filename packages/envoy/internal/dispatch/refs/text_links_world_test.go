@@ -322,7 +322,7 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 
 func newEvent(ctx context.Context, tx pgx.Tx, kind string) (event int64, err error) {
 	err = tx.QueryRow(ctx, `insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'LNK-1', max(seq) + 1, $1, '{"kind":"user","id":"alice"}', '{}', false from events where issue_key = 'LNK-1' returning id`, kind).Scan(&event)
+		values ('LNK-1', nextval(pg_get_serial_sequence('events', 'id')), $1, '{"kind":"user","id":"alice"}', '{}', false) returning id`, kind).Scan(&event)
 	return event, err
 }
 

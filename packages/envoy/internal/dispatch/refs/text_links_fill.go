@@ -96,7 +96,8 @@ type textLinksFillPlace struct {
 // It copies no large text at all (text_links_large): Again does, a part in each step.
 //
 // A document whose links name a block that it has no more goes into refs_forms_owed, because only
-// another index of it drops those links.
+// another index of it drops those links. So does one with too many links to look for such a block in
+// textCopyAtMost.
 func (c *TextLinks) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (next json.RawMessage, texts int, done bool, err error) {
 	at := textLinksFillPlace{}
 	if len(place) > 0 {
@@ -220,17 +221,26 @@ func leftToAgain(text linkedText, detail string) store.OpenTableCopyItem {
 	return store.OpenTableCopyItem{Kind: text.Kind, ID: text.ID, Why: store.TableCopyToBuild, Detail: detail}
 }
 
-func oweGoneBlocks(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if _, err := tx.Exec(ctx, `
-		insert into refs_forms_owed (kind, id)
-		select 'artifact', $1::uuid
-		where not `+DocumentRetired(`$1::uuid`)+` and exists (
+const namesAGoneBlock = ` and exists (
 			select from block_refs r where r.artifact_id = $1::uuid and not exists (
-				select from document_blocks d where d.artifact_id = r.artifact_id and d.block_id = r.block_id))
-		on conflict (kind, id) do nothing`, artifactID); err != nil {
-		return fmt.Errorf("queue the document %s, whose links name a gone block: %w", artifactID, err)
+				select from document_blocks d where d.artifact_id = r.artifact_id and d.block_id = r.block_id))`
+
+func oweGoneBlocks(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	owe := func(tx pgx.Tx, where string) error {
+		if _, err := tx.Exec(ctx, `
+			insert into refs_forms_owed (kind, id)
+			select 'artifact', $1::uuid
+			where not `+DocumentRetired(`$1::uuid`)+where+`
+			on conflict (kind, id) do nothing`, artifactID); err != nil {
+			return fmt.Errorf("queue the document %s, whose links name a gone block: %w", artifactID, err)
+		}
+		return nil
 	}
-	return nil
+	stopped, err := copyInTime(ctx, tx, textCopyAtMost, func(tx pgx.Tx) error { return owe(tx, namesAGoneBlock) })
+	if err != nil || stopped == "" {
+		return err
+	}
+	return owe(tx, "")
 }
 
 func followTextLinks(ctx context.Context, tx pgx.Tx, texts []linkedText, anySize bool) (more bool, err error) {

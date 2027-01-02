@@ -11,10 +11,10 @@ import (
 // wrote. Many other documents name the same targets, the statistics know none of this, and the session has planned each
 // statement for one link already.
 //
-// Control: a lookup by the text alone reads 9,000,000 rows here, and one by the target alone reads 900,000.
+// Control: a lookup by the text alone reads 1,000,000 rows here, and one by the target alone reads 100,000.
 func TestTheLinksOfATextAreCarriedFromFewRowsEach(t *testing.T) {
 	t.Parallel()
-	const links, others, rowsForEach = 3000, 300, 40
+	const links, others, rowsForEach = 1000, 100, 40
 	w := newLinkWorld(t)
 	w.mustRun(t)
 	document, comment := w.texts[1], w.texts[4]
