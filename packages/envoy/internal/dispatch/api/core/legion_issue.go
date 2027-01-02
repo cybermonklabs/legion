@@ -20,13 +20,14 @@ import (
 )
 
 type LegionIssueResponse struct {
-	Issue                      string            `json:"issue"`
-	Project                    string            `json:"project"`
-	Configured                 bool              `json:"configured"`
-	State                      *legionIssueState `json:"state"`
-	Read                       *legionIssueRead  `json:"read"`
-	RunsRevision               int64             `json:"runs_revision"`
-	StartWait, StartHoldReason string            `json:"-" dispatch:"private"`
+	Issue                      string                 `json:"issue"`
+	Project                    string                 `json:"project"`
+	Configured                 bool                   `json:"configured"`
+	State                      *legionIssueState      `json:"state"`
+	Read                       *legionIssueRead       `json:"read"`
+	RunsRevision               int64                  `json:"runs_revision"`
+	RetainedWaits              *[]legion.RetainedWait `json:"retained_waits,omitempty" nullable:"false"`
+	StartWait, StartHoldReason string                 `json:"-" dispatch:"private"`
 }
 
 type legionIssueState struct {
@@ -83,7 +84,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		return LegionIssueResponse{}, err
 	}
 	var current legion.IssueCurrent
-	_, err = legion.GetSettings(ctx, tx, answer.Project)
+	setting, err := legion.GetSettings(ctx, tx, answer.Project)
 	switch {
 	case errors.Is(err, legion.ErrNoSettings):
 	case err != nil:
@@ -135,6 +136,13 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return LegionIssueResponse{}, err
+	}
+	if answer.Configured && detail != nil {
+		reading, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if waits, err := s.Deps.LegionStateReaders.RetainedWaits(reading, setting, key); err == nil {
+			answer.RetainedWaits = &waits
+		}
 	}
 	return answer, nil
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
@@ -291,6 +292,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.PrivateSwitch = boot.PrivateSwitch
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
+	built.LegionStateReaders = legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
 	built.PushPublicKey = boot.Push.publicKey

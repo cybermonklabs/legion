@@ -19,6 +19,12 @@
         }
       ]
     },
+    "retained_waits": {
+      "items": {
+        "$ref": "#/components/schemas/RetainedWait"
+      },
+      "type": "array"
+    },
     "runs_revision": {
       "format": "int64",
       "type": "integer"

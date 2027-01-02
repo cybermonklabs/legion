@@ -3490,6 +3490,72 @@ describe("the dispatch CLI", () => {
     }
   });
 
+  test("one issue read distinguishes retained waits from an unavailable retained read", async () => {
+    const retained = {
+      id: "retained/17",
+      task: "legacy-check",
+      kind: "step",
+      position: 2,
+      attempt: 3,
+      claim: "legion-dsp-dsp-4-tester",
+      waitingOn: "test results",
+      declaredAt: "2027-01-01T02:01:00Z",
+      wakeAt: "2027-01-01T04:00:00Z",
+    };
+    const native = {
+      id: "native-19",
+      task_key: "DSP-4/plan-md#check",
+      attempt: "native-attempt",
+      launch: 4,
+      session: "new-tester",
+      waiting_on: "test results",
+      declared_at: "2027-01-01T02:02:00Z",
+      wake_at: "2027-01-01T05:00:00Z",
+    };
+    for (const retainedWaits of [[retained], [], undefined]) {
+      const fetchImpl = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          if (url.pathname === "/api/v2/issues/DSP-4/workflow") {
+            return Response.json({
+              issue: "DSP-4",
+              people: { waits: [{ current: true, task_wait: native }] },
+            });
+          }
+          if (
+            url.pathname === "/api/v2/issues/DSP-4" &&
+            url.searchParams.get("include") === "legion"
+          ) {
+            return Response.json({
+              legion: { configured: true, state: null, retained_waits: retainedWaits },
+            });
+          }
+          return fetch(input, init);
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const { code, stdout } = await run(["read", "--issue", "DSP-4"], omp, "", { fetchImpl });
+      expect(code, stdout).toBe(0);
+      expect(stdout).toContain("wait native-19");
+      if (retainedWaits?.length) {
+        const line = stdout.split("\n").find((entry) => entry.includes("wait retained/17"));
+        for (const value of [
+          "legacy-check",
+          "step 2 attempt 3",
+          "legion-dsp-dsp-4-tester",
+          "test results",
+          "2027-01-01T02:01:00Z",
+          "2027-01-01T04:00:00Z",
+        ]) {
+          expect(line).toContain(value);
+        }
+      } else {
+        expect(stdout).not.toContain("retained/17");
+      }
+      expect(stdout.includes("Retained waits: unavailable")).toBe(retainedWaits === undefined);
+    }
+  });
+
   describe("read --references", () => {
     test("a server that has no mention pages refuses the page in its own words, and the read exits 1", async () => {
       const { code, stdout } = await run(["read", "--issue", "DSP-4", "--references", "in"], omp);

@@ -149,8 +149,10 @@ A time-cut token cannot read this present-only list.
 
 ## The commands
 
-A live `dispatch read --issue <KEY>` shows the current task waits Dispatch has for the issue that you can see, with the task, attempt, launch, session, reason and deadline.
-To read the same waits as JSON, use `dispatch api --path /api/v2/issues/<KEY>/workflow` and select the entries in `people.waits` with `task_wait` and `current: true`.
+A live `dispatch read --issue <KEY>` shows the current native task waits and the waits from retained step runs that you can see.
+Each line identifies its attempt and names the wait, its reason, when it was declared and when it is due.
+If either source cannot be read, the command names that source as unavailable without hiding the other waits.
+For JSON, read `people.waits` in `/api/v2/issues/<KEY>/workflow` for current entries with `task_wait`, and `legion.retained_waits` in `/api/v2/issues/<KEY>?include=legion` for retained waits.
 
 Use `dispatch read --issue <KEY> --view plan` to read the Plan of an issue and its descendants.
 It follows all pages and identifies each task by its issue and block ID.

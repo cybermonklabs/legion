@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -54,7 +55,7 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 		}
 		return err
 	})
-	if ok && recorded {
+	if ok && recorded && r.URL.Query().Get("view") != report.RetainedWaitsView {
 		issues := map[string]Issue{key: issue}
 		if r.URL.Query().Get("view") == goalView {
 			if failure := s.readNativeGoalPlans(ctx, r, issues); failure != nil {

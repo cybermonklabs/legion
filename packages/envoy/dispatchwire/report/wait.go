@@ -2,6 +2,11 @@ package report
 
 import "time"
 
+const (
+	RetainedWaitsView = "retained-waits"
+	StateViewHeader   = "Legion-State-View"
+)
+
 type TaskWaitProof struct {
 	Task      string `json:"task_key" required:"true"`
 	Attempt   string `json:"attempt" required:"true" format:"uuid"`
