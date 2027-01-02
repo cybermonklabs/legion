@@ -181,8 +181,9 @@ func (t Task) testForm() reportForm {
 	}}
 	if report.HandoffPhase(t.Role) != "" {
 		form.fields = append(form.fields, reportField{"body",
-			`{"implementerProof": {"verdict": "verified", "how": "Each recorded result names this commit and the command that it ran."}, "failures": [], "failed": 0}`,
-			"one JSON object, written as text. `implementerProof` is your judgment of the implementer's recorded results: `verified` or `rejected`, and in `how` the reason. " +
+			`{"implementerProof": {"verdict": "verified", "how": "The handoff identifies the submitted commit and gives a command that exercises the retry limit."}, "failures": [], "failed": 0}`,
+			"one JSON object, written as text. In `implementerProof`, judge the implementer's handoff evidence separately from your own check results. " +
+				"Give `verified` or `rejected` in `verdict` and explain why in `how`. Use `rejected` if the handoff evidence is missing or insufficient. " +
 				"`failures` has one `{check, evidence}` for each failure, and `failed` is their number."})
 	}
 	form.after = t.failedTasks()

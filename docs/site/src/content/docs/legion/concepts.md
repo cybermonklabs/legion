@@ -549,19 +549,27 @@ For a phase-based review held by GitHub, a CI settlement of the head supplies th
 If no settlement reached the daemon, the read that supplies the merge state can also supply it.
 That read must find no check run or commit status still running on the same head.
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
-An ordinary new commit needs new test and review evidence. A head that only adds merges of the pull request's base keeps the test and review attestations, including when a merge required conflict resolution.
-At any pull request head that is a merge of its base, each applicable `before_merge` check that an agent runs by hand still needs its own result.
-The merger decides each such check after a merge that it made.
+An ordinary commit is any commit except a two-parent merge of the pull request's destination branch into its working branch.
+An ordinary commit needs fresh evidence from the test and review tasks the plan assigns.
+On every ordinary commit Dispatch selects, including a cleanup commit, the assigned checker runs every applicable manual `before_merge` check.
+The checker runs each negative control and records the result at that commit, even when the check's inputs are unchanged.
+A rerun that only checks whether the cleanup is neutral uses the original tested revision.
+A range of only destination-branch merges keeps the test and review attestations, including when a merge required conflict resolution.
+The repository still decides whether it requires a new GitHub approval after a push.
+
+Each manual `before_merge` check needs a result at a base merge too.
+The merger decides each applicable manual check after a merge that it made.
 Otherwise, the tester assigned to the submitted work decides, or its assigned reviewer if no tester covers that work.
 If neither role covers work in a retained plan, use its original independent checker or the independent architect if its instructions name no checker.
-The deciding role reads what the merge changed and runs the check again if its inputs changed or there is uncertainty about whether the pass still applies.
+The deciding role runs the check and its negative control and records the result if the inputs changed or no earlier pass clearly applies.
 The role can carry a pass only after the conflict worker confirms that the range from that pass to the head holds only merges of the base.
 A pending, unreadable or refused answer requires a fresh result.
-To carry the pass, record why it still holds with `dispatch result --carried-from`.
-A carry copies the newest pass that still stands at that commit, so when that pass is the implementer's, or Dispatch refuses the carry, that role runs the check.
-No other role records a result for the check there.
-Since a base merge restarts no task, the role that sees the new head tells the deciding role, or the architect when no one holds that role.
-The repository still decides whether it requires a new GitHub approval after a push.
+A carry copies the newest pass that still stands at its source commit.
+If that pass is the implementer's or Dispatch refuses the carry, the deciding role runs the check and its negative control and records the result.
+Only the deciding role records a result for the check at the merge head.
+A base merge alone does not restart a task.
+The role that sees the new head tells the deciding role, or the architect if no one holds that role.
+For the command and its refusal codes, see [Carry a check result to a new commit](/legion/dispatch/server/results-carry/).
 
 In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
 An approval of the merged head ends the round.
@@ -656,24 +664,19 @@ The merge of a task's own pull request counts as its merge regardless of the des
 The architect checks where the change went. Dispatch uses the recorded delivery to decide which post-merge results count for verified close.
 The merger leaves other tasks' pull requests open and tells the architect if its merge delivered their work. The architect decides whether to close them.
 
-A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
-and the issue stays in `merging`: the work passed every step of its task, and what is left is its
-merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
-sides keep their intent, adapts the change in that merge commit where the base changed code it
-uses, posts the merge's comment and pushes. It decides each `before_merge` check that an agent runs
-by hand at the new head itself: it reads what the merge changed and what changed since each check's
-last pass, runs each check that has no pass it may carry or that those changes can reach, records
-why each other pass still holds with `dispatch result --carried-from`, and asks
-no other role for a result. CI supplies the other checks' results. The daemon asks it when two
-reads find the head conflicting, and asks
-no new review of the head the merge leaves. The merger merges that head as its own merge of the
-base above says: once the checks the repository requires pass, after a passing review of a
-conflict it resolved by hand, and after the ordinary review where the base's rules require a new
-approval or the earlier approval does not cover the pull request's changes. For a pull request in
-the merge queue, neither that
-ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
-can lag behind the base: the merger first tests the head on the tip of the base with
-`git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.
+A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve.
+The issue stays in `merging` because the work passed every step of its task and still needs to merge.
+The merger merges the base forward in the issue workspace and resolves the conflict so both sides keep their intent.
+It adapts the change in that merge commit where the base changed code it uses, posts the merge's comment and pushes.
+The merger decides the manual checks at the new head under [Review signalling](#review-signalling).
+CI supplies the other checks' results.
+The daemon asks the merger to resolve the conflict when two reads find the head conflicting.
+The daemon's request starts no new review of the merge head.
+The merger merges that head when the required checks pass and any hand-resolved conflict passes review.
+The merger uses the ordinary review procedure if the base requires a new approval or the earlier approval omits some of the pull request's changes.
+For a pull request in the merge queue, the request or a `DIRTY` merge state can reflect an outdated mergeability read.
+The merger first tests the head on the tip of the base with `git merge-tree`.
+A clean merge keeps the entry in the queue, and the merger pushes nothing.
 For a confirmed conflict, the merger reports a retained entry and waits, as the rule below says, and merges the base once the queue has taken the entry out.
 It may ask the implementer, the tester or the reviewer what they know over
 Envoy. For the merge itself, it sends the issue back with `request_backward_move` only for a
