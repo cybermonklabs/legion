@@ -312,6 +312,7 @@ func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
 				r := withJobs(t)
 				writes(r)
 				r.launch()
+				r.viewAs(ana, "write").sends("m-1")
 				r.stoppedTurn()
 				pass(time.Minute)
 				went := time.Now().UnixMilli()
@@ -319,7 +320,7 @@ func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
 				pass(time.Minute)
 				for range 2 {
 					r.dies()
-					wantLines(t, r.view("watch").messages()[1:],
+					wantLines(t, r.view("watch").messages()[2:],
 						message("job:One", "The stop ended your background subagent One"+stopped, "legion", went), message("m-2", "Go on.", ana, went))
 				}
 			})
@@ -601,6 +602,38 @@ func TestAMessageWhoseTextIsNotSavedHasNoWriter(t *testing.T) {
 					r.dies()
 					wantLines(t, r.view("watch").messages()[:1], message("", commandReport+"\n\nDo it.", "", went))
 				}
+			})
+		})
+	}
+}
+
+func TestADamagedLengthOfANoteNamesNobody(t *testing.T) {
+	for name, length := range map[string]string{"too long": "100000", "below nothing": "-1"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.joinsTexts()
+				r.host.shell = prints("ok\n", nil)
+				r.launch()
+				writer := r.viewAs(ana, "write")
+				writer.asksShell("m-1", "true")
+				went := time.Now().UnixMilli()
+				writer.prompt("m-2", "Do it.")
+				pass(time.Minute)
+				file := filepath.Join(r.dir, "writers.jsonl")
+				saved, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				damaged := strings.Replace(string(saved), fmt.Sprintf(`"ahead":%d`, len(commandReport)), `"ahead":`+length, 1)
+				if damaged == string(saved) {
+					t.Fatalf("the file has no length of the note:\n%s", saved)
+				}
+				if err := os.WriteFile(file, []byte(damaged), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				r.dies()
+				wantLines(t, r.view("watch").messages(), message("", commandReport+"\n\nDo it.", "", went))
 			})
 		})
 	}
