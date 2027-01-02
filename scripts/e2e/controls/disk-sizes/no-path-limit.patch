@@ -1,0 +1,30 @@
+Control of c-disk-sizes: the walk measures the paths in the order of their names, without a limit for each.
+--- a/packages/daemon/internal/launcher/volumewalk.go
++++ b/packages/daemon/internal/launcher/volumewalk.go
+@@ -173,7 +173,7 @@ func (w sizeWalk) run(ctx context.Context) walkResult {
+ 		return result
+ 	}
+ 	defer func() { _ = handle.Close() }()
+-	freeable := measuringEach(w.freeableThere(handle, &result))
++	freeable := measuringEach(nil)
+ 	defer endEach(freeable)
+ 	resting := w.round(ctx, handle, freeable, nil, 1, &result)
+ 	var found []walkTarget
+@@ -183,7 +183,7 @@ func (w sizeWalk) run(ctx context.Context) walkResult {
+ 		resting = w.round(ctx, handle, resting, nil, 1, &result)
+ 	}
+ 	listing.end()
+-	late, others := w.lateFirst(found)
++	late, others := []walkTarget{}, found
+ 	listed := measuringEach(slices.Concat(late, others))
+ 	defer endEach(listed)
+ 	resting = w.round(ctx, handle, listed, resting, 0, &result)
+@@ -299,7 +299,7 @@ func targetsOf(all []*measuring) []walkTarget {
+ 
+ func (w sizeWalk) turn(ctx context.Context, root *dirHandle, m *measuring, shares int, at time.Time) (whole bool) {
+ 	m.share = ctx
+-	if shares > 1 {
++	if false && shares > 1 {
+ 		left := w.budget - w.now().Sub(at)
+ 		share, stop := w.limit(ctx, max(left/time.Duration(shares), time.Nanosecond))
+ 		defer stop()

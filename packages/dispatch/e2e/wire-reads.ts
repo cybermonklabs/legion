@@ -1,7 +1,7 @@
 import { type CDPSession, expect, type Page } from "@playwright/test";
 
 export const AGENTS = "/api/v1/agents";
-export const STATES = "/api/v1/agents/states";
+export const STATES = "/api/v2/agents/states";
 export const INBOX = "/api/v2/me/inbox";
 export const CREDENTIALS = "/api/v1/credential-requests";
 export const INBOX_COUNT = "/api/v2/me/inbox?shape=counts";

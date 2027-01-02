@@ -54,7 +54,7 @@ export interface DoneServer {
   access: "granted" | "hidden" | { readonly status: 403 | 404 };
   builds: readonly string[];
   facts: (key: string) => PlanFacts;
-  failing: boolean;
+  failing: boolean | "refused";
   failingProjects: boolean;
   hold: {
     readonly pages?: Promise<void>;
@@ -112,10 +112,10 @@ export function answerDoneReads(
     trees: [],
     wholes: [],
   };
-  const broken = () => Response.json({ code: "BROKEN", error: "broken" }, { status: 400 });
+  const broken = (status = 400) => Response.json({ code: "BROKEN", error: "broken" }, { status });
   const refusal = (params: URLSearchParams) => {
     if (params.get("project") !== CORE.key) return undefined;
-    if (server.failing) return broken();
+    if (server.failing) return broken(server.failing === "refused" ? 400 : 401);
     return typeof server.access === "object"
       ? Response.json({ code: "PROJECT_NOT_FOUND", error: "no" }, { status: server.access.status })
       : undefined;

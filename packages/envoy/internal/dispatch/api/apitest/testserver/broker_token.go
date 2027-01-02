@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -40,10 +39,7 @@ type BrokerCaller struct {
 
 func NewBrokerCaller(t *testing.T) *BrokerCaller {
 	t.Helper()
-	key, err := ciphertest.NewKey()
-	if err != nil {
-		t.Fatalf("mint the caller's key: %v", err)
-	}
+	key := apitest.ContractSigningKey(t)
 	caller := ciphertokentest.NewCallerWith(t, key)
 	if *apitest.SideBySideRecord != "" {
 		apitest.KeepSideBySideKey(key)

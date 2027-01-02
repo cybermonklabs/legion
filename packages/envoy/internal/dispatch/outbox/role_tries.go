@@ -77,7 +77,7 @@ func (s *chainSend) roleTry(now time.Time) *roleTry {
 // for and did not try, with none: the record takes that opening back. A row of a copy the batch forwarded to the
 // role's holder, and that reached it, names that session too (reachedHolder).
 func (d Deps) roleTries(event *batchEvent) []eventRecipient {
-	reachedByBatchAlone := event.reachedByBatchAlone()
+	reachedWhileHeldAlone := event.reachedWhileHeldAlone()
 	var rows []eventRecipient
 	for _, send := range event.sends {
 		try := send.roleTry(d.now())
@@ -86,7 +86,7 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 		}
 		rows = append(rows, eventRecipient{
 			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest),
-			Batched: reachedByBatchAlone(send.dest), try: try, holder: send.reachedHolder(),
+			WhileHeld: reachedWhileHeldAlone(send.dest), try: try, holder: send.reachedHolder(),
 		})
 	}
 	return rows

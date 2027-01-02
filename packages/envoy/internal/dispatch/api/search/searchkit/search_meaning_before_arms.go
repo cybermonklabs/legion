@@ -134,20 +134,6 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningOwnedAskProjection
 }
 
-func searchMeaningMessageArm(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningCandidates("meaning_message", `
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+searchMeaningPostLabel(scope)+`
-     and `+refs.VisibleKindGated("message", "m.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
-}
-
 func searchMeaningPostLabel(scope meaningProjectScope) string {
 	if scope.joined() {
 		return ""
@@ -284,20 +270,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
 			searchAsOfAskWindowProject(cut, scope))) + `,
 ` + searchMeaningAskProjection
-	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
-		searchAsOfPostWindows("message_block", cut, scope,
-			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
-                select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
-                from public.messages m, q
-               where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
-                 and (case when coalesce(m.edited_at, m.created_at) <= `+cut+`
-                            and (select max(n.started_at) from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text) <= `+cut+`
-                           then true
-                           else (select v.body = m.body from `+searchAsOfVersionThen("message", "m", cut)+`) end)
-                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("(select v.project_key from "+searchAsOfVersionThen("message", "m", cut)+")")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
-			searchAsOfEntryIssueAtCut(cut))) + `,
-` + searchMeaningMessageProjection
-	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
+	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask})
 }
 
 const (

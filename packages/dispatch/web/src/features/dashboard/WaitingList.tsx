@@ -13,6 +13,7 @@ import {
 import { primarySpec } from "../../api/issue-cache";
 import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { focusFirstOption } from "../ask-body/ClearSelection";
@@ -43,7 +44,6 @@ import { RowText } from "../issue-page/RowText";
 import { ShowNext } from "../issue-page/ShowNext";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { DashboardReplyFocus } from "./reply-focus";
 import { textMarks } from "./row-text";

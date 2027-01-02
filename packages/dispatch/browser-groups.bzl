@@ -101,7 +101,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 39,
         "specs": [
             "e2e/agent-name.e2e.ts",
             "e2e/architecture.e2e.ts",
@@ -349,7 +349,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 44,
         "specs": [
             "e2e/ask-concurrent-edit.e2e.ts",
             "e2e/textarea-list-controls.e2e.ts",
@@ -662,8 +662,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 72,
         "specs": [
+            "e2e/list-order.e2e.ts",
             "e2e/list-tab.e2e.ts",
             "e2e/reading-documents.e2e.ts",
         ],

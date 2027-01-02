@@ -49,6 +49,7 @@ type V2DecoderKey struct {
 	List        routing.ListBounds `json:"-" dispatch:"private"`
 	BodyLimit   routing.BodyLimit  `json:"-" dispatch:"private"`
 	NoSession   bool               `json:"-" dispatch:"private"`
+	HumaReads   bool               `json:"-" dispatch:"private"`
 	Sensitive   bool               `json:"-" dispatch:"private"`
 	Case        bool               `json:"-" dispatch:"private"`
 	SwitchReads string             `json:"-" dispatch:"private"`

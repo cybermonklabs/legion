@@ -62,6 +62,7 @@ var rowsOfOldBuilds = []queuedRow{
 	{"notice", "FIX-1", `{"kind":"child-closed","role":"architect","reason":"a child"}`, ""},
 	{"notice", "FIX-1", `{"kind":"pr-merged","role":"architect","reason":"a merge"}`, ""},
 	{"notice", "FIX-1", `{"kind":"checks-red","role":"architect","phase":"testing","reason":"a conflict"}`, ""},
+	{"notice", "FIX-1", `{"kind":"held","role":"architect","phase":"planning","reason":"escalated","escalation":"the bucket is missing"}`, ""},
 	{"controller_notice", "FIX-1", `{"kind":"held","role":"planner","phase":"planning"}`, ""},
 	{"notice", "FIX-1", `{"kind":"resting-root","role":"architect","reason":"a root"}`, ""},
 	{"notice", "FIX-1", `{"kind":"retro-held","role":"implementer","reason":"a hold"}`, ""},

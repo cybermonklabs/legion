@@ -37,7 +37,7 @@ import { bodyOf } from "./bodies";
 import { coveredPresses } from "./design-audits";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askControls, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -737,8 +737,8 @@ test("reading an approved spec and moving the caret through its numbered list le
     for (const key of ["ArrowDown", "ArrowUp", "End", "Home"]) {
       await reader.keyboard.press(key);
     }
-    await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
     await sleep(SETTLED_MS);
+    expect((await getArtifactText(artifactID)).token).toBe(opened);
     const artifact = await getArtifact(artifactID, { login: "alice" });
     expect(artifact.versions).toHaveLength(1);
     expect(artifact.approval).toMatchObject({ latest_version: 1, state: "approved", version: 1 });
@@ -1231,7 +1231,10 @@ test("the five approval states of an issue", async ({ browser }) => {
       "Awaiting approval"
     );
     await expect(head.locator("[data-inbox-approval-state]")).toHaveCount(1);
-    await expect(head.locator("[data-ask-more-menu] [data-ask-reviews]")).toHaveCount(1);
+    await expect(
+      (await openCardMore(head)).getByRole("menuitem", { exact: true, name: "Reviews" })
+    ).toHaveCount(1);
+    await page.keyboard.press("Escape");
 
     await expect(markOf(page, again.row)).toHaveText("Awaiting approval");
     head = await askControls(page, againRequest.ask.id);

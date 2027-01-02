@@ -467,7 +467,7 @@ func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testin
 			!strings.Contains(received[i].Message, sent.receipt.Summary) {
 			t.Errorf("the repair agent %s did not receive finding %s once with its report: %+v", fixer.Token, sent.receipt.ID, received)
 		}
-		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, sent.intent.PostID, 1)
+		delivery, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, sent.intent.PostID, sent.intent.Target, 1)
 		if err != nil || delivery.State != model.DeliveryStateSent || delivery.Error != nil {
 			t.Errorf("finding %s was not sent to the running repair: %+v (%v)", sent.receipt.ID, delivery, err)
 		}

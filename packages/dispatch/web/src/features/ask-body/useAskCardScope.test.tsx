@@ -3,9 +3,8 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
-
+import { KeymapProvider } from "../../components/KeymapProvider";
 import type { AskCardActions } from "../inbox/ask-card-keys";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAskCardScope } from "./useAskCardScope";
 
 function recorded(): { actions: AskCardActions; calls: string[] } {
