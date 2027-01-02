@@ -630,7 +630,7 @@ export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {
 } as const satisfies Record<AuthorKind, string>);
 
 export const FILE_WORDS = joinWords("FILE_WORDS", {
-  doc: "document",
+  document: "document",
   file: "file",
   image: "image",
   primary: "Primary",

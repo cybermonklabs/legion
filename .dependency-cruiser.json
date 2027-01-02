@@ -57,6 +57,7 @@
           "^packages/dispatch/web/src/features/artifacts/DeletedDocument\\.tsx$",
           "^packages/dispatch/web/src/features/artifacts/FileView\\.tsx$",
           "^packages/dispatch/web/src/features/artifacts/VersionComparison\\.tsx$",
+          "^packages/dispatch/web/src/features/artifacts/artifact-signs\\.ts$",
           "^packages/dispatch/web/src/features/artifacts/data-address\\.ts$",
           "^packages/dispatch/web/src/features/artifacts/file-words\\.ts$",
           "^packages/dispatch/web/src/features/artifacts/useVersionPages\\.tsx$",

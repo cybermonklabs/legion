@@ -57,7 +57,7 @@ type helper struct {
 
 func startHelper(t *testing.T, environ []string, op string) *helper {
 	t.Helper()
-	h := &helper{t: t, cmd: exec.Command(legionCopy(t), "worker-shim", "host", op)}
+	h := &helper{t: t, cmd: exec.Command(legionCopy(t), "pane-host", op)}
 	h.cmd.Env = environ
 	h.cmd.Stderr = &h.said
 	h.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -212,7 +212,7 @@ func waitForTheGroupToGo(t testing.TB, pids []int) {
 	})
 }
 
-func TestWorkerShimHostAnswersEachOp(t *testing.T) {
+func TestPaneHostAnswersEachOp(t *testing.T) {
 	t.Parallel()
 
 	t.Run("self-test", func(t *testing.T) {
@@ -397,7 +397,7 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 	})
 }
 
-func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
+func TestPaneHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	t.Parallel()
 	tools, where := t.TempDir(), t.TempDir()
 	pids := filepath.Join(where, "pids")
@@ -423,7 +423,7 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	waitForTheGroupToGo(t, group)
 }
 
-func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
+func TestPaneHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
 	t.Parallel()
 	endsTheGroupAtTheDeadline(t, t, "sleeps-in-its-group", sleepsInItsGroup)
 }
@@ -871,7 +871,7 @@ ln -s -- "$1.old" "$1"`, marker)
 		if strings.Contains(ran.Stdout, planted) {
 			t.Error("the helper holds a value only the daemon may hold")
 		}
-		if !strings.Contains(argv, "worker-shim host "+paneuser.OpRun) {
+		if !strings.Contains(argv, "pane-host "+paneuser.OpRun) {
 			t.Errorf("the helper's command line is %q, want the op it was started for", argv)
 		}
 	})
