@@ -44,11 +44,14 @@ func legionStands() bool {
 	return true
 }
 
-// legionStarts says which program a process starts and where. That program is silent if its variables do not say where to write.
-func legionStarts(name string, attr *ProcAttr) {
+// legionStarts says which program a process starts and where, and gives what to start it with. That program is silent if its variables do not
+// say where to write. Where they say nothing of it and the program is the process's own, it gets the directory and a mark that it got it,
+// which it takes out again before anybody reads its variables (legionKeepDir in package runtime).
+func legionStarts(name string, attr *ProcAttr) *ProcAttr {
 	legionHears("P", name)
 	legionHears("O", name)
 	const where = "` + DirVariable + `="
+	var env []string
 	if attr != nil {
 		if legionHears("S", attr.Dir); attr.Dir != "" && name != "" && name[0] != '/' {
 			legionHears("O", attr.Dir+"/"+name)
@@ -56,14 +59,46 @@ func legionStarts(name string, attr *ProcAttr) {
 		if attr.Sys != nil && attr.Sys.Chroot != "" {
 			legionHears("O", legionNowhere)
 		}
-		for _, one := range attr.Env {
-			if len(one) > len(where) && one[:len(where)] == where {
-				return
+		env = attr.Env
+	}
+	dir, named := legionOwnDir(), false
+	for _, one := range env {
+		if len(one) >= len(where) && one[:len(where)] == where {
+			// Another directory is as silent as none.
+			if one[len(where):] != dir {
+				legionHears("H", name)
+				return attr
 			}
+			named = true
 		}
 	}
-	legionHears("H", name)
+	if named || dir == "" {
+		return attr
+	}
+	if !legionOwn(name, attr) {
+		legionHears("H", name)
+		return attr
+	}
+	var with ProcAttr
+	if attr != nil {
+		with = *attr
+	}
+	with.Env = append(append(make([]string, 0, len(env)+2), env...), where+dir, "LEGION_RAN_ADDED=1")
+	return &with
 }
+
+// legionOwn says whether a process starts its own program, by the numbers of both files. It asks the system itself, as this is no
+// question of the program's.
+func legionOwn(name string, attr *ProcAttr) bool {
+	if name != "" && name[0] != '/' && attr != nil && attr.Dir != "" {
+		name = attr.Dir + "/" + name
+	}
+	var it, own Stat_t
+	return fstatat(_AT_FDCWD, name, &it, 0) == nil && fstatat(_AT_FDCWD, "/proc/self/exe", &own, 0) == nil && it.Dev == own.Dev && it.Ino == own.Ino
+}
+
+//go:linkname legionOwnDir runtime.legionOwnDir
+func legionOwnDir() string
 
 // legionNowhere is a name that fits into no line, for where nobody can say what a process asks for. A line's end in a name stands as this byte
 // in the file, and a name that holds the byte itself is written as one that fits into no line (legionSay).
@@ -300,8 +335,8 @@ var allHooks = []hook{
 	{"syscall", "", "Bind", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
 	{"syscall", "", "Chdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", %[1]s) } else { legionHears("S", %[1]s) } }(); `, params(1), results(1))},
 	{"syscall", "", "Fchdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", legionWhere()) } }(); `, params(1), results(1))},
-	{"syscall", "", "forkExec", false, with("legionStarts(%[1]s, %[3]s); ", params(3))},
-	{"syscall", "", "Exec", false, with("legionStarts(%[1]s, &ProcAttr{Env: %[3]s}); ", params(3))},
+	{"syscall", "", "forkExec", false, with("%[3]s = legionStarts(%[1]s, %[3]s); ", params(3))},
+	{"syscall", "", "Exec", false, with("%[3]s = legionStarts(%[1]s, &ProcAttr{Env: %[3]s}).Env; ", params(3))},
 	// A time is asked for where somebody takes it from what package os says of a file.
 	{"os", "fileStat", "ModTime", false, with(`legionHears("T", "` + Times + `"); `)},
 	{"os", "fileStat", "Sys", false, with(`legionHears("T", "` + Numbers + `"); `)},

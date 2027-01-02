@@ -43,6 +43,7 @@ func legionBegin() {
 	if dir == "" {
 		return
 	}
+	legionKeepDir(dir)
 	name := append([]byte(dir), "/told\x00"...)
 	// The numbers are O_RDWR with O_CLOEXEC, and MAP_SHARED.
 	fd := open(&name[0], 0x2|0x80000, 0)
@@ -61,6 +62,39 @@ func legionBegin() {
 	for _, name := range [...]string{"GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"} {
 		legionHears("E", name)
 	}
+}
+
+// legionDir is the directory into which the process writes.
+var legionDir string
+
+// legionKeepDir keeps the directory for the programs that the process starts. Where the process that started this one added it to variables
+// that said nothing of it, with a mark that it did (legionStarts in package syscall), it takes both out again before anybody reads them, so that
+// the program sees the variables that it was given.
+func legionKeepDir(dir string) {
+	legionDir = dir
+	for _, one := range envs {
+		if one != "LEGION_RAN_ADDED=1" {
+			continue
+		}
+		kept := make([]string, 0, len(envs))
+		for _, one := range envs {
+			if one != "LEGION_RAN_ADDED=1" && !(len(one) >= len("LEGION_RAN_DIR=") && one[:len("LEGION_RAN_DIR=")] == "LEGION_RAN_DIR=") {
+				kept = append(kept, one)
+			}
+		}
+		envs = kept
+		return
+	}
+}
+
+// legionOwnDir gives the directory into which the process writes, or nothing where it writes nowhere.
+//
+//go:linkname legionOwnDir
+func legionOwnDir() string {
+	if atomic.Loaduintptr(&legionAt) == 0 {
+		return ""
+	}
+	return legionDir
 }
 
 // legionHears is how packages syscall and internal/testlog say what the program wants from outside.
