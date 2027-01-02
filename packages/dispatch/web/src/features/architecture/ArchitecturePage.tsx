@@ -337,34 +337,23 @@ function ArchitectureTreeView({
   useKeymap("architecture", [
     {
       effect: "moves the reader",
-      id: "next",
-      keys: "j",
-      label: "Next component",
-      palette: false,
+      action: "architecture.next",
       run: () => rove(1),
     },
     {
       effect: "moves the reader",
-      id: "previous",
-      keys: "k",
-      label: "Previous component",
-      palette: false,
+      action: "architecture.previous",
       run: () => rove(-1),
     },
     {
       effect: "moves the reader",
-      id: "arrows",
-      keys: ["ArrowDown", "ArrowUp"],
-      label: "Next / previous component while one is focused",
+      action: "architecture.arrows",
       run: (event) => rove(event.key === "ArrowDown" ? 1 : -1),
       when: () => rowAround(document.activeElement) !== null,
     },
     {
       effect: "moves the reader",
-      id: "open",
-      keys: ["Enter", "o"],
-      label: "Open the focused component: its children, else its details",
-      palette: true,
+      action: "architecture.open",
       run: () => {
         const id = focusedRowId();
         if (id === undefined) {
@@ -380,28 +369,19 @@ function ArchitectureTreeView({
     },
     {
       effect: "moves the reader",
-      id: "descend",
-      keys: ["l", "ArrowRight"],
-      label: "Into the focused component's children",
-      palette: false,
+      action: "architecture.descend",
       run: descend,
       when: () => rowAround(document.activeElement) !== null,
     },
     {
       effect: "moves the reader",
-      id: "ascend",
-      keys: ["h", "ArrowLeft"],
-      label: "Up one level",
-      palette: true,
+      action: "architecture.ascend",
       run: ascend,
       when: () => level !== undefined,
     },
     {
       effect: "moves the reader",
-      id: "back",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back to the component row, then out",
+      action: "architecture.back",
       run: () => {
         const active = document.activeElement;
         const row = rowAround(active);

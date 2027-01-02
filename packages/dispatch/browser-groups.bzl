@@ -567,13 +567,14 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 80,
         "specs": [
             "e2e/inbox-answer-dismisses.e2e.ts",
             "e2e/inbox-thread-pane.e2e.ts",
             "e2e/keyboard-complete.e2e.ts",
             "e2e/keyboard-inbox.e2e.ts",
             "e2e/keyboard-palette.e2e.ts",
+            "e2e/keys-real-pages.e2e.ts",
         ],
     },
     {

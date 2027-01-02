@@ -3427,6 +3427,72 @@ test("the trigger's press either way, Escape and a press outside that closes the
   }
 });
 
+const FILTER_KEY = "{Shift>}F{/Shift}";
+
+function firstBoardFilter(): HTMLElement {
+  return within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+    name: "Filter by label",
+  });
+}
+
+test("Shift+F opens the Board's Filter panel on its first control from the page and from a focused card, and Escape hands the focus back to where it was", async () => {
+  const user = userEvent.setup();
+  window.localStorage.clear();
+  const { getMyState, listIssues, view } = renderControlRow(keyboardIssues);
+  try {
+    const alpha = await screen.findByRole("article", { name: "CORE-1 Alpha" });
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await user.keyboard(FILTER_KEY);
+    expect(firstBoardFilter()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(document.body).toHaveFocus();
+
+    act(() => alpha.focus());
+    await user.keyboard(FILTER_KEY);
+    expect(firstBoardFilter()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(alpha).toHaveFocus();
+  } finally {
+    view.unmount();
+    getMyState.mockRestore();
+    listIssues.mockRestore();
+    window.localStorage.clear();
+  }
+});
+
+test.each(["the page", "a focused card"])(
+  "Shift+F from %s puts the focus in the Filter panel the stored choice opened and closes nothing, and Escape hands the focus back",
+  async (from) => {
+    const user = userEvent.setup();
+    window.localStorage.clear();
+    const { getMyState, listIssues, view } = renderControlRow(
+      [issue({ labels: ["bug"], status: "todo", title: "Alpha" })],
+      {},
+      "/projects/CORE?label=bug"
+    );
+    try {
+      const alpha = await screen.findByRole("article", { name: "CORE-1 Alpha" });
+      const panel = screen.getByRole("dialog", { name: "Filter" });
+      const place = from === "the page" ? document.body : alpha;
+      if (place === alpha) act(() => alpha.focus());
+      expect(place).toHaveFocus();
+      await user.keyboard(FILTER_KEY);
+      expect(screen.getByRole("dialog", { name: "Filter" })).toBe(panel);
+      expect(firstBoardFilter()).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+      expect(place).toHaveFocus();
+    } finally {
+      view.unmount();
+      getMyState.mockRestore();
+      listIssues.mockRestore();
+      window.localStorage.clear();
+    }
+  }
+);
+
 // If this test fails because it is brittle, delete it.
 test.each(lateEndings)(
   "a move %s says it may have been made, not that it failed",
