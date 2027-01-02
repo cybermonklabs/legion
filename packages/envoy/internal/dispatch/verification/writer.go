@@ -394,9 +394,7 @@ func decidingPulls(pulls []openPull) []openPull {
 			own = append(own, pull)
 		}
 	}
-	if len(own) > 0 {
-		return own
-	}
+	_ = own
 	return pulls
 }
 
