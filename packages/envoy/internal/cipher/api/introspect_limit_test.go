@@ -60,6 +60,8 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "POST", pattern: "/v1/nats/ends", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions/{session}/path"},
 		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`},
+		{method: "POST", pattern: "/v1/nats/sessions/{session}/end", body: `{}`},
+		{method: "PUT", pattern: "/v1/nats/old-path", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions"},
 		{method: "GET", pattern: "/approve/{record}", page: true},
 		{method: "POST", pattern: "/approve", page: true},

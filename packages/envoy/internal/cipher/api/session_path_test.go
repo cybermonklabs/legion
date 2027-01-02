@@ -17,12 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -151,6 +153,7 @@ func newPathRig(t *testing.T, store *fakePaths, configure func(*api.Deps)) *path
 	first := []string{"first"}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{holdNATSAudience})}}
 	deps := api.Deps{
+		Enroll:   &enroll.Service{Store: storetest.Open(t)},
 		NATSHold: api.NATSHold{OperatorAccount: inCluster(holdOperatorAccount), OperatorIssuers: first},
 		SessionPaths: api.SessionPaths{
 			Store: store, Rules: sessionpath.Rules{Offer: sessionpath.Offered}, Token: tokens.Verify,

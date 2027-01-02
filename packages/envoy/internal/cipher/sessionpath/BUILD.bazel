@@ -41,6 +41,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":sessionpath"],
     services = ["postgres"],
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/logindb",
