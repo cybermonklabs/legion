@@ -622,20 +622,16 @@ test("Details keeps the keyboard's focus where the window crosses 480 px, open o
   });
 });
 
-// SLOW(>=2s): a sign-in on a touch screen and a load of the page with two of its reads refused.
+// SLOW(>=2s): a sign-in on a touch screen and a load of the page with two of its reads failed.
 test("on a touch screen each Retry of the failed reads that stand under each other holds a press square that covers no neighbour", async ({
   browser,
 }) => {
   const { key } = await seedTalk();
   await touchPage(browser, async (page) => {
-    const refused = ["comments", "messages"].map((read) => `/api/v1/issues/${key}/${read}`);
+    const failed = ["comments", "messages"].map((read) => `/api/v1/issues/${key}/${read}`);
     await page.route(
-      (url) => refused.includes(url.pathname),
-      (route) =>
-        route.fulfill({
-          json: { code: "FORBIDDEN", error: "this reader may not read them" },
-          status: 403,
-        })
+      (url) => failed.includes(url.pathname),
+      (route) => route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 })
     );
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
@@ -645,7 +641,7 @@ test("on a touch screen each Retry of the failed reads that stand under each oth
       ["History", page.getByTestId("issue-history")],
     ] as const) {
       const retries = lines.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
-      await expect(retries, `${where} draws no Retry for each refused read`).toHaveCount(2);
+      await expect(retries, `${where} draws no Retry for each failed read`).toHaveCount(2);
       for (const index of [0, 1]) {
         await expectSharedSquare(
           retries.nth(index),

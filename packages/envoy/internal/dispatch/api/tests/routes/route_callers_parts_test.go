@@ -1144,7 +1144,7 @@ func holdCallerPartition(t *testing.T, mounts []callerMount) {
 			t.Errorf("callerWholeMounts names %s, which no route mounts", name)
 		}
 	}
-	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Final)) {
+	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Going)) {
 		t.Error(problem)
 	}
 	want := readCallerAnswers(t).byRow(t)
@@ -1341,7 +1341,7 @@ func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
 		return made
 	}
 	const (
-		older, old, later, final = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/zebras", "GET /api/v2/yaks"
+		older, old, later, stays = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/zebras", "GET /api/v2/yaks"
 		person, browser          = core.CallerPersonForTest, core.CallerBrowserForTest
 	)
 	kind := mount(old, person).kind()
@@ -1358,9 +1358,9 @@ func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
 	}{
 		{"every route stands", []callerMount{mount(older, person), mount(old, person), other}, old, ""},
 		{"another route of the kind goes", []callerMount{mount(old, person), other}, old, ""},
-		{"a final route of the kind comes", []callerMount{mount(older, person), mount(old, person), mount(final, person), other}, old, ""},
+		{"a route of the kind comes that stays", []callerMount{mount(older, person), mount(old, person), mount(stays, person), other}, old, ""},
 		{"the chosen route goes", []callerMount{mount(older, person), mount(later, person), other}, old, gone + later + " in its place" + rows(later)},
-		{"the chosen route goes, and another is final", []callerMount{mount(later, person), mount(final, person), other}, old, gone + final + " in its place" + rows(final)},
+		{"the chosen route goes, and another stays", []callerMount{mount(later, person), mount(stays, person), other}, old, gone + stays + " in its place" + rows(stays)},
 		{"the chosen route goes, and another has every row", []callerMount{mount(older, person), held, other}, old, gone + later + " in its place"},
 		{"the chosen route gets another kind", []callerMount{mount(older, person), mount(old, browser), other}, old, gone + older + " in its place" + rows(older)},
 		{"a kind has its first route", []callerMount{mount(old, person), other}, "", "callerKindMounts names no mount for the kind " + kind + ": name " + old + rows(old)},
@@ -1376,7 +1376,7 @@ func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
 			if row.want != "" {
 				want = []string{row.want}
 			}
-			if problems := callerKindProblems(chosen, row.mounts, []string{final}); !slices.Equal(problems, want) {
+			if problems := callerKindProblems(chosen, row.mounts, []string{old, later}); !slices.Equal(problems, want) {
 				t.Errorf("the choice's problems are %q, want %q", problems, want)
 			}
 		})

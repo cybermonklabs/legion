@@ -25,7 +25,7 @@ process_cpu_seconds_total 1.25
 `
 
 func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
-	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefix)
+	m, err := parseMetrics(strings.NewReader(metricsText), metricsPrefixes...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
 		"dispatch_x one\n",
 		"dispatch_x 1 2 3\n",
 	} {
-		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefix); err == nil {
+		if _, err := parseMetrics(strings.NewReader(bad), metricsPrefixes...); err == nil {
 			t.Errorf("%q parsed without an error", bad)
 		}
 	}
@@ -119,7 +119,7 @@ func metricsSample(at int, series map[string]float64) sample {
 
 func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	bucket := func(pool, le string) string {
-		return metricKey("dispatch_db_pool_acquire_seconds_bucket", map[string]string{"pool": pool, "le": le})
+		return metricKey("envoy_dispatch_db_pool_acquire_seconds_bucket", map[string]string{"pool": pool, "le": le})
 	}
 	pool := func(name, p string) string { return metricKey(name, map[string]string{"pool": p}) }
 	class := func(name, c string) string { return metricKey(name, map[string]string{"class": c}) }
@@ -131,8 +131,8 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	}
 	first := map[string]float64{
 		bucket("requests", "0.001"): 100, bucket("requests", "0.005"): 100, bucket("requests", "30"): 100, bucket("requests", "+Inf"): 100,
-		pool("dispatch_db_pool_acquire_seconds_count", "requests"): 100,
-		pool("dispatch_db_pool_waiting", "requests"):               1, pool("dispatch_db_pool_in_use_conns", "requests"): 10,
+		pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"): 100,
+		pool("dispatch_db_pool_waiting", "requests"):                     1, pool("dispatch_db_pool_in_use_conns", "requests"): 10,
 		class("dispatch_http_queued", "read"): 0, class("dispatch_http_queued", "write"): 2,
 		class("dispatch_http_in_flight", "read"): 5, class("dispatch_http_in_flight", "write"): 1,
 		refused("read", "queue_full"): 3, refused("write", "queue_full"): 1, refused("read", "wait_exceeded"): 0,
@@ -145,10 +145,10 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	}
 	last := map[string]float64{
 		bucket("requests", "0.001"): 1080, bucket("requests", "0.005"): 1095, bucket("requests", "30"): 1100, bucket("requests", "+Inf"): 1100,
-		pool("dispatch_db_pool_acquire_seconds_count", "requests"): 1100,
-		bucket("background", "0.001"):                              0, bucket("background", "30"): 0, bucket("background", "+Inf"): 10,
-		pool("dispatch_db_pool_acquire_seconds_count", "background"): 10,
-		pool("dispatch_db_pool_waiting", "requests"):                 0, pool("dispatch_db_pool_in_use_conns", "requests"): 12,
+		pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"): 1100,
+		bucket("background", "0.001"):                                    0, bucket("background", "30"): 0, bucket("background", "+Inf"): 10,
+		pool("envoy_dispatch_db_pool_acquire_seconds_count", "background"): 10,
+		pool("dispatch_db_pool_waiting", "requests"):                       0, pool("dispatch_db_pool_in_use_conns", "requests"): 12,
 		class("dispatch_http_queued", "read"): 1, class("dispatch_http_queued", "write"): 0,
 		class("dispatch_http_in_flight", "read"): 7, class("dispatch_http_in_flight", "write"): 1,
 		refused("read", "queue_full"): 10, refused("write", "queue_full"): 4, refused("read", "wait_exceeded"): 2,

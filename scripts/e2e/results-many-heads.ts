@@ -731,7 +731,6 @@ async function seed(stack: Stack): Promise<void> {
         commit: result.commit,
         negative_control: "The same check failed with the change taken out.",
         observed: `synthetic reading ${index + 1} for ${result.check} at ${result.commit.slice(0, 12)}`,
-        role: "tester",
         run: "bash scripts/e2e/results-many-heads.sh",
         surface: "cli",
         verdict: result.verdict,

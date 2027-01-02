@@ -26,7 +26,13 @@ type commentDestination struct { //nolint:unused,nolintlint // used by the multi
 
 func requireStoredComments(t *testing.T, js natsgo.JetStreamContext, head uint64, database *store.Store, issue string, count int, destinations ...commentDestination) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
 	t.Helper()
-	want := make([]string, 0, count)
+	want, stored := readStoredComments(t, js, head, database, issue, count, destinations...)
+	requireCommentsOnTheirSubjects(t, want, stored, issue, destinations...)
+}
+
+func readStoredComments(t *testing.T, js natsgo.JetStreamContext, head uint64, database *store.Store, issue string, count int, destinations ...commentDestination) (want []string, stored map[string][]string) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
+	t.Helper()
+	want = make([]string, 0, count)
 	rows, err := database.Pool.Query(t.Context(), `
 		select id, seq from events where issue_key = $1 and type = 'comment.created' order by seq
 	`, issue)
@@ -46,7 +52,7 @@ func requireStoredComments(t *testing.T, js natsgo.JetStreamContext, head uint64
 		t.Fatalf("%s has the comments %v, want %d of them (%v)", issue, want, count, err)
 	}
 
-	stored := map[string][]string{}
+	stored = map[string][]string{}
 	for _, message := range readStreamMessagesFrom(t, js, head) {
 		if message.item.Source != "dispatch" {
 			continue
@@ -69,11 +75,13 @@ func requireStoredComments(t *testing.T, js natsgo.JetStreamContext, head uint64
 		}
 		stored[message.subject] = append(stored[message.subject], fmt.Sprintf("%s seq %d", message.item.EventID, event.Seq))
 	}
+	return want, stored
+}
+
+func requireCommentsOnTheirSubjects(t *testing.T, want []string, stored map[string][]string, issue string, destinations ...commentDestination) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
+	t.Helper()
 	project, _, _ := strings.Cut(issue, "-")
-	subjects := []string{
-		contracts.LegacyDispatchIssueSubject(issue, "comment.created"),
-		contracts.DispatchIssueSubject(project, issue, "comment.created"),
-	}
+	subjects := []string{contracts.DispatchIssueSubject(project, issue, "comment.created")}
 	for _, destination := range destinations {
 		subjects = append(subjects, contracts.LegacyAgentSubject(destination.session))
 	}

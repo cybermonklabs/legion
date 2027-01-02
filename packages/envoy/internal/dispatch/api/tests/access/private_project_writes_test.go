@@ -21,7 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -216,7 +216,7 @@ func tiesOutsideThePrivateProject() map[string]tieOutsideThePrivateProject {
 	return map[string]tieOutsideThePrivateProject{
 		"a token of another project": {core.TiedTo(apitest.BrokerTestProject), namesAnotherProject},
 		"a token that lost the private project": {core.TieOf(model.Actor{Credential: &model.Credential{
-			ProjectScope: ciphertoken.ProjectScopeNamed, LostProjects: []string{apitest.PrivateTestProject},
+			ProjectScope: cipheroauth.ProjectScopeNamed, LostProjects: []string{apitest.PrivateTestProject},
 		}}), "no project any more"},
 	}
 }

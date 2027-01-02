@@ -10,9 +10,10 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	textunicode "golang.org/x/text/encoding/unicode"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
-	textunicode "golang.org/x/text/encoding/unicode"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators

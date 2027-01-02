@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -76,6 +77,12 @@ func (f *failingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch stri
 
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	t.Helper()
+	envelope, _ := pushEnvelopeOf(t, owner, name, ref, nil)
+	return envelope
+}
+
+func pushEnvelopeOf(t *testing.T, owner, name, ref string, edit func(body map[string]any)) (contracts.Envelope, contracts.GithubEnvelopeInput) {
+	t.Helper()
 	raw, err := os.ReadFile(pushFixture)
 	if err != nil {
 		t.Fatalf("read the push fixture: %v", err)
@@ -88,17 +95,32 @@ func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	body["repository"] = map[string]any{
 		"name": name, "full_name": owner + "/" + name, "owner": map[string]any{"login": owner},
 	}
+	if edit != nil {
+		edit(body)
+	}
 	delivery := testID(t)
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-		Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
-	}, "@legion")
+	input := contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery}
+	items := contracts.GithubEnvelopes(input, "@legion")
 	if len(items) != 1 {
 		t.Fatalf("a push of %s to %s/%s makes %d envelopes, want 1", ref, owner, name, len(items))
 	}
 	if err := items[0].Validate(); err != nil {
 		t.Fatalf("the envelope of a push of %s to %s/%s: %v", ref, owner, name, err)
 	}
-	return items[0]
+	return items[0], input
+}
+
+func windowTestPush(before, after, forced string, pushedAt time.Time) func(map[string]any) {
+	return func(body map[string]any) {
+		body["before"], body["after"] = before, after
+		delete(body, contracts.GithubPushForcedField)
+		if forced != "" {
+			body[contracts.GithubPushForcedField] = forced == "true"
+		}
+		if !pushedAt.IsZero() {
+			body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt.Unix())
+		}
+	}
 }
 
 func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
@@ -262,7 +284,7 @@ func TestAPushWhoseHandOffFailedIsHandedOverAtItsRedeliveryAndThenNoMore(t *test
 // leaves nothing owed, while it fails and keeps the stored base, so the next pass asks again.
 //
 // Fails where the pass applies the owed force push only after its GitHub reads: a failed
-// comparison or queue read leaves the force push owed, no record of it, and #9's list current.
+// comparison or queue read leaves the force push owed and no record of it.
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -355,8 +377,8 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 				}
 				return
 			}
-			if sha, marked, owed, gaps, kept, current := state(); sha != "base" || marked != 0 || owed != 1 || gaps != 1 || !kept || !current {
-				t.Fatalf("after the cap parked the force push: base = %q, force-push records = %d, owed base moves = %d, gaps = %d, #9's list kept = %t, current = %t; want the base unmoved, no record, %s owed, one gap and #9's list still current", sha, marked, owed, gaps, kept, current, row.branch)
+			if sha, marked, owed, gaps, kept, current := state(); sha != "base" || marked != 0 || owed != 1 || gaps != 1 || !kept || current {
+				t.Fatalf("after the cap parked the force push: base = %q, force-push records = %d, owed base moves = %d, gaps = %d, #9's list kept = %t, current = %t; want the base unmoved, no record, %s owed, one gap and #9's list kept but not current while its branch owes the move", sha, marked, owed, gaps, kept, current, row.branch)
 			}
 			if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes drop constraint blocked`); err != nil {
 				t.Fatal(err)
@@ -434,21 +456,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 
 func windowTestPushEnvelope(t *testing.T, branch, before, after, forced string) contracts.Envelope {
 	t.Helper()
-	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/"+branch)
-	var payload map[string]string
-	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
-		t.Fatal(err)
-	}
-	delete(payload, contracts.GithubPushForcedField)
-	if forced != "" {
-		payload[contracts.GithubPushForcedField] = forced
-	}
-	payload["before"], payload["after"] = before, after
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envelope.Payload = string(raw)
+	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, forced, time.Time{}))
 	return envelope
 }
 
@@ -622,9 +630,9 @@ func TestAForcePushThatCannotBeRecordedLeavesTheRepairReadingTheQueue(t *testing
 //
 // The first row fails where a pass applies a repository's owed force push only at that
 // repository's turn: at acme/widgets' queue read, the pass's first GitHub read, acme/other's force
-// push is still owed with no record and #7's list current, and the pass ends before acme/other's
-// turn. The second row fails where the attempt at the repository's turn is gone and only the
-// attempt at the pass's start is left.
+// push is still owed with no record, and the pass ends before acme/other's turn. The second row
+// fails where the attempt at the repository's turn is gone and only the attempt at the pass's
+// start is left. While the push is owed, #7's list is not current.
 func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -658,7 +666,7 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 					t.Fatalf("park acme/other's force push: %v", err)
 				}
 			}
-			if got, want := snapshot(), fmt.Sprintf("acme/other's force-push records = 0, owed base moves = %d, #7's list current = true, error <nil>", row.before); got != want {
+			if got, want := snapshot(), fmt.Sprintf("acme/other's force-push records = 0, owed base moves = %d, #7's list current = %t, error <nil>", row.before, row.before == 0); got != want {
 				t.Fatalf("control: before the pass, %q; want %q", got, want)
 			}
 			clock := r.clock.(*clocktest.Fake)
@@ -712,7 +720,8 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 // rather than at the next pass, and a queue read that GitHub fails does not keep it owed.
 //
 // Fails where only a pass applies owed force pushes: at the refresh's first GitHub query the force
-// push is still owed with no record, and #9's list on release stays current after the refresh.
+// push is still owed with no record, and it stays owed after the refresh. While it is owed, #9's
+// list on release is not current.
 func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
@@ -742,8 +751,8 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 			exists (select from merge_window_current_file_lists where repo = 'acme/widgets' and number = 9)`).Scan(&marked, &owed, &current)
 		return marked, owed, current, err
 	}
-	if marked, owed, current, err := state(); err != nil || marked != 0 || owed != 1 || !current {
-		t.Fatalf("control: before the refresh, release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want none, one and current", marked, owed, current, err)
+	if marked, owed, current, err := state(); err != nil || marked != 0 || owed != 1 || current {
+		t.Fatalf("control: before the refresh, release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want none, one and not current while it is owed", marked, owed, current, err)
 	}
 	var atQuery string
 	snapshot := func(into *string) func() {
@@ -818,7 +827,7 @@ func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) 
 				`{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main","draft":"false"}`); err != nil {
 				t.Fatalf("record acme/widgets#7's queue move: %v", err)
 			}
-			const owed = "acme/other's force-push records = 0, owed base moves = 1, #7's list current = true, error <nil>"
+			const owed = "acme/other's force-push records = 0, owed base moves = 1, #7's list current = false, error <nil>"
 			if got := otherForcePush(ctx, r); got != owed {
 				t.Fatalf("control: before the %s, %q; want %q", row.name, got, owed)
 			}

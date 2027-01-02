@@ -3,12 +3,12 @@
 # must fail: TestAPageGivesOnlyTheMentionKeysOfItsReader
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -69,7 +69,7 @@
- 	switch verdict.Answer {
- 	case visible.Whole, visible.Cut:
+@@ -86,7 +86,7 @@
+ 			text = alone
+ 		}
  		out.FirstAt, out.PublicationDigest, out.Publisher = e.Body.FirstAt, e.Body.PublicationDigest, e.Body.Publisher
 -		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = v.mentions(e.Body.MentionDedupeKeys), e.Body.OriginSubject, e.Body.OriginProject
 +		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = e.Body.MentionDedupeKeys, e.Body.OriginSubject, e.Body.OriginProject
- 		out.Body = string(without(verdict.Data, "github_body"))
+ 		out.Body = string(text)
  		return Judged{Disposition: "copy", Copy: out}
  	case visible.Withheld:

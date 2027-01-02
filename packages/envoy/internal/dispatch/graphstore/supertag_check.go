@@ -32,19 +32,21 @@ func queueSupertagCheck(b *store.WriteBatch, nodes []Node) {
 		}
 	}
 	const what = "read the types of the nodes written"
-	b.Queue(what, `
+	store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+		b.Queue(what, `
 		select named.id from unnest($1::text[]) as named(id)
 		where not exists (
 			select 1 from graph_nodes held
 			where held.kind = '`+supertagKind+`' and held.id = named.id and held.state <> '`+StateGone+`')
 		order by named.id`, supertags).Query(func(rows pgx.Rows) error {
-		missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		if len(missing) > 0 {
-			return &SupertagNotHeldError{Supertags: missing}
-		}
-		return nil
+			missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
+			if len(missing) > 0 {
+				return &SupertagNotHeldError{Supertags: missing}
+			}
+			return nil
+		})
 	})
 }

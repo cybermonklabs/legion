@@ -33,6 +33,9 @@ func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow, boot, runner := state.appCfg, state.mergeWindow, state.boot, &state.runner
 	listenerHub := state.listenerHub
+	live := state.broker.Delivery()
+	listenerHub.Handle(events.CommitStampsChannel, live.Heard)
+	listenerHub.OnConnected(live.Listening)
 	wakeFor := func(id jobID, channel string) <-chan struct{} {
 		if runner.allows(id) {
 			return listenerHub.Wake(channel)

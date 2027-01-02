@@ -5292,6 +5292,31 @@ test("the live view says a session advertising no delivery mode takes no message
   expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
 });
 
+test("the live view says how many messages the session holds and why, until it holds none", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await screen.findByTestId("agent-footer-machine");
+  const line = () => screen.queryByTestId("agent-holds-messages")?.textContent;
+  expect(line()).toBeUndefined();
+
+  const reads = [
+    [1, "record_unsaved", "1 message held: the session's record cannot be saved"],
+    [3, "record_unsaved", "3 messages held: the session's record cannot be saved"],
+    [3, "a_later_reason" as never, "3 messages held"],
+  ] as const;
+  for (const [count, reason, words] of reads) {
+    await nextRegistryRead(view, [{ ...agent, held_messages: { count, reason } }]);
+    await waitFor(() => expect(line()).toBe(words));
+  }
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, [agent]);
+  await waitFor(() => expect(line()).toBeUndefined());
+});
+
 test("the live view says the session may have ended only from a current agent list", async () => {
   const putAgentState = () => spyOn(api, "putAgentState").mockResolvedValue({ unread_replies: 0 });
   renderLiveView({

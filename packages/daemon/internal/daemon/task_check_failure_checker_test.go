@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -114,7 +115,12 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 // holds keep the evidence order, as the daemon's launch record and Envoy's holder show; work that a merging tester
 // needs but does not attest keeps its implementer; delegated work that names no merge choice is delivered by the
 // reviewer that merges it; a merging acceptance hears through its launch; shared carriers name each checker once; and
-// only a merger with a session on this pull request holds the notice back.
+// a merger holds the notice back only while its latest launch has a session, is not retired and is placed on this pull
+// request, and Dispatch names work that it holds (held_work) that is on this pull request: by the pull request that the
+// work's report names, else its latest launch's placement, else its plan binding. Work that names no pull request holds
+// back nothing. Dispatch alone decides when the hold ends, so a merger still holds after a release closed its task,
+// after its pass, or after the recorded end of its launch, while Dispatch names the work. A merger from a Dispatch that
+// names no held work holds as before held_work: while its current attempt has no report.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
@@ -276,23 +282,72 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			t.Fatalf("the root's work is delivered %t by %d checkers, want once by deliver", delivered, len(checkers))
 		}
 	})
-	t.Run("a merger with a session on this pull request", func(t *testing.T) {
-		merger := func(onPull int, session string, retired bool) dispatch.WorkflowSnapshot {
-			return dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{{ID: "merger", Current: true,
+	t.Run("a merger that holds work on this pull request", func(t *testing.T) {
+		held := func(id string) *string { return &id }
+		// work is the attempt a merger holds. Its pull request is the one its report names, else the
+		// one its latest launch is placed on, else the one the plan binds its task to; 0 names none.
+		work := func(reported, placed, bound int) dispatch.WorkflowAttempt {
+			a := dispatch.WorkflowAttempt{ID: "work", Definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Repository: liveRepo, PullRequest: bound}}
+			if placed != 0 {
+				a.Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: "session-work", Retired: true,
+					Placement: &report.Placement{Repository: liveRepo, PullRequest: placed}}}
+			}
+			if reported != 0 {
+				a.Report = &report.Receipt{Facts: report.Facts{Summary: "Built the work.",
+					PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: reported}}}
+			}
+			return a
+		}
+		merger := func(onPull int, session string, retired bool, holds *string) dispatch.WorkflowSnapshot {
+			return dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{work(reloadFailurePull, 0, 0), {ID: "merger", Current: true, HeldWork: holds,
 				Definition: dispatch.WorkflowTask{ID: "merger", Role: "merger"},
 				Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, Retired: retired,
 					Placement: &report.Placement{Repository: liveRepo, PullRequest: onPull}}}}}}
+		}
+		changed := func(holds *string, change func(*dispatch.WorkflowSnapshot)) dispatch.WorkflowSnapshot {
+			snapshot := merger(reloadFailurePull, "session-merger", false, holds)
+			change(&snapshot)
+			return snapshot
+		}
+		placeless := func(of dispatch.WorkflowAttempt) dispatch.WorkflowSnapshot {
+			snapshot := merger(0, "session-merger", false, held("work"))
+			snapshot.Attempts[0] = of
+			return snapshot
 		}
 		for _, c := range []struct {
 			name    string
 			snap    dispatch.WorkflowSnapshot
 			holding bool
 		}{
-			{"of another pull request", merger(reloadFailurePull+1, "session-merger", false), false},
-			{"retired", merger(reloadFailurePull, "session-merger", true), false},
-			{"with no session", merger(reloadFailurePull, "", false), false},
-			{"of this pull request", merger(reloadFailurePull, "session-merger", false), true},
-			{"with no placement", merger(0, "session-merger", false), true},
+			{"of another pull request", merger(reloadFailurePull+1, "session-merger", false, held("work")), false},
+			{"retired", merger(reloadFailurePull, "session-merger", true, held("work")), false},
+			{"with no session", merger(reloadFailurePull, "", false, held("work")), false},
+			{"that holds work on this pull request", merger(reloadFailurePull, "session-merger", false, held("work")), true},
+			{"that Dispatch says holds no work", merger(reloadFailurePull, "session-merger", false, held("")), false},
+			{"that holds work Dispatch does not show", merger(reloadFailurePull, "session-merger", false, held("gone")), false},
+			{"whose task a release closed, while Dispatch names the work it holds", changed(held("work"), func(s *dispatch.WorkflowSnapshot) {
+				s.Attempts[1].Current = false
+			}), true},
+			{"whose pass stands, while Dispatch names the work it holds", changed(held("work"), func(s *dispatch.WorkflowSnapshot) {
+				s.Attempts[1].Report = &report.Receipt{Facts: report.Facts{Summary: "The converted merger finished its work."}}
+			}), true},
+			{"whose launch has a recorded end, while Dispatch names the work it holds", changed(held("work"), func(s *dispatch.WorkflowSnapshot) {
+				s.Attempts[1].Launches[0].EndedAt = new(time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC))
+			}), true},
+			{"with no placement, whose work is on this pull request", placeless(work(reloadFailurePull, 0, 0)), true},
+			{"with no placement, whose work is on another pull request", placeless(work(reloadFailurePull+1, 0, 0)), false},
+			{"with no placement, whose work names no pull request", placeless(work(0, 0, 0)), false},
+			{"whose work's latest launch is placed on this pull request, bound to another", placeless(work(0, reloadFailurePull, reloadFailurePull+1)), true},
+			{"whose work the plan binds to this pull request", placeless(work(0, 0, reloadFailurePull)), true},
+			{"whose work's report names another pull request than its launch", placeless(work(reloadFailurePull+1, reloadFailurePull, 0)), false},
+			{"from a Dispatch that names no held work, with no report", merger(reloadFailurePull, "session-merger", false, nil), true},
+			{"from a Dispatch that names no held work, on another pull request", merger(reloadFailurePull+1, "session-merger", false, nil), false},
+			{"from a Dispatch that names no held work, whose task a release closed", changed(nil, func(s *dispatch.WorkflowSnapshot) {
+				s.Attempts[1].Current = false
+			}), false},
+			{"from a Dispatch that names no held work, whose pass stands", changed(nil, func(s *dispatch.WorkflowSnapshot) {
+				s.Attempts[1].Report = &report.Receipt{Facts: report.Facts{Summary: "The converted merger finished its work."}}
+			}), false},
 		} {
 			if taskMergerRuns(c.snap, pull) != c.holding {
 				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)

@@ -89,7 +89,7 @@ func TestVerdictTimeReadsUnresolvedLabelEvidence(t *testing.T) {
 		}
 		return e
 	}
-	app, unreadableApp := int64(labelWriterAppID), int64(0)
+	app, unreadableApp := legionAppID, int64(0)
 	reversal := []issueEvent{
 		event(1, at.Add(-2*time.Minute), true, &app),
 		event(2, at.Add(-time.Minute), false, nil),
@@ -119,7 +119,8 @@ func TestVerdictTimeReadsUnresolvedLabelEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := verdictTimeRecord{Day: at.Format(time.DateOnly), Decisions: tc.rows,
-				PullRequests: []dayPull{{Number: 12, CreatedAt: at.Add(-time.Hour), IssueEvents: tc.events}}}
+				verdictTimeTarget: verdictTimeTarget{Branch: "main", MergeBotAppID: app},
+				PullRequests:      []dayPull{{Number: 12, CreatedAt: at.Add(-time.Hour), IssueEvents: tc.events}}}
 			if !tc.noManifest {
 				record.SourceManifest = []verdictManifestEvent{{Source: "github", Kind: "main_push", Head: "main", At: at}}
 				for _, event := range tc.events {

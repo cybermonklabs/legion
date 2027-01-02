@@ -253,7 +253,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	requireOneFeedEach(t, database, "an inherited priority change", since, "issue.updated", sourceEventID(t, database, loose.Key, "issue.updated"), "level",
 		map[string][]string{"OTHER": {loose.Key}})
 
-	priority("create a priority", http.MethodPost, "/api/v1/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
+	priority("create a priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
 	serve("the serving child serves the board", servingChild.Key, "board")
 	since = newestEventID(t, database)
 	serve("the root serves the board", root.Key, "board")
@@ -295,7 +295,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 		t.Fatalf("a rename to the title the priority has wrote feeds %+v, want none", feeds)
 	}
 
-	priority("create a second priority", http.MethodPost, "/api/v1/priorities", map[string]any{"id": "later", "title": "Later"}, http.StatusCreated)
+	priority("create a second priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "later", "title": "Later"}, http.StatusCreated)
 	since = newestEventID(t, database)
 	priority("a move", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"rank": map[string]any{"after": "later"}}, http.StatusOK)
 	reordered := requireOneFeedEach(t, database, "a priority move", since, "priority.updated", priorityWrite(), "priority", servingProjects)
@@ -347,7 +347,7 @@ func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 	}
 	parent := create(map[string]any{"project": "SECRET", "title": "A parent in one project"})
 	child := create(map[string]any{"project": "TEAM", "title": "A child in another project", "parent": parent.Key})
-	apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
+	apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "board", "title": "The board"}, "alice"), http.StatusCreated)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	since := newestEventID(t, database)

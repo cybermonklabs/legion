@@ -75,7 +75,6 @@ const (
 	EventAppendStatement        = "with appended as ( insert into events ("
 	TupleAppendStatement        = "with written as ("
 	PlainTupleAppendStatement   = "insert into graph_tuples ("
-	FollowStatement             = "with followed as ("
 	VersionStatement            = "with head as (select "
 	BlockRowStatement           = "insert into document_blocks ("
 	FrameValueStatement         = "insert into graph_tuples ("
@@ -115,7 +114,7 @@ func AuthorNodeStep() StoreStep {
 func FollowNodeStep(name string) StoreStep {
 	return StoreStep{
 		Name: name, Order: NodeStep,
-		Hold: HoldNewNode, At: FollowStatement,
+		Hold: HoldNewNode, At: ArmsStatement,
 		Takes: []TableLock{{"graph_nodes", RowExclusiveMode}},
 	}
 }

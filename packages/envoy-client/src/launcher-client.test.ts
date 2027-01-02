@@ -12,8 +12,8 @@ import {
   LauncherRequestSchema,
   LauncherSavedAnswerSchema,
   LauncherSavedRequestSchema,
-  LauncherStartTaskAnswerSchema,
   LauncherStopAnswerSchema,
+  LauncherTaskStateSchema,
   LauncherTurnAnswerSchema,
 } from "@legion/contracts/launcher";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -27,7 +27,6 @@ import {
   type LauncherWireLine,
   requestAgent,
   requestDeclareWait,
-  requestStartTask,
   requestStop,
   TurnDelivery,
 } from "./launcher-client";
@@ -116,10 +115,10 @@ describe("fixture validation against contract schemas", () => {
     ConversationAnswer: LauncherConversationAnswerSchema,
     StopAnswer: LauncherStopAnswerSchema,
     AgentAnswer: LauncherAgentAnswerSchema,
-    StartTaskAnswer: LauncherStartTaskAnswerSchema,
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
+    TaskState: LauncherTaskStateSchema,
   };
 
   for (const entry of fixture.lines) {
@@ -139,10 +138,10 @@ describe("refused fixtures reject through contract schemas", () => {
     ConversationAnswer: LauncherConversationAnswerSchema,
     StopAnswer: LauncherStopAnswerSchema,
     AgentAnswer: LauncherAgentAnswerSchema,
-    StartTaskAnswer: LauncherStartTaskAnswerSchema,
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
+    TaskState: LauncherTaskStateSchema,
   };
 
   for (const entry of fixture.refused) {
@@ -1566,13 +1565,6 @@ describe("pre-aborted and destroyed API calls", () => {
     await expect(c.agent()).rejects.toThrow("launcher client destroyed");
   });
 
-  test("startTask after destroy rejects immediately", async () => {
-    env = setup();
-    const c = createLauncherClient({ socketPath: env.socketPath });
-    c.destroy();
-    await expect(c.startTask()).rejects.toThrow("launcher client destroyed");
-  });
-
   test("declareWait after destroy rejects immediately", async () => {
     env = setup();
     const c = createLauncherClient({ socketPath: env.socketPath });
@@ -1662,7 +1654,7 @@ describe("requestAgent", () => {
     env = undefined;
   });
 
-  test("agent with task (fixture values)", async () => {
+  test("agent of an issue (fixture values)", async () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
     socket.connect();
@@ -1673,37 +1665,13 @@ describe("requestAgent", () => {
       issue: "LEGION-208",
       role: "implementer",
       session: "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-      task_issue: "LEGION-208",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 2,
-      binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
       saved: "/work/.legion/saved",
     });
     const r = await p;
     expect(r.issue).toBe("LEGION-208");
-    expect(r.attempt).toBe("3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d");
-    expect(r.launch).toBe(2);
-    expect(r.binding_id).toBe("c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0");
-    socket.destroy();
-  });
-
-  test("agent between tasks -- no launch triple", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-208",
-      role: "implementer",
-      session: "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-      saved: "/work/.legion/saved",
-    });
-    const r = await p;
-    expect(r.attempt).toBeUndefined();
-    expect(r.launch).toBeUndefined();
-    expect(r.binding_id).toBeUndefined();
+    expect(r.role).toBe("implementer");
+    expect(r.session).toBe("f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61");
+    expect(r.saved).toBe("/work/.legion/saved");
     socket.destroy();
   });
 
@@ -1733,299 +1701,6 @@ describe("requestAgent", () => {
     const req = await env.received();
     env.answerTo(req["id"] as string, { state: "refused", code: "version", supported: [1] });
     await expect(p).rejects.toThrow("agent request refused");
-    socket.destroy();
-  });
-
-  test("partial launch triple: attempt without launch rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("partial launch triple: launch without binding_id rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      launch: 1,
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("launch 0 rejects (refused fixture)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      launch: 0,
-      binding_id: "b",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow();
-    socket.destroy();
-  });
-
-  test("task_issue with launch triple passes (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-208",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-      saved: "/s",
-    });
-    const r = await p;
-    expect(r.role).toBe("implementer");
-    expect(r.attempt).toBe("a");
-    expect(r.task_issue).toBe("LEGION-208");
-    socket.destroy();
-  });
-
-  test("task_issue can differ from issue (cross-team task)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-311",
-      attempt: "a",
-      launch: 2,
-      binding_id: "b",
-      saved: "/s",
-    });
-    const r = await p;
-    expect(r.issue).toBe("LEGION-100");
-    expect(r.task_issue).toBe("LEGION-311");
-    socket.destroy();
-  });
-
-  test("task_issue without launch triple rejects (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-208",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("attempt without task_issue rejects (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-});
-
-describe("requestStartTask", () => {
-  let env: ReturnType<typeof setup> | undefined;
-  afterEach(() => {
-    env?.cleanup();
-    env = undefined;
-  });
-
-  test("may-start with launch triple (fixture values)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "may-start",
-      issue: "LEGION-208",
-      task: "build-api",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 2,
-      binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-    });
-    const r = await p;
-    expect(r.state).toBe("may-start");
-    if (r.state === "may-start") {
-      expect(r.issue).toBe("LEGION-208");
-      expect(r.task).toBe("build-api");
-      expect(r.attempt).toBe("3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d");
-      expect(r.launch).toBe(2);
-      expect(r.binding_id).toBe("c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0");
-    }
-    socket.destroy();
-  });
-
-  test("may-start without launch triple rejects (missing fields)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "may-start",
-      issue: "LEGION-208",
-      task: "build-api",
-    });
-    await expect(p).rejects.toThrow();
-    socket.destroy();
-  });
-
-  test("wait", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, { state: "wait", reason: "paused" });
-    expect((await p).state).toBe("wait");
-    socket.destroy();
-  });
-
-  test("none", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, { state: "none" });
-    expect((await p).state).toBe("none");
-    socket.destroy();
-  });
-
-  test("version refusal throws (must not become none)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, { state: "refused", code: "version", supported: [1] });
-    await expect(p).rejects.toThrow("start-task refused");
-    socket.destroy();
-  });
-
-  for (const field of ["issue", "task", "attempt", "launch", "binding_id"] as const) {
-    test(`wrong case ${field} rejects`, async () => {
-      env = setup();
-      const socket = new LauncherSocket(env.socketPath);
-      socket.connect();
-      const p = requestStartTask(socket);
-      const req = await env.received();
-      const good: Record<string, unknown> = {
-        state: "may-start",
-        issue: "LEGION-208",
-        task: "build-api",
-        attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-        launch: 2,
-        binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-      };
-      const bad = { ...good };
-      bad[field.toUpperCase()] = bad[field];
-      delete bad[field];
-      env.answerTo(req["id"] as string, bad);
-      await expect(p).rejects.toThrow();
-      socket.destroy();
-    });
-  }
-
-  for (const v of [0, 1.1, "2", null]) {
-    test(`bad launch ${String(v)} rejects`, async () => {
-      env = setup();
-      const socket = new LauncherSocket(env.socketPath);
-      socket.connect();
-      const p = requestStartTask(socket);
-      const req = await env.received();
-      env.answerTo(req["id"] as string, {
-        state: "may-start",
-        issue: "LEGION-208",
-        task: "build-api",
-        attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-        launch: v,
-        binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-      });
-      await expect(p).rejects.toThrow();
-      socket.destroy();
-    });
-  }
-
-  test("may-start with unknown optional field passes", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestStartTask(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "may-start",
-      issue: "LEGION-208",
-      task: "build-api",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 2,
-      binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-      future: "optional",
-    });
-    const r = await p;
-    expect(r.state).toBe("may-start");
     socket.destroy();
   });
 });
@@ -2224,30 +1899,9 @@ describe("createLauncherClient", () => {
       issue: "X-1",
       role: "impl",
       session: "s",
-      task_issue: "X-1",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
       saved: "/s",
     });
     expect((await p).issue).toBe("X-1");
-    c.destroy();
-  });
-
-  test("startTask", async () => {
-    env = setup();
-    const c = createLauncherClient({ socketPath: env.socketPath });
-    const p = c.startTask();
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "may-start",
-      issue: "T-1",
-      task: "do",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-    });
-    expect((await p).state).toBe("may-start");
     c.destroy();
   });
 
@@ -3075,14 +2729,12 @@ import {
   LauncherConversationRequestSchema,
   LauncherDeclareWaitRequestSchema,
   LauncherExistingMessageSchema,
-  LauncherMayStartSchema,
-  LauncherMustWaitSchema,
-  LauncherNoTaskSchema,
   LauncherSavedReportSchema,
   LauncherSavedWaitSchema,
-  LauncherStartTaskRequestSchema,
   LauncherStopRequestSchema,
   LauncherStopResultSchema,
+  LauncherTaskFailedSchema,
+  LauncherTaskStartedSchema,
   LauncherTurnBusySchema,
   LauncherTurnRefusedSchema,
   LauncherTurnRequestSchema,
@@ -3105,10 +2757,6 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   StopResult: LauncherStopResultSchema,
   AgentRequest: LauncherAgentRequestSchema,
   AgentIdentity: LauncherAgentIdentitySchema,
-  StartTaskRequest: LauncherStartTaskRequestSchema,
-  MayStart: LauncherMayStartSchema,
-  MustWait: LauncherMustWaitSchema,
-  NoTask: LauncherNoTaskSchema,
   VersionRefused: LauncherVersionRefusedSchema,
   DeclareWaitRequest: LauncherDeclareWaitRequestSchema,
   WaitSaved: LauncherWaitSavedSchema,
@@ -3116,6 +2764,8 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   SavedReport: LauncherSavedReportSchema,
   SavedWait: LauncherSavedWaitSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
+  TaskStarted: LauncherTaskStartedSchema,
+  TaskFailed: LauncherTaskFailedSchema,
   ExistingMessage: LauncherExistingMessageSchema,
 };
 
@@ -3123,16 +2773,16 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
   TurnAnswer: LauncherTurnAnswerSchema,
   ConversationAnswer: LauncherConversationAnswerSchema,
   AgentAnswer: LauncherAgentAnswerSchema,
-  StartTaskAnswer: LauncherStartTaskAnswerSchema,
   Request: LauncherRequestSchema,
   SavedRequest: LauncherSavedRequestSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
+  TaskState: LauncherTaskStateSchema,
 };
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(52);
-    expect(fixtureData.refused.length).toBe(26);
+    expect(fixtureData.lines.length).toBe(48);
+    expect(fixtureData.refused.length).toBe(25);
   });
 
   for (const entry of fixtureData.lines) {

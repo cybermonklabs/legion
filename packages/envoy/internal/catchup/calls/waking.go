@@ -20,10 +20,18 @@ func (c *listCall) wakes(ctx context.Context, at lists.State, behind []string) (
 	if err != nil {
 		return at, c.failed(at.Session, "the session's record is not readable", err)
 	}
+	var handled mailrules.LogPosition
+	if end.End != "" {
+		if handled, err = c.handledBy(ctx, end.End, at.Log.Name); err != nil {
+			return at, err
+		}
+	}
 	edit := func(record *stores.Session) error {
 		record.GivenAgain = nil
 		forms.PutUnfinished(record, behind)
-		return nil
+		return changeNumbers(at.Session, record, func(numbers *mailrules.MailboxNumbers) {
+			*numbers = mailrules.NoteFormerHandled(*numbers, handled)
+		})
 	}
 	gap := mailrules.WayGap{Session: at.Session, Kind: native.SessionMailGapKindWentTo, To: end.End}
 	var next lists.State
@@ -42,6 +50,15 @@ func (c *listCall) wakes(ctx context.Context, at lists.State, behind []string) (
 		return next, nil
 	}
 	return next, c.looksForFormer(ctx, at, end.End)
+}
+
+func (c *listCall) handledBy(ctx context.Context, reader, logID string) (mailrules.LogPosition, error) {
+	_, record, err := c.store.ReadSession(ctx, reader)
+	if err != nil {
+		return mailrules.LogPosition{}, c.failed(reader, "the record of the former reader was not read", err)
+	}
+	handled, err := forms.HandledThrough(record, logID)
+	return handled, c.failed(reader, "the record of the former reader is not readable", err)
 }
 
 func (c *listCall) looksForFormer(ctx context.Context, at lists.State, former string) error {

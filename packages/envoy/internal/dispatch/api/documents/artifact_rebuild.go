@@ -98,6 +98,6 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(published...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(published...)...)
 	routing.WriteJSON(w, http.StatusOK, report)
 }

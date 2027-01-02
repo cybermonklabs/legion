@@ -103,7 +103,7 @@ func timeWindowSends(b *testing.B, client *Client, next func() contracts.Envelop
 	reader.Go(func() {
 		failed := false
 		for answer := range answers {
-			if _, err := answer(); err != nil && !failed {
+			if _, _, err := answer(); err != nil && !failed {
 				failed = true
 				b.Errorf("the stream's answer to a timed send: %v", err)
 			}

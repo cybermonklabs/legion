@@ -54,7 +54,7 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 				`, issue, head, other)
 				rows := func() []model.AttestationRecord {
 					t.Helper()
-					return apitest.ListedAttestations(t, handler, prefix, issue)
+					return apitest.ListedAttestations(t, handler, issue)
 				}
 				write := func(pair, readHead string, attempt int) model.AttestationRecord {
 					t.Helper()
@@ -141,7 +141,7 @@ func TestAVerdictIsStoredUnderTheAttestedTasksPullRequestAtItsPassedHead(t *test
 				body := apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), uuid.NewString(), "pass")
 				apitest.RequireAttestationResponse(t, apitest.NamedAttestation(t, handler, prefix, legacy, "", body))
 				removeAttestationRuns(t, db.Pool, legacy)
-				rows := apitest.ListedAttestations(t, handler, prefix, legacy)
+				rows := apitest.ListedAttestations(t, handler, legacy)
 				if len(rows) != 1 || rows[0].Repo != nil || rows[0].PullRequest != nil || rows[0].Step != body["step"] {
 					t.Fatalf("earlier record did not survive with null pull request: %s", apitest.AsJSON(t, rows))
 				}
@@ -169,7 +169,7 @@ func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
 			t.Errorf("%s: got %d %s, want 400 STEP_INPUT", pair, response.Code, response.Body.String())
 		}
 	}
-	if rows := apitest.ListedAttestations(t, handler, "/api/v2", issue); len(rows) != 0 {
+	if rows := apitest.ListedAttestations(t, handler, issue); len(rows) != 0 {
 		t.Fatalf("invalid PR paths stored %d records", len(rows))
 	}
 }
@@ -355,7 +355,7 @@ type attestationScenario struct {
 
 func (s attestationScenario) Rows() []model.AttestationRecord {
 	s.t.Helper()
-	return apitest.ListedAttestations(s.t, s.handler, "/api/v2", s.issue)
+	return apitest.ListedAttestations(s.t, s.handler, s.issue)
 }
 
 func (s attestationScenario) Write(number int, attempt int64, verdict string) model.AttestationRecord {

@@ -32,7 +32,7 @@ func goalStagingJobs(ci job) []job {
 
 func TestGoalReplaysStagingCIWithSkippedPackages(t *testing.T) {
 	t.Parallel()
-	run := workflowRun{ID: 101, Event: "push", HeadBranch: "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1", HeadSHA: oneJobFixtureSHA, Path: ciWorkflowPath, Attempt: 1, Status: "completed", Conclusion: "success"}
+	run := workflowRun{ID: 101, Event: "push", HeadBranch: "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1", HeadSHA: oneJobFixtureSHA, Path: ".github/workflows/ci.yaml", Attempt: 1, Status: "completed", Conclusion: "success"}
 	ci := job{ID: 31, Name: "ci", HeadSHA: run.HeadSHA, Status: "completed", Conclusion: "success"}
 	for _, tc := range []struct {
 		name string
@@ -43,7 +43,7 @@ func TestGoalReplaysStagingCIWithSkippedPackages(t *testing.T) {
 		{"ci last", func(e *runEvidence) { e.Jobs[2], e.Jobs[1] = e.Jobs[1], e.Jobs[2] }, true},
 		{"pull request", func(e *runEvidence) { e.Run.Event = "pull_request" }, false},
 		{"main push", func(e *runEvidence) { e.Run.HeadBranch = "main" }, false},
-		{"another workflow", func(e *runEvidence) { e.Run.Path = mainCacheWorkflowPath }, false},
+		{"another workflow", func(e *runEvidence) { e.Run.Path = ".github/workflows/main-cache.yaml" }, false},
 		{"missing run head", func(e *runEvidence) { e.Run.HeadSHA = "" }, false},
 		{"all jobs on another head", func(e *runEvidence) { e.Run.HeadSHA = "other" }, false},
 		{"one sibling on another head", func(e *runEvidence) { e.Jobs[2].HeadSHA = "other" }, false},
@@ -60,7 +60,7 @@ func TestGoalReplaysStagingCIWithSkippedPackages(t *testing.T) {
 			evidence := runEvidence{Run: run, Jobs: goalStagingJobs(ci)}
 			tc.edit(&evidence)
 			var out result
-			goalCheckEvidence(&goalRecord{}, landedRecord{Evidence: evidence}, "the landing", nil, &out)
+			goalCheckEvidence(&goalRecord{Actions: fixtureActions(t)}, landedRecord{Evidence: evidence}, "the landing", nil, &out)
 			if len(out.failures) != 0 || (len(out.unknown) == 0) != tc.pass {
 				t.Fatalf("replayed evidence = %+v, want pass %v", out, tc.pass)
 			}
@@ -70,7 +70,7 @@ func TestGoalReplaysStagingCIWithSkippedPackages(t *testing.T) {
 					evidence.Jobs[index].Conclusion = "failure"
 				}
 			}
-			if knownFailedCI(evidence) != tc.pass {
+			if knownFailedCI(evidence, *fixtureActions(t)) != tc.pass {
 				t.Fatalf("want known CI failure %v for %+v", tc.pass, evidence)
 			}
 		})
@@ -79,12 +79,13 @@ func TestGoalReplaysStagingCIWithSkippedPackages(t *testing.T) {
 
 func TestGoalKeepsCIOKOnTheSplitRoute(t *testing.T) {
 	t.Parallel()
-	evidence := runEvidence{Jobs: []job{{Name: "checks"}, {Name: "ci-ok"}}}
-	if ci, err := goalCIJob(evidence); err != nil || ci != nil {
-		t.Fatalf("got ci %+v, error %v; want split evidence", ci, err)
+	actions := *fixtureActions(t)
+	evidence := runEvidence{Run: workflowRun{Path: ".github/workflows/ci.yaml"}, Jobs: []job{{Name: "checks"}, {ID: 1, Name: "ci-ok", Status: "completed", Conclusion: "success"}}}
+	if verdict, ci, err := goalRunVerdict(evidence, actions); err != nil || ci != nil || verdict != "ci-ok" {
+		t.Fatalf("got verdict %q, ci %+v, error %v; want split evidence", verdict, ci, err)
 	}
 	evidence.Jobs[0].Name = "ci"
-	if _, err := goalCIJob(evidence); err == nil {
+	if _, _, err := goalRunVerdict(evidence, actions); err == nil {
 		t.Fatal("accepted both ci and ci-ok")
 	}
 }
@@ -171,7 +172,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		{"a staging with no push run", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Pushes = nil },
 			fixtureCase{"no run", 3, "its staging run cannot be read: staging " + staging + " has no exact-tree evidence run"}},
 		{"an evidence run of no jobs", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Jobs = nil },
-			fixtureCase{"no jobs", 3, "landed commit landed-c evidence enumerated no jobs"}},
+			fixtureCase{"no jobs", 3, "landed commit landed-c evidence: run 201 enumerated no jobs"}},
 		{"a staging's merges not on main's first-parent history", nil, func(t *testing.T, r *goalRecord) {
 			r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.Pulls[0].Number >= 1 && c.Pulls[0].Number <= 3 })
 			r.Landed = nil

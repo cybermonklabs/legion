@@ -11,7 +11,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
@@ -213,7 +212,6 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input Artifa
 	}
 	header = files[0]
 	contentType := UploadContentType(header.Header.Get("Content-Type"), name)
-	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return ArtifactUploadInput{
 		Name:         name,
 		Precondition: precondition,
@@ -222,7 +220,7 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input Artifa
 		Summary:      strings.TrimSpace(r.FormValue("summary")),
 		Supplied:     input.Supplied,
 		File:         true,
-		FilePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		FilePicker:   core.MarksFilePicker(r.MultipartForm),
 	}, header, true, nil
 }
 

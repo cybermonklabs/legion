@@ -50,10 +50,6 @@ func (p *paneRuns) Ordered(_ context.Context, token claim.Token, podUID string, 
 	return nil
 }
 
-func (p *paneRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
-	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskNone}
-}
-
 func (p *paneRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
 	return nil
 }

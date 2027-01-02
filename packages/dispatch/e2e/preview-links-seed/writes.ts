@@ -70,6 +70,10 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
+  writeLens(issue: string, lens: object): Promise<unknown> {
+    return this.request("POST", `/api/v2/issues/${issue}/lenses`, lens);
+  }
+
   private async request(method: string, route: string, body?: object): Promise<unknown> {
     const response = await fetch(new URL(route, this.base), {
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -321,7 +325,7 @@ export async function writePlan(
       }
       for (let index = 0; index < (links["part_of from lens"] ?? 0); index++) {
         lensKind ??= await preview.lensKind();
-        await preview.send("POST", `issues/${standIn}/lenses`, {
+        await preview.writeLens(standIn, {
           kind: lensKind,
           on: `dispatch://${standIn}`,
           verdict: "A seeded lens on the stand-in.",

@@ -241,6 +241,7 @@ type TaskAttempt struct {
 	Definition        AttemptPlanTask        `json:"definition"`
 	RoleType          string                 `json:"role_type,omitempty"`
 	Previous          string                 `json:"previous_attempt,omitempty"`
+	HeldWork          *string                `json:"held_work,omitempty" description:"For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt."`
 	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
 	StartedAt         *time.Time             `json:"started_at,omitempty"`
 	FixCheck          string                 `json:"fix_check,omitempty"`

@@ -13,8 +13,6 @@ import (
 )
 
 const (
-	TypeLauncherStartTask       = "launcher_start_task"
-	TypeLauncherStartTaskAnswer = "launcher_start_task_answer"
 	TypeLauncherTurnEnded       = "launcher_turn_ended"
 	TypeLauncherTurnEndedAnswer = "launcher_turn_ended_answer"
 
@@ -91,10 +89,6 @@ type LauncherToolServer struct {
 // says that this turn is a compaction of the conversation, in which the agent does no work. A launcher from
 // before this field leaves it out.
 //
-// WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
-// daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
-// before this field leaves it out, and that says the same as false: no question is open.
-//
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
 // waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
 // launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
@@ -104,7 +98,6 @@ type LauncherAgent struct {
 	Session      string `json:"session"`
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
-	WantsTask    bool   `json:"wantsTask,omitempty"`
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
 
@@ -135,28 +128,6 @@ type LauncherTaskLaunch struct {
 	BindingID string `json:"bindingId"`
 }
 
-// LauncherStartTask asks whether the agent of Session may start its task.
-type LauncherStartTask struct {
-	ID         string `json:"id"`
-	Generation uint64 `json:"generation"`
-	Session    string `json:"session"`
-}
-
-type StartTaskState string
-
-const (
-	StartTaskMayStart StartTaskState = "may-start"
-	StartTaskWait     StartTaskState = "wait"
-	StartTaskNone     StartTaskState = "none"
-)
-
-type LauncherStartTaskAnswer struct {
-	ID     string              `json:"id"`
-	State  StartTaskState      `json:"state"`
-	Launch *LauncherTaskLaunch `json:"launch,omitempty"`
-	Reason string              `json:"reason,omitempty"`
-}
-
 // LauncherTurnEnded tells the end of a turn. Generation and Session are the ones in which the turn ran.
 // The launcher sends it again until a LauncherTurnEndedAnswer without an Error comes.
 type LauncherTurnEnded struct {
@@ -166,24 +137,28 @@ type LauncherTurnEnded struct {
 	End        LauncherTurnEnd `json:"end"`
 }
 
-// LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launch is the one that
-// the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
+// LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launches are those that
+// the agent worked on, and Saved has the keys of the reports and waits that it saved in the turn. A launch of
+// which the launcher has only a report has no Task. Silent is the launch that the agent left open without a report
+// or a wait, although the launcher had asked it. Its Attempt is empty when the launcher knows only that the
+// agent did not start the task that waits for it. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
 // error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
 // conversation, in which the agent did no work.
 type LauncherTurnEnd struct {
-	Turn    string                 `json:"turn"`
-	Number  uint64                 `json:"number"`
-	Reason  launcherwire.EndReason `json:"reason"`
-	At      time.Time              `json:"at"`
-	Launch  *LauncherTaskLaunch    `json:"launch,omitempty"`
-	Saved   []string               `json:"saved,omitempty"`
-	Model   string                 `json:"model,omitempty"`
-	CostUSD float64                `json:"costUsd,omitempty"`
-	Error   *LauncherTurnError     `json:"error,omitempty"`
-	NextTry time.Time              `json:"nextTry,omitzero"`
-	LastTry bool                   `json:"lastTry,omitempty"`
+	Turn     string                 `json:"turn"`
+	Number   uint64                 `json:"number"`
+	Reason   launcherwire.EndReason `json:"reason"`
+	At       time.Time              `json:"at"`
+	Launches []LauncherTaskLaunch   `json:"launches,omitempty"`
+	Silent   *claim.TaskLaunch      `json:"silent,omitempty"`
+	Saved    []string               `json:"saved,omitempty"`
+	Model    string                 `json:"model,omitempty"`
+	CostUSD  float64                `json:"costUsd,omitempty"`
+	Error    *LauncherTurnError     `json:"error,omitempty"`
+	NextTry  time.Time              `json:"nextTry,omitzero"`
+	LastTry  bool                   `json:"lastTry,omitempty"`
 
 	Compaction bool `json:"compaction,omitempty"`
 }
@@ -377,8 +352,6 @@ func (f LauncherAdmissionAnswer) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherAdmissionAnswer, plain(f))
 }
 
-func (LauncherStartTask) FrameType() string       { return TypeLauncherStartTask }
-func (LauncherStartTaskAnswer) FrameType() string { return TypeLauncherStartTaskAnswer }
 func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
 func (LauncherTurnEndedAnswer) FrameType() string { return TypeLauncherTurnEndedAnswer }
 
@@ -393,16 +366,6 @@ func (f LauncherSavedReport) MarshalJSON() ([]byte, error) {
 func (f LauncherSavedReportAnswer) MarshalJSON() ([]byte, error) {
 	type plain LauncherSavedReportAnswer
 	return marshalFrame(TypeLauncherSavedReportAnswer, plain(f))
-}
-
-func (f LauncherStartTask) MarshalJSON() ([]byte, error) {
-	type plain LauncherStartTask
-	return marshalFrame(TypeLauncherStartTask, plain(f))
-}
-
-func (f LauncherStartTaskAnswer) MarshalJSON() ([]byte, error) {
-	type plain LauncherStartTaskAnswer
-	return marshalFrame(TypeLauncherStartTaskAnswer, plain(f))
 }
 
 func (f LauncherTurnEnded) MarshalJSON() ([]byte, error) {
@@ -446,10 +409,6 @@ func (f LauncherStart) validateAgent() error {
 	return nil
 }
 
-func (f LauncherStartTask) Validate() error {
-	return validateAgentRequest(TypeLauncherStartTask, f.ID, f.Generation, f.Session)
-}
-
 func (f LauncherTurnEnded) Validate() error {
 	if err := validateAgentRequest(TypeLauncherTurnEnded, f.ID, f.Generation, f.Session); err != nil {
 		return err
@@ -471,24 +430,8 @@ func (f LauncherTurnEnded) Validate() error {
 	case end.LastTry && (end.Reason != launcherwire.EndReasonFailed || len(end.Saved) != 0 || !end.NextTry.IsZero()):
 		return fmt.Errorf("%w: launcher_turn_ended carries a lastTry for a turn that ended as %s with %d saved and a nextTry set %t",
 			ErrMalformedFrame, end.Reason, len(end.Saved), !end.NextTry.IsZero())
-	case end.Launch != nil && !end.Launch.whole():
-		return fmt.Errorf("%w: launcher_turn_ended carries a launch that lacks a field", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f LauncherStartTaskAnswer) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_start_task_answer carries no id", ErrMalformedFrame)
-	case f.State != StartTaskMayStart && f.State != StartTaskWait && f.State != StartTaskNone:
-		return fmt.Errorf("%w: launcher_start_task_answer state is %q", ErrMalformedFrame, f.State)
-	case f.State == StartTaskMayStart && (f.Launch == nil || !f.Launch.whole()):
-		return fmt.Errorf("%w: launcher_start_task_answer may-start carries no whole launch", ErrMalformedFrame)
-	case f.State != StartTaskMayStart && f.Launch != nil:
-		return fmt.Errorf("%w: launcher_start_task_answer %s carries a launch", ErrMalformedFrame, f.State)
-	case f.State == StartTaskWait && f.Reason == "":
-		return fmt.Errorf("%w: launcher_start_task_answer wait carries no reason", ErrMalformedFrame)
+	case slices.ContainsFunc(end.Launches, func(launch LauncherTaskLaunch) bool { return !launch.whole() }):
+		return fmt.Errorf("%w: launcher_turn_ended has one in launches that lacks a field", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -570,7 +513,7 @@ func validateOrderAnswer(kind, id, field string, outcome *bool, failure *Launche
 }
 
 func (l LauncherTaskLaunch) whole() bool {
-	return l.Issue != "" && l.Task != "" && l.Attempt != "" && l.Launch != 0 && l.BindingID != ""
+	return l.Issue != "" && l.Attempt != "" && l.Launch != 0 && l.BindingID != ""
 }
 
 func validateAgentRequest(kind, id string, generation uint64, session string) error {

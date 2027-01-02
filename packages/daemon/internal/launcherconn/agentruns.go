@@ -12,10 +12,7 @@ import (
 )
 
 const (
-	startTaskAnswerBound = 25 * time.Second
-	turnEndedSaveBound   = 25 * time.Second
-
-	startTaskUndecided = "The daemon cannot say yet if this task may start. Ask again."
+	turnEndedSaveBound = 25 * time.Second
 
 	reportsGoToDispatch = "this daemon takes no saved report, because a launcher of a later release sends each one to Dispatch itself; " +
 		"the report stays on the disk"
@@ -23,13 +20,12 @@ const (
 
 var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
 
-// AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
+// AgentRuns takes what the launcher of an agent program says. TurnEnded returns nil only after the
 // end is saved, because the launcher then forgets it. AgentStateTold and ReportsLate run in the reader of the
 // launcher's connection, so they must not wait for anything. The child of AgentStateTold has the generation 0
 // when the launcher holds no agent.
 type AgentRuns interface {
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
-	StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
 	ReportsLate(token claim.Token, late []shimwire.LauncherLateReport)
@@ -47,30 +43,6 @@ func (s *Session) agentStateTold(state shimwire.LauncherState) {
 		child = *state.Child
 	}
 	s.owner.AgentRuns.AgentStateTold(s.Token, s.PodUID, s.sequence, child)
-}
-
-func (s *Session) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {
-	wait := shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskWait, Reason: startTaskUndecided}
-	if err := ask.Validate(); err != nil {
-		s.owner.log.Warn("launcher: a request to start a task cannot be read; it is answered with a wait", "launcher", s.Token, "pod", s.PodUID, "error", err)
-		s.answer(ctx, wait)
-		return
-	}
-	if s.owner.AgentRuns == nil {
-		s.answer(ctx, wait)
-		return
-	}
-	deciding, cancel := context.WithTimeout(ctx, startTaskAnswerBound)
-	defer cancel()
-	decided := make(chan shimwire.LauncherStartTaskAnswer, 1)
-	go func() { decided <- s.owner.AgentRuns.StartTask(deciding, s.Token, s.PodUID, ask) }()
-	select {
-	case answer := <-decided:
-		answer.ID = ask.ID
-		s.answer(ctx, answer)
-	case <-deciding.Done():
-		s.answer(ctx, wait)
-	}
 }
 
 func (s *Session) turnEnded(ctx context.Context, ended shimwire.LauncherTurnEnded) {

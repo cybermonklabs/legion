@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // The sign-in servers of a world.
@@ -15,11 +17,11 @@ const (
 )
 
 // ServerLog is the handler of a world's servers' log, the recorder's and each side's: it writes to w,
-// as JSON lines, each line at warning level or above, and each line whose status is a server fault
-// (5xx), such as the access-log line of a request whose handler failed, which follows the handler's own
-// line naming the error.
+// in the form of Dispatch's own log, each line at warning level or above, and each line whose status is
+// a server fault (5xx), such as the access-log line of a request whose handler failed, which follows
+// the handler's own line naming the error.
 func ServerLog(w io.Writer) slog.Handler {
-	return serverLog{next: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})}
+	return serverLog{next: logging.NewCloudHandler(w)}
 }
 
 type serverLog struct {

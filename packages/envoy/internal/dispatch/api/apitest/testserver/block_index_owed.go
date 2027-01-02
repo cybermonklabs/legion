@@ -106,6 +106,11 @@ func (r owedSpecRig) Post(path string, body any, login string) *httptest.Respons
 	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Under(r.Issue, path), body, login)
 }
 
+func (r owedSpecRig) PostLens(body any, login string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Lenses(r.Issue), body, login)
+}
+
 func (r owedSpecRig) Reconcile() {
 	r.t.Helper()
 	ReconcileBlockIndexPass(r.t, r.Deps)

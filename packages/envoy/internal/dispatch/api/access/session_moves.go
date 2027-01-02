@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -467,7 +467,7 @@ func (s *Server) recordSessionMove(ctx context.Context, input sessionMoveAssignI
 }
 
 // insertSessionMove answers pgx.ErrNoRows where the Sandbox has a move already.
-func insertSessionMove(ctx context.Context, tx pgx.Tx, input sessionMoveAssignInput, sandbox uuid.UUID, person string, generation time.Time, prior *oauthwire.PriorRegistration) error {
+func insertSessionMove(ctx context.Context, tx pgx.Tx, input sessionMoveAssignInput, sandbox uuid.UUID, person string, generation time.Time, prior *cipheroauth.PriorRegistration) error {
 	var principal, thumbprint *string
 	if prior != nil {
 		principal, thumbprint = &prior.Principal, &prior.KeyThumbprint

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -122,12 +123,18 @@ func (r *verdictTimeRecord) requiredAt(t time.Time) requiredSet {
 	var required requiredSet
 	for _, rs := range r.Rulesets {
 		if v := rs.versionAt(t); v != nil && v.State != nil {
-			if on, err := v.State.onMain(r.Repo); err == nil && on {
+			if on, err := v.State.onBranch(r.Repo, r.Branch); err == nil && on {
 				required = append(required, requiredChecks(v.State.Rules)...)
 			}
 		}
 	}
 	return required
+}
+
+// verdictFact reports whether run is a fact of a verdict: a check the branch's rules required
+// when it completed, and not an output of the merge window or of the bot's App.
+func (r *verdictTimeRecord) verdictFact(run verdictCheckRun) bool {
+	return r.requiredAt(run.CompletedAt).holds(run, r.MergeBotAppID)
 }
 
 func (r *verdictTimeRecord) rulesetFaults(day time.Time) []string {
@@ -139,7 +146,7 @@ func (r *verdictTimeRecord) rulesetFaults(day time.Time) []string {
 		for _, v := range rs.Versions {
 			if v.State == nil {
 				faults = append(faults, fmt.Sprintf("ruleset %d version %d holds no state", rs.ID, v.VersionID))
-			} else if _, err := v.State.onMain(r.Repo); err != nil {
+			} else if _, err := v.State.onBranch(r.Repo, r.Branch); err != nil {
 				faults = append(faults, fmt.Sprintf("ruleset %d version %d: %v", rs.ID, v.VersionID, err))
 			}
 		}
@@ -147,7 +154,9 @@ func (r *verdictTimeRecord) rulesetFaults(day time.Time) []string {
 	return faults
 }
 
-func (s rulesetState) onMain(repo string) (bool, error) {
+// onBranch reports whether the ruleset applies to branch of repo. A ruleset that selects
+// ~DEFAULT_BRANCH applies, so branch must be the repository's default when the rules were read.
+func (s rulesetState) onBranch(repo, branch string) (bool, error) {
 	if present(s.Conditions.RepositoryID) || present(s.Conditions.RepositoryProperty) {
 		return false, errors.New("its conditions name repository ids or properties, which the check cannot apply")
 	}
@@ -161,7 +170,7 @@ func (s rulesetState) onMain(repo string) (bool, error) {
 	if s.Conditions.RefName == nil {
 		return false, nil
 	}
-	in, err := s.Conditions.RefName.MatchesBranch("main", true)
+	in, err := s.Conditions.RefName.MatchesBranch(branch, true)
 	return in && s.Enforcement == "active" && (s.Target == "" || s.Target == "branch"), err
 }
 
@@ -205,7 +214,11 @@ func requiredChecks(rules []branchRule) requiredSet {
 	return required
 }
 
-func (required requiredSet) holds(run verdictCheckRun) bool {
+// holds reports whether run is a required check that Dispatch's journal treats as a fact of a
+// verdict. The journal leaves out the merge-output checks (mergewindow.IsMergeOutputRun), and
+// takes merge-bot only from an App the rules take it from that is not the bot's own. That
+// function compares against a bot App of its own, so holds reads the same rule with botApp.
+func (required requiredSet) holds(run verdictCheckRun, botApp int64) bool {
 	var pins []int64
 	in := false
 	for _, check := range required {
@@ -217,5 +230,11 @@ func (required requiredSet) holds(run verdictCheckRun) bool {
 		}
 		in = in || check.IntegrationID == nil || *check.IntegrationID == run.App.ID
 	}
-	return in && !mergewindow.IsMergeOutputRun(run.Name, run.App.ID, pins)
+	if !in {
+		return false
+	}
+	if run.Name == checknames.MergeBotCheck {
+		return run.App.ID != botApp && slices.Contains(pins, run.App.ID)
+	}
+	return !mergewindow.IsMergeOutputCheck(run.Name)
 }

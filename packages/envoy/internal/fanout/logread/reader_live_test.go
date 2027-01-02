@@ -20,9 +20,10 @@ import (
 )
 
 type liveRig struct {
-	js     jetstream.JetStream
-	conn   *nats.Conn
-	stream jetstream.Stream
+	js      jetstream.JetStream
+	conn    *nats.Conn
+	stream  jetstream.Stream
+	cluster *testnats.Cluster
 }
 
 func newLiveRig(t testing.TB) liveRig {
@@ -43,7 +44,18 @@ func newLiveRig(t testing.TB) liveRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return liveRig{js: js, conn: conn, stream: stream}
+	return liveRig{js: js, conn: conn, stream: stream, cluster: cluster}
+}
+
+func (rig liveRig) deleteThenPublish(t testing.TB, last uint64, deleted ...uint64) {
+	t.Helper()
+	for _, seq := range deleted {
+		if err := rig.stream.DeleteMsg(testwait.Context(t), seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.publish(t, 1)
+	rig.cluster.AwaitStreamStored(t, "$G", "LOG", 3, last)
 }
 
 func (rig liveRig) publish(t testing.TB, count int) {
@@ -123,12 +135,8 @@ func TestLiveReaderStartsAtNumberAndUsesStoredTime(t *testing.T) {
 
 func TestLiveReaderReportsHole(t *testing.T) {
 	rig := newLiveRig(t)
-	rig.publish(t, 5)
-	for _, seq := range []uint64{2, 3} {
-		if err := rig.stream.DeleteMsg(testwait.Context(t), seq); err != nil {
-			t.Fatal(err)
-		}
-	}
+	rig.publish(t, 4)
+	rig.deleteThenPublish(t, 5, 2, 3)
 	r := openReader(t, rig, 1)
 	if got, err := r.Next(testwait.Context(t)); err != nil || got.Seq != 1 {
 		t.Fatalf("first message: %+v %v", got, err)
