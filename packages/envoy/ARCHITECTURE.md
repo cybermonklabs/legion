@@ -2515,13 +2515,18 @@ The six share one module, which pins their dependency versions, and one image; t
   In a document that a session owns, each version has the keys of its writer's project, so `versions.Fold` leaves it alone.
 
 - `select public.artifact_version_unfold(<document id>, <first version of the section>)` gives the versions of a section their own words back and deletes the section.
+  Where the section is not whole, it makes the words from the texts at once.
+  It leaves no version waiting for its words: an issue version whose spec waits matches no phrase of it until the words are made (`store.TextVersions.SQL`).
   Whoever replaces the text of an old version because nobody may read the old text has to run it too, or the section keeps the old words.
 
 - `public.artifact_version_search` has to stay one expression with no sub-select and no setting, or PostgreSQL calls it for each version instead of putting it in place, also for the versions that are not folded.
   Its signature stays too, because a server of an earlier release calls it over versions that are already folded.
 
-- A row of a section is found by its first word: the words of a section are in byte order, and a word stands in the last row whose first word is not after it.
+- A row of a section is found by its first word: the words of a section are in byte order, and a word stands in the last row whose `word` is not after it.
   So no word is ever split over two rows.
+  The first row's `word` is the empty string, and each row names the `word` of the next one in `ends`, so a read sees that a row is missing and raises `XX001`.
+  A read that took no row for "the version does not hold the word" would leave versions out of a search without a sign.
+  In `versions.WordsForQuery` and `versions.SearchForQuery` that check has to run before a word without places is dropped, and the `offset 0` keeps PostgreSQL from turning the two around.
 
 - The version fold (`versions.Fold`) never folds the newest version that has its words, also where a newer one still waits for its own.
   The words of that version are the newest that the document has, and what copies them to the search of the present reads the column itself (`store.FillVersionWords`).

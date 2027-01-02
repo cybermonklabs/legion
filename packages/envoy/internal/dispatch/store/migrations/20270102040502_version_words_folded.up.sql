@@ -10,14 +10,15 @@
 -- calls is, because PostgreSQL then puts the expression in the place of the call. pg_column_size reads the size of a long
 -- list without unpacking it, and a list as short as a marker fails the second test.
 --
--- artifact_version_folded_words raises XX001 where the pieces of a folded version or the rows of its section are missing, as
+-- artifact_version_folded_words raises XX001 where the pieces of a folded version or a row of its section are missing, as
 -- artifact_version_text does for a missing base. Without that a search would leave the version out and nobody would see why.
 -- It reads with the rights of the caller, and the rows that it reads have the keys of the version, because only documents of
 -- a project are folded.
 --
 -- artifact_version_unfold gives the folded versions of a section their own lists back and deletes the section, which the fold
--- does not write again. It is for the down file of this one, and for a version whose text was replaced because nobody may
--- read the old one: its section still holds the old words.
+-- does not write again. Where a row or a version's pieces are missing, it makes the lists from the texts. It is for that, for
+-- the down file of this one, and for a version whose text was replaced because nobody may read the old one: its section still
+-- holds the old words. It locks the cursor row of the keyword table last, so the table's fill goes on while it makes lists.
 --
 -- artifact_versions_document_search ends when a version older than the searched one changes. Its insert would change nothing
 -- then, and would lock the document's row of document_search, which the document's next save needs, until a fold commits.
@@ -27,29 +28,32 @@ create function public.artifact_version_folded_words(p_marker tsvector) returns 
 language plpgsql stable parallel safe set search_path = pg_catalog, public, pg_temp as $$
 declare
   folded record;
+  whole boolean;
   words tsvector;
 begin
   select v.artifact_id, v.number, (v.number - 1) / 20 * 20 + 1 as section, f.word_pieces, f.word_starts into folded
     from public.artifact_versions v
     left join public.artifact_version_forms f on f.version_id = v.id
    where v.id = substr((tsvector_to_array(p_marker))[1], 8)::uuid;
-  if folded.word_pieces is null then
-    raise exception 'the search words of % stand in a section, and the pieces that they are made of are missing', p_marker
-      using errcode = 'XX001';
-  end if;
-  select string_agg('''' || replace(replace(listed.lexeme, '\', '\\'), '''', '''''') || ''':' || listed.places, ' ')::tsvector into words
-    from (select word.lexeme, string_agg(((place.held & 16383) + piece.start)::text
-                   || (array['D', 'C', 'B', 'A'])[1 + ((place.held >> 14) & 3)], ',') as places
+  select min(held.word) = '' and bool_and(held.ends is not distinct from held.next_word) into whole
+    from (select s.word, s.ends, lead(s.word) over (order by s.word) as next_word
             from public.artifact_version_sections s
-            cross join lateral unnest(s.words) with ordinality word (lexeme, i)
-            cross join lateral unnest(s.places[s.starts[word.i] + 1 : coalesce(s.starts[word.i + 1], cardinality(s.places))]) place (held)
-            join unnest(folded.word_pieces, folded.word_starts) piece (number, start) on piece.number = place.held >> 16
-           where s.artifact_id = folded.artifact_id and s.section = folded.section
-             and folded.number - s.section between s.spans[word.i] >> 7 and s.spans[word.i] & 127
-           group by word.lexeme) listed;
+           where s.artifact_id = folded.artifact_id and s.section = folded.section) held;
+  if whole and folded.word_pieces is not null then
+    select string_agg('''' || replace(replace(listed.lexeme, '\', '\\'), '''', '''''') || ''':' || listed.places, ' ')::tsvector into words
+      from (select word.lexeme, string_agg(((place.held & 16383) + piece.start)::text
+                     || (array['D', 'C', 'B', 'A'])[1 + ((place.held >> 14) & 3)], ',') as places
+              from public.artifact_version_sections s
+              cross join lateral unnest(s.words) with ordinality word (lexeme, i)
+              cross join lateral unnest(s.places[s.starts[word.i] + 1 : coalesce(s.starts[word.i + 1], cardinality(s.places))]) place (held)
+              join unnest(folded.word_pieces, folded.word_starts) piece (number, start) on piece.number = place.held >> 16
+             where s.artifact_id = folded.artifact_id and s.section = folded.section
+               and folded.number - s.section between s.spans[word.i] >> 7 and s.spans[word.i] & 127
+             group by word.lexeme) listed;
+  end if;
   if words is null then
-    raise exception 'the search words of version % of document % are missing from section %', folded.number, folded.artifact_id, folded.section
-      using errcode = 'XX001';
+    raise exception 'the search words of version % of document % are not whole in section %', folded.number, folded.artifact_id, folded.section
+      using errcode = 'XX001', hint = format('select artifact_version_unfold(%L, %s)', folded.artifact_id, folded.section);
   end if;
   return words;
 end
@@ -68,18 +72,23 @@ declare
   unfolded uuid[];
 begin
   perform 1 from public.artifacts d where d.id = p_document for key share;
-  perform 1 from public.search_text_versions_fill f where f.id = 1 for update;
-  with whole as (
-    update public.artifact_versions v set search = public.artifact_version_folded_words(v.search)
-     where v.artifact_id = p_document and v.number between p_section and p_section + 19
-       and pg_column_size(v.search) < 100 and v.search @@ '''folded '':*'::tsquery
-    returning v.id
-  )
-  select coalesce(array_agg(whole.id), '{}') into unfolded from whole;
+  select coalesce(array_agg(folded.id), '{}') into unfolded
+    from (select v.id from public.artifact_versions v
+           where v.artifact_id = p_document and v.number between p_section and p_section + 19
+             and pg_column_size(v.search) < 100 and v.search @@ '''folded '':*'::tsquery
+             for update) folded;
+  begin
+    update public.artifact_versions v set search = public.artifact_version_folded_words(v.search) where v.id = any (unfolded);
+  exception when data_corrupted then
+    update public.artifact_versions v
+       set search = public.document_version_words(coalesce(v.markdown, public.artifact_version_text(v.artifact_id, v.number)))
+     where v.id = any (unfolded);
+  end;
   update public.artifact_version_forms f set word_pieces = null, word_starts = null
     from public.artifact_versions v
    where f.version_id = v.id and v.artifact_id = p_document and v.number between p_section and p_section + 19 and f.word_pieces is not null;
   delete from public.artifact_version_sections s where s.artifact_id = p_document and s.section = p_section;
+  perform 1 from public.search_text_versions_fill f where f.id = 1 for update;
   update public.search_text_versions_spec s set spec_vector_bytes = pg_column_size(a.search)
     from public.artifacts d, public.search_text_versions v, public.artifact_versions a
    where d.id = p_document and v.kind = 'issue' and v.id = d.issue_key and v.spec_artifact_id = d.id

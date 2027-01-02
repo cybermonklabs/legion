@@ -20,7 +20,7 @@ const foldedWordsRowSecurityStart = "-- The stored project or owner of a section
 
 const foldedWordsKeyFillDone = `
 -- Every row is stamped from the first insert, so there is no earlier row for the key fill.
-insert into public.key_fills (table_name, started_at, done_at) values ('artifact_version_sections', now(), now());
+insert into public.key_fills (table_name, started_at, done_at) values ('artifact_version_sections', now(), now()) on conflict (table_name) do nothing;
 `
 
 func foldedWordsRowSecuritySQL() (string, error) {

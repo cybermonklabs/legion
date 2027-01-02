@@ -304,8 +304,8 @@ func cutSection(section unfoldedSection) (foldedSection, error) {
 }
 
 const insertSectionRow = `
-	insert into public.artifact_version_sections (artifact_id, section, word, words, spans, starts, places)
-	values ($1::uuid, $2, $3, $4, $5, $6, $7)`
+	insert into public.artifact_version_sections (artifact_id, section, word, ends, words, spans, starts, places)
+	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8)`
 
 const insertVersionPieces = `
 	insert into public.artifact_version_forms (version_id, word_pieces, word_starts) values ($1::uuid, $2, $3)
@@ -379,8 +379,16 @@ func insertSection(ctx context.Context, tx pgx.Tx, section unfoldedSection, cut 
 		ids[i] = version.id
 		batch.Queue(insertVersionPieces, version.id, version.pieces, version.starts)
 	}
-	for _, row := range cut.rows {
-		batch.Queue(insertSectionRow, section.artifactID, section.first, row.words[0], row.words, row.spans, row.starts, row.places)
+	word := ""
+	for i, row := range cut.rows {
+		var ends *string
+		if i+1 < len(cut.rows) {
+			ends = &cut.rows[i+1].words[0]
+		}
+		batch.Queue(insertSectionRow, section.artifactID, section.first, word, ends, row.words, row.spans, row.starts, row.places)
+		if ends != nil {
+			word = *ends
+		}
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("write the section: %w", err)

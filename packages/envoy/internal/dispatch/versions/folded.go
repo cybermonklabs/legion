@@ -35,8 +35,9 @@ type Query struct{ From, Words, Needed string }
 
 // SearchForQuery is SearchOf for a version that is only matched against one query, or ranked by it. Of a folded version it
 // gives the query's words alone, and null where the version cannot match, and so it reads few rows of a section. For a query
-// with the beginning of a word (:*) or a weight it is SearchOf, and where the section or the version's pieces are missing it
-// raises as SearchOf does. alias needs the columns id, artifact_id, number and search.
+// with the beginning of a word (:*) or a weight it is SearchOf. Where the row that a word of the query would stand in is
+// missing, or the pieces of a version that holds the words, it raises as SearchOf does. alias needs the columns id,
+// artifact_id, number and search.
 func SearchForQuery(alias string, query Query) string {
 	return readForQuery(alias, query, "when "+wordsHeld+" then "+wordsPlaced)
 }
@@ -55,26 +56,26 @@ func readForQuery(alias string, query Query, folded string) string {
 	).Replace("case when {folded} then case when " + needsTheWhole + " then {whole} " + folded + " end else {search} end")
 }
 
-const needsTheWhole = `(select {query}::text ~ ''':[*A-D]' from {from})
-                         or not exists (select from public.artifact_version_sections s where {rows})
-                         or not exists (select from public.artifact_version_forms f where f.version_id = {id} and f.word_pieces is not null)`
+const needsTheWhole = `(select {query}::text ~ ''':[*A-D]' from {from})`
 
 func wordsFoundOf(query string) string {
 	return `from unnest((select array(select distinct replace(replace(quoted[1], '''''', ''''), '\\', '\')
                                                       from regexp_matches((` + query + `)::text, '''((?:[^'']|'''')+)''', 'g') quoted) from {from})::text[]) word (lexeme)
-                       cross join lateral (select s.section, s.words, s.spans, s.starts, s.places from public.artifact_version_sections s
-                                            where {rows} and s.word <= word.lexeme collate "C" order by s.word desc limit 1) s
+                       left join lateral (select s.section, s.ends, s.words, s.spans, s.starts, s.places from public.artifact_version_sections s
+                                           where {rows} and s.word <= word.lexeme collate "C" order by s.word desc limit 1) s on true
                        cross join lateral (select array_position(s.words, word.lexeme collate "C") as i offset 0) spot
-                      where {offset} between s.spans[spot.i] >> 7 and s.spans[spot.i] & 127`
+                      where case when s.words is null or word.lexeme collate "C" >= s.ends then public.artifact_version_folded_words({search}) is null
+                                 else {offset} between s.spans[spot.i] >> 7 and s.spans[spot.i] & 127 end`
 }
 
 var wordsHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(word.lexeme)) ` + wordsFoundOf("{needed}") + `), '') @@ (select {needed} from {from}), true)`
 
-var wordsPlaced = `(select coalesce(string_agg('''' || replace(replace(held.lexeme, '\', '\\'), '''', '''''') || ''':' || held.places, ' '), '')::tsvector
+var wordsPlaced = `case when not exists (select from public.artifact_version_forms f where f.version_id = {id} and f.word_pieces is not null) then {whole}
+                     else (select coalesce(string_agg('''' || replace(replace(held.lexeme, '\', '\\'), '''', '''''') || ''':' || held.places, ' '), '')::tsvector
                        from (select word.lexeme, (select string_agg(((place.held & 16383) + piece.start)::text || (array['D', 'C', 'B', 'A'])[1 + ((place.held >> 14) & 3)], ',')
                                                     from unnest(s.places[s.starts[spot.i] + 1 : coalesce(s.starts[spot.i + 1], cardinality(s.places))]) place (held)
                                                     join (select pieces.number, pieces.start from public.artifact_version_forms f
                                                            cross join lateral unnest(f.word_pieces, f.word_starts) pieces (number, start)
                                                            where f.version_id = {id}) piece on piece.number = place.held >> 16) as places
-                               ` + wordsFoundOf("{query}") + `) held
-                      where held.places is not null)`
+                               ` + wordsFoundOf("{query}") + ` offset 0) held
+                      where held.places is not null) end`

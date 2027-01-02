@@ -299,7 +299,7 @@ func TestTheRepackCheckReadsAReadOnlySourceInOneStatementForEachBatch(t *testing
 	if line == nil {
 		t.Fatalf("versions-repack-check printed no line of its source statements")
 	}
-	const besideBatches = 8
+	const besideBatches = 10
 	if statements, err := strconv.Atoi(line[1]); err != nil || statements != besideBatches+versions {
 		t.Errorf("versions-repack-check sent %s source statements, want %d: %d for one document beside its batches, and a batch for each of %d versions, none of which fits --batch-bytes",
 			line[1], besideBatches+versions, besideBatches, versions)

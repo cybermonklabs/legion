@@ -270,14 +270,15 @@ To read where it stands:
 `envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
 It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
-The source's URL names the role that owns the tables or one with `BYPASSRLS`: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
+The source's URL names the role that owns `artifacts`, `artifact_versions`, `artifact_version_forms` and `artifact_version_sections`, or one with `BYPASSRLS` that may read all four, as a member of `dispatch_reader` may: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
 It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.
 If it cannot search the temporary directory, list one of the same user's earlier-run directories, or look under `/tmp` for the socket of such a run, it refuses with that path and error before making its new cluster.
 It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
-It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
+It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read and the sections that hold the search words of its folded versions, both in batches of at most `--batch-bytes` of stored bytes.
 The stored-byte total includes every variable-size column of the copied version rows, including summaries, authors and task-run maps when the source schema holds them; a row larger than the batch limit is read alone.
+It includes each such column of a section's rows too, and a section larger than the limit is read alone.
 It sets nothing on the source's session, so the login's own statement and idle timeouts hold, and it prints how many statements it sent and the longest of them.
 On its own cluster it writes the copy and measures it on a session with no `statement_timeout`, `lock_timeout` or `idle_in_transaction_session_timeout`, so neither the copy nor either vacuum is cut at a limit that a setting of the role or the database gives the session there, such as the 30-second `statement_timeout` that the migrations give the role; the pass itself runs on sessions that keep that default, as the server's do.
 Before the pass it reads the byte totals after a plain `VACUUM` of `artifacts`, `artifact_versions` and `artifact_version_forms`, which hold only the rows the copy inserted, so that reading rewrites no table and needs no room for a second copy of one.
@@ -332,8 +333,13 @@ To read where it stands:
 To give the versions of a section their own words back, run `select artifact_version_unfold('<document id>', <first version of the section>)`.
 It deletes the section, and the fold does not write it again.
 Run it also after you replace the text of an old version because nobody may read the old text: its section still holds the old words.
-The down files of `20270102040503_artifact_version_sections_keys` and `20270102040502_version_words_folded` refuse while a version is folded, and their message gives the statement that unfolds them all.
-To go back past these migrations, run first those two in this order, then the down files of `20270102040501` and `20270102040500`.
+
+Where a row of a section or a version's pieces are missing, a search at a past time that needs them fails with `XX001`, and does not leave the version out.
+The error names the document and the section.
+Run the same statement for that section: it then makes the words of its versions from their texts, and the search answers as before.
+
+The down files of `20270102040503_artifact_version_sections_keys`, `20270102040502_version_words_folded`, `20270102040501_artifact_version_sections` and `20270102040500_version_word_pieces` each refuse while a version is folded, and their message gives the statement that unfolds every section.
+To go back past these migrations, run them in this order.
 
 ### The search words of document versions
 

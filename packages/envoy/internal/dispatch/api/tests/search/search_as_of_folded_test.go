@@ -5,6 +5,7 @@ package search_test
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,12 +63,16 @@ func foldEveryDocument(t *testing.T, database *store.Store) (folded int) {
 func foldedWorld(t *testing.T) (w *searchAtCutWorld, cuts []asof.Cut) {
 	t.Helper()
 	w = newSearchAtCutWorld(t, "FOLD", "Stow the anchor", "The anchor notes.")
+	var knots strings.Builder
+	for knot := range 300 {
+		fmt.Fprintf(&knots, "knot%d ", knot)
+	}
 	texts := map[string]func(number int) string{
 		"often": func(number int) string {
 			return fmt.Sprintf("# Often\n\n%sThe sextant came in version%d.\n", strings.Repeat("The marlinspike lies aft. ", 1+number%5), number)
 		},
 		"long": func(number int) string {
-			return fmt.Sprintf("# Long\n\nA marlinspike for turn%d.\n\n%s\n", number, strings.Repeat("Coil the rope down by the mast and make it fast. ", 200))
+			return fmt.Sprintf("# Long\n\nA marlinspike for turn%d.\n\n%s\n\n%s\n", number, strings.Repeat("Coil the rope down by the mast and make it fast. ", 200), knots.String())
 		},
 		"apart": func(number int) string {
 			lies := "lies"
@@ -99,7 +105,8 @@ func foldedWorld(t *testing.T) (w *searchAtCutWorld, cuts []asof.Cut) {
 	return w, cuts
 }
 
-// TestASearchAtACutFindsTheSameInFoldedVersions asks for the answer as its reader gets it: the rows, their order and the total.
+// TestASearchAtACutFindsTheSameInFoldedVersions asks for the answer as its reader gets it: the rows with their
+// ranks, their order and the total.
 func TestASearchAtACutFindsTheSameInFoldedVersions(t *testing.T) {
 	t.Parallel()
 	w, cuts := foldedWorld(t)
@@ -136,16 +143,51 @@ func TestASearchAtACutFindsTheSameInFoldedVersions(t *testing.T) {
 		t.Fatalf("%d versions are folded, want the 120 old ones of each of 4 documents", folded)
 	}
 	after := answers()
-	found := 0
+	found, ordered := 0, 0
 	for _, name := range slices.Sorted(maps.Keys(before)) {
 		if !reflect.DeepEqual(before[name], after[name]) {
 			t.Errorf("once the old versions are folded, the search for %s answers\n%v\nwant\n%v", name, after[name], before[name])
 		}
 		if results, _ := before[name].([]any)[0].([]any); len(results) > 0 {
 			found++
+			if len(results) > 1 {
+				ordered++
+			}
 		}
 	}
-	if found < 2*len(cuts) {
-		t.Errorf("only %d of %d searches find anything, so they compare little", found, len(before))
+	if found < 2*len(cuts) || ordered < 2*len(cuts) {
+		t.Errorf("of %d searches only %d find anything and only %d find more than one thing, so they compare little", len(before), found, ordered)
+	}
+}
+
+func TestASearchAtACutThatNeedsALostRowOfASectionFailsUntilItIsUnfolded(t *testing.T) {
+	t.Parallel()
+	w, cuts := foldedWorld(t)
+	query, cut := apitest.Keywords("marlinspike"), cuts[0]
+	answer := func() []any {
+		t.Helper()
+		raw := w.searchAt(t, query, cut).raw
+		return []any{raw["results"], raw["total"]}
+	}
+	before := answer()
+	foldEveryDocument(t, w.database)
+	var document string
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		delete from artifact_version_sections s using artifacts a
+		 where a.id = s.artifact_id and a.slug = 'long' and s.section = 1
+		   and tsvector_to_array(document_version_words('marlinspike')) <@ s.words
+		returning a.id::text`).Scan(&document); err != nil {
+		t.Fatalf("take a row from the section that holds the version at the cut: %v", err)
+	}
+	target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+	if broken := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"); broken.Code != http.StatusInternalServerError {
+		t.Errorf("without the row that holds the word of one version, GET %s answers %d %s, want 500", target, broken.Code, broken.Body)
+	}
+	var unfolded int
+	if err := w.database.Pool.QueryRow(t.Context(), `select artifact_version_unfold($1::uuid, 1)`, document).Scan(&unfolded); err != nil || unfolded != 20 {
+		t.Fatalf("artifact_version_unfold answers %d, %v; want the 20 versions of the section", unfolded, err)
+	}
+	if after := answer(); !reflect.DeepEqual(after, before) {
+		t.Errorf("once the section is unfolded, the search answers\n%v\nwant\n%v", after, before)
 	}
 }

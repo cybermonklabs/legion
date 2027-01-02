@@ -8,8 +8,10 @@
 -- Only documents of a project have sections. There each version has the keys of its document, as a section has. In a
 -- session's own document each version has the keys of its writer's project, which one section could not hold.
 --
---   word      the first word of the row. Words are in the byte order, and a word stands in the last row whose first word is
---             not after it.
+--   word      the first word of the row, and the empty string in the section's first row. Words are in the byte order, and a
+--             word stands in the last row whose word is not after it.
+--   ends      the word of the next row, and null in the last one. So a read sees that a row is missing: it finds no row for a
+--             word, or one that ends before it.
 --   words     the words of the row, and for each the two fields below.
 --   spans     the first version that holds the word << 7 | the last one, both counted from section.
 --   starts    how many of the row's places stand before those of the word.
@@ -20,11 +22,11 @@
 -- could not fold the sections that failed names, a worker has the document until claimed_until, and looked_at puts the
 -- documents in turn. Only a worker reads or writes it, so it is closed to requests.
 --
--- Locks: the two foreign keys take SHARE ROW EXCLUSIVE on artifacts, at once or not at all, and the runner tries again. They
--- delete both with the document, also where a server of a release that knows neither table deletes it. Recording the key fill
--- takes ROW EXCLUSIVE on key_fills.
+-- Locks: the two foreign keys take SHARE ROW EXCLUSIVE on artifacts. The file waits at most 500 ms for it, and the runner
+-- tries again. They delete both with the document, also where a server of a release that knows neither table deletes it.
+-- Recording the key fill takes ROW EXCLUSIVE on key_fills.
 set local lock_timeout = '500ms';
-lock table public.artifacts in share row exclusive mode nowait;
+lock table public.artifacts in share row exclusive mode;
 
 create table public.artifact_version_sections (
   artifact_id uuid not null references public.artifacts (id) on delete cascade,
@@ -32,6 +34,7 @@ create table public.artifact_version_sections (
   -- squawk-ignore prefer-bigint-over-int
   section integer not null,
   word text collate "C" not null,
+  ends text collate "C",
   words text[] collate "C" not null,
   -- squawk-ignore prefer-bigint-over-smallint
   spans smallint[] not null,
@@ -55,7 +58,7 @@ create table public.artifact_version_folds (
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (artifact_id, section, word, words, spans, starts, places) on public.artifact_version_sections to dispatch_reader;
+    grant select (artifact_id, section, word, ends, words, spans, starts, places) on public.artifact_version_sections to dispatch_reader;
     grant select (artifact_id, folded_to, failed, claimed_until, looked_at) on public.artifact_version_folds to dispatch_reader;
   end if;
 end

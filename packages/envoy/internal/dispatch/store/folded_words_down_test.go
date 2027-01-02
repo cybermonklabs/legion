@@ -37,8 +37,10 @@ func TestTheWaysBackRefuseWhileAVersionIsFolded(t *testing.T) {
 	down := func(name string) error {
 		return runScript(t.Context(), database, heldMigration(t, "migrations/"+name+".down.sql"))
 	}
+	ways := []string{"20270102040503_artifact_version_sections_keys", "20270102040502_version_words_folded",
+		"20270102040501_artifact_version_sections", "20270102040500_version_word_pieces"}
 	var unfold string
-	for _, name := range []string{"20270102040503_artifact_version_sections_keys", "20270102040502_version_words_folded"} {
+	for _, name := range ways {
 		refusal := ReadSQLState(down(name))
 		if !refusal.Is(pgerrcode.RaiseException) {
 			t.Fatalf("while versions are folded %s.down.sql answers %v, want a refusal", name, refusal.PgError())
@@ -54,8 +56,7 @@ func TestTheWaysBackRefuseWhileAVersionIsFolded(t *testing.T) {
 	if after := words(); !slices.Equal(after, before) {
 		t.Errorf("the unfolded versions read the words %.300q, want %.300q", after, before)
 	}
-	for _, name := range []string{"20270102040503_artifact_version_sections_keys", "20270102040502_version_words_folded",
-		"20270102040501_artifact_version_sections", "20270102040500_version_word_pieces"} {
+	for _, name := range ways {
 		if err := down(name); err != nil {
 			t.Fatalf("once no version is folded, %s.down.sql answers %v", name, err)
 		}

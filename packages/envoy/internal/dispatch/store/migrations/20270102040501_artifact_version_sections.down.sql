@@ -1,5 +1,13 @@
--- Drops the sections. Run the down files of 20270102040503 and 20270102040502 first, in this order. Without the first, a
--- document that moves fails on a table that is gone, and both refuse while a version is folded.
+-- Drops the sections, and refuses while one stands. Run the down files of 20270102040503 and 20270102040502 first, in this
+-- order: without the first, a document that moves fails on a table that is gone.
+do $$
+begin
+  if exists (select from public.artifact_version_sections) then
+    raise 'the search words of old versions stand in sections, and nowhere else'
+      using hint = 'Stop the fold (DISPATCH_VERSION_FOLD=off). Then run, until it gives no row: select artifact_version_unfold(artifact_id, section) from (select distinct artifact_id, section from artifact_version_sections limit 10) held';
+  end if;
+end
+$$;
 set local lock_timeout = '500ms';
 lock table public.artifacts in share row exclusive mode nowait;
 drop table public.artifact_version_folds, public.artifact_version_sections;

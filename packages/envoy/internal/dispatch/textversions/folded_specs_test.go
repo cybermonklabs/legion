@@ -103,9 +103,13 @@ func TestAnIssueVersionWithAFoldedSpecAnswersEachQueryAsBefore(t *testing.T) {
 	if len(rows) != 10 {
 		t.Fatalf("%d issue versions are narrowed, want 5 of each issue", len(rows))
 	}
-	for _, row := range rows {
-		requireTheRelationGivesTheWholeVector(t, database, row)
+	requireWhole := func() {
+		t.Helper()
+		for _, row := range rows {
+			requireTheRelationGivesTheWholeVector(t, database, row)
+		}
 	}
+	requireWhole()
 	query := versions.Query{
 		From: "q", Words: "q.tsq",
 		Needed: `case when querytree(q.tsq) in ('T', '') then null else regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery end`,
@@ -146,4 +150,17 @@ func TestAnIssueVersionWithAFoldedSpecAnswersEachQueryAsBefore(t *testing.T) {
 			t.Errorf("no issue version matches %s, so it compares little", what)
 		}
 	}
+
+	if _, err := database.Pool.Exec(t.Context(), `delete from artifact_version_sections where section = 21`); err != nil {
+		t.Fatal(err)
+	}
+	var unfolded int
+	if err := database.Pool.QueryRow(t.Context(), `select sum(artifact_version_unfold(artifact_id, section)) from (values (1), (21)) sections (section)
+		cross join (select distinct artifact_id from artifact_version_sections) folded`).Scan(&unfolded); err != nil || unfolded != 80 {
+		t.Fatalf("artifact_version_unfold gives %d versions their words, %v; want 20 from each of two sections of two specs", unfolded, err)
+	}
+	if swept, err := SweepToEnd(t.Context(), database); err != nil || swept.Changed != 0 || swept.Left != 0 {
+		t.Errorf("once two sections are unfolded, one of them without its rows, the sweep did %+v, %v; want no spec changed and none left", swept, err)
+	}
+	requireWhole()
 }

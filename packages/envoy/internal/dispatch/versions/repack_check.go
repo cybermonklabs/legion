@@ -19,8 +19,9 @@ import (
 // RepackCheckOptions bound the copy a repack check (RepackCheck) makes: of the Documents with the
 // most versions, each one whose text fits within MaxTextBytes beside the ones taken before it, the
 // others left out for their own size, holding at least MinVersions versions, read in batches of
-// version rows whose stored bytes stay within BatchBytes (one row larger than that is a batch of its
-// own). StopAfterCalls is the call of the pass after which the check stops it and starts it again.
+// version rows, and of sections of search words, whose stored bytes stay within BatchBytes (one row
+// or section larger than that is a batch of its own). StopAfterCalls is the call of the pass after
+// which the check stops it and starts it again.
 type RepackCheckOptions struct {
 	Documents, MinVersions   int
 	MaxTextBytes, BatchBytes int64
@@ -167,6 +168,10 @@ const repackStoredBytes = `coalesce(pg_catalog.octet_length(v.markdown)::bigint,
 	+ coalesce(pg_catalog.octet_length(v.mime)::bigint, 0) + coalesce(pg_catalog.octet_length(v.sha256)::bigint, 0)
 	+ coalesce(pg_catalog.octet_length(v.doc_update_row)::bigint, 0) + coalesce(pg_catalog.octet_length(v.document_token)::bigint, 0)
 	+ coalesce(pg_catalog.octet_length(f.text_sha256)::bigint, 0)`
+
+const repackSectionBytes = `pg_catalog.octet_length(s.word)::bigint + coalesce(pg_catalog.octet_length(s.ends), 0) + pg_catalog.pg_column_size(s.words) + pg_catalog.pg_column_size(s.spans)
+	+ pg_catalog.pg_column_size(s.starts) + pg_catalog.pg_column_size(s.places) + coalesce(pg_catalog.octet_length(s.project_key), 0)
+	+ coalesce(pg_catalog.octet_length(s.owner), 0) + coalesce(pg_catalog.pg_column_size(s.parties), 0)`
 
 func sourceRows[T any](ctx context.Context, source *repackSource, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
 	began := time.Now()
@@ -343,7 +348,6 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		}
 	}
 	artifactStatement := `select ` + artifactList + ` from public.artifacts t where t.id = $1::uuid`
-	sectionsStatement := `select ` + sectionList + ` from public.artifact_version_sections s where s.artifact_id = $1::uuid`
 	sizesStatement := `select v.number, ` + storedBytes + `
 		  from public.artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
 		 where v.artifact_id = $1::uuid and v.number <= $2 order by v.number`
@@ -351,6 +355,12 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		  from public.artifact_versions t left join public.artifact_version_forms f on f.version_id = t.id
 		 where t.artifact_id = $1::uuid and t.number between $2 and $3
 		 order by t.number`
+	sectionSizesStatement := `select s.section, pg_catalog.sum(` + repackSectionBytes + `)::bigint
+		  from public.artifact_version_sections s
+		 where s.artifact_id = $1::uuid and s.section <= $2 group by s.section order by s.section`
+	sectionsStatement := `select ` + sectionList + `
+		  from public.artifact_version_sections s
+		 where s.artifact_id = $1::uuid and s.section between $2 and $3`
 	for _, document := range documents {
 		artifact, err := sourceRows(ctx, source, rowValues, artifactStatement, document.id)
 		if err != nil {
@@ -359,33 +369,13 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		if err := writeScratch(ctx, scratch, source.report, "artifacts", artifactColumns, artifact); err != nil {
 			return fmt.Errorf("copy the artifacts row of document %s: %w", document.id, err)
 		}
-		type size struct {
-			number int
-			bytes  int64
-		}
-		sizes, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (size, error) {
-			var s size
-			err := row.Scan(&s.number, &s.bytes)
-			return s, err
-		}, sizesStatement, document.id, document.last)
+		batches, err := copyBatches(ctx, source, batchBytes, sizesStatement, document)
 		if err != nil {
 			return fmt.Errorf("read the sizes of the versions of document %s: %w", document.id, err)
 		}
-		var starts []int
-		var batch int64
-		for i, s := range sizes {
-			if i == 0 || batchBytes > 0 && batch+s.bytes > batchBytes {
-				starts = append(starts, s.number)
-				batch = 0
-			}
-			batch += s.bytes
-		}
-		for i, start := range starts {
-			last := sizes[len(sizes)-1].number
-			if i+1 < len(starts) {
-				last = starts[i+1] - 1
-			}
-			read, err := sourceRows(ctx, source, rowValues, batchStatement, document.id, start, last)
+		for _, batch := range batches {
+			start := batch.first
+			read, err := sourceRows(ctx, source, rowValues, batchStatement, document.id, start, batch.last)
 			if err != nil {
 				return fmt.Errorf("read the artifact_versions rows of document %s from version %d: %w", document.id, start, err)
 			}
@@ -405,12 +395,18 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 			}
 			source.report.Versions += len(versionRows)
 		}
-		sections, err := sourceRows(ctx, source, rowValues, sectionsStatement, document.id)
+		batches, err = copyBatches(ctx, source, batchBytes, sectionSizesStatement, document)
 		if err != nil {
-			return fmt.Errorf("read the artifact_version_sections rows of document %s: %w", document.id, err)
+			return fmt.Errorf("read the sizes of the sections of document %s: %w", document.id, err)
 		}
-		if err := writeScratch(ctx, scratch, source.report, "artifact_version_sections", sectionColumns, sections); err != nil {
-			return fmt.Errorf("copy the artifact_version_sections rows of document %s: %w", document.id, err)
+		for _, batch := range batches {
+			sections, err := sourceRows(ctx, source, rowValues, sectionsStatement, document.id, batch.first, batch.last)
+			if err != nil {
+				return fmt.Errorf("read the artifact_version_sections rows of document %s from section %d: %w", document.id, batch.first, err)
+			}
+			if err := writeScratch(ctx, scratch, source.report, "artifact_version_sections", sectionColumns, sections); err != nil {
+				return fmt.Errorf("copy the artifact_version_sections rows of document %s from section %d: %w", document.id, batch.first, err)
+			}
 		}
 	}
 	for _, table := range repackSourceTables {
@@ -419,6 +415,34 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		}
 	}
 	return nil
+}
+
+type copyBatch struct{ first, last int }
+
+func copyBatches(ctx context.Context, source *repackSource, batchBytes int64, sizesStatement string, document repackDocument) ([]copyBatch, error) {
+	type size struct {
+		number int
+		bytes  int64
+	}
+	sizes, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (size, error) {
+		var s size
+		err := row.Scan(&s.number, &s.bytes)
+		return s, err
+	}, sizesStatement, document.id, document.last)
+	if err != nil {
+		return nil, err
+	}
+	var batches []copyBatch
+	var held int64
+	for i, s := range sizes {
+		if i == 0 || batchBytes > 0 && held+s.bytes > batchBytes {
+			batches = append(batches, copyBatch{first: s.number})
+			held = 0
+		}
+		batches[len(batches)-1].last = s.number
+		held += s.bytes
+	}
+	return batches, nil
 }
 
 func writeScratch(ctx context.Context, scratch *pgx.Conn, report *RepackCheckReport, table string, columns []string, rows [][]any) error {

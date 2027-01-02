@@ -96,9 +96,14 @@ func requireSameWords(t *testing.T, before, after map[int]string) {
 func seedOldVersions(t *testing.T, db *store.Store, slug string, old int) string {
 	t.Helper()
 	id := seedDocument(t, db, "FLD", "FLD-1", 1, slug)
+	var knots strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&knots, "knot%d ", i)
+	}
 	texts := make([]string, old+1)
 	for i := range texts {
-		texts[i] = fmt.Sprintf("# Rope\n\nThe %s rope holds version%d fast.\n\n%s\n\nIt ends after %d turns.\n", slug, i, strings.Repeat("Coil it down by the mast. ", 40), i/3)
+		texts[i] = fmt.Sprintf("# Rope\n\nThe %s rope holds version%d fast.\n\n%s\n\n%s\n\nIt ends after %d turns.\n",
+			slug, i, strings.Repeat("Coil it down by the mast. ", 40), knots.String(), i/3)
 	}
 	writeVersions(t, db, id, texts)
 	return id
@@ -123,6 +128,12 @@ func TestAFoldedDocumentGivesEachVersionsWordsBack(t *testing.T) {
 			t.Errorf("of a document with %d old versions these are folded: %v, want 1 to %d", document.old, folded, document.folded)
 		}
 		requireSameWords(t, document.before, wordsRead(t, db, document.id, versions.SearchOf("v")))
+	}
+
+	longest := documents[len(documents)-1]
+	storetest.PastTheTriggers(t, db, "move one place of one word", fmt.Sprintf(`update artifact_version_sections set places[1] = places[1] + 1 where artifact_id = '%s' and section = 21 and word = ''`, longest.id))
+	if maps.Equal(longest.before, wordsRead(t, db, longest.id, versions.SearchOf("v"))) {
+		t.Error("control: once one place of one word is moved in a section, each version still reads its stored words")
 	}
 }
 
@@ -202,34 +213,59 @@ func TestAWordWithManyPlacesInEachVersionStaysInOneRow(t *testing.T) {
 	requireSameAnswers(t, db, id, `'rope'`, `'anchor' <-> 'sail'`, `'anchor' & 'rope'`)
 }
 
-func TestAFoldedVersionWithoutItsSectionOrPiecesRaises(t *testing.T) {
+func TestASectionThatIsNotWholeRaisesUntilItIsUnfolded(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	id := seedOldVersions(t, db, "lost", 100)
+	id := seedOldVersions(t, db, "lost", 140)
+	text := func(number int) (markdown string) {
+		if err := db.Pool.QueryRow(t.Context(), `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, id, number).Scan(&markdown); err != nil {
+			t.Fatalf("read the text of version %d: %v", number, err)
+		}
+		return markdown
+	}
+	convertToDelta(t, db, id, 24, text(25), text(24))
+	before := wordsRead(t, db, id, "v.search")
 	foldToTheEnd(t, db)
-	for what, statement := range map[string]string{
-		"the rows of its section": `delete from artifact_version_sections where artifact_id = $1::uuid and section = 21`,
-		"its pieces":              `update artifact_version_forms set word_pieces = null where version_id in (select id from artifact_versions where artifact_id = $1::uuid and number = 21)`,
-		"its row of pieces":       `delete from artifact_version_forms where version_id in (select id from artifact_versions where artifact_id = $1::uuid and number = 21)`,
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(140)) {
+		t.Fatalf("these versions are folded: %v, want 1 to 140", folded)
+	}
+	const (
+		rows   = `delete from artifact_version_sections s where s.artifact_id = $1::uuid and s.section = $2`
+		pieces = ` from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid and v.number = $2 + 3 returning 'rope'`
+	)
+	for i, lost := range []struct{ what, statement string }{
+		{"each row", rows + ` returning s.words[1]`},
+		{"its first row", rows + ` and s.word = '' returning s.words[1]`},
+		{"its second row", rows + ` and s.ends is not null and s.word = (select f.ends from artifact_version_sections f where f.artifact_id = $1::uuid and f.section = $2 and f.word = '') returning s.words[1]`},
+		{"its last row", rows + ` and s.ends is null and s.word <> '' returning s.words[1]`},
+		{"a version's pieces", `update artifact_version_forms f set word_pieces = null, word_starts = null` + pieces},
+		{"a version's row of pieces", strings.Replace(`delete from artifact_version_forms f`+pieces, " from artifact_versions", " using artifact_versions", 1)},
 	} {
+		section := 20*i + 1
+		var word string
+		if err := db.Pool.QueryRow(t.Context(), lost.statement, id, section).Scan(&word); err != nil {
+			t.Fatalf("take %s from section %d: %v", lost.what, section, err)
+		}
 		for read, words := range map[string]string{
 			"whole": versions.SearchOf("v"), "for a query": versions.SearchForQuery("v", foldedQuery), "for a part of a query": versions.WordsForQuery("v", foldedQuery),
 		} {
-			if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(t.Context(), statement, id); err != nil {
-					t.Fatalf("take %s away: %v", what, err)
-				}
-				var held *string
-				err := tx.QueryRow(t.Context(), `with q as materialized (select 'barnacle'::tsquery as tsq) select (`+words+`)::text from artifact_versions v where v.artifact_id = $1::uuid and v.number = 21`, id).Scan(&held)
-				if !sqlstate.Read(err).Is(pgerrcode.DataCorrupted) {
-					t.Errorf("a folded version without %s, read %s, gives %v, want an error that says so", what, read, err)
-				}
-				return errors.New("keep the rows")
-			}); err == nil {
-				t.Fatal("the rows are gone")
+			var held *string
+			err := db.Pool.QueryRow(t.Context(), `with q as materialized (select $3::text::tsquery as tsq)
+				select (`+words+`)::text from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2 + 3`, id, section, "'"+word+"'").Scan(&held)
+			if !sqlstate.Read(err).Is(pgerrcode.DataCorrupted) || !strings.Contains(err.Error(), fmt.Sprintf("document %s are not whole in section %d ", id, section)) {
+				t.Errorf("without %s, version %d read %s for %q gives %v, want an error that names the document and section %d", lost.what, section+3, read, word, err, section)
 			}
 		}
+		var unfolded int
+		if err := db.Pool.QueryRow(t.Context(), `select artifact_version_unfold($1::uuid, $2)`, id, section).Scan(&unfolded); err != nil || unfolded != 20 {
+			t.Errorf("without %s, artifact_version_unfold answers %d, %v; want the 20 versions of section %d", lost.what, unfolded, err, section)
+		}
 	}
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(140)[120:]) {
+		t.Errorf("these versions are folded: %v, want those of the one section that lost nothing, 121 to 140", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 }
 
 var foldedQuery = versions.Query{
