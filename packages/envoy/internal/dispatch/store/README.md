@@ -423,9 +423,9 @@ When the next release drops the table, no function of the database and no server
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
 
 **`issue_role_holders` leaves the key fill in the release that drops it, also while a fill runs.**
-No function of the database gives it keys from another table, and the fill of a release before passes over the ended step wherever it stands.
-Only a fill that reads the table as it goes can stop with SQLSTATE 42P01, if its server also ends within the second before its next try.
-Then no row is lost: `envoy-dispatch key-fill clear-stop` and after it `update key_fill_control set paused = false;` let it go on.
+No trigger of another table writes keys into it, and the fill of a release before passes over the ended step wherever it stands.
+Only if that fill was at this step when the table went, and its server ends in the one second before it tries again, does it stay paused with SQLSTATE 42P01.
+Then no row is lost: `envoy-dispatch key-fill clear-stop --stop '<the text of stopped_because>' --repair '<what was repaired>'` and after it `update key_fill_control set paused = false;` let it go on.
 The row in `key_fills` stays, because a server of the release before adds a missing one again, and `endStepsOfLeavingTables` (`key_fill.go`) ends it wherever a restore has opened it.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
