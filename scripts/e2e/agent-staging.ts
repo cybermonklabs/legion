@@ -5,6 +5,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Transform } from "node:stream";
 import { parseArgs } from "node:util";
 
 const usage = `agent-staging.ts: faults in the network of a staging deployment of Legion, and readings of its agents
@@ -16,15 +17,18 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
+  agent-staging.ts do ISSUE kill-after turn|message|start|wait|report|end agent|envoy-agent|launcher|daemon [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|pause-pod
   agent-staging.ts do ISSUE controller delete-pod|retry|hold|go-on|pause-pod|end-pod
   agent-staging.ts do ISSUE controller exec WORD...
   agent-staging.ts do ISSUE say TEXT [ROLE]
-  agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
+  agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume|kill
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon|pods|claims
   agent-staging.ts read ISSUE records CLAIM
+  agent-staging.ts read ISSUE commit SHA
+  agent-staging.ts read ISSUE turns [ROLE]
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
   agent-staging.ts --self-test
 
@@ -37,6 +41,7 @@ const longestFault = 3 * 60 * 60 * 1000;
 const mostPublished = 20_000;
 const nobody = "NOBODY-1";
 const stateDir = "/legion/scratch/state";
+const repositories = ["/legion/repos", "/legion/workspaces"];
 const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
@@ -120,6 +125,7 @@ class PassThrough {
   private pods = new Map<string, string>();
   private reading: Promise<void> | undefined;
   private readonly open = new Map<net.Socket, { door: Door; address: string }>();
+  private readonly unanswered = new Map<net.Socket, Fault>();
 
   constructor(
     readonly entrances: Entrance[],
@@ -170,11 +176,12 @@ class PassThrough {
       throw error;
     }
     if (!this.faults.includes(fault)) throw new Error("the fault was ended while it started");
-    if (!streams.includes(fault.door) || fault.action !== "refuse") return;
+    if (!streams.includes(fault.door) || fault.action === "count") return;
     for (const [socket, { door, address }] of this.open)
       if (door === fault.door && this.pods.get(address) === fault.issue && !spent(fault)) {
         fault.requests++;
-        socket.destroy();
+        if (fault.action === "refuse") socket.destroy();
+        else this.unanswered.set(socket, fault);
       }
   }
 
@@ -182,6 +189,7 @@ class PassThrough {
     for (const fault of this.faults.filter(ends)) {
       this.faults.splice(this.faults.indexOf(fault), 1);
       for (const go of fault.waiting) go();
+      for (const [socket, by] of this.unanswered) if (by === fault) socket.destroy();
     }
   }
 
@@ -268,12 +276,16 @@ class PassThrough {
       socket.on("error", () => socket.destroy());
       const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
       this.open.set(socket, { door, address });
-      socket.on("close", () => this.open.delete(socket));
+      socket.on("close", () => {
+        this.open.delete(socket);
+        this.unanswered.delete(socket);
+      });
       if (this.faults.some((fault) => fault.door === door)) {
         try {
           const pod = await this.podAt(address);
           const fault = this.meet({ door, method: "", path: "", body: "", pod });
           if (fault?.action === "refuse") return void socket.destroy();
+          if (fault?.action === "lose-answer") this.unanswered.set(socket, fault);
         } catch (error) {
           console.error("a connection is refused, because its pod cannot be read:", error);
           return void socket.destroy();
@@ -289,7 +301,11 @@ class PassThrough {
       onward.on("close", () => socket.destroy());
       socket.on("close", () => onward.destroy());
       socket.pipe(onward);
-      onward.pipe(socket);
+      const answers = new Transform({
+        transform: (chunk, _encoding, done) =>
+          this.unanswered.has(socket) ? done() : done(null, chunk),
+      });
+      onward.pipe(answers).pipe(socket);
     });
     return server.listen(listen);
   }
@@ -471,11 +487,28 @@ async function run(
   return out;
 }
 
-function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+function kubectlArgv(...args: string[]): string[] {
   const context = process.env.AGENT_STAGING_CONTEXT;
   const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
-  const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
-  return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
+  return ["kubectl", ...cluster, "--namespace", required("AGENT_STAGING_NAMESPACE"), ...args];
+}
+function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+  return run(kubectlArgv(...args), undefined, input);
+}
+async function firstLine(...args: string[]): Promise<string> {
+  const child = Bun.spawn(kubectlArgv(...args), {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  const [line] = out.split("\n");
+  if (!line) throw new Error(`the watch in the pod ended: ${err.trim().slice(0, 600)}`);
+  return line;
 }
 function kubectl(...args: string[]): Promise<string> {
   return kubectlWith(undefined, ...args);
@@ -1196,6 +1229,46 @@ async function recordsOf(issue: string, token: string) {
   return recordsIn(await filesOf(await needPod(issue), find));
 }
 
+type TurnEnd = { turn: string; number: number; at: string; reason: string; confirmed?: boolean };
+function turnsIn(files: [string, string][]) {
+  return files.map(([path, text]) => {
+    const { open, ends = [] } = JSON.parse(text);
+    return {
+      agent: path.split("/")[1],
+      open: open ? { turn: open.id, kind: open.kind, at: Date.parse(open.started) / 1000 } : null,
+      ends: (ends as (TurnEnd & { silent?: unknown; last_try?: boolean })[]).map((end) => ({
+        turn: end.turn,
+        number: end.number,
+        at: Date.parse(end.at) / 1000,
+        reason: end.reason,
+        confirmed: end.confirmed === true,
+        silent: end.silent !== undefined,
+        last_try: end.last_try === true,
+      })),
+    };
+  });
+}
+
+function searchOf(sha: string, places: string[]): string {
+  return `found=''
+    for o in $(find ${places.join(" ")} -maxdepth 7 -name objects -type d -not -path '*/node_modules/*' 2>/dev/null); do
+      git -c safe.directory='*' --git-dir "\${o%/objects}" rev-parse --git-dir >/dev/null || continue
+      found=yes
+      look() { GIT_NO_LAZY_FETCH=1 git -c safe.directory='*' --git-dir "\${o%/objects}" cat-file "$1" '${sha}' 2>/dev/null; }
+      if [ "$(look -t)" = commit ]; then echo held; exit; fi
+      code=0; look -e || code=$?
+      [ "$code" = 1 ] || exit 1
+    done
+    [ -n "$found" ] || exit 1
+    echo absent`;
+}
+async function commitOf(issue: string, sha: string) {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("commit wants the 40 characters of its ID");
+  const pod = await needPod(issue);
+  const said = (await inPod(pod, "sh", "-c", searchOf(sha, repositories))).trim();
+  return { pod: pod.uid, held: said === "held" };
+}
+
 type Part = {
   type?: string;
   id?: string;
@@ -1425,7 +1498,24 @@ function selectorOf({ spec }: Deployment): string {
     .join(",");
 }
 
+async function killDaemon() {
+  const selector = selectorOf(await deploymentOfDaemon());
+  const live = async () => (await podsWith(selector)).filter((pod) => pod.live);
+  const [old, ...others] = await live();
+  if (!old || others.length > 0) throw new Error("the project has no single daemon now");
+  await kubectl("delete", "pod", old.name, "--wait=false", "--grace-period=0", "--force");
+  const until = Date.now() + 10 * 60 * 1000;
+  for (;;) {
+    const now = await live();
+    const another = now.length === 1 && now[0].uid !== old.uid;
+    if (another && serves(await deploymentOfDaemon())) return;
+    if (Date.now() > until) throw new Error("no new daemon serves within 10 minutes");
+    await Bun.sleep(1000);
+  }
+}
+
 async function turnDaemon(word: string) {
+  if (word === "kill") return killDaemon();
   const patch = (change: unknown) =>
     kubectl("patch", daemonName(), "--patch", JSON.stringify(change));
   const annotations = { "agent-staging/restarted": new Date().toISOString() };
@@ -1659,6 +1749,13 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return daemonNow();
     case "records":
       return recordsOf(issue, role);
+    case "commit":
+      return commitOf(issue, role);
+    case "turns": {
+      const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
+      const paths = agentsIn(work, role).map((key) => `-path './${key}/agent/journal/state.json'`);
+      return turnsIn(await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`));
+    }
     default:
       throw new Error(`there is no reading ${what}`);
   }
@@ -1679,8 +1776,7 @@ async function say(issue: string, text: string, role: string) {
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
 
-async function kill(issue: string, who: string, role: string): Promise<unknown> {
-  const pod = await needPod(issue);
+async function targetsOf(pod: Pod, issue: string, who: string, role: string) {
   const processes = processesIn(await inPod(pod, "bun", "-e", listing));
   let signal = "KILL";
   let pids: number[] = [];
@@ -1701,9 +1797,98 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
       .filter(({ name, word }) => name === "legion" && word === "launcher")
       .map(({ pid }) => pid);
   } else throw new Error(`nobody is called ${who}`);
+  return { signal, pids };
+}
+async function kill(issue: string, who: string, role: string): Promise<unknown> {
+  const pod = await needPod(issue);
+  const { signal, pids } = await targetsOf(pod, issue, who, role);
   if (pids.length === 0) throw new Error(`no ${who} runs`);
   await inPod(pod, "sh", "-c", `kill -${signal} ${pids.join(" ")}`);
   return pids;
+}
+
+const writes = ["turn", "message", "start", "wait", "report", "end"];
+type Watched = { dirs: string[]; step: string; signal: string; pids: number[]; seconds: number };
+async function killAfterWrite({ dirs, step, signal, pids, seconds }: Watched) {
+  const { readdirSync, readFileSync, writeSync } = require("node:fs") as typeof import("node:fs");
+  const json = (path: string) => {
+    try {
+      return JSON.parse(readFileSync(path, "utf8"));
+    } catch {}
+  };
+  const requests = new Map<string, string>();
+  const marksIn = (dir: string): string[] => {
+    if (step === "start") {
+      const task = json(`${dir}/saved/task.json`);
+      return task?.state === "started" ? [`${task.attempt} ${task.launch} ${task.at}`] : [];
+    }
+    if (step === "wait" || step === "report") {
+      let names: string[] = [];
+      try {
+        names = readdirSync(`${dir}/saved`).filter((name) =>
+          /^(?!task\.|.*\.answer\.).*\.json$/.test(name)
+        );
+      } catch {}
+      for (const name of names)
+        if (!requests.has(name)) {
+          const kind = json(`${dir}/saved/${name}`)?.kind;
+          if (kind) requests.set(name, kind);
+        }
+      return names.filter((name) => requests.get(name) === step);
+    }
+    const { open, messages = {}, ends = [] } = json(`${dir}/journal/state.json`) ?? {};
+    if (step === "turn") return open ? [open.id] : [];
+    if (step === "end") return ends.map((end: { turn: string }) => end.turn);
+    return Object.keys(messages).filter((id) => messages[id].proof);
+  };
+  const marks = () => dirs.flatMap((dir) => marksIn(dir).map((mark) => `${dir} ${mark}`));
+  const before = new Set(marks());
+  const until = Date.now() + seconds * 1000;
+  for (;;) {
+    const write = marks().find((mark) => !before.has(mark));
+    if (write) {
+      writeSync(1, `${JSON.stringify({ at: Date.now() / 1000, step, write })}\n`);
+      for (const pid of pids) process.kill(pid, `SIG${signal}` as NodeJS.Signals);
+      return;
+    }
+    if (Date.now() > until) throw new Error(`no ${step} was written within ${seconds} seconds`);
+    await Bun.sleep(2);
+  }
+}
+
+// The end of the launcher ends this call too, so its exit says nothing once the line is there.
+async function killAfter(issue: string, step: string, who: string, role: string) {
+  if (!writes.includes(step)) throw new Error(`nothing is written as ${step}`);
+  const pod = await needPod(issue);
+  const agents = agentsIn(await workOf(issue), role);
+  const daemon = who === "daemon";
+  const { signal, pids } = daemon
+    ? { signal: "", pids: [] }
+    : await targetsOf(pod, issue, who, role);
+  const dirs = agents.map((agent) => `${stateDir}/${agent}/agent`);
+  const watched: Watched = { dirs, step, signal, pids, seconds: 1800 };
+  const line = await firstLine(
+    "exec",
+    pod.name,
+    "--container",
+    "roles",
+    "--",
+    "bun",
+    "-e",
+    `(${killAfterWrite})(${JSON.stringify(watched)})`
+  );
+  const told = JSON.parse(line);
+  if (daemon) await killDaemon();
+  else if (pids.length === 0) {
+    const until = Date.now() + 2 * 60 * 1000;
+    for (;;)
+      try {
+        return { ...told, who, pids: await kill(issue, who, role), late: true };
+      } catch (error) {
+        if (Date.now() > until) throw error;
+      }
+  }
+  return { ...told, who, pids };
 }
 
 function orderOf(issue: string, words: string[], options: Record<string, string>): Order {
@@ -1719,12 +1904,10 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     throw new Error("--from is pod or daemon");
   if (!/^\d+$/.test(times)) throw new Error("--times is a number");
   if (instead !== issue && instead !== nobody) throw new Error(`--instead is ${nobody} alone`);
-  if (
-    streams.includes(door as Door) &&
-    (!["count", "refuse"].includes(name) || from || match || body)
-  )
+  const bytes = ["count", "lose-answer", "refuse"];
+  if (streams.includes(door as Door) && (!bytes.includes(name) || from || match || body))
     throw new Error(
-      `the door ${door} takes count and refuse alone, without --from, --match or --body`
+      `the door ${door} takes ${bytes.join(", ")} alone, without --from, --match or --body`
     );
   if (name === "late" && door !== "envoy") throw new Error("the door envoy alone takes late");
   for (const pattern of [match, body]) if (pattern) new RegExp(pattern);
@@ -1793,6 +1976,8 @@ async function call(argv: string[]): Promise<unknown> {
       await ask({ verb: "about", issue });
       const [what, who = "", role = "implementer"] = words;
       if (what === "kill") return kill(issue, who, role);
+      if (what === "kill-after")
+        return killAfter(issue, who, words[2] ?? "", words[3] ?? "implementer");
       if (what === "say") return say(issue, who, role);
       if (what === "controller") return controllerDoes(issue, who, words.slice(2));
       if (what === "daemon" && (who === "pause" || who === "resume")) {
@@ -1898,7 +2083,11 @@ async function selfTest() {
     for await (const chunk of request) body += chunk;
     response.end(`${request.method} ${request.url} ${body}`);
   });
-  const echo = net.createServer((socket) => socket.pipe(socket));
+  const echoed: string[] = [];
+  const echo = net.createServer((socket) => {
+    socket.on("data", (data) => echoed.push(`${data}`));
+    socket.pipe(socket);
+  });
   const listening = async (server: net.Server) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     server.once("listening", resolve);
@@ -2077,10 +2266,58 @@ async function selfTest() {
   same("the store's connection is cut", await saving.end, "hello");
   same("the store refuses", await (await connect("127.0.0.1", storePort)).end, "");
   through.off("T-1");
+  const asks = await connect();
+  const beside = await connect("127.0.0.2");
+  await fault("daemon lose-answer");
+  const answer = (socket: net.Socket) => {
+    const { promise, resolve } = Promise.withResolvers<string>();
+    socket.once("data", (data) => resolve(`${data}`));
+    setTimeout(resolve, 200, "no answer");
+    socket.write(" again");
+    return promise;
+  };
+  const begun = echoed.length;
+  same(
+    "the answer on an open connection, and on that of another pod",
+    [await answer(asks.socket), await answer(beside.socket), echoed.slice(begun)],
+    ["no answer", " again", [" again", " again"]]
+  );
+  const since = net.connect({ port: daemonPort, host: "127.0.0.1" });
+  same("the answer on a new connection", await answer(since), "no answer");
+  same("the connections without an answer", through.met("T-1")[0].requests, 2);
+  through.off("T-1");
+  same("such a connection after the end", await asks.end, "hello");
+  beside.socket.destroy();
   const last = await connect();
   last.socket.destroy();
   same("a connection after the end", await last.end, "hello");
   for (const server of [...servers, upstream, echo]) server.close();
+
+  const ended = { conversation: "c", at: "2027-01-02T03:00:00Z", reason: "completed" };
+  const ends = [
+    { ...ended, turn: "t1", number: 1, confirmed: true, silent: { attempt: "a" } },
+    { ...ended, turn: "t2", number: 2, last_try: true },
+  ];
+  const open = { id: "t3", kind: "message", started: "2027-01-02T03:01:00Z" };
+  const turnOf = { at: 1798858800, reason: "completed" };
+  same(
+    "the turns of two agents",
+    turnsIn([
+      ["./a-1/agent/journal/state.json", JSON.stringify({ v: 1, open, ends })],
+      ["./a-2/agent/journal/state.json", '{"v":1}'],
+    ]),
+    [
+      {
+        agent: "a-1",
+        open: { turn: "t3", kind: "message", at: 1798858860 },
+        ends: [
+          { turn: "t1", number: 1, ...turnOf, confirmed: true, silent: true, last_try: false },
+          { turn: "t2", number: 2, ...turnOf, confirmed: false, silent: false, last_try: true },
+        ],
+      },
+      { agent: "a-2", open: null, ends: [] },
+    ]
+  );
 
   same(
     "the doors",
@@ -2435,6 +2672,91 @@ async function selfTest() {
       ],
     }
   );
+
+  const kept = mkdtempSync(join(tmpdir(), "agent-staging-commit-"));
+  try {
+    const git = (...args: string[]) => run(["git", "-C", join(kept, "one/two"), ...args]);
+    mkdirSync(join(kept, "one/two"), { recursive: true });
+    await git("init", "-q");
+    await git(
+      ...["-c", "user.name=x", "-c", "user.email=x@example.com"],
+      ...["commit", "-q", "--allow-empty", "-m", "x"]
+    );
+    const sha = (await git("rev-parse", "HEAD")).trim();
+    const search = (...of: [string, string[]]) =>
+      run(["sh", "-c", searchOf(...of)]).then(
+        (said) => said.trim(),
+        () => "not read"
+      );
+    same("a commit on the disk", await search(sha, [kept]), "held");
+    same("a commit that is gone", await search("0".repeat(40), [kept]), "absent");
+    same("a disk without a repository", await search(sha, [join(kept, "one/none")]), "not read");
+    const object = join(kept, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
+    rmSync(object);
+    writeFileSync(object, "no object");
+    same("a commit that nobody can read", await search(sha, [kept]), "not read");
+  } finally {
+    rmSync(kept, { recursive: true, force: true });
+  }
+
+  const watchedDisk = mkdtempSync(join(tmpdir(), "agent-staging-writes-"));
+  try {
+    for (const dir of ["journal", "saved"]) mkdirSync(join(watchedDisk, dir));
+    const write = (path: string, what: unknown) =>
+      writeFileSync(join(watchedDisk, path), JSON.stringify(what));
+    const state = {
+      open: { id: "t1" },
+      messages: { m1: { proof: "p" }, m2: {} },
+      ends: [{ turn: "t0" }],
+    };
+    const started = { state: "started", attempt: "a", launch: 1, at: "1" };
+    const after: [string, () => void, string][] = [
+      ["turn", () => write("journal/state.json", { ...state, open: { id: "t2" } }), "t2"],
+      [
+        "message",
+        () => write("journal/state.json", { ...state, messages: { m2: { proof: "p" } } }),
+        "m2",
+      ],
+      [
+        "end",
+        () => write("journal/state.json", { ...state, open: null, ends: [{ turn: "t1" }] }),
+        "t1",
+      ],
+      ["start", () => write("saved/task.json", { ...started, at: "2" }), "a 1 2"],
+      ["wait", () => write("saved/w2.json", { kind: "wait" }), "w2.json"],
+      ["report", () => write("saved/r2.json", { kind: "report" }), "r2.json"],
+    ];
+    for (const [step, happens, want] of after) {
+      write("journal/state.json", state);
+      write("saved/task.json", started);
+      for (const kind of ["wait", "report"]) {
+        rmSync(join(watchedDisk, `saved/${kind[0]}2.json`), { force: true });
+        write(`saved/${kind[0]}1.json`, { kind });
+        write(`saved/${kind[0]}1.answer.json`, { kind });
+      }
+      const target = Bun.spawn(["sleep", "60"]);
+      const watched: Watched = {
+        dirs: [watchedDisk],
+        step,
+        signal: "KILL",
+        pids: [target.pid],
+        seconds: 20,
+      };
+      const watch = Bun.spawn(["bun", "-e", `(${killAfterWrite})(${JSON.stringify(watched)})`], {
+        stdout: "pipe",
+      });
+      await Bun.sleep(700);
+      same(`before the ${step}`, target.exitCode, null);
+      const ended = performance.now();
+      happens();
+      const said = JSON.parse(await new Response(watch.stdout).text());
+      await target.exited;
+      same(`after the ${step}`, [said.write, target.signalCode], [`${watchedDisk} ${want}`, "SIGKILL"]);
+      same(`soon after the ${step}`, performance.now() - ended < 1000, true);
+    }
+  } finally {
+    rmSync(watchedDisk, { recursive: true, force: true });
+  }
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>
     JSON.stringify({
