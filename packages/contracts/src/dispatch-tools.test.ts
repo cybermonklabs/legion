@@ -213,7 +213,7 @@ const reasonOnlyWithDone = (status: string): string =>
 const COMMENT_OWNER_RULE =
   "Use issue or a supported ref, unless session names the direct-post session or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
 const COMMENT_SESSION_RULE =
-  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after, responds_to and note.";
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact or ref to read a conversation.";
 
@@ -738,6 +738,7 @@ describe("dispatchToolSpecs", () => {
       { under: "dispatch://DSP-1" },
       { after: "dispatch://DSP-1" },
       { responds_to: "dispatch://DSP-1/comment/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c" },
+      { note: true },
     ]) {
       const refused = schema.safeParse({ ...post, ...beside });
       expect(refused.success, JSON.stringify(beside)).toBe(false);
