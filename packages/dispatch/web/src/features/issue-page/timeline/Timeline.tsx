@@ -658,7 +658,8 @@ function TimelineChart({
   const overdue = closed === undefined && due !== undefined && now >= due;
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
   const historyUnread = ratio === null && read.signs_incomplete === true;
-  const historyFailed = historyUnread && read.folded_agent_spans !== null;
+  const historyFailed =
+    historyUnread && read.folded_agent_spans !== null && read.outside_writes !== null;
   const frame: Frame = {
     axis,
     closed: closed !== undefined,

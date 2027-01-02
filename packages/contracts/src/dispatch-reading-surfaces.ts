@@ -647,7 +647,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       test: "a task's name is the first sentence of its line as plain words, in its row and the words of the tasks that wait for it, with the whole line as its title",
     },
     reach:
-      "/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a task's name in its row, the task that its \"waits for\", \"Waits for:\", \"Starts when\" and \"no date\" lines name, and each task in a child issue's list of tasks",
+      '/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a task\'s name in its row, the task that its "waits for", "Waits for:", "Starts when" and "no date" lines name, and each task in a child issue\'s list of tasks',
     reason: `The timeline names a task by the first sentence of the label its read sends (\`GET /api/v2/issues/{key}?include=timeline\`), the first line of the task's words, read through this projection for the issue that holds the task, and gives the whole projected line as the name's title; the lines of other tasks that name it, and a child issue's list of tasks, use the same name. ${PLAIN_WORDS_REASON}`,
     record: true,
     rendered: false,

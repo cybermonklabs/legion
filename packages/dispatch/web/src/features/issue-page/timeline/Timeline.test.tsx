@@ -3572,7 +3572,7 @@ test("when the read leaves tasks or issues under it out, the issue has no finish
   );
 });
 
-test("when the children's runs were not read too, the page cannot tell a failed history from a short one and says only what is true of both", async () => {
+test("when the children's runs or the outside writes were not read too, the page cannot tell a failed history from a short one and says only what is true of both", async () => {
   const user = userEvent.setup();
   const words = async (extra: Partial<IssueTimeline>) => {
     const view = renderTimeline(
@@ -3603,6 +3603,17 @@ test("when the children's runs were not read too, the page cannot tell a failed 
     `${TIMELINE_WORDS.finish_history_failed} ${TIMELINE_WORDS.finish_one_at_once}`,
     `The agent's estimate of the work: 1h. ${TIMELINE_WORDS.expected_history_failed}`,
   ]);
+  const unread = [
+    `${TIMELINE_WORDS.finish_estimates_only} ${TIMELINE_WORDS.finish_one_at_once}`,
+    "The agent's estimate of the work: 1h.",
+  ];
+  expect(
+    await words({
+      child_issues: [childIssue("A-1", "in_progress", { runs: [], spans: [] })],
+      outside_writes: null,
+    })
+  ).toEqual(unread);
+  expect(await words({ child_issues: [], outside_writes: null })).toEqual(unread);
 });
 
 test("the agents strip says not known when the children's runs were not read, and at least when it lacks older spans or the read left out some of a child's runs", () => {
