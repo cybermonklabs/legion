@@ -97,13 +97,13 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("own sends at a NATS server",
       push: nothing,
     });
     await isUp.promise;
-  }, NATS_START_HOOK_MS);
+  });
 
   afterAll(async () => {
     links?.close();
     await Promise.all(connections.map((connection) => connection.close()));
     await server?.stop(natsHookDeadline(NATS_STOP_HOOK_MS));
-  }, NATS_STOP_HOOK_MS);
+  });
 
   const toPeerOf = (project: string) => {
     const { to, said } = toPeer();
