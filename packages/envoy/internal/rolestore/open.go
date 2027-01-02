@@ -35,10 +35,23 @@ func Open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 }
 
 func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	js, err := jetstream.New(conn)
+	stores, leases, err := openNative(ctx, conn, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
+	if err := openLog(ctx, &stores, conn, calls, seen, signals, logger); err != nil {
+		return roleservice.Stores{}, nil, err
+	}
+	leases.memory = seen
+	held, err := follow(ctx, leases, seen, logger)
+	if err != nil {
+		return roleservice.Stores{}, nil, err
+	}
+	stores.Held, stores.MaxAnswer = held, int(conn.MaxPayload())
+	return stores, held.end, nil
+}
+
+func openNative(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (stores roleservice.Stores, leases *Bucket, err error) {
 	buckets := map[string]*Bucket{}
 	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket} {
 		if buckets[name], err = openBucket(ctx, conn, name, signals, logger); err != nil {
@@ -52,39 +65,39 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 			return roleservice.Stores{}, nil, err
 		}
 	}
-	groups, err := openGroups(ctx, conn, seen, signals, logger)
-	if err != nil {
-		return roleservice.Stores{}, nil, err
-	}
-	for _, name := range []string{native.PresenceBucket, bus.PrivateProjectsBucket} {
-		if buckets[name], err = openBucket(ctx, conn, name, signals, logger); err != nil {
-			return roleservice.Stores{}, nil, err
-		}
-	}
 	mail := jsstore.New(conn)
 	if err := mail.Check(ctx); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	if _, err := streamInfo(ctx, conn, bus.Stream); err != nil {
-		return roleservice.Stores{}, nil, err
-	}
-	buckets[bus.RoleLeasesBucket].memory = seen
-	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], seen, logger)
+	leases = buckets[bus.RoleLeasesBucket]
+	return roleservice.Stores{Leases: leases, Links: buckets[bus.RoleSuccessionBucket], Outcomes: buckets[bus.RoleOutcomesBucket], Mail: mail}, leases, nil
+}
+
+func openLog(ctx context.Context, stores *roleservice.Stores, conn, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) error {
+	js, err := jetstream.New(conn)
 	if err != nil {
-		return roleservice.Stores{}, nil, err
+		return err
 	}
-	return roleservice.Stores{
-		Leases:    buckets[bus.RoleLeasesBucket],
-		Links:     buckets[bus.RoleSuccessionBucket],
-		Outcomes:  buckets[bus.RoleOutcomesBucket],
-		Held:      held,
-		Mail:      mail,
-		MaxAnswer: int(conn.MaxPayload()),
-		Groups:    groups,
-		Presence:  presences{buckets[native.PresenceBucket], js, logger},
-		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
-		Notices:   notices{js, calls},
-	}, held.end, nil
+	groups, err := openGroups(ctx, conn, seen, signals, logger)
+	if err != nil {
+		return err
+	}
+	presence, err := openBucket(ctx, conn, native.PresenceBucket, signals, logger)
+	if err != nil {
+		return err
+	}
+	private, err := openBucket(ctx, conn, bus.PrivateProjectsBucket, signals, logger)
+	if err != nil {
+		return err
+	}
+	if _, err := streamInfo(ctx, conn, bus.Stream); err != nil {
+		return err
+	}
+	stores.Groups = groups
+	stores.Presence = presences{presence, js, logger}
+	stores.Projects = &projects{list: private, logger: logger, kept: map[string]judged{}}
+	stores.Notices = notices{js, calls}
+	return nil
 }
 
 // ErrGroupsUnwritten says that whoever installs the first store of the groups' records has not written them yet

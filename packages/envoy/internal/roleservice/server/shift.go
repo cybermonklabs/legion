@@ -57,13 +57,17 @@ type Shifts struct {
 }
 
 type shift struct {
+	pair
+	held atomic.Pointer[string]
+	next time.Time
+	ends time.Time
+}
+
+type pair struct {
 	calls    *nats.Conn
 	endpoint *Endpoint
-	stores   atomic.Pointer[shiftStores]
-	held     atomic.Pointer[string]
-	next     time.Time
-	ends     time.Time
 	refused  bool
+	stores   atomic.Pointer[shiftStores]
 }
 
 type shiftStores struct {
@@ -72,6 +76,13 @@ type shiftStores struct {
 	closed    <-chan nats.Status
 	close     func()
 	endPasses func()
+}
+
+func storesOf(engine *roleservice.Engine, conn *nats.Conn, end func()) *shiftStores {
+	return &shiftStores{
+		engine: engine, conn: conn, closed: conn.StatusChanged(nats.CLOSED),
+		close: func() { end(); conn.Close() }, endPasses: func() {},
+	}
 }
 
 // NotReady says why no shift takes every request now, and is empty when one does.
@@ -123,7 +134,7 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 	if err != nil {
 		return nil, err
 	}
-	next := &shift{calls: calls}
+	next := &shift{pair: pair{calls: calls}}
 	err = s.openStores(ctx, next)
 	switch {
 	case err != nil && (last == nil || last.serves()):
@@ -139,16 +150,12 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 	pass := NewPass(calls, s.Options.Logger, s.Sends)
 	own := Own{Engine: next.engine, Next: pass, Sends: s.Sends, Logger: s.Options.Logger}
 	if next.endpoint, err = Serve(calls, own, s.Trusted, s.Sends, s.Options.Logger); err == nil {
-		flush, done := context.WithTimeout(ctx, shiftOpen)
-		err = errors.Join(next.endpoint.AnswerCalls(next.engine, pass), calls.FlushWithContext(flush))
-		done()
+		err = next.answerCalls(ctx, next.engine, pass)
 	}
 	if err != nil {
 		next.end(shiftRest, s.Options.Logger)
 		return nil, err
 	}
-	refusal := calls.LastError()
-	next.refused = errors.Is(refusal, nats.ErrPermissionViolation) && strings.Contains(refusal.Error(), "Subscription to ")
 	return next, nil
 }
 
@@ -167,10 +174,7 @@ func (s *Shifts) openStores(ctx context.Context, on *shift) error {
 		conn.Close()
 		return err
 	}
-	on.stores.Store(&shiftStores{
-		engine: roleservice.New(stores, s.Options), conn: conn, closed: conn.StatusChanged(nats.CLOSED),
-		close: func() { end(); conn.Close() }, endPasses: func() {},
-	})
+	on.stores.Store(storesOf(roleservice.New(stores, s.Options), conn, end))
 	s.reported.Store(nil)
 	return nil
 }
@@ -246,17 +250,25 @@ func (s *Shifts) report(ctx context.Context, err error) {
 	}
 }
 
-func (on *shift) engine() *roleservice.Engine {
-	if on == nil {
-		return nil
+func (on *pair) answerCalls(ctx context.Context, engine func() *roleservice.Engine, pass *Pass) error {
+	ctx, done := context.WithTimeout(ctx, shiftOpen)
+	defer done()
+	if err := errors.Join(on.endpoint.AnswerCalls(engine, pass), on.calls.FlushWithContext(ctx)); err != nil {
+		return err
 	}
+	refusal := on.calls.LastError()
+	on.refused = errors.Is(refusal, nats.ErrPermissionViolation) && strings.Contains(refusal.Error(), "Subscription to ")
+	return nil
+}
+
+func (on *pair) engine() *roleservice.Engine {
 	if stores := on.stores.Load(); stores != nil && !stores.conn.IsClosed() {
 		return stores.engine
 	}
 	return nil
 }
 
-func (on *shift) serves() bool { return on.engine() != nil && !on.calls.IsClosed() }
+func (on *pair) serves() bool { return on.engine() != nil && !on.calls.IsClosed() }
 
 func (on *shift) firstPass(ctx context.Context, last *shift) error {
 	ctx, done := context.WithTimeout(ctx, min(firstPass, time.Until(last.ends)/2))
@@ -277,7 +289,7 @@ func (on *shift) firstPass(ctx context.Context, last *shift) error {
 	return on.stores.Load().engine.Pass(ctx)
 }
 
-func (on *shift) pass() {
+func (on *pair) pass() {
 	stores := on.stores.Load()
 	if stores == nil {
 		return
@@ -299,6 +311,10 @@ func (on *shift) end(limit time.Duration, logger *slog.Logger) {
 			logger.Error("a connection of the role service ended with requests under way", "error", err)
 		}
 	}
+	on.close()
+}
+
+func (on *pair) close() {
 	if stores := on.stores.Load(); stores != nil {
 		stores.endPasses()
 		stores.close()
