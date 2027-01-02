@@ -30,7 +30,7 @@ var RaiseFence = routing.Declare(Operations, routing.Operation[FenceInput, Fence
 			"409 STALE_EPOCH below it, or with none once it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names another project.",
 	},
 	Policy: routing.Policy{
-		Resource: "fence", Kind: routing.KindSingleton, Internal: calledBy(routing.LegionDaemon),
+		Resource: "fence", Kind: routing.KindSingleton, Programs: []routing.Program{routing.LegionDaemon},
 		SharedKeysOf: "PUT /api/v2/projects/{key}/legion/fence",
 		Caller:       routing.Caller{Kind: routing.CallerFenceRaiser},
 		Sight:        routing.SightPath, FullMembersOnly: true,

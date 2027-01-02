@@ -26,7 +26,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 	},
 	Policy: routing.Policy{
 		Resource: "repositories", Kind: routing.KindSingleton,
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}},
+		Programs: []routing.Program{routing.LegionDaemon},
 		Caller:   routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:    routing.SightOpenOnly,
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory,

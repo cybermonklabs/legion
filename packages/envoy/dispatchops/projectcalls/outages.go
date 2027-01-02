@@ -27,7 +27,7 @@ var RecordOutage = routing.Declare(Operations, routing.Operation[OutageInput, Ou
 			"409 ISSUE_CHECKS_NOT_PASSING where the issue has a merged pull request and a check of its Verification document does not pass, and 503 ISSUE_CHECKS_UNREADABLE where such a check could not be read.",
 	},
 	Policy: routing.Policy{
-		Resource: "outages", Kind: routing.KindComputation, Internal: calledBy(routing.LegionDaemon),
+		Resource: "outages", Kind: routing.KindComputation, Programs: []routing.Program{routing.LegionDaemon},
 		SharedKeysOf: "POST /api/v2/projects/{key}/legion-outages",
 		Caller:       routing.Caller{Kind: routing.CallerProjectDaemon},
 		Sight:        routing.SightPath, FullMembersOnly: true,

@@ -26,7 +26,7 @@ var PublishController = routing.Declare(Operations, routing.Operation[Controller
 			"A change of session appends a quiet project.controller_changed event.",
 	},
 	Policy: routing.Policy{
-		Resource: "controller", Kind: routing.KindSingleton, Internal: calledBy(routing.LegionDaemon),
+		Resource: "controller", Kind: routing.KindSingleton, Programs: []routing.Program{routing.LegionDaemon},
 		SharedKeysOf: "PUT /api/v2/projects/{key}/controller",
 		Caller:       routing.Caller{Kind: routing.CallerProjectController},
 		Sight:        routing.SightProjectSettings, FullMembersOnly: true,
