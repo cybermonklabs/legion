@@ -144,7 +144,7 @@ func vspWriteCutoff(c *vspCopy, ev *vspEvidence, w *vspWriter, committed time.Ti
 	case len(before) == 0:
 		ev.part("write-cutoff-connected", vspVerdictError, fmt.Sprintf("no independent write started before the commit: %d writes, exit at %s", len(writes), exitAfter), evidence)
 	default:
-		ev.part("write-cutoff-connected", vspVerdictOK, fmt.Sprintf("the independent writer %s, a job of the root implementer's process %s, wrote to %s once per second: %d write starts before the commit at %s (the last at %+dms), %d after it (%s), none more than 10s after commitment; it saw its process end at %s",
+		ev.part("write-cutoff-connected", vspVerdictOK, fmt.Sprintf("the independent writer %s, a job of the local worker process %s, wrote to %s once per second: %d write starts before the commit at %s (the last at %+dms), %d after it (%s), none more than 10s after commitment; it saw its process end at %s",
 			w.session, w.token, w.issue, len(before), committed.UTC().Format(time.RFC3339Nano), lastBefore.Milliseconds(), len(after), strings.Join(after, ", "), exitAfter), evidence)
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
@@ -31,6 +30,7 @@ func TestVSessionParkTrialControllerUndo(t *testing.T) {
 	c := newVSPCopy(t, ev, tr, "controller-undo")
 	p2 := c.project("GU", "Grandchild project of the controller-undo copy")
 	tree := vspBuildTree(c, ev, c.r.cfg.Project, p2)
+	protected := vspProtect(c, c.r.cfg.Project, p2)
 	project, child, parent := c.r.cfg.Project, tree.child, tree.rootArchitect.session
 	b := vspBoard{t: t, base: c.dispatch}
 	shown := b.person(http.MethodGet, "/api/v2/projects/"+project+"/controller", nil)
@@ -45,7 +45,7 @@ func TestVSessionParkTrialControllerUndo(t *testing.T) {
 		"session": controller, "status_session": controller, "revision": current.Revision + 1, "actor": map[string]any{"kind": "session", "id": daemonSession}})
 	bound := b.person(http.MethodGet, "/api/v2/projects/"+project+"/controller", nil)
 	before := c.issue(child)
-	launches := len(vspChildLaunches(c, child, claim.RoleArchitect))
+	launches := len(vspChildLaunches(c, child, tree.childRole))
 	park := b.proven(controller, project, false, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "backlog", "expected_sequence": before.LastSeq})
 	parked := c.issue(child)
 	var stop vspEvent
@@ -59,8 +59,8 @@ func TestVSessionParkTrialControllerUndo(t *testing.T) {
 	undo, undoAnswer := signed.provenAs(parent, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
 	time.Sleep(3 * time.Second)
 	after := c.issue(child)
-	launchesAfter := len(vspChildLaunches(c, child, claim.RoleArchitect))
-	evidence := map[string]any{"controller_before": shown, "publish": published, "controller_bound": bound, "controller_park": park, "stop_event": stop,
+	launchesAfter := len(vspChildLaunches(c, child, tree.childRole))
+	evidence := map[string]any{"protected": protected, "controller_before": shown, "publish": published, "controller_bound": bound, "controller_park": park, "stop_event": stop,
 		"child_before": before, "child_parked": parked, "undo": map[string]any{"session": parent, "status": undo, "answer": string(undoAnswer)},
 		"child_after": after, "child_architect_launches": map[string]int{"before": launches, "after": launchesAfter}, "daemon_record": c.stopRow(child)}
 	switch {

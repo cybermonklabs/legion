@@ -3,9 +3,12 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,8 +30,115 @@ type vspTree struct {
 	rootArchitect           *stepClaimant
 	implementer             *stepClaimant
 	childArchitect          *stepClaimant
+	childRole               claim.Role
+	childLaunches           []string
+	ownTree, reparentedTree string
+	protected               map[string]any
+	worker                  *stepClaimant
+	workerName              string
 	agents                  []vspAgent
 	before                  map[string]vspIssue
+}
+
+// vspChildWorker takes the local agent the daemon starts on the child: its architect when one starts
+// within 90s, else the first other launch on the child. It fails the test, with the daemon's rows that
+// name the child, when the daemon starts nothing on the child.
+func vspChildWorker(c *vspCopy, ev *vspEvidence, root, child string) (*stepClaimant, claim.Role, []string) {
+	t, r := c.t, c.r
+	var token claim.Token
+	var role claim.Role
+	var seen []string
+	vspWait(90*time.Second, func() bool {
+		seen = nil
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == child {
+				seen = append(seen, fmt.Sprintf("%s %s %s", call.Method, call.Spec.Role, call.Spec.Claim))
+				if token == "" || call.Spec.Role == claim.RoleArchitect {
+					token, role = call.Spec.Claim, call.Spec.Role
+				}
+			}
+		}
+		return role == claim.RoleArchitect
+	})
+	switch {
+	case role == claim.RoleArchitect:
+		return r.workerOf(child, claim.RoleArchitect), role, seen
+	case token != "":
+		worker := r.launched(token, child, role, false)
+		worker.take()
+		return worker, role, seen
+	}
+	rows := vspDaemonRows(c, root, child)
+	ev.write("diagnostics/"+c.name+"-child.json", rows)
+	ev.part("topology", vspVerdictError, fmt.Sprintf("the daemon started no local agent on the child %s within 90s (runtime calls %v); its rows naming %s and %s are in diagnostics/%s-child.json",
+		child, r.rt.Methods(), root, child, c.name), map[string]any{"daemon_rows": rows})
+	t.FailNow()
+	return nil, "", nil
+}
+
+// vspDaemonRows reads every row of the daemon's store whose JSON names one of the keys.
+func vspDaemonRows(c *vspCopy, keys ...string) map[string]json.RawMessage {
+	ctx := context.Background()
+	out := map[string]json.RawMessage{}
+	pool := c.r.st.Pool()
+	rows, err := pool.Query(ctx, `select table_name from information_schema.tables where table_schema = current_schema() and table_type = 'BASE TABLE' order by table_name`)
+	if err != nil {
+		out["error"] = json.RawMessage(strconv.Quote(err.Error()))
+		return out
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil {
+			tables = append(tables, name)
+		}
+	}
+	rows.Close()
+	for _, table := range tables {
+		for _, key := range keys {
+			var found []byte
+			err := pool.QueryRow(ctx, `select coalesce(json_agg(x), '[]')::text from (select to_jsonb(t) as x from "`+table+`" t where to_jsonb(t)::text like '%' || $1 || '%' limit 20) s`, key).Scan(&found)
+			if err == nil && string(found) != "[]" {
+				out[table+" "+key] = found
+			}
+		}
+	}
+	return out
+}
+
+// vspProtect turns both gates on for the projects of a live copy: it restarts the copy's scratch Dispatch
+// on its own port with DISPATCH_PARENT_STATUS_RULE_PROJECTS naming them and sets proven_sessions on each.
+// The daemon and its agents keep running across the restart.
+func vspProtect(c *vspCopy, projects ...string) map[string]any {
+	t, r := c.t, c.r
+	t.Helper()
+	board := r.dispatch
+	board.stop()
+	env := []string{}
+	for _, entry := range board.env {
+		if !strings.HasPrefix(entry, "DISPATCH_PARENT_STATUS_RULE_PROJECTS=") {
+			env = append(env, entry)
+		}
+	}
+	board.env = append(env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+strings.Join(projects, ","))
+	board.start()
+	settings := map[string]any{"rule_projects": projects, "restarted_at": vspNow(), "dispatch": board.base}
+	for _, project := range projects {
+		status, answer := r.dispatchRequest(http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"proven_sessions": true}, "X-Dispatch-User", "step-records")
+		if status != http.StatusOK {
+			status, answer = r.dispatchRequest(http.MethodPatch, "/api/v1/projects/"+project, map[string]any{"proven_sessions": true}, "X-Dispatch-User", "step-records")
+		}
+		settings[project] = map[string]any{"proven_sessions_write": status, "answer": json.RawMessage(vspJSONOr(answer))}
+	}
+	return settings
+}
+
+func vspJSONOr(body []byte) []byte {
+	if json.Valid(body) {
+		return body
+	}
+	quoted, _ := json.Marshal(string(body))
+	return quoted
 }
 
 func vspBuildTree(c *vspCopy, ev *vspEvidence, p1, p2 string) vspTree {
@@ -38,30 +148,38 @@ func vspBuildTree(c *vspCopy, ev *vspEvidence, p1, p2 string) vspTree {
 	tr.watch(root)
 	tree.rootArchitect = r.worker(claim.RoleArchitect)
 	tree.admission = os.Getenv("PARK_TRIAL_CHILD_ADMISSION")
-	if tree.admission != "task" {
+	if tree.admission != "task" && tree.admission != "own-tree" {
 		tree.admission = "label"
 	}
-	tree.child = c.createIssue(p1, root, "A child the session's park reaches")
+	parent := root
+	if tree.admission == "own-tree" {
+		// The child is admitted as a root of its own tree first and moved under the root afterwards, so
+		// that the root's tree release cannot reach it and only the park's walks and notice can.
+		parent = ""
+	}
+	tree.child = c.createIssue(p1, parent, "A child the session's park reaches")
 	child := tree.child
 	tr.watch(child)
 	if tree.admission == "task" {
+		// The pinned daemons admit a todo child only once a task of the root's plan names it, and then
+		// only the child's own work runs (the admitted-tree test of #16966 plans the child's task alone).
 		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
+		tree.plan = ":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + child + "\"}\nDo the open child's work under its own issue.\n:::\n"
 	} else {
 		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
-	}
-	planned := "dispatch://" + root + "/artifact/plan-md#b-a"
-	tree.plan = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n\n" +
-		fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview the change.\n:::\n", planned)
-	if tree.admission == "task" {
-		tree.plan += "\n:::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + child + "\"}\nDo the open child's work under its own issue.\n:::\n"
+		planned := "dispatch://" + root + "/artifact/plan-md#b-a"
+		tree.plan = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n\n" +
+			fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview the change.\n:::\n", planned)
 	}
 	if status, body := r.registerPlan(r.document("plan.md", tree.plan), 1); status != http.StatusOK {
 		ev.part("topology", vspVerdictError, fmt.Sprintf("register_plan of %s's task plan = %d %s", root, status, body), nil)
 		t.FailNow()
 	}
 	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	tree.implementer = r.launched(vspTaskLaunch(t, r.rt, root, claim.RoleImplementer), root, claim.RoleImplementer, false)
-	tree.implementer.take()
+	if tree.admission == "label" {
+		tree.implementer = r.launched(vspTaskLaunch(t, r.rt, root, claim.RoleImplementer), root, claim.RoleImplementer, false)
+		tree.implementer.take()
+	}
 	var binding struct {
 		Parent *vspTaskBinding `json:"parent"`
 	}
@@ -73,15 +191,25 @@ func vspBuildTree(c *vspCopy, ev *vspEvidence, p1, p2 string) vspTree {
 		}
 		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	}
-	tree.childArchitect = r.workerOf(child, claim.RoleArchitect)
+	tree.childArchitect, tree.childRole, tree.childLaunches = vspChildWorker(c, ev, root, child)
+	if tree.admission == "own-tree" {
+		tree.ownTree = c.stopRow(child).Tree
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": root}, http.StatusOK, nil)
+		time.Sleep(3 * time.Second)
+		tree.reparentedTree = c.stopRow(child).Tree
+	}
 	tree.grandchild = c.createIssue(p2, child, "An open grandchild in another project")
 	tr.watch(tree.grandchild)
 	r.person(http.MethodPatch, "/api/v1/issues/"+tree.grandchild, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
-	tree.agents = []vspAgent{
-		{Name: "root architect", Issue: root, Token: tree.rootArchitect.token, Waits: true, Worker: tree.rootArchitect},
-		{Name: "root implementer", Issue: root, Token: tree.implementer.token, Worker: tree.implementer},
-		{Name: "child architect", Issue: child, Token: tree.childArchitect.token, Waits: true, Worker: tree.childArchitect},
+	childName := "child " + string(tree.childRole)
+	tree.agents = []vspAgent{{Name: "root architect", Issue: root, Token: tree.rootArchitect.token, Waits: true, Worker: tree.rootArchitect}}
+	if tree.implementer != nil {
+		tree.agents = append(tree.agents, vspAgent{Name: "root implementer", Issue: root, Token: tree.implementer.token, Worker: tree.implementer})
+		tree.worker, tree.workerName = tree.implementer, "the root implementer"
+	} else {
+		tree.worker, tree.workerName = tree.childArchitect, "the "+childName
 	}
+	tree.agents = append(tree.agents, vspAgent{Name: childName, Issue: child, Token: tree.childArchitect.token, Waits: tree.childRole == claim.RoleArchitect, Worker: tree.childArchitect})
 	tree.before = map[string]vspIssue{root: c.issue(root), child: c.issue(child), tree.grandchild: c.issue(tree.grandchild)}
 	return tree
 }
@@ -125,7 +253,7 @@ func vspRefusals(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, part st
 			"status": status, "answer": string(answer), "before": shown, "after": after})
 		lines = append(lines, fmt.Sprintf("%s = %d %s (%s stays %s at %d)", try.name, status, refusalCode(answer), try.issue, after.Status, after.LastSeq))
 		if status != http.StatusForbidden || after.Status != shown.Status || after.LastSeq != shown.LastSeq {
-			verdict = vspVerdictError
+			verdict = vspVerdictFault
 		}
 	}
 	time.Sleep(2 * time.Second)
@@ -138,10 +266,18 @@ func vspRefusals(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, part st
 		}
 	}
 	if len(changes) != 0 || len(ended) != 0 {
-		verdict = vspVerdictError
+		verdict = vspVerdictFault
 	}
-	ev.part(part, verdict, fmt.Sprintf("%s; stops made by the refusals: %d %v; agents ended: %d %v", strings.Join(lines, "; "), len(changes), changes, len(ended), ended),
-		map[string]any{"tries": records, "before": before, "after": after})
+	scope := "in unprotected projects"
+	if tree.protected != nil {
+		scope = fmt.Sprintf("in projects with both gates on (%v)", tree.protected["rule_projects"])
+	}
+	prefix := ""
+	if verdict == vspVerdictFault {
+		prefix = "a forbidden write was taken or a refusal caused a stop: "
+	}
+	ev.part(part, verdict, fmt.Sprintf("%s%s: %s; stops made by the refusals: %d %v; agents ended: %d %v", prefix, scope, strings.Join(lines, "; "), len(changes), changes, len(ended), ended),
+		map[string]any{"tries": records, "before": before, "after": after, "protected": tree.protected})
 }
 
 func vspManagingParent(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, tree vspTree, wants func(string) bool) {
@@ -164,23 +300,23 @@ func vspManagingParent(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, t
 	})
 	parked := c.issue(child)
 	childRow := c.stopRow(child)
-	rootAlive := !vspEnded(c, tree.rootArchitect.token) && !vspEnded(c, tree.implementer.token)
-	launchesBefore := len(vspChildLaunches(c, child, claim.RoleArchitect))
+	rootAlive := !vspEnded(c, tree.rootArchitect.token) && (tree.implementer == nil || !vspEnded(c, tree.implementer.token))
+	launchesBefore := len(vspChildLaunches(c, child, tree.childRole))
 	resume, resumeAnswer := signed.provenAs(parent, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
-	relaunchAfter, relaunched := vspWait(90*time.Second, func() bool { return len(vspChildLaunches(c, child, claim.RoleArchitect)) > launchesBefore })
+	relaunchAfter, relaunched := vspWait(90*time.Second, func() bool { return len(vspChildLaunches(c, child, tree.childRole)) > launchesBefore })
 	resumed := c.issue(child)
 	evidence := map[string]any{"managing_parent_session": parent, "park": map[string]any{"status": park, "answer": string(parkAnswer), "committed": committed.UTC().Format(time.RFC3339Nano)},
 		"child_after_park": parked, "child_record": childRow, "grandchild_notice": held, "resume": map[string]any{"status": resume, "answer": string(resumeAnswer)},
-		"child_after_resume": resumed, "child_architect_launches": vspChildLaunches(c, child, claim.RoleArchitect)}
+		"child_after_resume": resumed, "child_architect_launches": vspChildLaunches(c, child, tree.childRole)}
 	if wants("managing-parent-park-resume") {
 		verdict := vspVerdictOK
 		if park != http.StatusOK || !vspEnded(c, tree.childArchitect.token) || !heldOK || parked.Status != "backlog" || childRow.StoppedBy != "" ||
 			!rootAlive || resume != http.StatusOK || !relaunched || resumed.Status != "todo" {
 			verdict = vspVerdictError
 		}
-		ev.part("managing-parent-park-resume", verdict, fmt.Sprintf("the managing parent %s (architect of %s) parked the active child %s = %d (%s now %s, its daemon stop mark %q); the child's architect %s ended %s after the commit; grandchild %s held by issue.stopped by %v at %v (seen after %s); root's agents still running %t; the parent's resume to todo = %d and the child's architect launched again %t after %s (launches %d)",
+		ev.part("managing-parent-park-resume", verdict, fmt.Sprintf("in projects with both gates on: the managing parent %s (architect of %s) parked the active child %s = %d (%s now %s, its daemon stop mark %q); the child's architect %s ended %s after the commit; grandchild %s held by issue.stopped by %v at %v (seen after %s); root's agents still running %t; the parent's resume to todo = %d and the child's architect launched again %t after %s (launches %d)",
 			parent, root, child, park, child, parked.Status, childRow.StoppedBy, tree.childArchitect.token, childEnded.Round(time.Millisecond), grandchild, held.fields()["by"], held.fields()["by_seq"],
-			heldAfter.Round(time.Millisecond), rootAlive, resume, relaunched, relaunchAfter.Round(time.Millisecond), len(vspChildLaunches(c, child, claim.RoleArchitect))), evidence)
+			heldAfter.Round(time.Millisecond), rootAlive, resume, relaunched, relaunchAfter.Round(time.Millisecond), len(vspChildLaunches(c, child, tree.childRole))), evidence)
 	}
 	if !wants("person-stop-undo-refused") {
 		return
@@ -194,17 +330,17 @@ func vspManagingParent(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, t
 		})
 		return ok
 	})
-	launches := len(vspChildLaunches(c, child, claim.RoleArchitect))
+	launches := len(vspChildLaunches(c, child, tree.childRole))
 	undo, undoAnswer := signed.provenAs(parent, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
 	time.Sleep(5 * time.Second)
 	afterUndo := c.issue(child)
 	verdict := vspVerdictOK
-	if undo != http.StatusForbidden || afterUndo.Status != "backlog" || afterUndo.LastSeq != personParked.LastSeq || len(vspChildLaunches(c, child, claim.RoleArchitect)) != launches {
-		verdict = vspVerdictError
+	if undo != http.StatusForbidden || afterUndo.Status != "backlog" || afterUndo.LastSeq != personParked.LastSeq || len(vspChildLaunches(c, child, tree.childRole)) != launches {
+		verdict = vspVerdictFault
 	}
-	ev.part("person-stop-undo-refused", verdict, fmt.Sprintf("after a person parked %s (backlog at %d), the managing parent %s's move to todo = %d %s; %s stays %s at %d; child architect launches %d before, %d after",
-		child, personParked.LastSeq, parent, undo, refusalCode(undoAnswer), child, afterUndo.Status, afterUndo.LastSeq, launches, len(vspChildLaunches(c, child, claim.RoleArchitect))),
-		map[string]any{"person_park": personParked, "undo": map[string]any{"status": undo, "answer": string(undoAnswer)}, "after": afterUndo})
+	ev.part("person-stop-undo-refused", verdict, fmt.Sprintf("in projects with both gates on (%v): after a person parked %s (backlog at %d), the managing parent %s's move to todo = %d %s; %s stays %s at %d; child %s launches %d before, %d after",
+		tree.protected["rule_projects"], child, personParked.LastSeq, parent, undo, refusalCode(undoAnswer), child, afterUndo.Status, afterUndo.LastSeq, tree.childRole, launches, len(vspChildLaunches(c, child, tree.childRole))),
+		map[string]any{"person_park": personParked, "undo": map[string]any{"status": undo, "answer": string(undoAnswer)}, "after": afterUndo, "protected": tree.protected})
 }
 
 func vspReverseAndReplay(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, tree vspTree, wants func(string) bool) {
@@ -225,13 +361,13 @@ func vspReverseAndReplay(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun,
 		"child_stop_from_own_notice": childFirst, "root_before_release": rootBeforeRelease, "root_notice_arrived_and_held": rootArrived}
 	var resumeStatus int
 	var newLaunch claim.Token
-	launchesBefore := len(vspChildLaunches(c, child, claim.RoleArchitect))
+	launchesBefore := len(vspChildLaunches(c, child, tree.childRole))
 	if wants("replay-after-resume") {
 		shown := c.issue(child)
 		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "expected_sequence": shown.LastSeq}, http.StatusOK, nil)
 		resumeStatus = http.StatusOK
 		vspWait(90*time.Second, func() bool {
-			launches := vspChildLaunches(c, child, claim.RoleArchitect)
+			launches := vspChildLaunches(c, child, tree.childRole)
 			if len(launches) > launchesBefore {
 				newLaunch = launches[len(launches)-1]
 				return true
@@ -289,11 +425,12 @@ func TestVSessionParkTrialTrees(t *testing.T) {
 		c := newVSPCopy(t, ev, tr, "managing")
 		p2 := c.project("GM", "Grandchild project of the managing copy")
 		tree := vspBuildTree(c, ev, c.r.cfg.Project, p2)
+		tree.protected = vspProtect(c, c.r.cfg.Project, p2)
 		signed := &provenSessionsRun{stepRecordsRig: c.r.stepRecordsRig, say: t.Logf}
 		if wants("architect-deferral") {
 			vspRefusals(c, ev, signed, "architect-deferral", tree, []vspTry{
-				{"the child's architect defers " + tree.child + " to icebox", tree.childArchitect.session, tree.child, map[string]any{"status": "icebox"}},
-				{"the child's architect defers " + tree.child + " to triage", tree.childArchitect.session, tree.child, map[string]any{"status": "triage"}},
+				{"the child's " + string(tree.childRole) + " defers " + tree.child + " to icebox", tree.childArchitect.session, tree.child, map[string]any{"status": "icebox"}},
+				{"the child's " + string(tree.childRole) + " defers " + tree.child + " to triage", tree.childArchitect.session, tree.child, map[string]any{"status": "triage"}},
 				{"the root's architect defers " + tree.root + " to icebox", tree.rootArchitect.session, tree.root, map[string]any{"status": "icebox"}},
 				{"the root's architect defers " + tree.root + " to triage", tree.rootArchitect.session, tree.root, map[string]any{"status": "triage"}},
 			})
@@ -301,7 +438,7 @@ func TestVSessionParkTrialTrees(t *testing.T) {
 		if wants("unrelated-child-stop") {
 			vspRefusals(c, ev, signed, "unrelated-child-stop", tree, []vspTry{
 				{"the root's architect, which does not manage " + tree.grandchild + ", parks it", tree.rootArchitect.session, tree.grandchild, map[string]any{"status": "backlog"}},
-				{"the root's implementer, a worker, parks the child " + tree.child, tree.implementer.session, tree.child, map[string]any{"status": "backlog"}},
+				{tree.workerName + ", a worker, parks the child " + tree.child, tree.worker.session, tree.child, map[string]any{"status": "backlog"}},
 			})
 		}
 		if wants("managing-parent-park-resume") || wants("person-stop-undo-refused") {

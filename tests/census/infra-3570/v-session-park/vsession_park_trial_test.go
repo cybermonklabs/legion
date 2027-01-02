@@ -53,6 +53,14 @@ func newVSPEvidence(t *testing.T) *vspEvidence {
 
 func vspNow() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+func vspAgentNames(agents []vspAgent) string {
+	names := make([]string, 0, len(agents))
+	for _, agent := range agents {
+		names = append(names, agent.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
 func (e *vspEvidence) write(name string, value any) {
 	e.t.Helper()
 	body, err := json.MarshalIndent(value, "", "  ")
@@ -318,6 +326,20 @@ func vspDispatchRevision(binary string) map[string]string {
 	return settings
 }
 
+var vspNATSURLs sync.Map
+
+// vspNATS takes the package's NATS server once per test, as testnats requires, and hands each later
+// copy of the same test that URL.
+func vspNATS(t *testing.T) string {
+	if url, ok := vspNATSURLs.Load(t); ok {
+		return url.(string)
+	}
+	url := workflowNATS(t)
+	vspNATSURLs.Store(t, url)
+	t.Cleanup(func() { vspNATSURLs.Delete(t) })
+	return url
+}
+
 func newVSPCopy(t *testing.T, ev *vspEvidence, tr *vspTracer, name string, configure ...func(*ownerStepsRig)) *vspCopy {
 	t.Helper()
 	binary, root := os.Getenv("PARK_TRIAL_DISPATCH_BINARY"), os.Getenv("PARK_TRIAL_DISPATCH_ROOT")
@@ -329,7 +351,7 @@ func newVSPCopy(t *testing.T, ev *vspEvidence, tr *vspTracer, name string, confi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = logFile.Close() })
-	natsURL := workflowNATS(t)
+	natsURL := vspNATS(t)
 	proof := newLiveProofOn(t, natsURL)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, binary: binary, root: root, log: logFile, env: vspDispatchEnv})
 	c := &vspCopy{t: t, name: name, tr: tr, dispatch: board.base}
@@ -434,6 +456,7 @@ type vspStopRow struct {
 	StopSeq   int64  `json:"stop_seq"`
 	Phase     string `json:"phase"`
 	Status    string `json:"status"`
+	Tree      string `json:"tree"`
 	Found     bool   `json:"found"`
 }
 
@@ -457,6 +480,7 @@ func (c *vspCopy) stopRow(key string) vspStopRow {
 	}
 	row.Phase, _ = full["phase"].(string)
 	row.Status, _ = full["status"].(string)
+	row.Tree, _ = full["tree"].(string)
 	return row
 }
 
@@ -622,7 +646,7 @@ func TestVSessionParkTrial(t *testing.T) {
 	}
 
 	tree := vspBuildTree(c, ev, p1, p2)
-	child, grandchild, implementer, agents, before := tree.child, tree.grandchild, tree.implementer, tree.agents, tree.before
+	child, grandchild, worker, agents, before := tree.child, tree.grandchild, tree.worker, tree.agents, tree.before
 	if wants("topology") {
 		states := []map[string]any{}
 		verdict := vspVerdictOK
@@ -636,19 +660,24 @@ func TestVSessionParkTrial(t *testing.T) {
 		if before[root].Status != "in_progress" || before[child].Status == "backlog" || before[grandchild].Status != "todo" {
 			verdict = vspVerdictError
 		}
-		ev.part("topology", verdict, fmt.Sprintf("root %s (%s) and child %s (%s) in %s, open grandchild %s (%s) in %s; the child admitted by %s; local agents: root architect waiting, root implementer in its turn, child architect waiting",
-			root, before[root].Status, child, before[child].Status, p1, grandchild, before[grandchild].Status, p2, tree.admission),
-			map[string]any{"issues": before, "agents": states, "child_admission": tree.admission, "child_binding": tree.binding, "root_plan": tree.plan, "dispatch_env": vspDispatchEnv,
+		var names []string
+		for _, agent := range agents {
+			names = append(names, agent.Name+map[bool]string{true: " waiting", false: " in its turn"}[agent.Waits])
+		}
+		ev.part("topology", verdict, fmt.Sprintf("root %s (%s) and child %s (%s) in %s, open grandchild %s (%s) in %s; the child admitted by %s (its tree in the daemon %q); local agents: %s",
+			root, before[root].Status, child, before[child].Status, p1, grandchild, before[grandchild].Status, p2, tree.admission, c.stopRow(child).Tree, strings.Join(names, ", ")),
+			map[string]any{"issues": before, "agents": states, "child_admission": tree.admission, "child_binding": tree.binding, "child_launches": tree.childLaunches,
+				"child_tree_before_reparent": tree.ownTree, "child_tree_after_reparent": tree.reparentedTree, "root_plan": tree.plan, "dispatch_env": vspDispatchEnv,
 				"daemon_records": map[string]vspStopRow{root: c.stopRow(root), child: c.stopRow(child)}})
 	}
 
 	signed := &provenSessionsRun{stepRecordsRig: r.stepRecordsRig, say: t.Logf}
 	if wants("worker-label-removal") {
-		vspWorkerLabelRemoval(c, ev, signed, root, implementer, agents)
+		vspWorkerLabelRemoval(c, ev, signed, root, worker, agents)
 	}
 	var writer *vspWriter
 	if wants("write-cutoff-connected") {
-		writer = vspStartWriter(c, signed, r.newSession("writer"), c.createIssue(p1, "", "The independent writer's own issue"), implementer.token)
+		writer = vspStartWriter(c, signed, r.newSession("writer"), c.createIssue(p1, "", "The independent writer's own issue"), worker.token)
 		vspWait(10*time.Second, func() bool { writes, _ := writer.snapshot(); return len(writes) >= 3 })
 	}
 	if wants("held-child-notice") {
@@ -872,11 +901,11 @@ func vspHeldChildNotice(c *vspCopy, ev *vspEvidence, root, child string, parkSeq
 		if afterRelease.StoppedBy != beforeRelease.StoppedBy || afterRelease.StopActor != beforeRelease.StopActor || len(c.launches(childArchitect.Token)) != launchesBefore || !applied {
 			verdict, note = vspVerdictFault, "the released notice changed the stop or relaunched the child"
 		}
-		ev.part("held-child-notice", verdict, fmt.Sprintf("with %s's notice held (arrived %t), the source walk of %s's park marked %s stopped by %s (%s) and the launcher ended the root architect, root implementer and child architect within %s of the root marker; the released notice applied %t: %s",
-			child, arrived, root, child, childRow.StoppedBy, childRow.StopActor, heldAfter.Round(time.Millisecond), applied, note), evidence)
+		ev.part("held-child-notice", verdict, fmt.Sprintf("with %s's notice held (arrived %t), the source walk of %s's park marked %s stopped by %s (%s) and the launcher ended %s within %s of the root marker; the released notice applied %t: %s",
+			child, arrived, root, child, childRow.StoppedBy, childRow.StopActor, vspAgentNames(agents), heldAfter.Round(time.Millisecond), applied, note), evidence)
 	case survived && arrived:
-		ev.part("held-child-notice", vspVerdictFault, fmt.Sprintf("marker with a surviving descendant: %s is stopped by %s (%s) while its open child %s, whose notice was held for %s, is stopped by %q, phase %s, and its architect %s has no stop or release; no independent release reached it",
-			root, c.stopRow(root).StoppedBy, c.stopRow(root).StopActor, child, heldAfter.Round(time.Millisecond), childRow.StoppedBy, childRow.Phase, childArchitect.Token), evidence)
+		ev.part("held-child-notice", vspVerdictFault, fmt.Sprintf("marker with a surviving descendant: %s is stopped by %s (%s) while its open child %s, whose notice was held for %s, is stopped by %q, phase %s, and its %s %s has no stop or release; no independent release reached it",
+			root, c.stopRow(root).StoppedBy, c.stopRow(root).StopActor, child, heldAfter.Round(time.Millisecond), childRow.StoppedBy, childRow.Phase, childArchitect.Name, childArchitect.Token), evidence)
 	case survived:
 		ev.part("held-child-notice", vspVerdictInconclusive, fmt.Sprintf("%s survived, but its notice never reached the hold within 30s, so the hold proves nothing", child), evidence)
 	default:

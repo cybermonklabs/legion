@@ -143,7 +143,7 @@ func TestVSessionParkTrialDisconnected(t *testing.T) {
 func vspWriteCutoffDisconnected(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, links []*vspProxy, tree vspTree) {
 	r := c.r
 	root := tree.root
-	w := vspStartWriter(c, signed, r.newSession("writer"), c.createIssue(r.cfg.Project, "", "The independent writer's own issue"), tree.implementer.token)
+	w := vspStartWriter(c, signed, r.newSession("writer"), c.createIssue(r.cfg.Project, "", "The independent writer's own issue"), tree.worker.token)
 	vspWait(10*time.Second, func() bool { writes, _ := w.snapshot(); return len(writes) >= 3 })
 	for _, link := range links {
 		link.setCut(true)
@@ -155,7 +155,7 @@ func vspWriteCutoffDisconnected(c *vspCopy, ev *vspEvidence, signed *provenSessi
 	status, answer := signed.provenAs(session, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "backlog", "expected_sequence": expected})
 	committed := time.Now()
 	time.Sleep(15 * time.Second)
-	endedWhileDown := vspEnded(c, tree.implementer.token)
+	endedWhileDown := vspEnded(c, tree.worker.token)
 	recordedWhileDown := c.stopRow(root).StoppedBy != ""
 	for _, link := range links {
 		link.setCut(false)
@@ -197,7 +197,7 @@ func vspWriteCutoffDisconnected(c *vspCopy, ev *vspEvidence, signed *provenSessi
 		"disconnected_at": disconnected.UTC().Format(time.RFC3339Nano), "committed_at": committed.UTC().Format(time.RFC3339Nano),
 		"reconnected_at": reconnected.UTC().Format(time.RFC3339Nano), "first_check_showing_the_stop": check.UTC().Format(time.RFC3339Nano),
 		"links": proxies, "writes": writes, "process_exit_seen": exit, "grace_ms": grace.Milliseconds(),
-		"implementer_ended_while_disconnected": endedWhileDown, "stop_recorded_while_disconnected": recordedWhileDown,
+		"worker_ended_while_disconnected": endedWhileDown, "stop_recorded_while_disconnected": recordedWhileDown,
 		"daemon_record": c.stopRow(root), "planted_detached_writer": w.planted}
 	switch {
 	case status != http.StatusOK || !checked || len(beforeCommit) == 0:

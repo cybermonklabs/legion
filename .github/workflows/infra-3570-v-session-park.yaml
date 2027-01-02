@@ -194,7 +194,8 @@ jobs:
           set -euo pipefail
           faults=$PWD/tests/census/infra-3570/v-session-park/faults
           bash "$TRIAL" daemon b-fault-1 "$GITHUB_SHA" "$RT/b-fault-1" common "$faults/1.patch"
-          bash "$TRIAL" run b-fault-1 b-fault-1 b-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
+          PARK_TRIAL_CHILD_ADMISSION=own-tree bash "$TRIAL" run b-held-own-tree b-head b-dispatch all-ok "$HELD_PARTS" '^TestVSessionParkTrial$'
+          PARK_TRIAL_CHILD_ADMISSION=own-tree bash "$TRIAL" run b-fault-1 b-fault-1 b-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
           bash "$TRIAL" daemon b-fault-10 "$GITHUB_SHA" "$RT/b-fault-10" full "$faults/10.patch"
           bash "$TRIAL" run b-fault-10 b-fault-10 b-dispatch 'fault:controller-event-withheld:rechecked against the new controller' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
           bash "$TRIAL" dispatch b-dispatch-11 "$GITHUB_SHA" "$RT/b-fault-11" "$faults/11.patch"
@@ -235,7 +236,7 @@ jobs:
           FIXTURE_TAGS=testhooks bash "$TRIAL" fixture b-fault-5 "$GITHUB_SHA" "$RT/b-fault-5" outside-team-launch fault envoy internal/dispatch/api/tests/closes "$OUTSIDE_TEAM_TEST" "$faults/5.patch"
       - name: Judge
         if: always()
-        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-3-live b-fault-6 b-fault-7 b-fault-9 b-late-disconnected b-final-queued-start b-fault-4.1 b-final-retry b-fault-4.2 b-final-wait-wake b-fault-4.3 b-final-first-assignment b-fault-4.4 b-outside-team b-fault-5 b-backlog-end-cut b-fault-2 b-stop-cut b-fault-3
+        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-held-own-tree b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-3-live b-fault-6 b-fault-7 b-fault-9 b-late-disconnected b-final-queued-start b-fault-4.1 b-final-retry b-fault-4.2 b-final-wait-wake b-fault-4.3 b-final-first-assignment b-fault-4.4 b-outside-team b-fault-5 b-backlog-end-cut b-fault-2 b-stop-cut b-fault-3
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
