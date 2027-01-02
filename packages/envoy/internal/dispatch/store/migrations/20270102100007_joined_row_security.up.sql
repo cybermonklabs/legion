@@ -3,9 +3,11 @@
 -- stamp holds no keys until the key fill, whose last walk gives the suggestions that a content stage stamped the keys of
 -- their graph nodes.
 -- A suggestion follows its graph node from here on, and a row that names an issue that is not there yet follows that issue when
--- it comes, so a step of the key fill that has begun over one of these tables begins again. That pauses the key fill, because the
--- server of the release before, which runs until this one has taken its place, could otherwise end such a step under the rule that
--- it knows, and nobody would begin it again.
+-- it comes, so a step of the key fill that has begun over one of these tables begins again. A fill that has begun and has not
+-- ended pauses, wherever it stands: the server of the release before, which runs until this one has taken its place, could
+-- otherwise end such a step under the rule that it knows, and nobody would begin it again. And a batch of that server that
+-- changes the keys of a row changes those of its graph node too from here on, which that server does not expect, so it would stop
+-- the fill.
 set local lock_timeout = '500ms';
 lock table "public"."events",
   "public"."artifacts",
@@ -3879,7 +3881,8 @@ do $$
 begin
   update key_fills set next_block = 0, stale = 0, done_at = null
   where started_at is not null and table_name in ('issue_facts', 'issue_filings', 'issue_sessions', 'issue_task_progress_rules', 'question_owner_revisions', 'write_suggestions');
-  if found then
+  if exists (select from key_fills where started_at is not null and started_at is distinct from done_at)
+    and exists (select from key_fills where done_at is null) then
     update key_fill_control set paused = true;
   end if;
 end

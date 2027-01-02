@@ -49,30 +49,38 @@ func nameAnIssueBeforeItIsThere(t *testing.T, database *Store) {
 
 // TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers: the release before stamps a suggestion without the graph node that it
 // names, and leaves a row that came before its issue as it is when the issue comes. Its walk over such a table can have ended, so
-// nothing else would give that row its keys.
+// nothing else would give that row its keys. A fill that stands at an earlier table pauses too, and goes on from there.
 func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 	t.Parallel()
 	before := joinedBefore(t)
-	for name, ended := range map[string][]string{"the walks have ended": judgedAnewHere, "no such walk has begun": {"comments"}} {
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		begun, ended []string
+		again        []string
+		paused       bool
+	}{
+		{name: "the walks have ended", ended: judgedAnewHere, again: judgedAnewHere, paused: true},
+		{name: "the fill stands at a table before them", begun: []string{"comments"}, paused: true},
+		{name: "no fill has begun"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
 			suggestANodeOfAnotherProject(t, database)
 			nameAnIssueBeforeItIsThere(t, database)
-			setKeyFillSteps(t, database, nil, 0, ended)
+			setKeyFillSteps(t, database, test.begun, 9, test.ended)
 			changeRow(t, database, `update key_fills set next_block = 9 where started_at is not null`)
 			changeRow(t, database, unpauseKeyFill)
 			migrateAbove(t, database, before, math.MaxInt)
 
-			var want []string
-			if slices.Equal(ended, judgedAnewHere) {
-				want = judgedAnewHere
+			if again := readNames(t, database.Pool, `select table_name from key_fills where started_at is not null and done_at is null and next_block = 0 order by table_name`); !slices.Equal(again, test.again) {
+				t.Errorf("the steps %v begin again, want %v", again, test.again)
 			}
-			if begun := readNames(t, database.Pool, `select table_name from key_fills where started_at is not null and done_at is null and next_block = 0 order by table_name`); !slices.Equal(begun, want) {
-				t.Errorf("the steps %v begin again, want %v", begun, want)
+			if kept := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and next_block = 9 order by table_name`); !slices.Equal(kept, test.begun) {
+				t.Errorf("the steps %v go on where they stood, want %v", kept, test.begun)
 			}
-			requireKeyFillPaused(t, database, "after the migration", want != nil)
-			if want == nil {
+			requireKeyFillPaused(t, database, "after the migration", test.paused)
+			if test.again == nil {
 				return
 			}
 			for _, table := range judgedAnewHere {
