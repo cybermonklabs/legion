@@ -119,13 +119,13 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 				return err != nil || caller.Tied()
 			}}
 	case routing.CallerProjectController:
-		return CallerKindFacts{Name: "callerProjectController", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",
+		return CallerKindFacts{PersonsOwnSignIn: true, Name: "callerProjectController", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",
 			refuse: refuseControllerWriter, LateGate: (*Server).gateProjectController}
 	case routing.CallerIssueCreator:
 		return CallerKindFacts{PersonsOwnSignIn: true, Name: "callerIssueCreator", Auth: "any", code: apicode.IssueCreateScopeRequired,
 			refuse: refuseIssueCreateWithNeitherScope, Refuses: refusesIssueCreator}
 	case routing.CallerStepWriter:
-		return CallerKindFacts{Name: "callerStepWriter", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
+		return CallerKindFacts{PersonsOwnSignIn: true, Name: "callerStepWriter", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, LateGate: (*Server).gateDaemonWriter}
 	case routing.CallerProjectDaemon:
 		return CallerKindFacts{Name: "callerProjectDaemon", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",

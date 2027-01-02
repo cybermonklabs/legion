@@ -4,6 +4,7 @@
 package goingapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -57,9 +58,12 @@ import (
 // does, so its row reads as possibly made from just before that act (core.GoingWriteStands); Copied
 // names the body members a write takes from the record its path names; Leaves, on a write with no
 // Undo, says what an Undo of the run leaves behind of it, so its row says so before the person
-// approves it; and Unfilled names the members that the bar leaves out of every write it builds,
+// approves it; Unfilled names the members that the bar leaves out of every write it builds,
 // each with why a person's words give it none ("request_id": "it names the request an agent's
-// attempt answered").
+// attempt answered"); Picks names the body members that every write of the route sends with the
+// value given, which the person never chooses ("role": "acceptance"); and New names the path
+// value that the bar fills with a new random (version 4) uuid, for a write that makes a record
+// under an id its caller chooses.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -93,6 +97,8 @@ type Declared struct {
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string
+	Picks         map[string]any
+	New           string
 }
 
 // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
@@ -267,15 +273,15 @@ type Parameter struct {
 }
 
 // Operation is one thing the command bar may do: a whole route, or one arm of a route whose body
-// member picks what it does. Picks are the body members the arm fixes, which the person never
-// chooses. Body is the JSON Schema of the request body, which may name a definition of the
-// catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
-// Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
-// rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
-// Records naming each read, Copied its read and Same a write by the name of its operation in the
-// catalogue, and Of a served pattern; Needs holds the arm's.
+// member picks what it does. Picks are the body members the arm, or the route's declaration, fixes,
+// which the person never chooses. Body is the JSON Schema of the request body, which may name a
+// definition of the catalogue, and Answer that of a read's answer. Keyed says the route keeps its
+// answer under an Idempotency-Key, so a request repeated under the key it was first sent with
+// replays that answer rather than writing again; a route that chooses per request whether it keys
+// counts as unkeyed. Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading,
+// Count, Words, Example, Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves, Unfilled and New
+// are as the route declares them, Records naming each read, Copied its read and Same a write by the
+// name of its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -319,6 +325,7 @@ type Operation struct {
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string
+	New           string
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -612,17 +619,9 @@ func (c Catalogue) EditedDocument(method, path string) (string, bool) {
 func picks(operation Operation, body map[string]any) bool {
 	for member, value := range operation.Picks {
 		held, named := body[member]
-		if !named {
-			return false
-		}
-		if text, isText := value.(string); isText {
-			given, givenText := held.(string)
-			if !givenText || given != text {
-				return false
-			}
-			continue
-		}
-		if held != value {
+		want, _ := json.Marshal(value)
+		given, err := json.Marshal(held)
+		if !named || err != nil || !bytes.Equal(want, given) {
 			return false
 		}
 	}
