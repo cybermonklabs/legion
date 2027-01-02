@@ -1243,6 +1243,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := st.prepareMix(ctx); err != nil {
 			return err
 		}
+		if err := st.primeAgentSessions(ctx, a, st.cfg.mixReplay.opt.multiple()); err != nil {
+			return err
+		}
 		if cfg.loadStartWait != nil {
 			meta.LoadStartTables = readLoadStartTables(ctx, clock.Real(), cfg.ep.pg, *cfg.loadStartWait, lg)
 		}
@@ -1393,6 +1396,9 @@ func execute(cfg runConfig, sf seedFile) error {
 
 	if winStart, _ := st.warm.wait(ctx); st.winStart.IsZero() {
 		st.setWindow(winStart)
+	}
+	if st.mix != nil {
+		st.mix.sessions.measure(st.winStart, nil)
 	}
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
@@ -1550,6 +1556,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	if sum.Editors != nil {
 		editorsSent = sum.Editors.Sent
 	}
+	st.reportAgentSessions()
 	lg.Printf("step %s done: events offered %d %s, requests sent %d (%.1f/s of %g), editor updates sent %d",
 		cfg.name, sum.Events.Offered, committed, sum.Requests.Sent, sum.Requests.SentPerS, cfg.requests, editorsSent)
 	lg.Printf("pacing: requests %s; events %s", sum.Pacing.Requests.text(), sum.Pacing.Events.text())

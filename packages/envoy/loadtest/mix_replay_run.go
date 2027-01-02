@@ -84,6 +84,7 @@ type mixWrite struct {
 type mixRun struct {
 	setup                  *mixSetup
 	tags                   *mixTags
+	sessions               *agentSessions
 	inflightCap            int64
 	counts                 map[string]*mixEntryCounts
 	numbers                *collector[effectsNumber]
@@ -342,6 +343,7 @@ func mixWindowAgent(markerNonce string) string {
 
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
 	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
+	opts.credential = mr.sessions.credential(req, opts.credential)
 	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
