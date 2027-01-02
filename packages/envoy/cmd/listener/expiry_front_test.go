@@ -1033,12 +1033,12 @@ func TestMailThatLeavesUnseenAfterAFrontGapIsToldUnlessTheSessionTakesLaterMailF
 	}
 	takesLater := func(t *testing.T, s owed, first func()) uint64 {
 		t.Helper()
-		release := make(chan struct{})
+		held, release := make(chan struct{}, 1), make(chan struct{})
 		pull := sync.OnceFunc(func() { close(release) })
 		t.Cleanup(pull)
-		s.deps.consumers.consumers.SetPullObserver(heldPulls{release})
+		s.deps.consumers.consumers.SetPullObserver(heldPulls{held, release})
 		s.relays.setOwned(endlessTerm())
-		s.awaitStartJudged(t)
+		testwait.Receive(t, "the relay's first pull request to be held", held)
 		leaves(t, s)
 		first()
 		later := s.store(t, s.inbox())
