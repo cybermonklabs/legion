@@ -712,6 +712,8 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 		ticks.Stop()
 	}
 	roleLogf(cfg, "role-init: PLANTED FAULT: what is left is not killed")
+	_ = syscall.Close(0)
+	_ = syscall.Close(1)
 	for {
 		remaining, err := drain()
 		if err != nil {
