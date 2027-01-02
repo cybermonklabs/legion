@@ -563,9 +563,9 @@ wider() {
 wider "$first's second risk, written with visibility project under her pre-mortem $premortem" "/api/v1/issues/$key/risks" \
   "$(jq -cn --arg l "$premortem" '{lens: $l, heading: "A project risk under a hidden lens", early_warning: "A sign of it",
     prevention: "A guard against it", visibility: "project"}')" "dispatch://risk/" "$premortem"
-wider "$first's lens written with visibility project on her pre-mortem $premortem" "/api/v1/issues/$key/lenses" \
+wider "$first's lens written with visibility project on her pre-mortem $premortem" "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$premortem" '{on: $on, kind: "botec", visibility: "project"}')" "dispatch://lens/" "$premortem"
-wider "$first's lens written with visibility project on $finding, the finding of her pre-mortem" "/api/v1/issues/$key/lenses" \
+wider "$first's lens written with visibility project on $finding, the finding of her pre-mortem" "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$finding" '{on: $on, kind: "botec", visibility: "project"}')" "dispatch://lens/" "$finding"
 as_first C9 "$first reads the lenses on the spec $spec" "/api/v1/lenses?on=$(q "$spec")"
 expect C9 "the pre-mortem holds her one risk $risk still, so the refused risk was not stored" "[\"$risk\"]" \

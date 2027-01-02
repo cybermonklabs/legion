@@ -7,6 +7,7 @@ import {
   FEATURE_CYCLE,
   featureCycles,
   folderEdgesInto,
+  type Rule,
   rewrite,
   touches,
 } from "../web/scripts/check-modules";
@@ -76,6 +77,71 @@ describe("breaches", () => {
         to: "../../../../../envoy/x/blocks.json",
       },
     ]);
+  });
+});
+
+describe("breaches of a written name", () => {
+  const editorRule: Rule = {
+    name: "editor-stack-in-widget",
+    severity: "error",
+    from: {
+      path: "^packages/dispatch/web/src/",
+      pathNot: ["^packages/dispatch/web/src/features/doc/editor\\.ts$"],
+    },
+    to: { path: "(^|(^|/)node_modules/)(yjs|prosemirror-[^/]+)(/|$)" },
+  };
+  const alias = dep("packages/proof-editor/src/document-json.ts", { module: "yjs" });
+
+  test("a bare name that an alias resolves elsewhere breaks a rule whose to.path it matches", () => {
+    expect(
+      breaches(cruise([{ source: `${F}/zz/zz.ts`, dependencies: [alias] }]), [editorRule])
+    ).toEqual([
+      {
+        rule: "editor-stack-in-widget",
+        from: `${F}/zz/zz.ts`,
+        to: "packages/proof-editor/src/document-json.ts",
+      },
+    ]);
+  });
+
+  test("from.pathNot, a relative name and a rule with a condition other than a path add none", () => {
+    const circular: Rule = {
+      name: "no-circular",
+      severity: "error",
+      from: {},
+      to: { path: "yjs", circular: true },
+    };
+    const found = breaches(
+      cruise([
+        { source: `${F}/doc/editor.ts`, dependencies: [alias] },
+        {
+          source: `${F}/zz/zz.ts`,
+          dependencies: [dep("packages/zz/yjs/a.ts", { module: "../yjs/a" })],
+        },
+        { source: `${F}/zz/zy.ts`, dependencies: [alias] },
+      ]),
+      [{ ...editorRule, from: { ...editorRule.from, pathNot: [`^${F}/(doc|zz)/`] } }, circular]
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("a $1 in to is the group that from.path matched", () => {
+    const rule: Rule = {
+      name: "zz-own-folder",
+      severity: "error",
+      from: { path: `^${F}/([^/]+)/` },
+      to: { path: "^@zz/", pathNot: "^@zz/$1$" },
+    };
+    const found = breaches(
+      cruise([
+        {
+          source: `${F}/inbox/a.ts`,
+          dependencies: [dep("x.ts", { module: "@zz/inbox" }), dep("y.ts", { module: "@zz/doc" })],
+        },
+      ]),
+      [rule]
+    );
+    expect(found.map((entry) => entry.to)).toEqual(["@zz/doc"]);
   });
 });
 

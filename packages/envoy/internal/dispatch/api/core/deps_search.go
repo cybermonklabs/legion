@@ -32,6 +32,7 @@ type SearchDeps struct {
 	// SearchOneKeywordList, a restricted member's search that names no project ranks the one list
 	// too. Where it is false, the default, that search keeps the lists of each kind.
 	SearchOneListRestricted bool
+	SearchLiveMean          bool
 	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
 	// the same database, so a write reaches search_items within about a second of its commit.

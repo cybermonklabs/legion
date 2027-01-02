@@ -110,7 +110,7 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 		r.Judged, copies = fanouttest.Judge(rec.window, rec.Loaded, r.Run, rec.Stored, rec.Known, terms)
 	}
 	if r.Arrangement.Short {
-		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, Messages: r.Judged.Messages, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
+		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
 	}
 	if rec.Loaded != nil {
 		from, to := r.Run.Started, r.Run.Started.Add(time.Duration(r.Run.Seconds*float64(time.Second)))

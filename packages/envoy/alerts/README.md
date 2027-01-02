@@ -173,6 +173,7 @@ The series of a listener that has ended also counts for 5 minutes, so a move rig
 Meanwhile it answers each claim, release, send and lookup for a role of the group with "try again".
 `envoy_role_group_listeners_differ` can stay silent then, since it compares numbers and not whether a record counts.
 A listener that serves every role itself does not fire it: on a hub without the role service's stores, and before their installation is finished, the gauge is 0, and with a fixed key of the hub it has no sample.
+The gauge stays 0 while the meta leader of a hub without those stores is silent, but a listener that starts in that time has never heard that there are none, and fires the alert until the leader is back.
 The alert names no cause, because the series of a cause that has ended would hold it for 5 minutes more.
 Three places name the cause:
 
@@ -188,7 +189,7 @@ What ends it depends on the cause, and `cmd/role-service/README.md`, "The two bu
 
 - `newer_version` ends with the release that wrote the record.
 
-- `key_unreadable` and `stores_lost` end once a bucket answers with a record again.
+- `key_unreadable` and `stores_lost` end once a bucket answers with a record again, and on a hub without a role service once NATS's meta leader answers.
 
 While a group is on the service and its stores are gone, restart no listener.
 

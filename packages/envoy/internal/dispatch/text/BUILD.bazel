@@ -8,6 +8,7 @@ go_library(
         "anchored_diff.go",
         "bytes.go",
         "code.go",
+        "code_spans.go",
         "dashboard_pages.go",
         "diff.go",
         "digit_byte.go",

@@ -292,7 +292,7 @@ func TestGoalJobMinutesComeFromTheFile(t *testing.T) {
 				zero := int64(0)
 				d.Windows[0].Runs, d.Windows[0].JobMinutes = &zero, &zero
 			})
-		}, []string{"runner job-minutes, the week before: UNKNOWN (the job-minutes file counts no ci.yaml run)"}, []string{"over 0 runs"}},
+		}, []string{"runner job-minutes, the week before: UNKNOWN (the job-minutes file counts no workflow run)"}, []string{"over 0 runs"}},
 		{"a window with no figure", func(r *goalRecord) {
 			r.JobMinutes = goalJobMinutesFor(r, func(d *goalJobMinutesDoc) { d.Windows[1].JobMinutes = nil })
 		}, []string{"runner job-minutes, the window: UNKNOWN (the job-minutes file gives no runs or job-minutes for the window)"}, nil},

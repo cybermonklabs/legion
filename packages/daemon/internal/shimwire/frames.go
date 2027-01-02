@@ -234,8 +234,8 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
-	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
-	// neither without it, because an unknown frame ends the connection.
+	// AgentRuns says that this daemon takes launcher_turn_ended. A launcher does not send it without that,
+	// because an unknown frame ends the connection.
 	AgentRuns   bool `json:"agentRuns,omitempty"`
 	ActorFrames bool `json:"actorFrames,omitempty"`
 }
@@ -1633,10 +1633,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LegionSetModel](trimmed)
 	case TypeTurnEndAck:
 		return decodeInto[TurnEndAck](trimmed)
-	case TypeLauncherStartTask:
-		return decodeInto[LauncherStartTask](trimmed)
-	case TypeLauncherStartTaskAnswer:
-		return decodeInto[LauncherStartTaskAnswer](trimmed)
 	case TypeLauncherTurnEnded:
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:

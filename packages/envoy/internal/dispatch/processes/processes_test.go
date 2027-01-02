@@ -618,6 +618,24 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a registered process aged past the live window")
 }
 
+func TestDeregisterWaitsForItsPoolNoLongerThanItsContext(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegisterHolding(t, database, "c1", "K0", clocktest.New(time.Now()))
+	held, err := registration.pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("hold a connection of the registry's pool: %v", err)
+	}
+	t.Cleanup(held.Release)
+	ended, end := context.WithCancel(context.Background())
+	end()
+	deregistered := make(chan error, 1)
+	go func() { deregistered <- registration.Deregister(ended) }()
+	if err := testwait.Receive(t, "Deregister to return with a connection of its pool still held", deregistered); !errors.Is(err, context.Canceled) {
+		t.Errorf("Deregister on a context that had ended returned %v, want that context's error", err)
+	}
+}
+
 // Deregister deletes the row and the process's registration rows, its row in
 // server_process_version_forms among them, and stops the heartbeat, so the process is neither live
 // nor written again.

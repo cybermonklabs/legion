@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -52,6 +53,8 @@ const (
 	rollWriteWithin = 3 * time.Second
 	rollWaitWithin  = 20 * time.Second
 )
+
+const rollCommentIDFillMigration = 20270101061119
 
 const rollAboutAComment = `(type like 'comment.%' and type <> 'comment.delivery')`
 
@@ -234,7 +237,7 @@ func (r *deliveryRoll) seedSentEvents(t *testing.T) {
 				return fmt.Errorf("%d recipients written, want %d", written.RowsAffected(), seed.rows)
 			}
 		}
-		return nil
+		return fillSeededCommentIDs(ctx, tx)
 	}); err != nil {
 		t.Fatalf("write the recipients of events that are sent already: %v", err)
 	}
@@ -242,6 +245,19 @@ func (r *deliveryRoll) seedSentEvents(t *testing.T) {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 	r.counted(t, "seeded_recipients", rollPersonRecipients+rollAgentRecipients)
+}
+
+func fillSeededCommentIDs(ctx context.Context, tx pgx.Tx) error {
+	var ranBeforeTheSeed bool
+	if err := tx.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, rollCommentIDFillMigration).Scan(&ranBeforeTheSeed); err != nil || !ranBeforeTheSeed {
+		return err
+	}
+	fill, err := store.MigrationText(rollCommentIDFillMigration)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, fill)
+	return err
 }
 
 func (r *deliveryRoll) tellTroublesOnFailure(t *testing.T, process *dispatchProcess) {
@@ -589,22 +605,25 @@ func (r *deliveryRoll) rows(t *testing.T) []rollRow {
 }
 
 type rollEvent struct {
-	ID         int64
-	Type       string
-	ByPerson   bool
-	Comment    string
-	Sent       bool
-	BeforeKill bool
-	ByCurrent  bool
-	About      bool
-	Subjects   []string
+	ID          int64
+	Issue       string
+	Type        string
+	ByPerson    bool
+	Comment     string
+	Sent        bool
+	BeforeKill  bool
+	ByCurrent   bool
+	CurrentOnly bool
+	About       bool
+	Subjects    []string
 }
 
 func (r *deliveryRoll) events(t *testing.T, currentAlone, currentStops time.Time) []rollEvent {
 	t.Helper()
 	found, err := r.database.Pool.Query(testwait.Context(t), `
-		select id, type, coalesce(actor ->> 'kind' = 'user', false), coalesce(payload ->> 'id', ''), published_at is not null,
-			coalesce(published_at < $2, false), coalesce(published_at between $2 and $3, false), `+rollAboutAComment+`, published_destinations
+		select id, issue_key, type, coalesce(actor ->> 'kind' = 'user', false), coalesce(payload ->> 'id', ''), published_at is not null,
+			coalesce(published_at < $2, false), coalesce(published_at between $2 and $3, false),
+			coalesce(created_at >= $2 and published_at <= $3, false), `+rollAboutAComment+`, published_destinations
 		from event_delivery where issue_key = any($1) and (payload ->> 'pending') is distinct from 'true' order by id`,
 		r.load.issues(), currentAlone, currentStops)
 	if err != nil {
@@ -690,7 +709,7 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 	}
 	readers := r.load.readers()
 	var unsent, wrong []string
-	comments, copies := 0, 0
+	comments, copies, currentOnly := 0, 0, 0
 	for _, event := range events {
 		if !event.Sent {
 			unsent = append(unsent, fmt.Sprintf("event %d, %s of comment %s", event.ID, event.Type, event.Comment))
@@ -712,17 +731,25 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 			continue
 		}
 		comments++
+		project, _, _ := strings.Cut(event.Issue, "-")
+		onProject := subjects[contracts.DispatchIssueSubject(project, event.Issue, event.Type)]
+		onOld := subjects[contracts.LegacyDispatchIssueSubject(event.Issue, event.Type)]
+		if event.CurrentOnly {
+			currentOnly++
+		}
 		want := readers[event.Comment]
-		if topics != 2 || !slices.Equal(reached, want) || !slices.Equal(rollSessionsOf(event.Subjects), want) {
-			wrong = append(wrong, fmt.Sprintf("event %d, %s of comment %s, is in the stream on %v and recorded as sent on %v, want its issue's two subjects and the sessions %v",
-				event.ID, event.Type, event.Comment, slices.Sorted(maps.Keys(subjects)), event.Subjects, want))
+		if onProject != 1 || onOld > 1 || event.CurrentOnly && onOld != 0 || topics != onProject+onOld ||
+			!slices.Equal(reached, want) || !slices.Equal(rollSessionsOf(event.Subjects), want) {
+			wrong = append(wrong, fmt.Sprintf("event %d, %s of comment %s, sent by the current build alone %t, is in the stream on %v and recorded as sent on %v, want its issue's subject with the project, the one without it only from the previous build, and the sessions %v",
+				event.ID, event.Type, event.Comment, event.CurrentOnly, slices.Sorted(maps.Keys(subjects)), event.Subjects, want))
 		}
 	}
 	r.counted(t, "events", len(events))
 	r.counted(t, "comment_events", comments)
 	r.counted(t, "copies_in_the_stream", copies)
+	r.wantAtLeast(t, "comment_events_sent_by_the_current_build_alone", currentOnly, 1)
 	r.wantNone(t, "events_unsent", "each event is recorded as sent", unsent)
-	r.wantNone(t, "events_not_in_the_stream_once", "the stream holds each comment's event once on its issue's subjects and on those of the sessions that the load wrote it for", wrong)
+	r.wantNone(t, "events_not_in_the_stream_once", "the stream holds each comment's event once on its issue's subject with the project, at most once on the one without it and only from the previous build, and once for each session that the load wrote it for", wrong)
 }
 
 func rollSessionsOf(subjects []string) []string {

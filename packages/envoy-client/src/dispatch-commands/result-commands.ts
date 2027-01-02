@@ -52,7 +52,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       ? {}
       : {
           warnings: [
-            `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
+            `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role.`,
           ],
         };
   const carriedFrom = optionalString(args, "carried_from");

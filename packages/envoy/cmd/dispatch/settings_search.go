@@ -16,6 +16,7 @@ const (
 	meaningSlotsSetting                = "DISPATCH_MEANING_SLOTS"
 	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
+	searchKeywordMeanSetting           = "DISPATCH_SEARCH_KEYWORD_MEAN"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -42,6 +43,9 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: searchKeywordListRestrictedSetting, Default: "`kinds`", Required: "no",
 			Description: "Which keyword list Dispatch ranks for one kind of search, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: the search of a restricted member that names no project. A restricted member is a person whose member kind is `restricted`: they see only the projects that they own and those whose access list names them or one of their groups, and no other project, not even a public one. `kinds` keeps for that search the lists of `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, `one` gives it the one list. " +
 				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
+		{Name: searchKeywordMeanSetting, Default: "`index`", Required: "no",
+			Description: "Which mean length of a text orders the one keyword list, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. A word weighs less in a text that is longer than the mean. `index` takes the mean that the keyword index keeps: it also counts texts that are deleted or changed, until the index joins its segments, so it can grow to several times the true one, and long texts then rank too high. `live` takes the mean of the texts that exist, which a worker with `live` counts about once a minute. It changes the order of the list and never which items are in it, nor the total. Without a count of the last hour, `live` orders as `index`. " +
+				"To turn `live` on, set it for the `worker` role first; to turn it off, set that role last. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing for a search. Read once at boot; any other value stops the boot."},
 	},
 })
 
@@ -53,6 +57,17 @@ func searchOneKeywordList(env settingValues, name string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected one or kinds)", name, value)
+	}
+}
+
+func searchLiveMean(env settingValues) (bool, error) {
+	switch value := env.get(searchKeywordMeanSetting); value {
+	case "", "index":
+		return false, nil
+	case "live":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected index or live)", searchKeywordMeanSetting, value)
 	}
 }
 

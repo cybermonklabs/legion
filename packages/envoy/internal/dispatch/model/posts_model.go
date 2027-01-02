@@ -230,10 +230,16 @@ func MentionDeliveredAfterSQL(comment, target, attempt string) string {
 // RoleMaxTryAge from the first try of a role's, and otherwise MentionSweepWindow from its creation.
 func MentionAttemptIsTheMentionsSQL(row string) string {
 	return `(` + MentionAttemptStandsSQL(row) + ` and coalesce((
-		select tried.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` from delivery_intents tried
+		select ` + RoleTriesEndSQL("tried") + ` from delivery_intents tried
 		where tried.post_kind = '` + IntentPostComment + `' and tried.post_id = ` + row + `.comment_id
-		  and tried.target = ` + row + `.target and tried.attempt = ` + row + `.attempt and tried.target like 'role:%'
+		  and tried.target = ` + row + `.target and tried.attempt = ` + row + `.attempt
 	), ` + row + `.created_at + ` + MentionSweepWindowInterval + `) > now())`
+}
+
+// RoleTriesEndSQL is when the tries of the post for a role in the delivery_intents row named row end, RoleMaxTryAge
+// after the first one. It is null for a post that no try began for, and for one to no role.
+func RoleTriesEndSQL(row string) string {
+	return `(case when ` + row + `.target like 'role:%' then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + ` end)`
 }
 
 // DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that

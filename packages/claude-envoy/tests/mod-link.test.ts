@@ -468,9 +468,9 @@ test("a link with a mod goes to the socket of its present session only for a que
     await looksAgain()
     await asksToLeave(link.socketPath, "another session")
     await looksAgain()
+    expect(paths).toEqual([older, older])
     await Promise.all([asksToLeave(link.socketPath, left), asksToLeave(link.socketPath, left)])
-    await looksAgain()
-    expect(paths).toEqual([older, older, next])
+    await until("the link at its next socket", () => link.socketPath === next)
     void outcome(call(next, "POST", MOD_ROUTE_REQUESTS, {}, "mod-one"))
     await until(
       "the older socket to be free",
@@ -488,16 +488,16 @@ test("a link without a mod goes to the free socket of its present session by its
   const env = { XDG_RUNTIME_DIR: dir }
   const link = await startModLink({ sessionId: "s37", env, handoffFile })
   links.push(link)
+  const older = link.socketPath
+  const path = sessionModSocket("s38", env)
   await writeSessionHandoff(handoffFile, "s38")
   passes(MOD_POLL_HOLD_MS)
-  for (let probe = 0; probe < 20; probe += 1) {
-    await outcome(call(link.socketPath, "GET", MOD_ROUTE_HEALTH))
-  }
-  const path = sessionModSocket("s38", env)
-  expect({ path: link.socketPath, sockets: await readdir(dirname(path)) }).toEqual({
-    path,
-    sockets: [basename(path)],
-  })
+  await until("the link at its next socket", () => link.socketPath === path)
+  await until(
+    "the older socket to be free",
+    async () => (await stat(older).catch(() => undefined)) === undefined,
+  )
+  expect(await readdir(dirname(path))).toEqual([basename(path)])
 })
 
 test("two links at each other's sockets stay there and ask nobody, also where a third one asks", async () => {
@@ -643,6 +643,7 @@ async function linkApartFromItsMod() {
       if (isShort) await until("the link to wait for its next short look", looksSoon)
       else await call(socketPath, "GET", "/elsewhere")
     }
+    await until("the hold's own look at the file", () => reads > before)
     await roundTrips(socketPath)
     return reads - before
   }

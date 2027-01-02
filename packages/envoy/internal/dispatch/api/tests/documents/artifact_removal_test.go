@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -56,7 +57,8 @@ func documentAppendCount(t *testing.T, database *store.Store, artifactID string)
 // the markdown: 0 for a document never deleted - the member is there, not omitted - and, for a
 // document a database holds marked by a build of the marked delete, the count its row of
 // artifact_deletions holds, which is how many times that build deleted it. No route of this build
-// raises it, so a page of this build keeps every edit it saved (pending-edits' count rule).
+// raises it, so a page of this build keeps every edit it saved (pending-edits' count rule). The
+// /api/v2 row of a document carries the same count wherever it carries its text, and only there.
 func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -64,19 +66,52 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	owner := "/api/v1/issues/" + issue
 	live := apitest.UploadDocument(t, handler, owner, "design.md", "# Design\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, handler, issue, "Scratch notes")
+	read := func(route string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", route, response.Code, response.Body.String())
+		}
+		return response
+	}
+	rowOf := func(route string, document model.Artifact) map[string]json.RawMessage {
+		t.Helper()
+		response := read(route)
+		for _, row := range apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, response).Items {
+			if string(row["id"]) == strconv.Quote(document.ID) {
+				return row
+			}
+		}
+		t.Fatalf("%s lists no document %s: %s", route, document.ID, response.Body.String())
+		return nil
+	}
 	requireCount := func(document model.Artifact, want string) {
 		t.Helper()
+		byID, slug := "/api/v2/artifacts/"+document.ID, "slug="+document.Slug
+		answers := map[string]map[string]json.RawMessage{
+			byID + "?include=text": apitest.DecodeBody[map[string]json.RawMessage](t, read(byID+"?include=text")),
+		}
 		for _, route := range []string{
 			"/api/v1/artifacts/" + document.ID + "/text",
 			owner + "/artifacts/" + document.Slug + "/text",
 		} {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read %s: status=%d body=%s", route, response.Code, response.Body.String())
-			}
-			answer := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+			answers[route] = apitest.DecodeBody[map[string]json.RawMessage](t, read(route))
+		}
+		for _, list := range []string{"/api/v2/issues/" + issue + "/artifacts?include=text", "/api/v2/projects/COUNT/artifacts?include=text,blocks"} {
+			answers[list] = rowOf(list, document)
+			answers[list+"&"+slug] = rowOf(list+"&"+slug, document)
+		}
+		for route, answer := range answers {
 			if got := string(answer["delete_count"]); got != want {
-				t.Fatalf("%s answered delete_count %q, want %s: %s", route, got, want, response.Body.String())
+				t.Errorf("%s answered delete_count %q, want %s", route, got, want)
+			}
+		}
+		for route, answer := range map[string]map[string]json.RawMessage{
+			byID: apitest.DecodeBody[map[string]json.RawMessage](t, read(byID)),
+			"/api/v2/issues/" + issue + "/artifacts?include=blocks": rowOf("/api/v2/issues/"+issue+"/artifacts?include=blocks", document),
+		} {
+			if got, held := answer["delete_count"]; held {
+				t.Errorf("%s, which reads no text, answered delete_count %s", route, got)
 			}
 		}
 	}

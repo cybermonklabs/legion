@@ -660,7 +660,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.LegionFenceChecks, s.LegionFenceRaises = requestkit.RegisterLegionFenceMetrics(deps.Metrics)
 	s.wireDeliveryCommitHook()
 	apidocuments.RegisterDocumentsState(s.Server, deps)
-	apichecks.RegisterResultsMetrics(s.Server, deps)
 	s.AuthSeconds = requestkit.RegisterAuthSeconds(deps.Metrics)
 	search.RegisterSearchMetrics(s.Server, deps)
 	apidelivery2.RegisterDeliveryAcceptState(s.Server, deps)

@@ -27,8 +27,8 @@ const IssueListAtACutText = "At a cut the route lists the issues that existed th
 	"cut. A project made after the cut lists nothing. last_event_id " +
 	"is absent, since it is the cursor of changed_after, which reads the present alone. Each of these is 400 " +
 	"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, " +
-	"changed_after, continuation=true, page_token, include=steps, include=billing_owner_email, q, open_asks=true, " +
-	"roots=true, claim=unclaimed and ancestor."
+	"changed_after, continuation=true, page_token, include=steps, include=plan_facts, include=billing_owner_email, q, " +
+	"open_asks=true, roots=true, claim=unclaimed and ancestor."
 
 const issueRefAtACutText = " ref= follows the links of that time."
 
@@ -58,6 +58,7 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 		refuse(filters.Continuation, "continuation", "a continued list reads each issue as it stands now; page a list at a past time with limit and offset, and send the same as_of each time"),
 		refuse(filters.PageToken != nil, "page_token", "a continued list reads each issue as it stands now; page a list at a past time with limit and offset, and send the same as_of each time"),
 		refuse(slices.Contains(filters.Include, "steps"), "include=steps", "a step's record is rewritten in place, so no record gives the steps at a past time"),
+		refuse(slices.Contains(filters.Include, "plan_facts"), "include=plan_facts", "a run's record is rewritten in place, so no record gives the facts of an issue's plans and runs at a past time"),
 		refuse(slices.Contains(filters.Include, "billing_owner_email"), "include=billing_owner_email", "a project's default assignee keeps no history"),
 		refuse(strings.TrimSpace(filters.Q) != "", "q", notFiltered),
 		refuse(filters.OpenAsks, "open_asks", notFiltered),
@@ -94,11 +95,15 @@ func issueListV2AtCutQuery(order v2Order) string {
 	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
 	values := listingValuesSeenV2
 	values.RankRevision = store.StoredIssueRankRevision("i.key")
+	ordered, closedAsked := `i.key, i.status, i.rank, i.created_at`, listingClosedAskedAtCut
+	if order.closed() {
+		ordered, closedAsked = issueOrderedColumns, `true`
+	}
 	return `with recursive ` + issuekit.PrioritiesLiveAtCutTerm + `, ` +
 		IssueAdvancesFilterTermsWalking(`priorities_live_at_cut n on n.id = newest.to_id`, true, issueSeenV2("$19")) + `, ` +
-		listingChangedTermAtCut(cut, issueListProjectFilterV2, `($4::timestamptz is not null or $18::timestamptz is not null)`) + `, ` +
+		listingChangedTermAtCut(cut, issueListProjectFilterV2, `($4::timestamptz is not null or $18::timestamptz is not null)`, closedAsked) + `, ` +
 		issuePriorityFilterTermsAtCut(rows, cut, issueListProjectFilterV2) + `, matched as (
-		select i.key, i.status, i.rank, i.created_at
+		select ` + ordered + `
 		from ` + rows + ` i
 		` + issueListFiltersV2AtCut + `
 		  and (` + keys + `::text[] is null or i.key = any(` + keys + `))
@@ -131,7 +136,7 @@ func (s *Server) answerIssueListV2AtCut(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, page), false, "")
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, page), issueListIncludes{}, "")
 }
 
 func (s *Server) readIssueListV2AtCut(ctx context.Context, cut asof.Cut, order v2Order, shared []any, keys []string, page core.PageQuery) ([]issueListItemV2, int, error) {

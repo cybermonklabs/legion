@@ -17,8 +17,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -231,7 +232,7 @@ func TestATokenForOneProjectWritesNoResultInAnotherThroughASwitch(t *testing.T) 
 	rig := newSwitchRig(t)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	agent := agentHolding(t, rig.BrokerTokenRig, "an agent limited to one project", func(says *ciphertoken.Introspection) {
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{repeatsOpen}
+		says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{repeatsOpen}
 	})
 	rest := func(of map[string]any) map[string]any {
 		return apitest.ResultBody("k1", "pass", apitest.HeadCommit, of)

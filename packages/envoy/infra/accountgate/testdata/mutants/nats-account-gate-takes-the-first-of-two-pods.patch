@@ -4,7 +4,7 @@
 --- a/packages/envoy/infra/accountgate/job.go
 +++ b/packages/envoy/infra/accountgate/job.go
 @@ -141,9 +141,6 @@
- 	if len(pods) == 0 {
+ 	if !slices.ContainsFunc(pods, hasOutput) {
  		return "", nil
  	}
 -	if len(pods) > 1 {

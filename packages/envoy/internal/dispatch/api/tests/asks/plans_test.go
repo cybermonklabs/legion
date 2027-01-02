@@ -4,7 +4,6 @@ package asks_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -26,16 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func closeIssueAt(t *testing.T, handler http.Handler, database *store.Store, key string, closed time.Time) {
-	t.Helper()
-	apitest.CloseIssue(t, handler, key)
-	if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", key, closed); err != nil {
-		t.Fatalf("close %s at %s: %v", key, closed, err)
-	}
-}
 
 func rateRetro(t *testing.T, handler http.Handler, project, issue, id string, generation, rating int, reason string) {
 	t.Helper()
@@ -106,9 +96,9 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	hurriedRetro := runs[7]
 	rateRetro(t, handler, "LEG", hurried, hurriedRetro, 1, 2, "The tests came last and failed twice.")
 
-	closeIssueAt(t, handler, database, fitted, fittedClosed)
-	closeIssueAt(t, handler, database, hurried, hurriedClosed)
-	closeIssueAt(t, handler, database, reviewed, reviewedClosed)
+	apitest.CloseIssueAt(t, handler, database, fitted, fittedClosed)
+	apitest.CloseIssueAt(t, handler, database, hurried, hurriedClosed)
+	apitest.CloseIssueAt(t, handler, database, reviewed, reviewedClosed)
 
 	apitest.PutPlanRecordOK(t, handler, running, uuid.NewString(), apitest.DefaultPlanBody(daemon, 1))
 	apitest.RecordRuns(t, handler, "LEG", running, apitest.Run{Kind: "step", Role: "reviewer", Place: 4, Started: new(apitest.At(200)), Ended: new(apitest.At(205)), Result: "failed"})
@@ -523,7 +513,7 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
-	closeIssueAt(t, handler, database, issue, time.Date(2026, time.November, 3, 0, 0, 0, 123456000, time.UTC))
+	apitest.CloseIssueAt(t, handler, database, issue, time.Date(2026, time.November, 3, 0, 0, 0, 123456000, time.UTC))
 	const (
 		stored = "2026-11-03T00:00:00.123456Z"
 		after  = "2026-11-03T00:00:00.123456001Z"
@@ -575,8 +565,8 @@ func TestFinishedPlansKeepSelectionsAndPageTheirIssues(t *testing.T) {
 		apitest.Run{Kind: "step", Role: "implementer", Place: 1, Started: new(apitest.At(1)), Ended: new(apitest.At(2)), Result: "failed"},
 		apitest.Run{Kind: "step", Role: "implementer", Place: 1, Started: new(apitest.At(2)), Ended: new(apitest.At(4)), Result: "passed"},
 	)
-	closeIssueAt(t, handler, database, old, apitest.At(10))
-	closeIssueAt(t, handler, database, recent, apitest.At(11))
+	apitest.CloseIssueAt(t, handler, database, old, apitest.At(10))
+	apitest.CloseIssueAt(t, handler, database, recent, apitest.At(11))
 
 	type finished struct {
 		Issue    string             `json:"issue"`
@@ -643,7 +633,7 @@ func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 	retro = apitest.RecordRuns(t, handler, "LEG", issues[5], apitest.Run{Kind: "retro", Role: "implementer", Place: 0, Started: new(apitest.At(20)), Ended: new(apitest.At(21)), Result: "passed"})
 	rateRetro(t, handler, "LEG", issues[5], retro[0], 1, 5, "The plan fit the work.")
 	for index, key := range issues {
-		closeIssueAt(t, handler, database, key, apitest.At(1000*(index+1)))
+		apitest.CloseIssueAt(t, handler, database, key, apitest.At(1000*(index+1)))
 	}
 	return handler, issues
 }

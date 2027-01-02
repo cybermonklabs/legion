@@ -173,7 +173,7 @@ func callerWrites() map[string]callerRequest {
 		return map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}
 	}))
 	lens := func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue, kind string) issues.LensInvokedForTest {
-		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+made.Key+"/lenses", map[string]any{
+		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+made.Key+"/lenses", map[string]any{
 			"kind": kind, "on": "dispatch://" + made.Key + "/spec",
 		}, "alice")
 		if invoked.Code != http.StatusCreated {

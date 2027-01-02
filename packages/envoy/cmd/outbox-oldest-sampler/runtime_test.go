@@ -181,7 +181,7 @@ func TestSamplerAppliesTheCapturedRoleDeliveryToTheActualRead(t *testing.T) {
 			t.Parallel()
 			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":`+row.delivery+`}`)
 			if got.Error != nil || got.copiesOf("owner_topic") != 1 || got.copiesOf("session") != row.copies {
-				t.Fatalf("sampler's actual reading = %+v, want the owner's topics and %d copies for the session", got, row.copies)
+				t.Fatalf("sampler's actual reading = %+v, want the owner's topic and %d copies for the session", got, row.copies)
 			}
 		})
 	}

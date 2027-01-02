@@ -78,7 +78,7 @@ func (r *scopeEndRuntime) StopTaskScope(context.Context, runtime.Locator, uint64
 	return nil
 }
 
-func (r *podUpdateRig) bootsLaunchersAgent(c supervise.Claim, wantsTask bool) *scopeEndRuntime {
+func (r *podUpdateRig) bootsLaunchersAgent(c supervise.Claim) *scopeEndRuntime {
 	r.t.Helper()
 	scopes := &scopeEndRuntime{Runtime: r.rt}
 	r.s.runtime, r.s.plan.taskEnds = scopes, &taskEnds{}
@@ -89,7 +89,7 @@ func (r *podUpdateRig) bootsLaunchersAgent(c supervise.Claim, wantsTask bool) *s
 		r.t.Fatal("the boot read no run of the launcher from the store")
 	}
 	agents := taskway.NewAgents()
-	agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, WantsTask: wantsTask})
+	agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation})
 	r.s.plan.agentRuns.agents, r.s.plan.agentRuns.runs = agents, r.s.plan.agentRegistry
 	return scopes
 }
@@ -135,7 +135,7 @@ func TestAPodUpdateWaitsForALaunchersAgentThatWaitsForItsOwnJob(t *testing.T) {
 	rig := newPodUpdateRig(t, readyWorker(worker))
 	agent := rig.claimOf(worker)
 	launch := recordsLaunchersTask(t, rig.st, agent, agent.Issue)
-	scopes := rig.bootsLaunchersAgent(agent, false)
+	scopes := rig.bootsLaunchersAgent(agent)
 	rig.s.plan.agentRuns.began(agent.Token, agent.Generation, launch.TaskLaunch)
 	rig.readsOwnJobWait(launch)
 
@@ -153,7 +153,7 @@ func TestAPodUpdateWaitsForALaunchersAgentThatWaitsForItsOwnJob(t *testing.T) {
 	wantField(t, held[len(held)-1], "unfinishedTask", worker)
 
 	next := rig.restart()
-	scopes = next.bootsLaunchersAgent(next.claimOf(worker), false)
+	scopes = next.bootsLaunchersAgent(next.claimOf(worker))
 	next.keepsThePod(scopes, "after the daemon's restart, before it read the issue")
 	next.readsOwnJobWait(launch)
 	next.keepsThePod(scopes, "after the restarted daemon read the issue")
@@ -167,15 +167,13 @@ func TestARestartedDaemonKeepsThePodOfAnOwnJobWait(t *testing.T) {
 	t.Parallel()
 	const outside = "OTHER-7"
 	for _, tc := range []struct {
-		name      string
-		issue     string
-		wantsTask bool
-		leftTeam  bool
+		name     string
+		issue    string
+		leftTeam bool
 	}{
 		{name: "in a task of another issue, which it reads after the agent's own", issue: outside},
 		{name: "in a task of another issue, until that issue holds no task of the team", issue: outside, leftTeam: true},
-		{name: "in a begun task that the agent asked for again without an answer", issue: podUpdateIssue, wantsTask: true},
-		{name: "in a begun task of another issue that the agent asked for again without an answer", issue: outside, wantsTask: true},
+		{name: "in a task that no end of a turn has named to it yet", issue: podUpdateIssue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -183,7 +181,7 @@ func TestARestartedDaemonKeepsThePodOfAnOwnJobWait(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(worker))
 			agent := rig.claimOf(worker)
 			launch := recordsLaunchersTask(t, rig.st, agent, tc.issue)
-			scopes := rig.bootsLaunchersAgent(agent, tc.wantsTask)
+			scopes := rig.bootsLaunchersAgent(agent)
 			rig.s.plan.agentRuns.began(agent.Token, agent.Generation, launch.TaskLaunch)
 			rig.readsOwnJobWait(launch)
 			rig.drifts(podUpdateDrift)
@@ -193,7 +191,7 @@ func TestARestartedDaemonKeepsThePodOfAnOwnJobWait(t *testing.T) {
 			rig.keepsThePod(scopes, "before the daemon's restart")
 
 			next := rig.restart()
-			scopes = next.bootsLaunchersAgent(next.claimOf(worker), tc.wantsTask)
+			scopes = next.bootsLaunchersAgent(next.claimOf(worker))
 			next.keepsThePod(scopes, "after the daemon's restart, before it read an issue")
 			if tc.issue != agent.Issue {
 				next.s.plan.taskEnds.read(dispatch.WorkflowSnapshot{Issue: agent.Issue}, nil)
@@ -233,7 +231,7 @@ func TestARestartedDaemonRemembersOnlyAnOpenLaunchOfTheLivingProcess(t *testing.
 				launch.BindingID); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("make the launch %s: changed %d rows (%v), want one", tc.name, tag.RowsAffected(), err)
 			}
-			rig.bootsLaunchersAgent(agent, false)
+			rig.bootsLaunchersAgent(agent)
 			ends := rig.s.plan.taskEnds
 			ends.read(dispatch.WorkflowSnapshot{Issue: agent.Issue}, nil)
 			if held := ends.boundOpen(agent); held != tc.open {
@@ -249,7 +247,7 @@ func TestARestartedDaemonRemembersOnlyAnOpenLaunchOfTheLivingProcess(t *testing.
 	}
 }
 
-func TestOnlyTheOpenWaitOfItsLaunchShowsThatAnAgentThatAskedAgainBeganTheTask(t *testing.T) {
+func TestOnlyTheOpenWaitOfItsLaunchShowsThatAnIdleAgentBeganTheTask(t *testing.T) {
 	t.Parallel()
 	agent := supervise.Claim{Token: "the-agent", Issue: podUpdateIssue, Session: "ses_agent", Generation: 3}
 	launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: podUpdateIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1},

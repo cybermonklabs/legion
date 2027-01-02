@@ -39,6 +39,7 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 	var projection core.IssueKeyProjection
 	if issue != nil {
 		projection.Issue(issue)
+		core.WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
 	}
 	keys := make([]string, 0, len(changed))
 	for i := range changed {
@@ -47,6 +48,7 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 		projection.Fields = append(projection.Fields, &entry.Parent)
 		if entry.Issue != nil {
 			projection.Issue(entry.Issue)
+			core.WithholdPriorities(ctx, &entry.Issue.Advances, &entry.Issue.AdvancesRevision)
 		}
 	}
 	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))

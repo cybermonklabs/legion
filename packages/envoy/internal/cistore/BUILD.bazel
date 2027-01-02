@@ -73,6 +73,7 @@ go_test(
         "ci_window_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
+        "current_runs_hooks_test.go",
         "decode_once_test.go",
         "e2e_helpers_test.go",
         "e2e_test.go",

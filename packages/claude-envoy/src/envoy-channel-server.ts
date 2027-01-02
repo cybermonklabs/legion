@@ -12,6 +12,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  roleClaimKey,
   type TranscriptSources,
   topicForms,
   zodSchemaApi,
@@ -4214,6 +4215,7 @@ function installRecordRestore(
       stopping: () => vars.shuttingDown || vars.recorded !== active,
       waits: outage.waits,
       runningTurns,
+      endsOnNative: (identity) => vars.native?.untilEnded(identity),
       markStarted: (attemptKey) =>
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
     })
@@ -4450,7 +4452,22 @@ function installRoleRecord(
     })
   }
 
+  let leftRole: string | undefined
+  const awaitsRole = (role: string): boolean => {
+    if (leftRoleHandoff === undefined) return false
+    const from = vars.roleTransferFrom ?? identity.id
+    return sameRole(role, leftRole) || (from !== identity.id && sameRole(role, vars.heldRole))
+  }
+  const isToldByTransport = (role: string): boolean =>
+    vars.native?.stands() === true && !awaitsRole(role)
+
   const endRoleWait = async (): Promise<void> => {
+    const role = leftRole
+    leftRole = undefined
+    const kept = [vars.heldRole, requestedRole]
+    if (role !== undefined && !kept.some((each) => sameRole(role, each))) {
+      registry()?.giveUpClaim?.(role)
+    }
     vars.roleAwaited = undefined
     if (leftRoleHandoff === undefined) return
     await dropRoleRecord(leftSessionFile(leftRoleHandoff, identity.id))
@@ -4789,8 +4806,9 @@ function installRoleRecord(
 
   const loseRole = async (role: string, holder: string, file: string): Promise<void> => {
     const sessionID = identity.id
+    const isTold = isToldByTransport(role)
     await dropLostRole(role, file)
-    if (vars.native?.stands() === true) return
+    if (isTold) return
     tellOfRole(role, lostRoleText(role, holder), sessionID)
   }
 
@@ -4828,7 +4846,7 @@ function installRoleRecord(
     })
     if (vars.shuttingDown) return "pending"
     if (!claim.claimed && claim.holder !== sessionID) {
-      if (vars.native?.stands() !== true) {
+      if (!isToldByTransport(role)) {
         tellOfRole(
           role,
           `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
@@ -4875,10 +4893,10 @@ function installRoleRecord(
     return settled
   }
 
-  const waitForRole = (role: string, from: string): "awaited" => {
+  const waitForRole = (role: string, from: string, holder: string): "awaited" => {
     const { since, isTold } = vars.roleAwaited ?? { since: Date.now(), isTold: false }
     const isToBeTold = !isTold && Date.now() - since > ROLE_CLAIM_WAIT_MS
-    if (isToBeTold) tellOfRole(role, lostRoleText(role, from), identity.id)
+    if (isToBeTold) tellOfRole(role, lostRoleText(role, holder), identity.id)
     vars.roleAwaited = { role, from, since, isTold: isTold || isToBeTold }
     return "awaited"
   }
@@ -4903,15 +4921,24 @@ function installRoleRecord(
       return "settled"
     }
     const sessionID = identity.id
+    const isNative = vars.native?.stands() === true
+    const isLeft = leftRoleHandoff !== undefined && persisted.session_id !== sessionID
+    if (isLeft) leftRole = persisted.role
     const claim = await claimHeldRole(persisted.role, persisted)
     if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
       const { holder } = claim
       if (holder === sessionID) return "pending"
-      if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
-      else if (leftRoleHandoff !== undefined && vars.native?.stands() !== true) {
-        return waitForRole(persisted.role, previousSessionID)
+      const isUnnamed = isNative && holder === UNNAMED_HOLDER
+      if (isLeft && (isUnnamed || holder === persisted.session_id)) {
+        if (sameRole(persisted.role, vars.heldRole)) {
+          vars.heldRole = undefined
+          endRole({ identity, vars, followedTopics, role: persisted.role })
+        }
+        const named = isUnnamed ? holder : previousSessionID
+        return waitForRole(persisted.role, previousSessionID, named)
       }
+      if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
@@ -5056,6 +5083,7 @@ function installRoleRecord(
     leftSession,
     reassertRole,
     transferRole,
+    awaitsRole,
   }
 }
 
@@ -5306,6 +5334,7 @@ interface NativeHostScope extends ChannelSetupPart, RelayPart, RecordRestorePart
   readonly adoptRegisteredInterests: () => Promise<void>
   readonly requestHeartbeat: () => void
   readonly watchConnection: (connection: ChannelConnection) => void
+  readonly awaitsRole: RoleRecordPart["awaitsRole"]
 }
 
 function nativeChannelHost(
@@ -5409,6 +5438,7 @@ function nativeChannelHost(
     },
     asked: () => userTopics.asked(),
     pathMoved: scope.requestHeartbeat,
+    awaitsRole: ({ project, role }) => scope.awaitsRole(roleClaimKey(project, role)),
     async tell(runtime, delivery, error) {
       const told = await runtime.answer(delivery, { error }, (client) =>
         deliveryReply(delivery, { error }, runtime.binding.sessionId, client),
@@ -5505,6 +5535,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     leftSession,
     reassertRole,
     transferRole,
+    awaitsRole,
     adoptHandoff,
   } = {
     ...channelSetupPart,
@@ -5627,6 +5658,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         adoptRegisteredInterests,
         requestHeartbeat,
         watchConnection,
+        awaitsRole,
       }),
     )
   }
