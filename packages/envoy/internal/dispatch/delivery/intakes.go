@@ -68,18 +68,19 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // A caller names only the fields it sets, so a dependency one caller adds leaves every other caller,
 // the tests among them, unedited.
 type IntakeDeps struct {
-	Connect     func(name string) (*bus.Client, error)
-	Pool        *store.Pool
-	Leases      IntakeLeases
-	GitHub      *githubapp.Client
-	Broker      *events.Broker
-	Pushes      ArchitectureImports
-	Attributor  *Attributor
-	WindowRepos []string
-	WindowCI    CIRecords
-	Cancels     []cancel.Entry
-	Projections *ProjectionTimer
-	Outcomes    *EventOutcomes
+	Connect            func(name string) (*bus.Client, error)
+	Pool               *store.Pool
+	Leases             IntakeLeases
+	GitHub             *githubapp.Client
+	Broker             *events.Broker
+	Pushes             ArchitectureImports
+	Attributor         *Attributor
+	WindowRepos        []string
+	WindowCI           CIRecords
+	Cancels            []cancel.Entry
+	Projections        *ProjectionTimer
+	Outcomes           *EventOutcomes
+	AuthorityRetryWake <-chan struct{}
 }
 
 func (deps IntakeDeps) missing() []string {
@@ -130,6 +131,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes
+	intake.authorityWake = deps.AuthorityRetryWake
 	var running sync.WaitGroup
 	running.Go(func() { intake.Run(ctx) })
 	return sync.OnceFunc(func() {

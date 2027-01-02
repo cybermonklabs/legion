@@ -154,10 +154,9 @@ One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/
 - **Handed back to NATS:** a part with any other failure.
   After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
-Three parts are not kept.
+Two failures have special rules.
 A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
 The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
-A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
 A settlement goes back without a limit while the completion times of the head's older CI runs could not be read, because only its next delivery reads them.
 
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
@@ -165,6 +164,23 @@ It writes that repair row last, so that an event that goes back leaves none behi
 The acknowledgement of such an event says `give_up` in its `envoy.durable_ack` line, because no later pass applies the event: the repair reads from GitHub what it names.
 An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
+
+The intake saves a GitHub grant in `delivery_owed_envelopes` before trying to mark its architecture sources.
+For other GitHub access events, it starts by applying the access change and saves the envelope if that write fails.
+Once the save commits, the intake acknowledges the notification.
+The worker marks a new grant as soon as it can and retries failures after 10 seconds.
+These attempts use no notification delivery slot and send no requests to GitHub.
+The limit of 30 attempts includes the first write.
+A permanently invalid or exhausted write keeps its payload and last error with `next_attempt_at` set to `infinity`.
+The `gave_up` outcome and its error log identify the stopped write.
+
+To recover with a database role that can update `delivery_owed_envelopes`, look up the delivery by `delivery_guid`.
+Stopped rows have `next_attempt_at = 'infinity'`. Their `last_error` gives the cause.
+After repairing the cause, set the row's `attempts` to `0` and `next_attempt_at` to `now()`.
+In the same transaction, call `pg_notify('dispatch_delivery_authority_retry', '')` to wake the holder.
+When PostgreSQL temporarily refuses to save an envelope, the intake hands it back for 10 seconds, up to the same 30-delivery limit.
+If PostgreSQL refuses the saved values or the limit expires before the save succeeds, the give-up log includes the payload, subject, and delivery ID for reconstructing the row.
+Builds from before this change cannot apply saved access envelopes and may expire them after 28 days. Keep a copy of those rows if a rollback needs to last that long.
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.

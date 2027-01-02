@@ -127,6 +127,7 @@ func (state *startupState) configureWakes() {
 		legionSettings:         legionSettingsWake,
 		gitHubReads:            gitHubReadsWake,
 		gitHubAuthority:        gitHubAuthorityWake,
+		authorityRetry:         wakeFor(jobDeliveryIntakes, delivery.AuthorityRetryChannel),
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
 		leftBlockIndexes:       leftBlockIndexes,

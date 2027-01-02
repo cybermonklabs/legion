@@ -18,6 +18,7 @@ import (
 )
 
 var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reaches were not marked")
+var errGrantNotSaved = errors.New("the GitHub grant was not saved for marking")
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
@@ -36,6 +37,17 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
 		if in.pushes == nil || event.Kind == githubauthorityevents.KindInstallationRepositories && len(event.AddedRepositories) == 0 {
+			return nil
+		}
+		if ctx.Value(authorityRetryKey{}) == nil {
+			saved, err := saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, envelope.Topic,
+				envelope.Payload, "", envelopeReceivedAt(envelope))
+			if err != nil {
+				return fmt.Errorf("%w: %w", errGrantNotSaved, err)
+			}
+			if saved {
+				in.wakeAuthorityRetries()
+			}
 			return nil
 		}
 		if err := in.markGrant(ctx, event); err != nil {
@@ -59,7 +71,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 		return fmt.Errorf("end the authority that a GitHub event ends (%s %s): %w", event.Kind, event.Action, err)
 	}
 	if !applied {
-		in.tuning.log.Info("dispatch delivery: a GitHub authority event's delivery was applied before; it ends nothing again",
+		in.tuning.log.Info("dispatch delivery: a GitHub authority event was applied before or saved for retry",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action)
 		return nil
 	}
@@ -80,7 +92,7 @@ func (in *Intake) markGrant(ctx context.Context, event githubauthorityevents.Eve
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+	claimed, err := claimAuthorityEffect(ctx, tx)
 	if err != nil || !claimed {
 		return err
 	}
@@ -97,7 +109,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change github.Authorit
 		return false, ended, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+	claimed, err := claimAuthorityEffect(ctx, tx)
 	if err != nil || !claimed {
 		return false, ended, err
 	}
