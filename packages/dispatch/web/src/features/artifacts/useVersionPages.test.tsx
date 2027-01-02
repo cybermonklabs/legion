@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { noAnswer } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { artifact } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
@@ -156,6 +156,21 @@ test.each(PICKERS)(
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(focusedName(trigger, "the list's trigger")).toBe("the list's trigger");
+  }
+);
+
+test.each(PICKERS)(
+  "in %s, Retry loading versions pressed with a key gives the focus to the open list's search once Dispatch refuses the read and takes it away",
+  async (_where, picker) => {
+    read.mockRejectedValue(noAnswer());
+    const { button, user } = await openVersions(picker, "Retry loading versions");
+    read.mockRejectedValue(refusal());
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load older versions.");
+    expect(screen.getByRole("combobox", { name: "Search versions" })).toHaveFocus();
   }
 );
 

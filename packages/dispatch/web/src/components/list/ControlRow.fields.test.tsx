@@ -448,12 +448,12 @@ test.each(
     (["a key", "a click"] as const).flatMap((by) => [
       { ...list, answer: undefined, by, ending: "lands", focus: "the search box" },
       { ...list, answer: noAnswer(), by, ending: "gets no answer", focus: "Retry" },
-      { ...list, answer: refusal(), by, ending: "is refused", focus: "Retry" },
+      { ...list, answer: refusal(), by, ending: "is refused", focus: "the search box" },
     ])
   )
 )(
   "Retry of a people list that $before, pressed by $by, stays with the focus, held, while the list is read, and the focus is on $focus once that read $ending",
-  async ({ answer, by, known }) => {
+  async ({ answer, by, focus, known }) => {
     const stopFixup = emulateChromiumFocusFixup();
     const user = userEvent.setup();
     const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -509,7 +509,9 @@ test.each(
         expect(shown()).toEqual(
           answer === undefined
             ? { error: false, focus: "Search people", held: false, retry: undefined }
-            : { error: true, focus: "Retry", held: false, retry: "Retry" }
+            : focus === "Retry"
+              ? { error: true, focus: "Retry", held: false, retry: "Retry" }
+              : { error: true, focus: "Search people", held: false, retry: undefined }
         )
       );
       expect(screen.queryAllByRole("option").map((option) => option.textContent)).toEqual(

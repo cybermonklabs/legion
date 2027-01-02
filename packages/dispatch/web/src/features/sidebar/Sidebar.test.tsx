@@ -181,11 +181,11 @@ test("the selected pinned agent's row marks the current page once", async () => 
 });
 
 test.each([
-  { ending: "gets no answer", failure: noAnswer() },
-  { ending: "is refused", failure: refusal() },
+  { ending: "gets no answer", failure: noAnswer(), offers: "a Retry" },
+  { ending: "is refused", failure: refusal(), offers: "no Retry" },
 ])(
-  "a refresh of the pinned agents that $ending keeps the rows and the count, says so, and puts Retry above them",
-  async ({ failure }) => {
+  "a refresh of the pinned agents that $ending keeps the rows and the count, and says so above them, with $offers",
+  async ({ failure, offers }) => {
     const { getMyAgentState, queryClient } = renderRail({ agentState: pins });
 
     await waitFor(() => expect(rowTexts()).toHaveLength(3));
@@ -195,13 +195,16 @@ test.each([
     const region = screen.getByRole("region", { name: "Pinned agents" });
     const alert = await within(region).findByRole("alert");
     expect(alert).toHaveTextContent("Could not refresh pinned agents.");
-    const retry = within(region).getByRole("button", { name: "Retry agents" });
+    const retry = within(region).queryByRole("button", { name: "Retry agents" });
+    expect(retry === null ? "no Retry" : "a Retry").toBe(offers);
     expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
     const first = within(region).getByRole("link", { name: "Running Planner" });
-    expect(retry.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(alert.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     getMyAgentState.mockResolvedValue(pins);
-    await userEvent.setup().click(retry);
+    if (retry === null) {
+      await act(() => queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    } else await userEvent.setup().click(retry);
     await waitFor(() => expect(within(region).queryByRole("alert")).toBeNull());
     expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
   }
@@ -240,6 +243,32 @@ test("a first read of the pinned agents that fails stands in place of the rows, 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
   expect(within(region).queryByRole("alert")).toBeNull();
 });
+
+test.each(["never loaded", "loaded before"] as const)(
+  "Retry of pinned agents that %s, pressed with a key, leaves the focus in the side bar once Dispatch refuses the read",
+  async (before) => {
+    const loaded = before === "loaded before";
+    const { getMyAgentState, queryClient } = renderRail({
+      agentState: loaded ? pins : noAnswer(),
+    });
+    if (loaded) {
+      await waitFor(() => expect(rowTexts()).toHaveLength(3));
+      getMyAgentState.mockRejectedValue(noAnswer());
+      await act(() => queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    }
+    const region = await screen.findByRole("region", { name: "Pinned agents" });
+    const retry = await within(region).findByRole("button", { name: "Retry agents" });
+    getMyAgentState.mockRejectedValue(refusal());
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(within(region).getByRole("alert")).toHaveTextContent(
+      loaded ? "Could not refresh pinned agents." : "Could not load pinned agents."
+    );
+    expect(screen.getByRole("navigation")).toContainElement(document.activeElement as HTMLElement);
+  }
+);
 
 test("pinned agents that Dispatch refuses are named, with no Retry", async () => {
   renderRail({ agentState: new ApiError(403, { code: "FORBIDDEN", error: "no" }) });

@@ -37,6 +37,9 @@ export function NavSection({
   const foldButton = () =>
     (section.current ?? next?.current)?.querySelector<HTMLButtonElement>("button[aria-expanded]");
   const handOn = useFocusHandOff(foldButton);
+  const out = read.fetchStatus !== "idle";
+  const [failure, setFailure] = useState({ out, times: 0 });
+  if (failure.out !== out) setFailure({ out, times: failure.times + (out ? 0 : 1) });
   if (empty) return null;
 
   function fold(next: boolean) {
@@ -55,6 +58,7 @@ export function NavSection({
         <QueryError
           callerMovesFocus
           error={read.error}
+          failure={failure.times}
           landing={foldButton}
           message={`${read.replaced ? "Could not load" : "Could not refresh"} ${words}.`}
           onRetry={() => void read.refetch()}

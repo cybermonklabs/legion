@@ -867,65 +867,43 @@ const READ_AGAIN = timelineRead([
   timelineTask("z", { label: "Ship it.", needs: ["g"] }),
 ]);
 
-test("after the connection is lost the timeline draws nothing of the answer read before, says it loads and keeps its height, and then gives back the focused row, the open folds and the open details", async () => {
+test("after the connection is lost the timeline keeps what it drew, with the focused row, the open folds and the open details, while it is read again and after the read", async () => {
   const user = userEvent.setup();
   const again = Promise.withResolvers<IssueTimeline>();
   const client = freshClient();
   const view = renderTimeline(READ_AGAIN, {}, client);
   const fetched = spyOn(api, "getIssueTimeline").mockReturnValue(again.promise);
-  const measured = spyOn(timelineSection(view), "getBoundingClientRect").mockReturnValue(
-    DOMRect.fromRect({ height: 480, width: 900 })
-  );
+  const drawnRows = () =>
+    [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+      row.getAttribute("data-timeline-task")
+    );
+  const drawn = ["Write the parser", "Implement", TIMELINE_WORDS.agents, "Change 4"];
+  const expectKeptTimeline = (when: string) => {
+    expect(drawnRows(), when).toEqual(["a", "+b", "b", "c", "d", "e", "f", "g", "z"]);
+    expect([focusedRow(), shutOf(view, "a")], when).toEqual(["a", false]);
+    expect(
+      drawn.filter((words) => !pageSays(view).includes(words)),
+      when
+    ).toEqual([]);
+    expect(view.queryByRole("status"), when).toBeNull();
+  };
   try {
     await user.click(rowOf(view, "+b"));
     const track = rowOf(view, "a").querySelector("[data-timeline-track]");
     if (track === null) throw new Error("row a draws no track");
     await user.click(track);
-    expect([focusedRow(), shutOf(view, "a")]).toEqual(["a", false]);
-    expect(rowOf(view, "a").querySelector("a[href]"), "row a holds no link").not.toBeNull();
-    const rows = [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
-      row.getAttribute("data-timeline-task")
-    );
-    expect(rows).toEqual(["a", "+b", "b", "c", "d", "e", "f", "g", "z"]);
-    const before = ["Write the parser", "Implement", TIMELINE_WORDS.agents, "Change 4"];
-    expect(before.filter((words) => !pageSays(view).includes(words))).toEqual([]);
-    expect(view.container.querySelectorAll("[data-timeline-run]").length).toBeGreaterThan(0);
+    expectKeptTimeline("before the connection is lost");
 
     act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
-    const reading = timelineSection(view);
-    expect(
-      before.filter((words) => pageSays(view).includes(words)),
-      "the page still draws the answer read before"
-    ).toEqual([]);
-    expect(
-      view.container.querySelectorAll(
-        "[data-timeline-task], [data-timeline-run], [data-timeline-agents]"
-      )
-    ).toHaveLength(0);
-    expect(view.getByRole("status").textContent).toBe(TIMELINE_WORDS.loading);
-    expect(view.getByRole("tree", { name: TIMELINE_WORDS.tasks }).getAttribute("aria-busy")).toBe(
-      "true"
-    );
-    expect(reading.style.minHeight).toBe("480px");
-    expect(document.activeElement, "the focus did not move to the timeline").toBe(reading);
+    expectKeptTimeline("while the timeline is read again");
 
     await act(async () => again.resolve(READ_AGAIN));
-    await waitFor(() => expect(focusedRow()).toBe("a"));
-    expect(
-      [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
-        row.getAttribute("data-timeline-task")
-      ),
-      "the fold the reader opened is shut"
-    ).toEqual(rows);
-    expect(shutOf(view, "a"), "the details the reader opened are shut").toBe(false);
-    expect(timelineSection(view)).toBe(reading);
-    expect(reading.style.minHeight).toBe("");
-    expect(view.queryByRole("status")).toBeNull();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expectKeptTimeline("after the read");
   } finally {
     view.unmount();
     fetched.mockRestore();
-    measured.mockRestore();
   }
 });
 
@@ -1058,11 +1036,9 @@ test("a timeline read again does not land again on the row the page asked for", 
   try {
     expect(landed).toEqual(["a"]);
     act(() => refreshQueries(client, lostConnectionReads));
-    await waitFor(() => expect(view.queryByRole("status")).not.toBeNull());
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-timeline-task="a"]')).not.toBeNull()
-    );
-    expect(fetched).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(rowOf(view, "a")).toBeTruthy();
     expect(landed).toEqual(["a"]);
   } finally {
     view.unmount();

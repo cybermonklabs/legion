@@ -10,6 +10,8 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../../__tests__/display-trees";
 import { onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
+import { expectWords, pressHeld } from "../../../__tests__/held-press";
+import { noAnswer, refusal } from "../../../__tests__/kept-page";
 import { ApiError, api } from "../../../api/client";
 import { lostConnectionReads } from "../../../api/event-refresh";
 import {
@@ -1952,7 +1954,7 @@ function runsDrawn(view: RenderResult): number {
 }
 
 test.each(["tasks"] as const)(
-  "after the connection is lost, the Plan view's %s keeps its rows, its switch and the focused row while Legion's runs are read again, says that they load, and draws nothing of the runs read before",
+  "after the connection is lost, the Plan view's %s keeps its rows, its switch, the focused row and the runs read before while Legion's runs are read again, and after that",
   async (shown) => {
     setViewport(1440);
     const again = Promise.withResolvers<IssueSteps>();
@@ -1965,31 +1967,29 @@ test.each(["tasks"] as const)(
       await settled();
       if (shown === "tasks") await showSteps(view);
       const rows = rowIds(view.container);
-      expect(runsDrawn(view)).toBeGreaterThan(0);
+      const runs = runsDrawn(view);
+      expect(runs).toBeGreaterThan(0);
       act(() => rowOf(view, "t2").focus());
       expect(focusedRow()).toBe(D("t2"));
 
       act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
       await settled();
-      expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
-      expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
-      expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe(
-        String(shown === "tasks")
-      );
-      expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
-      expect(planBody(view)?.getAttribute("aria-busy")).toBe("true");
-      expect(view.getByText(ANSWER_LINES.steps_loading)).toHaveAttribute("role", "status");
+      const expectSame = () => {
+        expect(rowIds(view.container)).toEqual(rows);
+        expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+        expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe(
+          String(shown === "tasks")
+        );
+        expect(runsDrawn(view), "a run read before the connection was lost went").toBe(runs);
+        expect(planBody(view)?.getAttribute("aria-busy")).not.toBe("true");
+        expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
+      };
+      expectSame();
 
       await act(async () => again.resolve(runningSteps()));
-      await waitFor(() =>
-        expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading)
-      );
       await settled();
-      expect(rowIds(view.container)).toEqual(rows);
-      expect(runsDrawn(view)).toBeGreaterThan(0);
-      expect(planBody(view)?.getAttribute("aria-busy")).not.toBe("true");
-      expect(focusedRow()).toBe(D("t2"));
+      expectSame();
     } finally {
       view.unmount();
       listSteps.mockRestore();
@@ -2036,50 +2036,114 @@ test("after the connection is lost, a steps read that is refused says so with it
   }
 });
 
-test("after the connection is lost, the Plan view's timeline draws none of the rows read before while it is read again, the focus waits on the timeline and goes back to its row, and the switch stays", async () => {
-  setViewport(1440);
-  const steps = Promise.withResolvers<IssueSteps>();
-  const timeline = Promise.withResolvers<IssueTimeline>();
-  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
-  const reads = spyOn(api, "getIssueTimeline").mockReturnValue(timeline.promise);
-  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
-  const names = spyNames();
-  const client = slotClient({ steps: runningSteps(), timeline: TWO_TASKS });
-  const view = renderSlot(client, issueRead());
-  try {
-    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
-    act(() => view.container.querySelector<HTMLElement>('[data-timeline-task="t2"]')?.focus());
-    expect(focusedTimelineRow()).toBe("t2");
+test.each([
+  ["is answered", undefined],
+  ["gets no answer", noAnswer()],
+  ["is refused", refusal()],
+] as const)(
+  "after the connection is lost, the Plan view's timeline keeps its rows, the focused row and the switch while it is read again, and only a refused read takes the rows: the read %s",
+  async (_ending, failure) => {
+    setViewport(1440);
+    const timeline = Promise.withResolvers<IssueTimeline>();
+    const listSteps = spyOn(api, "listSteps").mockResolvedValue(runningSteps());
+    const reads = spyOn(api, "getIssueTimeline").mockReturnValue(timeline.promise);
+    const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+    const names = spyNames();
+    const client = slotClient({ steps: runningSteps(), timeline: TWO_TASKS });
+    const view = renderSlot(client, issueRead());
+    const expectRows = (when: string) => {
+      expect(timelineRows(view.container), when).toEqual(["t1", "t2"]);
+      expect(focusedTimelineRow(), when).toBe("t2");
+      expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed"), when).toBe(
+        "false"
+      );
+      expect(view.container.textContent, when).not.toContain(TIMELINE_WORDS.loading);
+      expect(view.container.textContent, when).not.toContain(TIMELINE_WORDS.unreadable);
+    };
+    try {
+      await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+      act(() => view.container.querySelector<HTMLElement>('[data-timeline-task="t2"]')?.focus());
 
-    act(() => refreshQueries(client, lostConnectionReads));
-    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
-    await settled();
-    expect(
-      timelineRows(view.container),
-      "a row read before the connection was lost is drawn"
-    ).toEqual([]);
-    expect(document.activeElement, "the focus does not wait on the timeline").toBe(
-      view.container.querySelector("[data-timeline]")
-    );
-    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
-    expect(view.getByText(TIMELINE_WORDS.loading)).toHaveAttribute("role", "status");
+      act(() => refreshQueries(client, lostConnectionReads));
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+      await settled();
+      expectRows("while the timeline is read again");
 
-    await act(async () => {
-      steps.resolve(runningSteps());
-      timeline.resolve(TWO_TASKS);
-    });
-    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
-    expect(focusedTimelineRow(), "the focus did not go back to its row").toBe("t2");
-    expect(view.container.textContent).not.toContain(TIMELINE_WORDS.loading);
-    expect(listSteps).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    listSteps.mockRestore();
-    reads.mockRestore();
-    blocks.mockRestore();
-    names.mockRestore();
+      await act(async () =>
+        failure === undefined ? timeline.resolve(TWO_TASKS) : timeline.reject(failure)
+      );
+      await settled();
+      if (failure?.status !== 403) {
+        expectRows("after the read");
+        return;
+      }
+      expect(timelineRows(view.container)).toEqual([]);
+      expect(view.getByText(TIMELINE_WORDS.unreadable)).toBeVisible();
+      expect(document.activeElement).toHaveAccessibleName("Retry");
+    } finally {
+      view.unmount();
+      listSteps.mockRestore();
+      reads.mockRestore();
+      blocks.mockRestore();
+      names.mockRestore();
+    }
   }
-});
+);
+
+for (const [name, method, queryKey, line] of [
+  ["timeline", "getIssueTimeline", issueTimelineQuery(KEY).queryKey, TIMELINE_WORDS.unreadable],
+  [
+    "milestones",
+    "getIssueMilestones",
+    issueMilestonesQuery(KEY).queryKey,
+    TIMELINE_WORDS.milestones_unreadable,
+  ],
+] as const) {
+  test(`Retry of the ${name}, whose first read got no answer, keeps the focus and says that it is busy while it reads, stays when no answer comes again, and hands the focus to the page's rows once it is answered`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+    const names = spyNames();
+    const client = slotClient({ timeline: TWO_TASKS });
+    client.removeQueries({ exact: true, queryKey });
+    const read = spyOn(api, method).mockRejectedValueOnce(noAnswer());
+    const view = renderSlot(client, issueRead());
+    try {
+      const retry = await view.findByRole("button", { name: "Retry" });
+      for (const answers of [false, true]) {
+        const answer = Promise.withResolvers<never>();
+        read.mockReturnValue(answer.promise);
+        const before = read.mock.calls.length;
+        await pressHeld(user, retry, {
+          busy: { words: "Retrying…" },
+          name: "Retry",
+          sent: () => read.mock.calls.length - before,
+        });
+        expect(view.getByText(line)).toBeVisible();
+        await act(async () =>
+          answers
+            ? answer.resolve((name === "timeline" ? TWO_TASKS : []) as never)
+            : answer.reject(noAnswer())
+        );
+        await settled();
+        if (answers) continue;
+        expect(retry).toHaveFocus();
+        expectWords(retry, { words: "Retry" });
+      }
+      expect(view.queryByText(line)).toBeNull();
+      expect(timelineRows(view.container)).toEqual(["t1", "t2"]);
+      expect(
+        view.container.querySelector("[data-timeline]")?.contains(document.activeElement),
+        `the focus is on ${document.activeElement?.tagName}`
+      ).toBe(true);
+    } finally {
+      view.unmount();
+      read.mockRestore();
+      blocks.mockRestore();
+      names.mockRestore();
+    }
+  });
+}
 
 test("after the connection is lost, a refused steps read draws nothing over the timeline, which keeps its rows and the focus", async () => {
   setViewport(1440);

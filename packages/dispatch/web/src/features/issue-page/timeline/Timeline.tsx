@@ -6,7 +6,7 @@ import type {
   TimelineTask,
 } from "@legion/contracts/dispatch-api-v2";
 import { DisclosureButton } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type ReactNode,
@@ -26,6 +26,7 @@ import { LoadingLine } from "../../../components/LoadingLine";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttPlanned } from "../../../theme/classes";
 import { useReadAgainFocus } from "../../doc/read-again-focus";
+import { standsFailed } from "../../refs/reference-target";
 import { ENTRY_CONTROLS } from "../../shell/roving";
 import { useMediaQuery } from "../../shell/useDialog";
 import { pageChrome } from "../page-marks";
@@ -39,7 +40,7 @@ import {
 } from "../plan-filter/gantt-rows";
 import { axisOf, dayEnd, type WallClock, wallClock } from "../plan-filter/gantt-time";
 import { planOrder } from "../plan-filter/plan-order";
-import { FailedReadLine } from "../slots/failed-read-line";
+import { RefusedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { useMilestonesShown } from "./milestone-due-write";
 import {
@@ -158,8 +159,8 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const milestonesQuery = issueMilestonesQuery(issueKey);
   const milestones = useRowAnswer(milestonesQuery.queryKey, useQuery(milestonesQuery));
   const shownMilestones = useMilestonesShown(issueKey, milestones.data);
-  const milestonesFailed = milestones.isError && milestones.data === undefined;
-  const readingAgain = read.data === undefined && read.isFetched && !read.isError;
+  const failed = standsFailed(read);
+  const readingAgain = read.data === undefined && read.isFetched && !failed;
   const section = useRef<HTMLElement | null>(null);
   const place = useRef<ChartPlace | undefined>(undefined);
   const placing = useRef(false);
@@ -183,6 +184,7 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   }, []);
   const focus = useReadAgainFocus({
     attribute: "data-timeline-task",
+    goneRow: "holder",
     holder: section,
     land: (element) => {
       const held = heldRun.current;
@@ -236,9 +238,11 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
           </>
         ) : (
           <>
-            {milestonesFailed ? (
-              <FailedReadLine
+            {standsFailed(milestones) ? (
+              <RefusedReadLine
+                error={milestones.error}
                 failure={milestones.errorUpdateCount}
+                hashes={[hashKey(milestonesQuery.queryKey)]}
                 message={TIMELINE_WORDS.milestones_unreadable}
                 onRetry={() => void milestones.refetch()}
                 retrying={milestones.fetchStatus !== "idle"}
@@ -258,10 +262,12 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
       </section>
     );
   }
-  return read.isError ? (
+  return failed ? (
     <div className="contents" ref={failedBox}>
-      <FailedReadLine
+      <RefusedReadLine
+        error={read.error}
         failure={read.errorUpdateCount}
+        hashes={[hashKey(timelineQuery.queryKey)]}
         message={TIMELINE_WORDS.unreadable}
         onRetry={() => void read.refetch()}
         retrying={read.fetchStatus !== "idle"}
