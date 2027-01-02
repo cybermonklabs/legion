@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import { useLocation } from "react-router-dom";
-import { artifactBlocksQuery } from "../../api/queries";
+import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -37,7 +37,7 @@ import {
 import { stepVariant } from "../steps/steps-model";
 import { BoundTaskRuns } from "./PlanChildRuns";
 import { newestRun, planRuns } from "./plan-runs";
-import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
+import { cardChild, type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 import { useRunsFold } from "./runs-fold";
 
 function BlockLink({
@@ -200,11 +200,13 @@ function ChildLink({
 }
 
 function Task({
+  child,
   children,
   recordedNeeds,
   task,
   targets,
 }: {
+  child: PlanTask["child"];
   children: ReactNode;
   recordedNeeds: boolean;
   task: PlanTask;
@@ -217,8 +219,8 @@ function Task({
       data-testid="plan-task"
     >
       <BlockLink reference={task.reference} target={targets.get(task.reference)} />
-      {task.child === undefined ? null : (
-        <ChildLink child={task.child} target={targets.get(task.child.reference)} />
+      {child === undefined ? null : (
+        <ChildLink child={child} target={targets.get(child.reference)} />
       )}
       <Pointers
         label="Serves"
@@ -273,10 +275,6 @@ function Tasks({
   const tasks = useMemo(() => planTasks(artifact, data), [artifact, data]);
   const names = useMemo(() => planTaskNamesQuery(tasks), [tasks]);
   const named = useQuery({ ...names, ...EVENT_FRESH }).data;
-  const targets = useMemo(
-    () => new Map(named?.targets.map((target) => [target.ref, target])),
-    [named]
-  );
 
   const [legacyTarget, setLegacyTarget] = useState<{
     arrival: string;
@@ -294,9 +292,36 @@ function Tasks({
   const addressedRun = bare?.run;
   const target =
     addressed ?? (bare === undefined ? undefined : (addressedRun?.task ?? tasks[0]?.id));
-  const { cardRuns, children, otherTasks } = useMemo(
+  const { bindings, cardRuns, otherTasks } = useMemo(
     () => planRuns(query.data, artifact, new Set(tasks.map((task) => task.id))),
     [artifact, query.data, tasks]
+  );
+  const cardChildren = useMemo(
+    () => new Map(tasks.map((task) => [task.id, cardChild(task, bindings)])),
+    [bindings, tasks]
+  );
+  const registeredNames = useMemo(
+    () =>
+      referenceTargetsQuery(
+        tasks.flatMap((task) => {
+          const child = cardChildren.get(task.id);
+          return child === undefined || child.reference === task.child?.reference
+            ? []
+            : [child.reference];
+        })
+      ),
+    [cardChildren, tasks]
+  );
+  const registeredNamed = useQuery({ ...registeredNames, ...EVENT_FRESH }).data;
+  const targets = useMemo(
+    () =>
+      new Map(
+        [...(named?.targets ?? []), ...(registeredNamed?.targets ?? [])].map((target) => [
+          target.ref,
+          target,
+        ])
+      ),
+    [named, registeredNamed]
   );
   const targetRows = target === undefined ? undefined : cardRuns.get(target)?.rows;
   const targetInHistory =
@@ -373,11 +398,12 @@ function Tasks({
       <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
         {tasks.map((task) => {
           const runs = cardRuns.get(task.id);
-          const child = children.get(task.id);
+          const child = cardChildren.get(task.id);
           const shownRuns = runs ?? { needs: null, planned: [], rows: [], task: task.id };
           const cardAddressed = active && target === task.id && otherTarget === undefined;
           return (
             <Task
+              child={child}
               key={task.id}
               recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
               task={task}
@@ -394,7 +420,7 @@ function Tasks({
                 {query.data === undefined ? null : child === undefined ? (
                   <TaskSection task={shownRuns} />
                 ) : (
-                  <BoundTaskRuns active={active} child={child} runs={shownRuns} />
+                  <BoundTaskRuns active={active} child={child.key} runs={shownRuns} />
                 )}
               </RunDisclosure>
             </Task>

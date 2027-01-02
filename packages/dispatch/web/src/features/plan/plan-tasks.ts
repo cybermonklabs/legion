@@ -19,11 +19,24 @@ export interface PlanTask {
   readonly child?: { readonly key: string; readonly reference: string };
 }
 
+function issueChild(key: string): NonNullable<PlanTask["child"]> {
+  return { key, reference: buildDispatchReference({ key, kind: "issue" }) };
+}
+
 function boundChild(block: ArtifactBlock): PlanTask["child"] {
   const value = block.attributes?.find((attribute) => attribute.name === "issue")?.value;
   const route = typeof value === "string" ? parseNodeReference(value) : undefined;
   if (route?.kind !== "issue") return undefined;
-  return { key: route.key, reference: buildDispatchReference({ key: route.key, kind: "issue" }) };
+  return issueChild(route.key);
+}
+
+export function cardChild(
+  task: PlanTask,
+  bindings: ReadonlyMap<string, string | null>
+): PlanTask["child"] {
+  const bound = bindings.get(task.id);
+  if (bound === undefined) return task.child;
+  return bound === null ? undefined : issueChild(bound);
 }
 
 export function planTasks(
