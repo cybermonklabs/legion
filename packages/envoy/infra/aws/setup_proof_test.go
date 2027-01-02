@@ -136,6 +136,7 @@ func newAWSSetup(t *testing.T) *awsSetup {
 	}), "example-fanout-task")
 	s.reads = taskOf(t, constructed(t, "envoy-infra:aws:ReadService", "example-reads", envoyaws.ReadServiceArgs{
 		Image: exampleDispatchImage, NatsUrls: s.natsURLs(), NatsAudience: setupAudience, ClusterArn: cluster, SubnetIds: subnets, SecurityGroupId: group, IamPath: "/envoy/",
+		ProgramRecords: `{"everyone":{"follow":["notifications.>"]}}`,
 	}), "example-reads-task")
 
 	s.services = map[string]string{
