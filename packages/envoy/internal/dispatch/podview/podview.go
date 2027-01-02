@@ -305,13 +305,18 @@ func (r *Reader) StoredReadings(sessions []Session) ([]Reading, bool) {
 	now := r.now()
 	readings := make([]Reading, 0, len(sessions))
 	for _, session := range sessions {
-		kept, ok := r.series[session]
-		if !ok || now.Sub(kept.at) >= SeriesTTL {
+		kept, fresh := r.freshSeries(session, now)
+		if !fresh {
 			return nil, false
 		}
 		readings = append(readings, kept.reading(session, r.cfg.Project))
 	}
 	return readings, true
+}
+
+func (r *Reader) freshSeries(session Session, now time.Time) (podSeries, bool) {
+	kept, ok := r.series[session]
+	return kept, ok && now.Sub(kept.at) < SeriesTTL
 }
 
 func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session]podSeries, error) {
@@ -321,7 +326,7 @@ func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session
 	var stale []Session
 	r.seriesMu.Lock()
 	for _, session := range sessions {
-		if kept, ok := r.series[session]; ok && now.Sub(kept.at) < SeriesTTL {
+		if kept, fresh := r.freshSeries(session, now); fresh {
 			answer[session] = kept
 		} else {
 			stale = append(stale, session)
