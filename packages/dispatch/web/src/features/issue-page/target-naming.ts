@@ -2,7 +2,7 @@ import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "@legi
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
-import { blockWords } from "../refs/block-reference";
+import { blockStatement, blockWords } from "../refs/block-reference";
 import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
@@ -138,7 +138,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     },
     excerptOf: (reference: string): string => {
       const target = names.get(reference);
-      return target === undefined || target.gone ? "" : blockWords(target.name);
+      return target === undefined || target.gone ? "" : blockStatement({ text: target.name }).text;
     },
     key,
     nodeIdOf: nodeIdOfReference,

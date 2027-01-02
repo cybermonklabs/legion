@@ -776,6 +776,71 @@ test("a citing comment's excerpt is rendered, and a citing issue's title is show
   expect(within(sources[1] as HTMLElement).getByText(written)).toBeDefined();
 });
 
+const COMMENT_ID = "11111111-1111-4111-8111-111111111111";
+
+function literalEdge(text: string, block: boolean, tree: boolean): GraphEdge {
+  const excerpt = {
+    ...(block ? { block_id: "b1" } : {}),
+    text,
+    ...(tree ? { text_tree: displayTree(text) } : {}),
+  };
+  if (block) return { ...itemBlockEdge("comment", COMMENT_ID, "b1", text), excerpt };
+  return {
+    created_at: createdAt,
+    direction: "in",
+    excerpt,
+    kind: "mentions",
+    node: {
+      ...graphNodeFields(),
+      id: COMMENT_ID,
+      issue_key: "OPS-1",
+      kind: "comment",
+      project: "OPS",
+      ref: `dispatch://OPS-1/comment/${COMMENT_ID}`,
+    },
+    source_seq: 11,
+  };
+}
+
+const LITERALS = [
+  ":::literal-probe remains visible. See dispatch://CORE-1.",
+  ':::plan_task{#t1 serves="x"} is what the Plan tab drew. See dispatch://CORE-1.',
+];
+
+test.each(
+  LITERALS.flatMap((text) =>
+    [true, false].flatMap((block) => [true, false].map((tree) => ({ block, text, tree })))
+  )
+)(
+  "a citing comment that opens with colons draws its words and link: $text, as a block $block, with a tree $tree",
+  async ({ block, text, tree }) => {
+    await warmMarkdownRenderer();
+    const { getReferences, view } = renderPanel({
+      edges: [literalEdge(text, block, tree)],
+      node: {
+        ...graphNodeFields(),
+        id: "CORE-1",
+        issue_key: "CORE-1",
+        kind: "issue",
+        ref: "dispatch://CORE-1",
+      },
+    });
+    restore = () => {
+      getReferences.mockRestore();
+      view.unmount();
+    };
+
+    const panel = await screen.findByRole("region", { name: "Referenced by" });
+    const words = text.slice(0, text.indexOf(" See"));
+    await waitFor(() => expect(panel.textContent).toContain(words));
+    expect(
+      within(panel)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"))
+    ).toContain("/issues/CORE-1");
+  }
+);
+
 test("a document block's excerpt is drawn from its tree and reads a #id against its document", async () => {
   await warmMarkdownRenderer();
   const answers = answerQuestionOf("artifact", "plan-artifact");

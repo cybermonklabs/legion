@@ -109,6 +109,20 @@ test.each([
     "",
     undefined,
   ],
+  [
+    "a callout with a marked title",
+    ':::callout{#t1 title="Keep *markers* and [square]"}\nTitle punctuation.\n:::',
+    "Keep *markers* and [square] Title punctuation.",
+    ':::callout{#t1 title="Keep *markers* and [square]"}\nTitle punctuation.\n:::',
+    undefined,
+  ],
+  [
+    "a callout with a marked title and no body",
+    ':::callout{#t1 title="Keep *markers* and [square]"}\n:::',
+    "Keep *markers* and [square]",
+    ':::callout{#t1 title="Keep *markers* and [square]"}\n:::',
+    undefined,
+  ],
 ] as const)(
   "a block read, %s, is titled by the same words with its tree or without it",
   async (_, text, title, drawn, body) => {

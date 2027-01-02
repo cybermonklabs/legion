@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { referenceTargetsQuery } from "../../api/queries";
 import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
-import { blockExcerpt } from "../refs/block-reference";
+import { blockStatement } from "../refs/block-reference";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { StatementWords } from "./adapters";
 
@@ -40,8 +40,7 @@ export function useStatementExcerpts(
     return (reference: string): StatementWords => {
       const target = named.get(reference);
       if (target === undefined || target.gone) return NO_WORDS;
-      const { tree, words } = blockExcerpt({ text: target.name, text_tree: target.text_tree });
-      return { text: words, text_tree: tree };
+      return blockStatement({ text: target.name, text_tree: target.text_tree });
     };
   }, [targets]);
   return {

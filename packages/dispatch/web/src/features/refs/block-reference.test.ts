@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { DisplayTree } from "@legion/contracts";
 import { displayTree } from "../../__tests__/display-trees";
 import { compiledBlockSchema } from "../doc/schema";
-import { blockExcerpt, blockWords } from "./block-reference";
+import { blockExcerpt, blockStatement, blockWords } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 
 beforeAll(async () => {
@@ -84,3 +85,109 @@ test.each([
     });
   }
 );
+
+test.each([
+  ":::literal-probe remains visible. See dispatch://RR-1.",
+  ':::plan_task{#t1 serves="x"} is what the Plan tab drew. See dispatch://RR-1.',
+  ':::plan_task{#t1 serves="x"} and more\nSecond line.',
+])("text whose first line is not a whole opener keeps its words and its tree: %s", (text) => {
+  const tree = displayTree(text);
+  expect(blockWords(text)).toBe(text);
+  expect(blockExcerpt({ text, text_tree: tree })).toEqual({ markdown: text, tree, words: text });
+  expect(blockStatement({ text, text_tree: tree })).toEqual({ text, text_tree: tree });
+});
+
+test.each([
+  [
+    "a title that holds a brace",
+    ':::callout{#b1 title="a } b"}\nShip it.\n:::',
+    "a } b\n\nShip it.",
+  ],
+  ["an opener with a space after it", ":::plan_task{#b1} \nShip it.\n:::", "Ship it."],
+  ["an opener cut inside a quoted brace", ':::callout{#b1 title="a } b', "a } b"],
+] as const)("%s is read as an opener", (_, text, words) => {
+  expect(blockWords(text)).toBe(words);
+});
+
+function drawnText(node: DisplayTree | undefined): string {
+  if (node === undefined) return "";
+  if (typeof node.text === "string") return node.text;
+  const content = Array.isArray(node.content) ? (node.content as DisplayTree[]) : [];
+  return content.map(drawnText).join(node.type === "doc" ? "\n" : "");
+}
+
+const MARKED = ':::callout{#b1 title="Keep *markers* and [square]"}\nTitle punctuation.\n:::';
+
+test.each([
+  ["with its body", MARKED, "Keep *markers* and [square]\nTitle punctuation."],
+  ["alone", ':::callout{#b1 title="Keep *markers* and [square]"}', "Keep *markers* and [square]"],
+  ["cut inside it", ':::callout{#b1 title="Keep *markers* and [squ', "Keep *markers* and [squ"],
+  [
+    "that starts like a heading",
+    ':::callout{#b1 title="# Scope"}\nShip it.\n:::',
+    "# Scope\nShip it.",
+  ],
+  ["that starts like a list item", ':::callout{#b1 title="1. Scope"}', "1. Scope"],
+  ["that starts like a quote", ':::callout{#b1 title="> Scope"}', "> Scope"],
+  ["that is a rule", ':::callout{#b1 title="---"}', "---"],
+] as const)("a callout's title %s is drawn as literal words without a tree", (_, text, drawn) => {
+  const shown = blockExcerpt({ text });
+  expect(shown.words).toBe(drawn.replace("\n", "\n\n"));
+  expect(drawnText(displayTree(shown.markdown))).toBe(drawn);
+});
+
+test.each([
+  ["a callout", MARKED, undefined, "Title punctuation.", false],
+  ["a callout with its body's tree", MARKED, "Title punctuation.", "Title punctuation.", true],
+  ["a callout with its whole tree", MARKED, MARKED, "Title punctuation.", false],
+  [
+    "a callout whose title starts its body",
+    ':::callout{#b1 title="Extra words"}\nStart of the callout. See dispatch://RR-1.\n\nMore.\n:::',
+    undefined,
+    "Start of the callout. See dispatch://RR-1.\n\nMore.",
+    false,
+  ],
+  [
+    "a callout with no body",
+    ':::callout{#b1 title="Keep *markers*"}',
+    undefined,
+    "Keep \\*markers\\*",
+    false,
+  ],
+  ["a plan task", ":::plan_task{#b1}\nShip it.\n:::", "Ship it.", "Ship it.", true],
+  ["a plan task with no words", ":::plan_task{#b1}", undefined, "", false],
+  [
+    "a plan task cut inside its opener",
+    `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`,
+    undefined,
+    "",
+    false,
+  ],
+  [
+    "a plan task cut inside its opener, with its body's tree",
+    `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`,
+    "Ship it on Friday.",
+    "",
+    true,
+  ],
+  [
+    "a callout cut inside its title, with its body's tree",
+    ':::callout{#b1 title="Watch the re',
+    "Start of the callout.",
+    "",
+    true,
+  ],
+  [
+    "a callout with a heading title and no body",
+    ':::callout{#b1 title="# Scope"}',
+    undefined,
+    "\\# Scope",
+    false,
+  ],
+] as const)("a statement of %s reads its body first", (_, text, drawn, statement, kept) => {
+  const tree = drawn === undefined ? undefined : displayTree(drawn);
+  expect(blockStatement({ text, text_tree: tree })).toEqual({
+    text: statement,
+    text_tree: kept ? tree : undefined,
+  });
+});

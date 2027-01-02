@@ -4,7 +4,10 @@ import {
   encodeBlockId,
   parseBlockFragment,
   typedBlockOpening,
+  typedFenceBrace,
 } from "@legion/contracts/dispatch-block-ref";
+
+import { escapeLineStart, escapeMarkdownText } from "../../lib/markdown-text";
 
 import type { DispatchReferenceRoute, ItemReferenceRoute } from "./routes";
 
@@ -103,7 +106,6 @@ export function blockFragment(blockId: string): string {
   return `#b-${encodeBlockId(blockId)}`;
 }
 
-const DIRECTIVE_OPENER = /^:{3,}([a-z_][\w-]*)/;
 const DIRECTIVE_FENCE = /^:{3,}\s*$/;
 
 function openerTitle(line: string): string {
@@ -113,15 +115,46 @@ function openerTitle(line: string): string {
   return directiveAttributeValue(title).trim();
 }
 
-export function blockWords(name: string): string {
-  const lines = name.trimEnd().split("\n");
-  const opener = lines[0] ?? "";
-  if (!DIRECTIVE_OPENER.test(opener)) return name;
-  lines.shift();
+function opensBlock(line: string, cut: boolean): boolean {
+  const brace = typedFenceBrace(line, 0);
+  if (brace === -1) return false;
+  if (typedBlockOpening(line.trimEnd()) !== undefined) return true;
+  let quoted = false;
+  for (const char of line.slice(brace + 1)) {
+    if (char === '"') quoted = !quoted;
+    else if (char === "}" && !quoted) return false;
+  }
+  return cut;
+}
+
+interface TypedParts {
+  readonly type: string;
+  readonly title: string;
+  readonly shownTitle: string;
+  readonly body: string;
+}
+
+function typedParts(text: string): TypedParts | undefined {
+  const lines = text.trimEnd().split("\n");
+  const opener = (lines.shift() ?? "").trimEnd();
+  if (!opensBlock(opener, lines.length === 0)) return undefined;
   if (DIRECTIVE_FENCE.test(lines.at(-1) ?? "")) lines.pop();
-  return [openerTitle(opener), lines.join("\n").trim()]
-    .filter((words) => words !== "")
-    .join("\n\n");
+  const title = openerTitle(opener);
+  return {
+    body: lines.join("\n").trim(),
+    shownTitle: escapeLineStart(escapeMarkdownText(title)),
+    title,
+    type: opener.slice(opener.search(/[^:]/), typedFenceBrace(opener, 0)),
+  };
+}
+
+function joined(title: string, body: string): string {
+  return [title, body].filter((words) => words !== "").join("\n\n");
+}
+
+export function blockWords(name: string): string {
+  const parts = typedParts(name);
+  return parts === undefined ? name : joined(parts.title, parts.body);
 }
 
 function firstChild(node: DisplayTree | undefined): DisplayTree | undefined {
@@ -132,16 +165,11 @@ function firstChild(node: DisplayTree | undefined): DisplayTree | undefined {
 function drawsOpener(tree: DisplayTree): boolean {
   const first = firstChild(tree);
   const line = first?.type === "paragraph" ? firstChild(first)?.text : undefined;
-  return typeof line === "string" && DIRECTIVE_OPENER.test(line);
+  return typeof line === "string" && opensBlock(line.split("\n", 1)[0] ?? "", true);
 }
 
-function keepsTree(text: string, tree: DisplayTree): boolean {
-  const opener = text.split("\n", 1)[0] ?? "";
-  const directive = DIRECTIVE_OPENER.exec(opener)?.[1];
-  if (drawsOpener(tree)) return false;
-  return (
-    directive === undefined || openerTitle(opener) === "" || firstChild(tree)?.type === directive
-  );
+function keepsTree(parts: TypedParts, tree: DisplayTree): boolean {
+  return !drawsOpener(tree) && (parts.title === "" || firstChild(tree)?.type === parts.type);
 }
 
 export interface BlockExcerpt {
@@ -150,15 +178,34 @@ export interface BlockExcerpt {
   readonly words: string;
 }
 
-export function blockExcerpt(
-  excerpt: { readonly text?: string; readonly text_tree?: DisplayTree | null } | undefined
-): BlockExcerpt {
+type StoredText = { readonly text?: string; readonly text_tree?: DisplayTree | null } | undefined;
+
+export function blockExcerpt(excerpt: StoredText): BlockExcerpt {
   const text = excerpt?.text ?? "";
   const tree = excerpt?.text_tree ?? undefined;
-  const words = blockWords(text);
-  return tree === undefined || !keepsTree(text, tree)
-    ? { markdown: words, tree: undefined, words }
-    : { markdown: text, tree, words };
+  const parts = typedParts(text);
+  if (parts === undefined) return { markdown: text, tree, words: text };
+  const words = joined(parts.title, parts.body);
+  return tree !== undefined && keepsTree(parts, tree)
+    ? { markdown: text, tree, words }
+    : { markdown: joined(parts.shownTitle, parts.body), tree: undefined, words };
+}
+
+export function blockStatement(excerpt: StoredText): {
+  readonly text: string;
+  readonly text_tree: DisplayTree | undefined;
+} {
+  const text = excerpt?.text ?? "";
+  const tree = excerpt?.text_tree ?? undefined;
+  const parts = typedParts(text);
+  if (parts === undefined) return { text, text_tree: tree };
+  const first = firstChild(tree);
+  return tree !== undefined &&
+    first !== undefined &&
+    first.type !== parts.type &&
+    !drawsOpener(tree)
+    ? { text: parts.body, text_tree: tree }
+    : { text: parts.body || parts.shownTitle, text_tree: undefined };
 }
 
 export function blockHeadline(
