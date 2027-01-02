@@ -48,8 +48,10 @@ func (s *supervision) deploymentWith(statuses []sandbox.CacheStatus) capabilitie
 	if s.plan.secretsLogin != nil {
 		d.SecretsLogin = s.plan.secretsLogin.LoginStatus().State
 	}
+	s.reportMu.Lock()
 	d.Probed, d.ModelFallback = s.probed, s.imageReport.ModelFallback
 	d.ProbeCapacityWaits, d.ProbeCapacityReason = s.imageReport.CapacityWaits, s.imageReport.CapacityReason
+	s.reportMu.Unlock()
 	d.Caches = s.caches(statuses)
 	if s.supervisor == nil {
 		return d

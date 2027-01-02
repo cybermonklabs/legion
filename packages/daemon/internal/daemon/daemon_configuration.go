@@ -221,6 +221,7 @@ type plan struct {
 	clusterCheck            func(ctx context.Context) error
 	claimsCheck             func(ctx context.Context, st *store.Store) error
 	modelFallback           func(ctx context.Context) string
+	actorImages             *actorImageReports // the actor runtime's image verdicts, to the model-fallback read; nil outside actors
 	clock                   supervise.Clock
 	podStartClock           supervise.Clock
 	orphanSweep             time.Duration

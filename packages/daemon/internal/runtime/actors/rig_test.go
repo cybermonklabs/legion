@@ -197,6 +197,9 @@ type rig struct {
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
+	probeOutput  string
+	probes       map[string]int
+	oldLauncher  bool
 }
 
 type fakeTokens struct {
@@ -416,10 +419,11 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.launched[actor.UID] = true
 	rolesUp := make(chan struct{})
 	g.rolesUp[actor.UID] = rolesUp
+	oldLauncher := g.oldLauncher
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles})
+		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles, ProbesImage: !oldLauncher})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
@@ -469,6 +473,15 @@ func (g *rig) launch(actor substrate.Actor) {
 				g.mu.Lock()
 				g.drains[actor.UID] = append(g.drains[actor.UID], frame.ID)
 				g.mu.Unlock()
+			case shimwire.LauncherProbeImage:
+				g.mu.Lock()
+				if g.probes == nil {
+					g.probes = map[string]int{}
+				}
+				g.probes[actor.UID]++
+				output := g.probeOutput
+				g.mu.Unlock()
+				_ = writer.WriteFrame(shimwire.LauncherProbeImageResult{ID: frame.ID, Output: []byte(output)})
 			}
 		}
 	}()

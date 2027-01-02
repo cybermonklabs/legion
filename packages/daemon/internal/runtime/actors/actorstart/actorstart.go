@@ -156,6 +156,10 @@ const (
 	uvCacheDir        = launcher.VolumeRoot + "/uv/cache"
 )
 
+// EnvoyPluginRoot is the Envoy plugin directory each Oh My Pi role of an actor loads, which the
+// probe of the actor's image loads the same way.
+const EnvoyPluginRoot = envoyPlugin
+
 // PrivateDir is where the launcher writes each generation's files, as the role sees it.
 const PrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
 

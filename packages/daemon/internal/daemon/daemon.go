@@ -514,6 +514,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
+	if plan.actorImages != nil {
+		plan.actorImages.bind(s.actorImagePassed)
+	}
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot

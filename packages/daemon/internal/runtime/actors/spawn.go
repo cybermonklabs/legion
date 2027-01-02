@@ -124,6 +124,9 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("run its actor", err)
 	}
+	if err := r.judgeImage(provisioning, link, owner); err != nil {
+		return fail("judge the image of its template "+owner.Template, err)
+	}
 	if err := r.adopt(provisioning, link, owner, spec, slots); err != nil {
 		return fail("adopt its actor for "+key, err)
 	}

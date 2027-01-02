@@ -75,7 +75,8 @@ type Options struct {
 	// v2 pod from sleep; SuspendHold reads it. Nil holds every actor from a suspend.
 	OwnJobWaits func(issue string) bool
 	// Alerts delivers the runtime's alerts; nil logs them only.
-	Alerts AlertSender
+	Alerts     AlertSender
+	ImageProbe *ImageProbe
 	// ProbeInterval is Observe's interval; defaultProbeInterval when zero.
 	ProbeInterval time.Duration
 	// Rescue is what an operator's admitted rescue uses: the claim writer's client and the copy.
@@ -130,6 +131,7 @@ type Runtime struct {
 	mergedHeads    func(ctx context.Context, issue string) ([]string, error)
 	ownJobWaits    func(issue string) bool
 	alerts         AlertSender
+	images         imageVerdicts
 	probeInterval  time.Duration
 	rescue         *Rescue
 	provisionBound time.Duration
@@ -193,6 +195,9 @@ func New(opts Options) (*Runtime, error) {
 	case opts.StopGrace <= 0:
 		return nil, fmt.Errorf("actor runtime: stop grace %s is not positive: it is config worker_stop_timeout_seconds", opts.StopGrace)
 	}
+	if err := opts.ImageProbe.validate(); err != nil {
+		return nil, err
+	}
 	rules, err := egressRules(opts.Actors)
 	if err != nil {
 		return nil, err
@@ -229,6 +234,7 @@ func New(opts Options) (*Runtime, error) {
 	r.Agents = r.launchers.Agents()
 	r.launchers.Reported = r.reported
 	r.links.Drain = r.drain
+	r.images.probe = opts.ImageProbe
 	return r, nil
 }
 

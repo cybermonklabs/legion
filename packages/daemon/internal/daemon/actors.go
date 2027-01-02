@@ -110,8 +110,10 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		return nil
 	}
 	p.actorOperators = reads.operators
+	p.actorImages = &actorImageReports{}
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
-		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads}
+		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads,
+		images: p.actorImages}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -140,6 +142,7 @@ type actorFactory struct {
 	launchReads *appauth.LaunchReads
 	github      actors.GitHubCredentials
 	roleApps    appauth.RoleApps
+	images      *actorImageReports // the image probe's passes, to the daemon's model-fallback read
 }
 
 type actorGitHub struct {
@@ -247,7 +250,8 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		ClaimProcess: func(ctx context.Context, token claim.Token) (actors.StoredProcess, bool, error) {
 			return storedProcess(st.ReadClaim(ctx, token))
 		},
-		RoleApps: f.roleApps,
+		RoleApps:   f.roleApps,
+		ImageProbe: actorImageProbe(f.cfg, f.reads.block, f.images.passed),
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

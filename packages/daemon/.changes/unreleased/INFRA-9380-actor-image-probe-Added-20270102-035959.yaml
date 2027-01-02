@@ -1,0 +1,12 @@
+kind: Added
+body: >-
+  The actor runtime probes each actor template's worker image before the first role start in an
+  actor of it: the actor's launcher runs the image's own `legion probe-image` (`launcher_probe_image`)
+  with the Agent Sandbox probe's arguments, and the daemon judges the output as it judges a probe
+  pod's log. An image that fails refuses every start in an actor of its template, naming the
+  reasons, and raises the `actor-image-refused` alert; a launcher that predates the probe gets no
+  role started. A passing verdict sets the daemon's model-fallback capability. Each template's
+  verdict holds for the daemon's life, so a template rewritten in place needs a daemon restart.
+time: 2027-01-02T03:59:59Z
+custom:
+  Issue: INFRA-9380
