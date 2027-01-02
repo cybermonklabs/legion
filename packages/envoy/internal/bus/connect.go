@@ -241,7 +241,7 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 		}
 		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
 			if authorizationRefusal(err) {
-				if refusals.allow() {
+				if !lines.credentialRefusalsUnlogged && refusals.allow() {
 					lines.hand(slog.LevelError, refusalLine, refusalAttrs(name, urls, err)...)
 				}
 				return
@@ -285,7 +285,9 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 			return nil, err
 		}
 	}
-	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals)
+	if !lines.credentialRefusalsUnlogged {
+		go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals)
+	}
 	return nc, nil
 }
 
@@ -436,7 +438,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		}
 	}
 	reconnectAttemptFailed := func(err error) {
-		if !throttle.allow() {
+		if lines.credentialRefusalsUnlogged && authorizationRefusal(err) || !throttle.allow() {
 			return
 		}
 		lines.hand(slog.LevelWarn, "envoy nats reconnect attempt failed",

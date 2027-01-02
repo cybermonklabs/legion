@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -18,7 +19,7 @@ type Keys struct {
 	SeedSetting, IssuerSeedSetting, XKeySeedSetting string
 }
 
-func (s Settings) keySets() []Keys {
+func (s Settings) readKeys(clickHouseIssuer string) ([]loginKeys, error) {
 	sets := []Keys{{
 		SeedFile: s.SeedFile, IssuerSeedFile: s.IssuerSeedFile, XKeySeedFile: s.XKeySeedFile,
 		SeedSetting: "BROKER_NATS_SEED_FILE", IssuerSeedSetting: "BROKER_NATS_ISSUER_SEED_FILE", XKeySeedSetting: "BROKER_NATS_XKEY_SEED_FILE",
@@ -26,15 +27,29 @@ func (s Settings) keySets() []Keys {
 	if s.Next != nil {
 		sets = append(sets, *s.Next)
 	}
-	return sets
+	keys := make([]loginKeys, len(sets))
+	for i, set := range sets {
+		var err error
+		if keys[i], err = set.read(clickHouseIssuer); err != nil {
+			return nil, err
+		}
+	}
+	if first, last := keys[0], keys[len(keys)-1]; first.sealing == last.sealing && first.signing != last.signing {
+		return nil, fmt.Errorf("natscallout: %s and %s hold the same key, but %s and %s don't, so every answer would be signed with the first of these; give the next keys a sealing key of their own",
+			first.files.XKeySeedSetting, last.files.XKeySeedSetting, first.files.IssuerSeedSetting, last.files.IssuerSeedSetting)
+	}
+	return keys, nil
 }
 
 type loginKeys struct {
-	issuer, xkey nkeys.KeyPair
-	user, shown  string
+	files                  Keys
+	issuer, xkey           nkeys.KeyPair
+	user, signing, sealing string
 }
 
 const shownKeyLength = 8
+
+func (k loginKeys) shown() string { return k.signing[:shownKeyLength] }
 
 const labelOwnKey = "own_key"
 
@@ -68,6 +83,10 @@ func (k Keys) read(clickHouseIssuer string) (loginKeys, error) {
 	if err != nil {
 		return loginKeys{}, fmt.Errorf("natscallout: %s: %w", k.XKeySeedSetting, err)
 	}
+	sealing, err := curvePair.PublicKey()
+	if err != nil {
+		return loginKeys{}, fmt.Errorf("natscallout: %s: %w", k.XKeySeedSetting, err)
+	}
 	userPair, err := config.ReadSeedFile(k.SeedSetting, k.SeedFile, nkeys.PrefixByteUser)
 	if err != nil {
 		return loginKeys{}, err
@@ -76,7 +95,7 @@ func (k Keys) read(clickHouseIssuer string) (loginKeys, error) {
 	if err != nil {
 		return loginKeys{}, fmt.Errorf("natscallout: %s: %w", k.SeedSetting, err)
 	}
-	return loginKeys{issuer: issuer, xkey: xkey, user: user, shown: issuer.public[:shownKeyLength]}, nil
+	return loginKeys{files: k, issuer: issuer, xkey: xkey, user: user, signing: issuer.public, sealing: sealing}, nil
 }
 
 func unseal(keys []loginKeys, sealed []byte, server string) (opened []byte, by loginKeys, err error) {
@@ -93,6 +112,7 @@ func unseal(keys []loginKeys, sealed []byte, server string) (opened []byte, by l
 type hubLogin struct {
 	next    bool
 	keys    string
+	dial    func() (*nats.Conn, error)
 	hub     *natsHub
 	status  *loginStatus
 	stop    context.CancelFunc
@@ -115,7 +135,7 @@ func (l *hubLogin) leave() {
 	})
 }
 
-// state reads a refused key from the hub itself, as ready does: the login loop tells of it only after the
+// state reads a refused key from the hub itself, as LoginReady does: the login loop tells of it only after the
 // lock on the connection that it waits for.
 func (l *hubLogin) state() LoginState {
 	if !l.hub.refusedKey().IsZero() {

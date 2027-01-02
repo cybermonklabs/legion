@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -83,7 +85,9 @@ func (f levelFiles) text(t *testing.T, level int, changed bool) string {
 type levelHubs struct {
 	levelFiles
 	cluster     *testnats.Cluster
-	moves       atomic.Int64
+	moves       []atomic.Int64
+	stops       atomic.Int64
+	lost        atomic.Int64
 	signInsHeld sync.RWMutex
 	judged      []bool
 	known       []testnats.CalloutKeys
@@ -97,7 +101,7 @@ func startLevelHubs(t *testing.T, level int) *levelHubs {
 
 func startLevelHubsWith(t *testing.T, files levelFiles, level int) *levelHubs {
 	t.Helper()
-	h := &levelHubs{levelFiles: files, judged: slices.Repeat([]bool{files.judge}, 3), known: slices.Repeat([]testnats.CalloutKeys{files.keys}, 3)}
+	h := &levelHubs{levelFiles: files, moves: make([]atomic.Int64, 3), judged: slices.Repeat([]bool{files.judge}, 3), known: slices.Repeat([]testnats.CalloutKeys{files.keys}, 3)}
 	h.cluster = testnats.StartClusterConfigWithSeed(t, 3, files.text(t, level, false), files.readySeed)
 	h.requireLevels(t, level, level, level)
 	return h
@@ -155,12 +159,15 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 func (h *levelHubs) restart(t *testing.T, index, level int) {
 	t.Helper()
 	h.judges.leave()
-	h.moves.Add(1)
+	h.moves[index].Add(1)
+	h.stops.Add(1)
+	h.cluster.Servers[index].Stop(t)
+	h.stops.Add(1)
 	h.judged[index], h.known[index] = h.judge, h.keys
 	h.cluster.RestartMember(t, index, h.text(t, level, false))
 	h.cluster.AwaitReady(t)
 	h.cluster.AwaitInterest(t, authSubject)
-	h.moves.Add(1)
+	h.moves[index].Add(1)
 }
 
 func (h *levelHubs) requireQuiet(t *testing.T, when string) {
@@ -209,6 +216,7 @@ func (h *levelHubs) requireSignIns(t *testing.T, when string) {
 func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 	t.Helper()
 	h.cluster.AwaitInterest(t, authSubject)
+	lost := h.lost.Load()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var (
@@ -241,6 +249,7 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 		t.Helper()
 		cancel()
 		workers.Wait()
+		t.Logf("%d sign-ins failed at a server that ran while another one stopped", h.lost.Load()-lost)
 		require.NoError(t, errors.Join(faults...))
 	}
 }
@@ -253,28 +262,35 @@ func (h *levelHubs) underSignIns(t *testing.T, when string, move func()) {
 	h.requireQuiet(t, when)
 }
 
+// signIn signs a client in at one server. A try may fail where that server restarts meanwhile, and the client then
+// gets in by the others. At a server that runs, a try may fail only where another one was not yet down as it began.
+// That client gets in there at its next try.
 func (h *levelHubs) signIn(server int) error {
-	try := func(urls ...string) (settled bool, err error) {
-		before, began := h.moves.Load(), time.Now()
+	try := func(urls ...string) error {
+		began := time.Now()
 		client, err := nats.Connect(strings.Join(urls, ","), levelClient("client")...)
-		if err == nil {
-			client.Close()
-		} else {
-			err = fmt.Errorf("after %s: %w", time.Since(began), err)
+		if err != nil {
+			return fmt.Errorf("after %s: %w", time.Since(began), err)
 		}
-		return before%2 == 0 && before == h.moves.Load(), err
-	}
-	settled, err := try(h.cluster.Servers[server].URL())
-	if err == nil {
+		client.Close()
 		return nil
 	}
-	if settled {
-		return fmt.Errorf("a sign-in failed at server %d while each server ran: %w", server, err)
+	for {
+		moves, stops := h.moves[server].Load(), h.stops.Load()
+		err := try(h.cluster.Servers[server].URL())
+		switch {
+		case err == nil:
+			return nil
+		case moves%2 == 1 || moves != h.moves[server].Load():
+			if err := try(h.urls(server)...); err != nil {
+				return fmt.Errorf("a client that the restart of server %d failed did not get in at its next try: %w", server, err)
+			}
+			return nil
+		case stops%2 == 0 && stops == h.stops.Load():
+			return fmt.Errorf("a sign-in failed at server %d, which ran, and no other server stopped: %w", server, err)
+		}
+		h.lost.Add(1)
 	}
-	if _, err := try(h.urls(server)...); err != nil {
-		return fmt.Errorf("a client that a stop failed at server %d did not get in at its next try: %w", server, err)
-	}
-	return nil
 }
 
 func signerAt(t *testing.T, server *testnats.Server) string {
@@ -963,13 +979,21 @@ func TestLoginLevelFollowNamesWhomItAdmitted(t *testing.T) {
 	require.Equal(t, want, ended, "the name tag of each ended client")
 }
 
-func (h *levelHubs) startCopyWithNextKeys(t *testing.T, first int, next testnats.CalloutKeys) (*Service, *levelDecisions, *metrics.Registry) {
+type copyWithNextKeys struct {
+	*Service
+	decisions *levelDecisions
+	registry  *metrics.Registry
+	log       *logtest.Buffer
+}
+
+func (h *levelHubs) startCopyWithNextKeys(t *testing.T, first int, next testnats.CalloutKeys) copyWithNextKeys {
 	t.Helper()
 	settings := withNextKeys(t, h.urls(first)[0], h.known[first], next)
 	settings.URLs = h.urls(first)
 	settings = settings.withReplica(replicaRedialWait(func(int, time.Duration) time.Duration { return 200 * time.Millisecond }))
-	registry, decisions := metrics.New(), &levelDecisions{}
-	return startServiceWith(t, settings, Deps{Metrics: NewMetrics(registry)}, decisions.decide), decisions, registry
+	c := copyWithNextKeys{decisions: &levelDecisions{}, registry: metrics.New(), log: &logtest.Buffer{}}
+	c.Service = startServiceWith(t, settings, Deps{Metrics: NewMetrics(c.registry), Log: slog.New(slog.NewTextHandler(c.log, nil))}, c.decisions.decide)
+	return c
 }
 
 func awaitKeysAt(t *testing.T, when string, service *Service, first, next string) {
@@ -994,17 +1018,12 @@ func TestTheKeysChangeServerByServer(t *testing.T) {
 	level := natslevel.Newest()
 	h := startLevelHubs(t, level)
 	old, next, urls := h.keys, testnats.NewCalloutKeys(t), h.cluster.URLs()
-	var copies []*Service
-	var decisions []*levelDecisions
-	var registries []*metrics.Registry
-	join := func(first int) {
-		service, decided, registry := h.startCopyWithNextKeys(t, first, next)
-		copies, decisions, registries = append(copies, service), append(decisions, decided), append(registries, registry)
-	}
+	var copies []copyWithNextKeys
+	join := func(first int) { copies = append(copies, h.startCopyWithNextKeys(t, first, next)) }
 	join(0)
 	join(1)
-	for index, service := range copies {
-		awaitKeysAt(t, "with the old file", service, urls[index], "")
+	for index, each := range copies {
+		awaitKeysAt(t, "with the old file", each.Service, urls[index], "")
 	}
 	stop := h.signIns(t)
 	change := func(index int, keys testnats.CalloutKeys) {
@@ -1016,26 +1035,26 @@ func TestTheKeysChangeServerByServer(t *testing.T) {
 	h.keys = next
 	h.reload(t, level, false, level, level, level)
 	change(0, next)
-	for _, service := range copies {
-		awaitKeysAt(t, "with the new file at the first server", service, urls[1], urls[0])
+	for _, each := range copies {
+		awaitKeysAt(t, "with the new file at the first server", each.Service, urls[1], urls[0])
 	}
 	change(0, old)
-	for _, service := range copies {
-		awaitKeysAt(t, "with the old file at the first server again", service, urls[1], "")
+	for _, each := range copies {
+		awaitKeysAt(t, "with the old file at the first server again", each.Service, urls[1], "")
 	}
 	change(0, next)
 	join(1)
-	for _, service := range copies {
-		awaitKeysAt(t, "with the new file at the first server again", service, urls[1], urls[0])
+	for _, each := range copies {
+		awaitKeysAt(t, "with the new file at the first server again", each.Service, urls[1], urls[0])
 	}
 	change(1, next)
-	for _, service := range copies {
-		awaitKeysAt(t, "with the new file at two servers", service, urls[2], urls[0])
+	for _, each := range copies {
+		awaitKeysAt(t, "with the new file at two servers", each.Service, urls[2], urls[0])
 	}
 	change(2, next)
-	for _, service := range copies {
-		awaitKeysAt(t, "with the new file at every server", service, "", urls[0])
-		requireLoginLevel(t, service, level)
+	for _, each := range copies {
+		awaitKeysAt(t, "with the new file at every server", each.Service, "", urls[0])
+		requireLoginLevel(t, each.Service, level)
 	}
 	stop()
 
@@ -1043,10 +1062,13 @@ func TestTheKeysChangeServerByServer(t *testing.T) {
 		_, err := testnats.ConnectSeed(t, url, old.ServiceSeed)
 		require.ErrorIs(t, err, nats.ErrAuthorization, "the old key at server %d", index)
 	}
+	require.Contains(t, copies[0].log.Lines("level=INFO"), "the hub doesn't know the next keys yet")
 	own := 0
-	for index, decided := range decisions {
-		require.Zero(t, decided.of(""), "the decisions of copy %d on a client without a name, as the login's own tries are", index)
-		own += strings.Count(scrape(t, registries[index]), `reason="own_key"`)
+	for index, each := range copies {
+		require.Zero(t, each.decisions.of(""), "the decisions of copy %d on a client without a name, as the login's own tries are", index)
+		own += strings.Count(scrape(t, each.registry), `reason="own_key"`)
+		require.NotContains(t, strings.ToLower(each.log.String()), "authorization violation", "copy %d: only natscallout tells of a refused set", index)
+		require.Empty(t, each.log.Lines("envoy nats authorization refused"), "copy %d", index)
 	}
 	require.Positive(t, own, "no server asked the login about its own keys")
 }
@@ -1074,11 +1096,4 @@ func TestACopyWithTheOldKeysAloneIsNoUseToARestartedServer(t *testing.T) {
 		return dropped, dropped > 0
 	})
 	require.NoError(t, h.signIn(1))
-	var names []string
-	for _, connection := range h.cluster.Servers[1].Connections(t) {
-		if _, _, offers := natslevel.ParseOffer(connection.Name); offers {
-			names = append(names, connection.Name)
-		}
-	}
-	require.Equal(t, []string{fmt.Sprintf("envoy-broker-callout keys=%s levels=0-%d", old.IssuerPublic[:8], level)}, names)
 }

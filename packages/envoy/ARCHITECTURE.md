@@ -4797,6 +4797,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every wait for an old grant to end counts from the maximum, never a draw.
 
 - One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`internal/cipher/natslogin/sets.go`).
+  While a hub's servers get new login keys one after another, the auth service can hold two sets of keys (`natscallout.Settings.Next`), and then it has a connection with each at each set of servers.
+  A question can come over either connection, whichever keys its server knows, so the keys that open it also sign and seal the answer.
   Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
   While both lists are set, each set answers only servers of its own layout, because an address can lead to a server of the other set by a second name, and the rules for the new servers read no stop of today's.
   With one list, the tag of each server chooses the rules for it, so the new servers can be the only ones.
@@ -6212,7 +6214,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A connection's age comes from its own server and is held against the time since the end was found, so no two clocks have to agree.
   An end is finished only when each named server has given its whole list, asked for at least 5 seconds after the find, and none of them holds a connection of the record; the 5 seconds have to stay longer than the hub's `auth_timeout`, within which a login judged before the end gets its labels.
 
-- The auth service writes one line to its log for each sign-in that it answered (`internal/cipher/signinlog`), so that two programs that judge the same sign-ins can be compared by their logs.
+- The auth service writes one line to its log for each sign-in that it answered, but for its own at a server that does not know its key (`internal/cipher/signinlog`), so that two programs that judge the same sign-ins can be compared by their logs.
   The line has hashes of the rights and of the labels, without what the signature adds and without the ids that the login's database gives, since a program that only judges neither signs nor stores.
   The hash of the rights has the key of the labels: a session's rights hold a plain hash of its projects and its person, so without a key a reader of the log could try out whom and what they name.
 

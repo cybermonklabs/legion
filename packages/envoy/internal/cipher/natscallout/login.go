@@ -1,7 +1,6 @@
 package natscallout
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -192,7 +191,7 @@ func newLoginStatus(started time.Time) *loginStatus {
 	return &loginStatus{state: LoginState{Level: noLevel}, started: started, changed: make(chan struct{})}
 }
 
-func (s *loginStatus) take(answer loginAnswer) LoginState {
+func (s *loginStatus) take(answer loginAnswer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.epoch, s.state.Level = answer.epoch, answer.level
@@ -211,23 +210,39 @@ func (s *loginStatus) take(answer loginAnswer) LoginState {
 	}
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return s.state
 }
 
-func (s *loginStatus) takeUnlogged() []loginAnswer {
+// takeUnlogged leaves each answer that the hub gave after until to a later call.
+func (s *loginStatus) takeUnlogged(until time.Time) []loginAnswer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	answers := s.unlogged
-	s.unlogged = nil
+	given := 0
+	for given < len(s.unlogged) && !s.unlogged[given].at.After(until) {
+		given++
+	}
+	answers := s.unlogged[:given:given]
+	s.unlogged = s.unlogged[given:]
 	return answers
+}
+
+// silentUntil is when the hub gave its first answer, or now where it has given none.
+func (s *loginStatus) silentUntil(now, keyRefused time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, answered := range []time.Time{s.answered, keyRefused} {
+		if !answered.IsZero() && answered.Before(now) {
+			now = answered
+		}
+	}
+	return now
 }
 
 // ready judges a refusal by when the hub gave it, which can be before now: a process that was healthy
 // once stays so.
 func (s *loginStatus) ready(now, keyRefused time.Time) error {
+	first := s.silentUntil(now, keyRefused)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	first := cmp.Or(s.answered, keyRefused, now)
 	switch {
 	case s.healthy || first.Sub(s.started) >= loginPendingBound:
 		s.healthy = true
@@ -246,28 +261,31 @@ func (s *loginStatus) read() (state LoginState, epoch uint64, changed <-chan str
 }
 
 // LoginState is what the hub last answered the service. With two sets of keys it is the higher level of their
-// connections, and refused only while neither holds a queue.
+// connections, and refused only while the hub refuses both: one that it refuses and one that is away are no refusal.
 func (s *Service) LoginState() LoginState {
 	return joinedState(s.logins, (*hubLogin).state)
 }
 
 func joinedState(logins []*hubLogin, state func(*hubLogin) LoginState) LoginState {
-	all := LoginState{Level: noLevel}
+	all := LoginState{Level: noLevel, Refused: true}
 	for _, login := range logins {
 		one := state(login)
-		all.Level, all.Refused = max(all.Level, one.Level), all.Refused || one.Refused
+		all.Level, all.Refused = max(all.Level, one.Level), all.Refused && one.Refused
 	}
-	all.Refused = all.Refused && all.Level == noLevel
 	return all
 }
 
 // LoginReady is ErrLoginPending or ErrLoginRefused while the process that runs the service has not yet
 // been healthy, and nil for good after that: the same process serves tokens, which a refusal of the hub
-// does not end. One of two sets of keys is enough, so ErrLoginRefused says that the hub refuses both.
+// does not end. One of two sets of keys is enough, so ErrLoginRefused says that the hub refuses both. The hub's
+// silence makes the process healthy only where it lasted on both: once one is refused, the other has to be accepted.
 func (s *Service) LoginReady() error {
-	now, answer := s.clock.Now(), ErrLoginRefused
+	silent, answer := s.clock.Now(), ErrLoginRefused
 	for _, login := range s.logins {
-		err := login.status.ready(now, login.hub.refusedKey())
+		silent = login.status.silentUntil(silent, login.hub.refusedKey())
+	}
+	for _, login := range s.logins {
+		err := login.status.ready(silent, login.hub.refusedKey())
 		if err == nil {
 			return nil
 		}
@@ -328,20 +346,25 @@ func (s *Service) takeLoginAnswer(login *hubLogin, answer loginAnswer) {
 	}))
 }
 
-// reportLogin tells of a refusal as an error only where no other set of keys can still hold a queue.
-func (s *Service) reportLogin() {
+// reportLogin tells of a refusal as an error, but of two sets of keys only where neither holds a queue. While the
+// hub is silent on the other set, the refusal waits for its answer for loginPendingBound.
+func (s *Service) reportLogin(final bool) {
+	state, until, two := s.LoginState(), s.clock.Now(), len(s.logins) > 1
+	stands := two && state.Level != noLevel
+	if two && !stands && !state.Refused && !final {
+		until = until.Add(-loginPendingBound)
+	}
 	for _, login := range s.logins {
 		fields := []any{"levels", levelList(s.offered)}
-		if len(s.logins) > 1 {
+		if two {
 			fields = append(fields, "keys", login.keys)
 		}
-		unrefused := slices.ContainsFunc(s.logins, func(other *hubLogin) bool { return other != login && !other.state().Refused })
-		for _, answer := range login.status.takeUnlogged() {
+		for _, answer := range login.status.takeUnlogged(until) {
 			level, message, said := slog.LevelInfo, "natscallout: the hub accepted the NATS auth service", []any{"accepted_level", answer.level}
 			if answer.refuse != "" {
 				said = []any{"detail", answer.refuse}
 				switch {
-				case !unrefused:
+				case !stands:
 					level, message = slog.LevelError, "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it"
 				case login.next && answer.refuse == refusedKey:
 					message = "natscallout: the hub doesn't know the next keys yet"
