@@ -1,5 +1,6 @@
 import type { Artifact, DecisionEntry, IssueDetails, UserIssueState } from "@legion/contracts";
 import type { ComponentType, ReactNode } from "react";
+import type { ListMoreValue } from "../../components/ShowMore";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
 import type { DecisionPartRules } from "./decision-parts";
@@ -70,6 +71,7 @@ export interface PageFrame {
   readonly dashboard: DashboardPage;
   readonly detailsHoldHistory?: boolean;
   readonly inset: string;
+  readonly moreWords?: ListMoreValue["words"];
   readonly opened?: (
     route: IssueRoute,
     address: { readonly hash: string; readonly search: string }

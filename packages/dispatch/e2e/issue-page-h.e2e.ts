@@ -7,10 +7,7 @@ import {
 } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
-import {
-  blockedByControlName,
-  referencedByControlName,
-} from "../web/src/features/issue-page/details-names";
+import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_GROUP_NAMES } from "../web/src/features/issue-page/page-structure";
@@ -45,6 +42,7 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
+import { issueFootReferences } from "./issue-details";
 import { pickFromList } from "./filters";
 import { refuseChanges } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -66,7 +64,6 @@ import {
   COMPONENT_TITLE,
   detailsRow,
   filesList,
-  footReferences,
   IMPLEMENTING,
   LEGION_PROJECT,
   legionBlock,
@@ -594,9 +591,9 @@ test("every property with a value is visible in Details at every width @phone", 
         ]);
       }
       await closeDetails(page);
-      const referencedByControl = footReferences(page).getByRole("button", {
+      const referencedByControl = issueFootReferences(page).getByRole("button", {
         exact: true,
-        name: referencedByControlName(undefined),
+        name: PROPERTY_LABELS.referenced_by,
       });
       await expect(
         referencedByControl,
@@ -664,7 +661,7 @@ test("every property with a value is visible in Details at every width @phone", 
       buildIssuePath({ key: one, kind: "artifact", slug: firstDocument?.slug ?? "" })
     );
     await closeDetails(page);
-    const referencedBy = footReferences(page).getByRole("button", { name: /Referenced by/ });
+    const referencedBy = issueFootReferences(page).getByRole("button", { name: /Referenced by/ });
     await expect(referencedBy).toHaveAttribute("aria-expanded", "false");
     await referencedBy.click();
     await expect(referencedBy).toHaveAttribute("aria-expanded", "true");

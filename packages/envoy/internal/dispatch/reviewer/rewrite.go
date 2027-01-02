@@ -52,7 +52,7 @@ func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answe
 		text := ofKind(reply.Text, kind)
 		return text, text.Title != "" || text.Body != "" || len(text.Options) > 0
 	})
-	reply, c, err := call[rewriteReplyFields](ctx, m, PurposeRewrite, p, rewriteSchema(kind, instructions != ""), nil, shown)
+	reply, c, err := call(ctx, m, aid(PurposeRewrite, rewriteSchema(kind, instructions != "")), p, objectReply[rewriteReplyFields](nil), shown)
 	rewritten.Calls = append(rewritten.Calls, c)
 	if err != nil {
 		return rewritten, err
@@ -67,9 +67,8 @@ func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answe
 
 // rewriteEffort is the effort a Rewrite asks of its model group, whose effort Define shares: where
 // the group asks for no reasoning ("off", thinking disabled at effort low), a Rewrite asks for no
-// thinking alone (agentloop.EffortThinkingOff), so its request is the one it made before effort
-// low: at effort low claude-opus-5-5's rewrites buried the decision, Rewrite's first rule
-// (dispatch://INFRA-1588/artifact/effort-low-quality-md). Every other effort is kept.
+// thinking alone (agentloop.EffortThinkingOff): at effort low claude-opus-5-5's rewrites bury the
+// decision, Rewrite's first rule. Every other effort is kept.
 func rewriteEffort(effort string) string {
 	if effort == "off" {
 		return agentloop.EffortThinkingOff

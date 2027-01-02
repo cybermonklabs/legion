@@ -81,10 +81,6 @@ export function showAllName(hidden: number, total: number, label: string): strin
   return `+${hidden}, show all ${total} ${label}`;
 }
 
-export function footReferences(page: Page): Locator {
-  return page.getByTestId("issue-foot-references");
-}
-
 export function countControl(page: Page, label: "collaborators"): Locator {
   const words = PROPERTY_LABELS[label];
   return detailsRow(page, words).getByRole("button", {

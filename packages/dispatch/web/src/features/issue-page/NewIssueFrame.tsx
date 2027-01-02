@@ -10,6 +10,7 @@ import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { DecisionsPartsPanel } from "./DecisionsPartsPanel";
 import { DrawerDock } from "./DrawerDock";
+import { LIST_MORE_WORDS } from "./details-leaves";
 import { useDrawerPage } from "./drawer-page";
 import { PAGE_INSET } from "./frame-places";
 import { ChildrenSection } from "./IssueChildrenSection";
@@ -59,6 +60,7 @@ export const NEW_FRAME: PageFrame = {
   dashboard: "new",
   detailsHoldHistory: true,
   inset: PAGE_INSET,
+  moreWords: LIST_MORE_WORDS,
   opened: openedOnNewPage,
   root: { "data-issue-page": "" },
   threadsInset: "max-[761px]:px-2",

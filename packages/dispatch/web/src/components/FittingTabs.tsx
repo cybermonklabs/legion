@@ -17,7 +17,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { usePanelNesting } from "./panel-nesting";
-import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
+import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords, tabButtonId } from "./Tabs";
 
 const MENU_BUTTON = "[data-tabs-menu]";
 const FEWEST_IN_A_ROW = 2;
@@ -228,6 +228,13 @@ function tabsThatFit({ gap, more, named, room, tabs }: Widths, activeAt: number)
   if (beside(-gap) === tabs.length) return tabs.length;
   const count = beside(more);
   return activeAt < count ? count : beside(Math.max(more, named));
+}
+
+export function tabInReach(idPrefix: string, id: string): HTMLElement | null {
+  const tab = document.getElementById(tabButtonId(idPrefix, id));
+  if (tab?.closest("[inert]") == null) return tab;
+  const row = tab.closest('[role="tablist"]')?.parentElement;
+  return row?.querySelector<HTMLElement>(MENU_BUTTON) ?? null;
 }
 
 function useFocusStaysOnTheRow(row: RefObject<HTMLDivElement | null>): void {
