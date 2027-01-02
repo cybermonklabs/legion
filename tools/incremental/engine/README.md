@@ -37,6 +37,7 @@ Where a repair touches only some units, leave `version` as it is and name what y
 
 Each record says with which abilities it was made, by their names, and one from before says none.
 A record that was made without an ability is not used where the ability concerns it: the unit runs once more, and its reason is what `lacks` says.
+What the program itself had answered before it had exactly these abilities is asked once more, whatever they concern: a list of inputs can lack what the ability finds.
 An ability concerns a record with a question that fits one of `concerns` with its answer.
 `asked` is how the question begins as JSON, `has` is a text somewhere in that JSON, and `answered` is how the answer begins.
 What you leave out fits everything, so `{}` fits every record, and an empty list fits none.
@@ -117,7 +118,7 @@ What is there and may not be read is `not readable: ` with what it is, its numbe
 - `{"variable": "LANG"}`: a digest of the value of an environment variable; `false` where it is not set.
 - `{"variables": null}`: the names of all variables that your program has.
 - `{"arguments": null}`: a digest of the arguments that your program has.
-- `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
+- `{"program": "cc"}`: the first file of this name in `PATH` that the engine's user may execute, and its content as for `file`; `null` where it can't be read.
 - `{"on_path": "cc"}`: the path of that file alone.
 - `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `tty`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; and `address 10.0.0.5`: `here` or `not here`.
 - `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
@@ -593,6 +594,7 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   If it stops with both, the file is not checked: the command says which files these are and ends with 2.
   Give it a copy of your project and a store of its own.
   If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since, and says so.
+  If what the store kept of that file is damaged, as by a full disk, it changes nothing and names the directory with what is left.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
   Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.

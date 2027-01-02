@@ -1,5 +1,5 @@
-//! The scenes of `look_before_read.rs` for a program on PATH and the same file by its path. Its own binary with one test, since it
-//! sets PATH for the whole process. One file, two questions about it in one turn, and one write: before the first look, or after the check of the first question and before the answer of the
+//! The scenes of `look_before_read.rs` for a program on PATH and the same file by its path. Its own binary, whose tests take turns, since
+//! each sets PATH for the whole process. One file, two questions about it in one turn, and one write: before the first look, or after the check of the first question and before the answer of the
 //! second. The check of a question (`World::since` from the moment its unit began) must not say that nothing changed where its
 //! answer is the content after the write: a record would keep a unit with content that it never read.
 #![allow(missing_docs)]
@@ -7,10 +7,13 @@
 mod common;
 
 use common::*;
-use incremental::message::Question;
+use incremental::message::{Answer, Question};
 use incremental::world::{Moment, Since, World};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, SystemTime};
 
@@ -91,12 +94,48 @@ fn pair(first: &Question, second: &Question, write: &str, put: impl Fn(&Scratch)
 fn put_program(scratch: &Scratch) {
     scratch.write("bin/tool", "1");
     fs::set_permissions(scratch.path("bin/tool"), fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: the one test of this binary, before it starts any thread of its own.
-    unsafe { std::env::set_var("PATH", scratch.path("bin")) };
+    set_path(&[scratch.path("bin")]);
+}
+
+static TURN: Mutex<()> = Mutex::new(());
+
+fn set_path(dirs: &[PathBuf]) {
+    // SAFETY: the tests of this binary take turns, and none of them has a thread of its own then.
+    unsafe { std::env::set_var("PATH", std::env::join_paths(dirs).unwrap()) };
+}
+
+/// A file with a right to run for others alone is none for its owner, and the search of the kernel's callers goes on behind it. Who takes
+/// it for the program rests on a file that nobody runs, and sees no change of the one that is run.
+#[test]
+fn a_file_that_this_user_may_not_run_is_passed_by() {
+    let _turn = TURN.lock();
+    let scratch = Scratch::new();
+    for (dir, mode) in [("first", 0o654), ("second", 0o755)] {
+        scratch.write(&format!("{dir}/tool"), &format!("#!/bin/sh\necho {dir}\n"));
+        fs::set_permissions(scratch.path(&format!("{dir}/tool")), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    set_path(&[scratch.path("first"), scratch.path("second")]);
+    let ran = || String::from_utf8(Command::new("tool").output().unwrap().stdout).unwrap();
+    let runs = ran();
+    let world = || World::new(scratch.path(""));
+    let found = world().answer(&Question::OnPath("tool".to_owned()));
+    assert_eq!(found, Some(Answer::Found(format!("{}/tool", runs.trim()))), "which one is run");
+    if runs != "second\n" {
+        return println!("NOT CHECKED: this user may run what its owner may not");
+    }
+    later();
+    let (program, before, moment) = (Question::Program("tool".to_owned()), world(), Moment::now(files_now(&scratch)));
+    let was = before.answer(&program);
+    later();
+    scratch.write("second/tool", "#!/bin/sh\necho changed\n");
+    assert_eq!(ran(), "changed\n");
+    assert_ne!(world().answer(&program), was, "WRONG KEEP: another program is run, and the answer is the same");
+    assert_ne!(world().since(&program, moment, false), Since::Same, "WRONG KEEP: nothing is said to have changed");
 }
 
 #[test]
 fn a_program_and_its_file_written_before_the_first_look_and_after_the_first_check() {
+    let _turn = TURN.lock();
     let program = Question::Program("tool".to_owned());
     for when in [When::BeforeTheFirstLook, When::AfterTheFirstCheck] {
         pair(&program, &file("bin/tool"), "bin/tool", put_program, when);

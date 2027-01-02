@@ -8,7 +8,7 @@ use crate::accept;
 use crate::apart::apart;
 use crate::away::{self, Expect};
 use crate::facts::{Map, Mix, Set};
-use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
+use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, access, kind_in_list, listed_with};
 use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Own, Question};
 use crate::place::{Below, Places, lexical, said};
@@ -2539,7 +2539,7 @@ impl World {
                     let path = dir.join(name);
                     let Some(at) = walk.follow(self.root().to_owned(), &path, true) else { continue };
                     self.look(question, &self.root().join(path), &at, &mut walk);
-                    if self.there(&at, true).is_ok_and(|there| there.is_file() && runs(&there)) {
+                    if self.there(&at, true).is_ok_and(|there| there.is_file() && runs(&at)) {
                         break;
                     }
                 }
@@ -3169,7 +3169,7 @@ impl World {
         let path = std::env::var_os("PATH").unwrap_or_default();
         for at in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
             match self.there(&at, true) {
-                Ok(there) if there.is_file() && runs(&there) => return Ok(at),
+                Ok(there) if there.is_file() && runs(&at) => return Ok(at),
                 Err(error) if !is_answer(&error) => return Err(error), // it can be here
                 _ => {}
             }
@@ -3792,9 +3792,10 @@ fn is_executable(there: &Metadata) -> bool {
     there.permissions().mode() & 0o100 != 0
 }
 
-/// Whether somebody may run this file: what a search along `PATH` stops at.
-fn runs(there: &Metadata) -> bool {
-    there.permissions().mode() & 0o111 != 0
+/// Whether this user may run this file: what a search along `PATH` stops at. Only the kernel can say it: the right can be another one's, and
+/// a file system can be mounted so that nothing in it runs. Who may not goes on to the next directory.
+fn runs(at: &Path) -> bool {
+    access(at, libc::X_OK).is_ok()
 }
 
 fn names(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
