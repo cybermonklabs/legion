@@ -1,0 +1,23 @@
+Fault: a check task settles on its agent's result of any check at the delivery, not only its bound check.
+Expect: task verify is "pass" after its agent's pass of the other check on the protected revision
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+index a3225d3fe72d..b4fe8bf7f976 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -66,10 +66,13 @@ func authoredCheckDecision(ctx context.Context, q core.Queryer, issue, session s
+ 		return "", err
+ 	}
+ 	var exact []displaymodel.CheckResult
+-	for _, result := range results[check.Block] {
++	var all []displaymodel.CheckResult
++	for _, rows := range results {
++		all = append(all, rows...)
++	}
++	for _, result := range all {
+ 		if result.Session != session || result.CIAbsent || result.CommitSHA != delivery.Revision ||
+-			result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
+-			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {
++			result.IssueKey != issue || result.CheckIssueKey != check.Issue {
+ 			continue
+ 		}
+ 		if _, withdrawn := retractions[result.ID]; withdrawn {

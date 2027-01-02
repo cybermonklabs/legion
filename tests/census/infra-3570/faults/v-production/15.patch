@@ -1,0 +1,20 @@
+Fault: the check task is judged by results at its delivery's old pull head, so the assigned pass on the protected revision leaves it waiting.
+Expect: task verify is "pass" after its agent's pass of its check on the pull head
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+index a3225d3fe72d..32c97c7d1294 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -33,7 +33,12 @@ func SettleAuthoredChecks(ctx context.Context, tx pgx.Tx, workflow *workflowstor
+ 			launch.Placement.Revision != delivery.Revision || launch.Placement.PullRequest != 0 {
+ 			continue
+ 		}
+-		decision, err := authoredCheckDecision(ctx, tx, workflow.Issue, launch.Session, *check, *delivery)
++		judged := *delivery
++		if err := tx.QueryRow(ctx, `select head_sha from pull_request_heads where lower(repo) = lower($1) and number = $2`,
++			delivery.Repository, delivery.PullRequest).Scan(&judged.Revision); err != nil {
++			judged = *delivery
++		}
++		decision, err := authoredCheckDecision(ctx, tx, workflow.Issue, launch.Session, *check, judged)
+ 		if err != nil {
+ 			return nil, err
+ 		}

@@ -1,0 +1,32 @@
+Fault: a merge no longer waits on the checks of its merged work in either plan graph, so a review that needs the check task after that merge forms no refused cycle.
+Expect: the relay of a merge that waits on its check answered 200
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bee5d69c3c18..a307e91e8332 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -398,10 +398,6 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
+ 	}
+ 	if source := plan.taskByID(task.MergeOf); source != nil {
+ 		addTask(*source, true)
+-		_, checks := mergePlanTasks(plan, *source)
+-		for _, check := range checks {
+-			addTask(check, true)
+-		}
+ 	}
+ 	for _, id := range taskNeeds(task) {
+ 		if producer := plan.taskByID(id); producer != nil {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 5d0a822b032e..82f5f0d818a6 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -605,10 +605,6 @@ func validateTaskMergeWaits(plan *Plan, byID map[string]PlanTask) error {
+ 		if task.MergeOf != "" {
+ 			source := byID[task.MergeOf]
+ 			graph[ready] = append(graph[ready], taskWait{id: source.ID})
+-			_, checks := mergePlanTasks(plan, source)
+-			for _, check := range checks {
+-				graph[ready] = append(graph[ready], taskWait{id: check.ID})
+-			}
+ 		}
+ 		if workflow.SeparatelyMerges(task) {
+ 			delivered := taskWait{id: task.ID, delivered: true}

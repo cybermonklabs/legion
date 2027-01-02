@@ -1,0 +1,27 @@
+Fault: a check task that names two direct merges is bound to the first of them instead of being refused.
+Expect: the relay of two direct merges, deliver first answered 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/plan_document.go b/packages/envoy/internal/dispatch/api/issues/plan_document.go
+index cd12dc50dc4c..e99c6fc8c3a9 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plan_document.go
++++ b/packages/envoy/internal/dispatch/api/issues/plan_document.go
+@@ -121,10 +121,7 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
+ 					slug = local.Block
+ 				}
+ 				for _, task := range tasks {
+-					if task.ID == slug && task.MergeOf != "" {
+-						if merger != "" {
+-							return core.Errorf(apicode.PlanInput, "task %s needs exactly one named merger for its check", tasks[i].ID)
+-						}
++					if task.ID == slug && task.MergeOf != "" && merger == "" {
+ 						merger = task.ID
+ 					}
+ 				}
+@@ -198,7 +195,7 @@ func matchAuthoredCheckMerger(ctx context.Context, q core.Queryer, plan *workflo
+ 			continue
+ 		}
+ 		if candidate.TaskKey() != merger.TaskKey() {
+-			return core.Errorf(apicode.PlanInput, "task %s needs exactly one named merger for its check", task.ID)
++			continue
+ 		}
+ 		found = true
+ 	}

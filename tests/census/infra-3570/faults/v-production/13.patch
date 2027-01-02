@@ -1,0 +1,21 @@
+Fault: a check task's report with no commit is judged at the delivered pull request's head instead of the launch's protected revision.
+Expect: the report of explicit with no commit = .*want its acceptance at the protected revision
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 0dec7ac97d83..691da47a0836 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -549,6 +549,14 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 		}
+ 		if authored {
+ 			input.Commit = launch.Placement.Revision
++			var head string
++			if err := write.tx.QueryRow(ctx, `select p.head_sha from workflow_task_attempts a
++				cross join lateral jsonb_array_elements(coalesce(a.task->'dependency_inputs', '[]'::jsonb)) d
++				join pull_request_heads p on lower(p.repo) = lower(d->>'repository') and p.number = (d->>'pull_request')::int
++				where a.issue_key = $1 and a.id = $2::uuid and coalesce((d->>'pull_id')::bigint, 0) > 0
++				limit 1`, write.Issue, write.Run).Scan(&head); err == nil {
++				input.Commit = head
++			}
+ 		}
+ 	}
+ 	if output := input.PullRequest; output != nil {

@@ -1,0 +1,16 @@
+Fault: a check task whose report has no assigned result settles as passed on the empty result set.
+Expect: task explicit is "pass" after its report with no verdict
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+index a3225d3fe72d..124374bc40b3 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -86,6 +86,9 @@ func authoredCheckDecision(ctx context.Context, q core.Queryer, issue, session s
+ 		result.CheckWordsMoved = new(false)
+ 		exact = append(exact, result)
+ 	}
++	if len(exact) == 0 {
++		return report.TaskPass, nil
++	}
+ 	stands := newestResultStands(displaymodel.CheckBlock{Results: exact}, comparison{})
+ 	switch {
+ 	case stands.Answer == model.PassStandsYes:
