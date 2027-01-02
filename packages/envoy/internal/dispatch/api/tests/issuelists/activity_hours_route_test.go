@@ -36,7 +36,7 @@ func TestTheChartAnswersItsHoursToAReaderOfTheProject(t *testing.T) {
 	if _, held := members["hours"]; !held {
 		t.Errorf("%s answers no hours: %s", path, response.Body.String())
 	}
-	for _, member := range []string{"stuck", "timeline"} {
+	for _, member := range []string{"open", "timeline"} {
 		if _, held := members[member]; held {
 			t.Errorf("%s answers the %s part with view=hours: %s", path, member, response.Body.String())
 		}
@@ -52,7 +52,7 @@ func TestTheChartAnswersItsHoursToAReaderOfTheProject(t *testing.T) {
 		t.Fatalf("%s answers %d rows of total %v, want both open issues of SEEN", path, len(page.Items), page.Total)
 	}
 	for _, row := range page.Items {
-		if !strings.HasPrefix(row.Key, "SEEN-") || row.Hours == nil || row.Stuck != nil || row.Hours.Marks == nil ||
+		if !strings.HasPrefix(row.Key, "SEEN-") || row.Hours == nil || row.Open != nil || row.Hours.Marks == nil ||
 			row.Hours.Unknown == nil || row.Hours.Unknown.Reason != activity.ReasonNotConfigured || row.Hours.Peak != nil {
 			t.Errorf("%s answers the row %+v, want an issue of SEEN with its hours part alone, null beside not_configured", path, row)
 		}
@@ -64,7 +64,7 @@ func TestTheChartAnswersItsHoursToAReaderOfTheProject(t *testing.T) {
 	}
 	both := apitest.DispatchRequest(t, handler, http.MethodGet, activityQuery("SEEN", from, to, "view", "hours"), nil, "bob")
 	if both.Code != http.StatusBadRequest {
-		t.Errorf("state=stuck with view=hours: status=%d body=%s, want 400", both.Code, both.Body.String())
+		t.Errorf("state=open with view=hours: status=%d body=%s, want 400", both.Code, both.Body.String())
 	}
 	long := apitest.DispatchRequest(t, handler, http.MethodGet,
 		activityQuery("SEEN", to.Add(-activity.MaxWindow-time.Second), to, "state", "", "view", "hours"), nil, "bob")
