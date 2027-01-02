@@ -25,7 +25,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(valid, match.From), nil, budget, tree); err != nil {
+	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), acceptedEdges(tree, at, match), opensDocument(valid, match.From), nil, budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
@@ -85,6 +85,14 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 		return nil, err
 	}
 	return next, nil
+}
+
+func acceptedEdges(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range) textEdges {
+	edges := edgesOf(at, match)
+	if end, found := pmdoc.ContainingTextblock(tree, match.To); found {
+		edges.end = match.To == end.Content.To
+	}
+	return edges
 }
 
 func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, with string) error {

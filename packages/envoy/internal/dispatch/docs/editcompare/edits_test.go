@@ -146,16 +146,33 @@ func (e edit) asksFor(ctx context.Context) (json.RawMessage, error) {
 var blockSign = regexp.MustCompile("^([ \t]*(?:[0-9]{1,9})?)([!-/:-@\\[-`{-~])")
 
 func (e edit) answeredInGo(ctx context.Context) (docs.EditAnswerForTest, error) {
-	asText := func(words string) string { return blockSign.ReplaceAllString(words, `${1}\${2}`) }
+	sent := map[string]string{}
+	asText := func(words string) string {
+		text := blockSign.ReplaceAllString(words, `${1}\${2}`)
+		sent[quotedInJSON(text)] = quotedInJSON(words)
+		return text
+	}
 	if decided := e.Decision; decided != nil && len(e.AsText) > 0 {
 		e.Decision = &editgen.Decision{Op: decided.Op, Mark: decided.Mark, With: asText(decided.With)}
-		return e.answeredBy(ctx, doctext.Go())
+	} else {
+		e.Ops = slices.Clone(e.Ops)
+		for _, index := range e.AsText {
+			e.Ops[index].With = asText(e.Ops[index].With)
+		}
 	}
-	e.Ops = slices.Clone(e.Ops)
-	for _, index := range e.AsText {
-		e.Ops[index].With = asText(e.Ops[index].With)
+	answer, err := e.answeredBy(ctx, doctext.Go())
+	for text, words := range sent {
+		answer.Refusal = strings.ReplaceAll(answer.Refusal, text, words)
 	}
-	return e.answeredBy(ctx, doctext.Go())
+	return answer, err
+}
+
+func quotedInJSON(words string) string {
+	encoded, err := json.Marshal(fmt.Sprintf("%q", words))
+	if err != nil {
+		return words
+	}
+	return string(encoded[1 : len(encoded)-1])
 }
 
 func (e edit) opensBlocks() []int {
