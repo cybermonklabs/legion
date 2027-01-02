@@ -3,7 +3,9 @@ package actors
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,14 +91,14 @@ type quietRig struct {
 	d         *quiet.Decider
 }
 
-func newQuietRig(t *testing.T) *quietRig {
+func newQuietRig(t *testing.T, opts ...func(*Options)) *quietRig {
 	t.Helper()
 	q := &quietRig{launchers: &quiettest.Launchers{}, timers: &quiettest.ManualTimers{}}
-	q.rig = newRig(t, func(o *Options) {
+	q.rig = newRig(t, append([]func(*Options){func(o *Options) {
 		q.sleeps = &sleepOwners{fakeOwners: o.Owners.(*fakeOwners)}
 		o.Owners = q.sleeps
 		o.OwnJobWaits = func(string) bool { return q.ownJob.Load() }
-	})
+	}}, opts...)...)
 	q.mu.Lock()
 	q.admit = q.launchers
 	q.mu.Unlock()
@@ -943,5 +945,50 @@ func TestTheControllerActorSleepsAndWakesAsAQuietKey(t *testing.T) {
 	}
 	if status := q.launchers.Status(token); status.Closed || status.Released {
 		t.Errorf("the controller's gate is %+v after the wake, want open", status)
+	}
+}
+
+// The record of a quiet resume names the activation that Agent Substrate answered for the resume, the actor's
+// status.workerAssignment.actorActivationUid, so a reader can tie the record to the activation it started.
+//
+// Control (run first): the activation before the suspend differs from the one after the resume, so a record of the
+// old activation fails.
+func TestAQuietResumeRecordsTheActivationItStarted(t *testing.T) {
+	t.Parallel()
+	log := &lockedLog{}
+	q := newQuietRig(t, func(o *Options) { o.Log = slog.New(slog.NewJSONHandler(log, nil)) })
+	before := q.state().ActivationUID
+	q.quietPeriod()
+	if state := q.state(); state.State != substrate.StateSuspended {
+		t.Fatalf("the actor is %s, want suspended", state.State)
+	}
+	if _, err := q.r.SettleIssue(q.ctx, q.actor.UID, true); err != nil {
+		t.Fatalf("the settle that resumes the actor: %v", err)
+	}
+	after := q.state()
+	if after.State != substrate.StateRunning || after.ActivationUID == "" {
+		t.Fatalf("the actor is %s with activation %q after the resume, want running with an activation", after.State, after.ActivationUID)
+	}
+	if after.ActivationUID == before {
+		t.Fatalf("CONTROL: the resume kept the activation %q, so a record of the old activation cannot fail", before)
+	}
+	var records []map[string]any
+	log.mu.Lock()
+	text := log.buf.String()
+	log.mu.Unlock()
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a log line is not JSON: %v: %q", err, line)
+		}
+		if record["msg"] == "actor runtime: a quiet actor is resumed" {
+			records = append(records, record)
+		}
+	}
+	if len(records) != 1 {
+		t.Fatalf("the log holds %d records of a quiet resume, want 1:\n%s", len(records), text)
+	}
+	if got := records[0]["activation"]; got != after.ActivationUID || records[0]["uid"] != q.actor.UID {
+		t.Errorf("the record of the quiet resume names activation %v of uid %v, want %s of %s", got, records[0]["uid"], after.ActivationUID, q.actor.UID)
 	}
 }

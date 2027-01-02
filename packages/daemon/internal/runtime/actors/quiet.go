@@ -233,7 +233,10 @@ func (r *Runtime) SettleIssue(ctx context.Context, uid string, resume bool) (run
 	if err != nil {
 		return r.readSleep(ctx, records, resumed), fmt.Errorf("resume actor %s (uid %s): %w", owner.Name, uid, err)
 	}
-	r.log.Info("actor runtime: a quiet actor is resumed", "key", r.quietKey(owner), "actor", owner.Name, "uid", uid, "owed", sleep.ResumeOwed)
+	// activation is the activation UID that Agent Substrate answered for the resume (recordAnswer), which a reader of
+	// this record matches to the actor's status.workerAssignment.actorActivationUid; it is empty when the answer named none.
+	r.log.Info("actor runtime: a quiet actor is resumed", "key", r.quietKey(owner), "actor", owner.Name, "uid", uid, "owed", sleep.ResumeOwed,
+		"activation", resumed.Activation)
 	return r.issueSleep(resumed, Sleep{}), nil
 }
 
