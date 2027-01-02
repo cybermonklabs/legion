@@ -142,6 +142,21 @@ const imageEnv = {
 };
 
 type Broker = Awaited<ReturnType<typeof startBroker>>;
+const loseTask = `create or replace function public.agent_report_lose_task(lost text) returns bigint language sql as $$
+  with ended as (
+    update task_agent_launches set ended_at = clock_timestamp()
+    where issue = lost and ended_at is null returning 1
+  ) select count(*) from ended $$`;
+
+async function addLoseTask(database: string) {
+  const sql = new Bun.SQL(database, { max: 1 });
+  try {
+    await sql.unsafe(loseTask);
+  } finally {
+    await sql.close();
+  }
+}
+
 async function writeTokens({ api }: Cluster, broker: Broker) {
   for (const { namespace: at, account, audience, file, pod } of broker.tokens) {
     if (pod || at === namespace) continue;
@@ -299,6 +314,7 @@ async function start() {
     image,
     github,
   });
+  await addLoseTask(services.databases.legion);
   atEnd.unshift(() => cluster.node.end());
   return {
     addresses: {
