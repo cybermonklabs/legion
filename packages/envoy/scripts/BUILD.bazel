@@ -1009,7 +1009,10 @@ tool_harness_test(
 filegroup(
     name = "dispatch_release_recipe",
     srcs = DISPATCH_RELEASE_RECIPE_FILES.values(),
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 [

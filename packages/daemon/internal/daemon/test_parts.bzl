@@ -167,6 +167,16 @@ _STOPPED_WAITS = {
 
 _CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt"
 
+# Each of these e2e tests starts the pinned earlier build as its own process and boots the candidate, at
+# the stand-in revision _CANDIDATE_REVISION, over what the earlier build leaves.
+_PINNED_BUILD = {
+    "daemon_pinned_build_takeover_test": "TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive",
+}
+
+_PINNED_RELEASE = "//packages/daemon/internal/daemon:pinned_release_v61_4_1"
+
+_CANDIDATE_REVISION = "1111111111111111111111111111111111111111"
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -222,6 +232,36 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             anchored(["TestComposedWorkflowsLive"]) + "/^handover$$/^(" + rows + ")$$",
             daemon_test_env,
             daemon_test_data,
+        )
+
+def pinned_build_test_parts(daemon_test_env, daemon_test_data):
+    """Declares the parts whose tests replace the pinned earlier build with the candidate."""
+    for name, test in _PINNED_BUILD.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "step_records_writer_live_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            data = daemon_test_data + [_PINNED_RELEASE],
+            deadline = 60,
+            env = dict(
+                daemon_test_env,
+                LEGION_TEST_CANDIDATE_REVISION = _CANDIDATE_REVISION,
+                LEGION_TEST_PINNED_BUILD = "$(rlocationpath %s)" % _PINNED_RELEASE,
+            ),
+            images = [],
+            services = ["postgres_dispatch"],
+            shared = True,
+            tools = [
+                "git",
+                "jj",
+                "tmux",
+            ],
         )
 
 def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):

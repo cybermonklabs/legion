@@ -1,7 +1,9 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
+load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
+load(":pinned_release.bzl", "pinned_release")  # keep
+load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts", "pinned_build_test_parts")  # keep
 
 # gazelle:build_tags composed_review_hold_writer
 # gazelle:build_tags composed_v87_plan_writer
@@ -647,6 +649,24 @@ alias(
 daemon_test_parts(_DAEMON_TEST_ENV)
 
 composed_workflow_test_parts(_DAEMON_TEST_ENV, _DAEMON_TEST_DATA)
+
+# keep
+pinned_release(
+    name = "pinned_release_v61_4_1",
+    testonly = True,
+    commit = "8cb167e785c52954d9a8638c13e8686293668d9c",
+    order = "pinned-release/order.txt",
+    patches = glob(
+        ["pinned-release/*.patch"],
+        allow_empty = True,
+    ),
+    recipe = dispatch_release_recipe("daemon_pinned_release_source"),
+    ref = "legion-v61.4.1",
+    release = "@daemon_pinned_release_source//:release",
+    tags = ["manual"],
+)
+
+pinned_build_test_parts(_DAEMON_TEST_ENV, _DAEMON_TEST_DATA)
 
 # keep
 filegroup(

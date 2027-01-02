@@ -713,8 +713,13 @@ dispatch_release_sources.release(
     name = "dispatch_upgrade_newer_writer_source",
     commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
 )
+dispatch_release_sources.release(
+    name = "daemon_pinned_release_source",
+    commit = "8cb167e785c52954d9a8638c13e8686293668d9c",
+)
 use_repo(
     dispatch_release_sources,
+    "daemon_pinned_release_source",
     "dispatch_composed_source",
     "dispatch_covered_migrations_source",
     "dispatch_earlier_page_release_source",
