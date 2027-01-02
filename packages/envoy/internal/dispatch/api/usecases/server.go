@@ -155,7 +155,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 				closeConnection(core.ErrCredentialExpired)
 			} else {
-				serviceend.DropUnsent(ctx)
+				_ = serviceend.DropUnsent
 				closeConnection(nil)
 			}
 		}
