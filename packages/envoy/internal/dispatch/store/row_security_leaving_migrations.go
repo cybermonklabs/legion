@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
+func withLeftTables(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
-	for name, table := range dropped {
+	for name, table := range droppedTables {
 		if table.Leaving != "" {
 			classes[name] = table
 		}
@@ -20,7 +20,7 @@ func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
 
 // leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
-	classes := withLeftTables(source, droppedTables)
+	classes := withLeftTables(source)
 	for name, table := range classes {
 		if table.Leaving > migration {
 			table.Leaving = ""
@@ -36,7 +36,7 @@ func contentLeftThrough(source RowSecurityList, migration string) RowSecurityLis
 
 func leavingMigrations() ([]RowSecurityMigration, error) {
 	var names []string
-	for _, table := range withLeftTables(RowSecurityClasses, droppedTables) {
+	for _, table := range withLeftTables(RowSecurityClasses) {
 		if table.Leaving != "" {
 			names = append(names, table.Leaving)
 		}

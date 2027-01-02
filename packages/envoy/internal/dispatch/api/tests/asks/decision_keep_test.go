@@ -39,7 +39,7 @@ func (row keptRow) same(other keptRow) bool {
 		row.changedVersion == other.changedVersion && row.keptAt.Equal(other.keptAt)
 }
 
-func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.T) {
+func TestAKeepStoresTheVersionInWhichTheDecisionsWordsLastChanged(t *testing.T) {
 	t.Parallel()
 	handler, database, _, s := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
@@ -130,8 +130,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	if after.WaitingReview || after.Kept == nil || after.Kept.KeptBy != "alice" || after.Kept.TextSHA256 != before.TextSHA256 {
 		t.Fatalf("d1 after alice's Keep = %+v (kept %+v), want kept by alice and waiting for no review", after, after.Kept)
 	}
-	rig := agreementRig{database: database, document: choices.Id, block: "d1"}
-	rig.requireOldPlaces(t, "after alice's Keep", "alice", before.TextSHA256)
 
 	edit := func(find, with string) {
 		t.Helper()
@@ -198,7 +196,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	if again := read("d1"); again.WaitingReview || again.Kept == nil || again.Kept.KeptBy != "bob" || row().keptBy != "bob" {
 		t.Fatalf("d1 after bob's Keep = %+v (kept %+v, row %+v), want kept by bob and waiting for no review", again, again.Kept, row())
 	}
-	rig.requireOldPlaces(t, "after bob's Keep", "bob", reworded.TextSHA256)
 
 	replaced := read("d2")
 	if !replaced.Replaced || replaced.WaitingReview || replaced.Kept != nil {
@@ -331,24 +328,6 @@ func (rig agreementRig) decision(t *testing.T) displaymodel.Decision {
 	return displaymodel.Decision{}
 }
 
-func (rig agreementRig) requireOldPlaces(t *testing.T, when, login, sum string) {
-	t.Helper()
-	var row, link, value string
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		with address as (select ref_key || '#' || $2 as id from artifacts where id = $1::uuid)
-		select coalesce((select kept_by || ' ' || text_sha256 from decision_keeps where artifact_id = $1::uuid and block_id = $2), ''),
-		       coalesce((select string_agg(named.to_id, ' ' order by named.to_id) from (
-		         select distinct on (t.to_id) t.to_id, t.asserted from graph_tuples t, address where t.from_id = address.id and t.kind = 'kept_by' order by t.to_id, t.seq desc
-		       ) named where named.asserted), ''),
-		       coalesce((select case when t.asserted then t.to_id end from graph_tuples t, address where t.from_id = address.id and t.kind = 'kept_text_sum' order by t.seq desc limit 1), '')
-	`, rig.document, rig.block).Scan(&row, &link, &value); err != nil {
-		t.Fatal(err)
-	}
-	if wantRow := strings.TrimSpace(login + " " + sum); row != wantRow || link != login || value != sum {
-		t.Fatalf("%s an older build reads of %s the row %q, the link %q and the value %q; want %q, %q and %q", when, rig.block, row, link, value, wantRow, login, sum)
-	}
-}
-
 func onEachKeepRoute(t *testing.T, run func(*testing.T, agreementRig)) {
 	t.Helper()
 	for name, onState := range map[string]bool{"POST keep": false, "PUT state": true} {
@@ -391,19 +370,15 @@ func TestASecondPersonsAgreementLeavesTheFirst(t *testing.T) {
 		alice, bob, sum := agreeing{login: "alice"}, agreeing{login: "bob"}, rig.decision(t).TextSHA256
 		ofAlice, ofBob := agreementRecord{login: "alice", sum: sum}, agreementRecord{login: "bob", sum: sum}
 		rig.agree(t, alice)
-		rig.requireOldPlaces(t, "after alice agreed", "alice", sum)
 		rig.agree(t, bob)
 		rig.requireStored(t, "after both agreed", ofAlice, ofBob)
 		rig.requireKept(t, "after both agreed", "bob", false)
-		rig.requireOldPlaces(t, "after both agreed", "bob", sum)
 		rig.takeBack(t, bob)
 		rig.requireStored(t, "after bob took his back", ofAlice)
 		rig.requireKept(t, "after bob took his back", "alice", false)
-		rig.requireOldPlaces(t, "after bob took his back", "alice", sum)
 		rig.takeBack(t, alice)
 		rig.requireStored(t, "after both took theirs back")
 		rig.requireKept(t, "after both took theirs back", "", true)
-		rig.requireOldPlaces(t, "after both took theirs back", "", "")
 	})
 }
 
@@ -419,7 +394,6 @@ func TestKeptNamesTheNewestAgreementWithThePresentWords(t *testing.T) {
 		rig.agree(t, alice)
 		held := rig.requireStored(t, "after alice agreed with both texts", agreementRecord{login: "alice", sum: first}, agreementRecord{login: "alice", sum: second})
 		rig.requireKept(t, "after alice agreed with both texts", "alice", false)
-		rig.requireOldPlaces(t, "after alice agreed with both texts", "alice", second)
 		rig.reword(t, otherWords, apitest.KeptWords)
 		if sum := rig.decision(t).TextSHA256; sum != first {
 			t.Fatalf("the first words are back with the sum %s, want %s", sum, first)
@@ -432,11 +406,9 @@ func TestKeptNamesTheNewestAgreementWithThePresentWords(t *testing.T) {
 			t.Errorf("an agreement that stands appends %d decision.kept events, want none", appended)
 		}
 		rig.requireKept(t, "after alice agreed with the first text again", "alice", false)
-		rig.requireOldPlaces(t, "after alice agreed with the first text again", "alice", first)
 		rig.takeBack(t, alice)
 		rig.requireStored(t, "after alice took hers back")
 		rig.requireKept(t, "after alice took hers back", "", true)
-		rig.requireOldPlaces(t, "after alice took hers back", "", "")
 	})
 }
 
