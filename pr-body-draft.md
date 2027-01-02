@@ -13,7 +13,7 @@
 **Proven by:**
 - `TestBothBuildsSaveTheSameTextsInTurn`: a server of each build saves the same texts in turn, also while `dispatch migrate` runs, and the comparison finds nothing.
 - `TestTheBuildBeforeReadsALinkThatHasNoPosition`: a document that records no event, such as one of a session, gives its links no position. The build before reads them too. Without the two lines of the trigger that the test is about, it reads none.
-- `TestNoStatementNamesAnOldLinkTable` reads the server's code, and `TestOnlyTheTriggersBetweenTheTablesOfLinksNameAnOldOne` the functions, views and policies of the database. Only the copy job, its comparison, `dispatch migrate`, the lists of rights and the triggers name an old table. So a new reader of one fails here, not when the next release drops them.
+- `TestNoStatementNamesAnOldLinkTable` reads the server's code, and `TestOnlyKnownFunctionsNameAnOldLinkTable` the functions, views and policies of the database. Only the copy job, its comparison, `dispatch migrate`, the lists of rights, the triggers and three functions that keep messages and comments alike name an old table. So a new reader of one fails here, not when the next release drops them.
 - `TestTextLinksWriter` and `TestTextLinksWriterOfADocument`: each kind of text and each change of its links.
 - `TestTheWorkOfAWriteGrowsWithItsListsAlone`: no write of links reads more than its own links, also with statistics that are wrong or missing.
 - The largest document, 208,650 links, on the build cluster (one run with every step right, three for most of them): the job marks the text and builds it in its next round, 213 steps in 8.3 s, the longest 0.06 s. `dispatch migrate` builds it in 15.9 s. A comparison takes 6 to 14 s, and finds nothing after each of them. With a tenth of the links taken out it finds the text, and the repair in `backfills.md` mends it.
@@ -34,7 +34,7 @@
 - **The slow save of a very large text is accepted** ([decision](dispatch://INFRA-10504/comment/b8f0f216-3051-4b8e-867f-4ec49cefa539)): the triggers stay as they are until the release that drops the old tables.
 - **The old names stay** in the old tables, the facts, `graph_ties` and the node registry. They are translated at two places alone: where `text_links` is read or written, and in the API.
 - **Lock order:** only the holder of a text's lock writes the facts of its links. So the trigger may write them before the event is appended.
-- **Two migrations run SQL from text.** Each of the five statements was read for `migrationsReadByHand`, and none writes a projected table.
+- **Two migrations run SQL from text.** Each of the three statements was read for `migrationsReadByHand`, and none writes a projected table.
 
 ## Contract change census
 
