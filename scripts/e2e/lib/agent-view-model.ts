@@ -1,0 +1,109 @@
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+type Asked = {
+  model?: string;
+  messages?: { role?: string; content?: unknown }[];
+  input?: { role?: string; content?: unknown }[] | string;
+};
+
+const stream = (events: { type: string }[]) =>
+  new Response(
+    events.map((each) => `event: ${each.type}\ndata: ${JSON.stringify(each)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } }
+  );
+
+function message(model: string, text: string): Response {
+  const usage = { input_tokens: 10, output_tokens: 1 };
+  const empty = { type: "message", role: "assistant", content: [], stop_reason: null, usage };
+  const id = `msg_${crypto.randomUUID()}`;
+  return stream([
+    { type: "message_start", message: { ...empty, id, model, stop_sequence: null } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage },
+    { type: "message_stop" },
+  ] as { type: string }[]);
+}
+
+function response(model: string, text: string): Response {
+  const own = { id: `resp_${crypto.randomUUID()}`, object: "response", model };
+  const part = { type: "output_text", text, annotations: [] };
+  const id = `msg_${crypto.randomUUID()}`;
+  const item = { type: "message", id, role: "assistant", status: "completed", content: [part] };
+  const at = { output_index: 0, item_id: id, content_index: 0 };
+  const usage = {
+    input_tokens: 10,
+    output_tokens: 1,
+    total_tokens: 11,
+    input_tokens_details: { cached_tokens: 0 },
+    output_tokens_details: { reasoning_tokens: 0 },
+  };
+  const begun = { ...item, status: "in_progress", content: [] };
+  const events = [
+    { type: "response.created", response: { ...own, status: "in_progress", output: [] } },
+    { type: "response.output_item.added", output_index: 0, item: begun },
+    { type: "response.content_part.added", ...at, part: { ...part, text: "" } },
+    { type: "response.output_text.delta", ...at, delta: text },
+    { type: "response.output_text.done", ...at, text },
+    { type: "response.content_part.done", ...at, part },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { ...own, status: "completed", output: [item], usage } },
+  ];
+  return stream(events.map((each, sequence_number) => ({ ...each, sequence_number })));
+}
+
+/**
+ * Stands before the model for agent-view-pods.ts. It keeps the body of each request in OUT/bodies, and answers the
+ * many short messages of the case "long" itself: those ask for one word behind the mark "[[fill N]]".
+ */
+export function serveModel(gateway: string, out: string): Bun.Server<undefined> {
+  const bodies = join(out, "bodies");
+  mkdirSync(bodies, { recursive: true });
+  const line = (value: object) =>
+    appendFileSync(
+      join(out, "model.jsonl"),
+      `${JSON.stringify({ at: new Date().toISOString(), ...value })}\n`
+    );
+  let count = 0;
+  return Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    idleTimeout: 255,
+    async fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      const body = request.method === "GET" ? undefined : await request.text();
+      const kind = /\/(messages|responses)$/.exec(pathname)?.[1];
+      const n = ++count;
+      if (body && kind) {
+        writeFileSync(join(bodies, `${n}`), body);
+        const asked = JSON.parse(body) as Asked;
+        const rows = asked.messages ?? (Array.isArray(asked.input) ? asked.input : []);
+        const last = JSON.stringify(rows.findLast(({ role }) => role === "user")?.content ?? "");
+        line({ n, path: pathname, model: asked.model, rows: rows.length, last: last.slice(-160) });
+        const fill = /\[\[fill (\d+)\]\][^"]*: (\w+)/.exec(last);
+        if (fill)
+          return (kind === "messages" ? message : response)(asked.model ?? "", fill[2]);
+      }
+      const headers = new Headers(request.headers);
+      for (const name of ["host", "content-length", "accept-encoding"]) headers.delete(name);
+      try {
+        const answer = await fetch(`${gateway.replace(/\/+$/, "")}${pathname}${search}`, {
+          method: request.method,
+          headers,
+          body,
+          signal: request.signal,
+        });
+        line({ n, status: answer.status });
+        const given = new Headers(answer.headers);
+        for (const name of ["content-encoding", "content-length", "transfer-encoding"])
+          given.delete(name);
+        return new Response(answer.body, { status: answer.status, headers: given });
+      } catch (error) {
+        line({ n, failed: String(error) });
+        return new Response(String(error), { status: 502 });
+      }
+    },
+  });
+}

@@ -33,7 +33,8 @@ const usage = `agent-view-person.ts: a person in Dispatch's live view of one age
 agent-view-cases.ts judges what such a person sees.
 
 AGENT_VIEW_DISPATCH_URL is the address of Dispatch, and AGENT_VIEW_TOKEN_FILE names a file with the personal
-token of the person. say, stop and set print Dispatch's answer.
+token of the person, with "cookie" and the cookie of a browser, or with "user" and the email of the person, for
+a Dispatch that takes the person from a header. say, stop and set print Dispatch's answer.
 Exit 0: done. Exit 1: Dispatch or the agent refused it, and the last line says why. Exit 2: wrong arguments.`;
 
 const openWait = 30_000;
@@ -197,10 +198,12 @@ export class View {
   }
 }
 
-const loginOf = ({ dispatch, token }: Person): Record<string, string> =>
-  token.startsWith("cookie ")
-    ? { cookie: token.slice("cookie ".length), origin: new URL(dispatch).origin }
-    : { authorization: `Bearer ${token}` };
+function loginOf({ dispatch, token }: Person): Record<string, string> {
+  const [form, value] = [token.replace(/ .*/s, ""), token.replace(/^\S+ /, "")];
+  if (form === "cookie") return { cookie: value, origin: new URL(dispatch).origin };
+  if (form === "user") return { "x-dispatch-user": value };
+  return { authorization: `Bearer ${token}` };
+}
 
 export async function call<T = Json>(
   person: Person,
@@ -329,7 +332,8 @@ async function selfTest(): Promise<void> {
     hostname: "127.0.0.1",
     async fetch(request, serving) {
       const { pathname, searchParams } = new URL(request.url);
-      if (request.headers.get("authorization") !== "Bearer person")
+      const { headers } = request;
+      if (headers.get("authorization") !== "Bearer person" && headers.get("x-dispatch-user") !== "ada")
         return new Response("who are you", { status: 401 });
       if (pathname === "/ws/live")
         return serving.upgrade(request) ? undefined : new Response(null, { status: 400 });
@@ -404,6 +408,10 @@ async function selfTest(): Promise<void> {
   await emptied();
   const read = (await run(person, ["read", session])) as ReturnType<View["shown"]>;
   is("read", [read.state, read.rows.map(({ id }) => id)], ["live", ["c"]]);
+  await emptied();
+  is("rows of a named person", await run({ ...person, token: "user ada" }, ["rows", session]), 3);
+  const nobody = await refusal(["rows", session], { ...person, token: "user bob" });
+  is("a person that Dispatch does not know", /closed with/.test(nobody), true);
   await emptied();
   is("say", await run(person, ["say", session, "Hello."]), { id: "m1" });
   is("what say sent", orders, ['POST /messages {"body":"Hello.","delivery":"steer"}']);

@@ -15,6 +15,7 @@ It needs two settings:
   A read-only token does not work: Dispatch refuses it on the live socket.
   With a token, Dispatch says that a program with the login of the person wrote each message.
   Only a message with the cookie is the person's own, and only its row in the view has the ID that `say` waits for.
+  On a [copy of the whole system](agent-system.md), whose Dispatch takes the person from a header, the file has the word `user` and the email of the person, and the message is the person's own there too.
 
 Three things differ from the page:
 
