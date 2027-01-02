@@ -317,10 +317,7 @@ func (t EnvoyLoginHubTokens) settings() []EnvoyLoginSetting {
 }
 
 func (t EnvoyLoginHubTokens) inputs() map[string]string {
-	if t.AWS != nil {
-		return map[string]string{"BROKER_NATS_AWS_AUDIENCE": "natsAudience", "BROKER_AWS_OIDC_ISSUER": "awsOidcIssuer"}
-	}
-	return map[string]string{"BROKER_NATS_K8S_AUDIENCE": "natsAudience"}
+	return map[string]string{"BROKER_NATS_AWS_AUDIENCE": "natsAudience", "BROKER_AWS_OIDC_ISSUER": "awsOidcIssuer", "BROKER_NATS_K8S_AUDIENCE": "natsAudience"}
 }
 
 func (t EnvoyLoginHubTokens) check() error {
