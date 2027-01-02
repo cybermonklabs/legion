@@ -41,11 +41,11 @@ func TestTopologyRefusesTheLanesSettingBeforeItConnects(t *testing.T) {
 			require.Empty(t, stdout.String())
 		}
 	}
-	for _, lanes := range []string{"", " "} {
+	for lanes, set := range map[string]string{"": "native", " ": "native", strings.Join(rowOf(t, topology.Stream).HeldSubjects, ","): "today"} {
 		t.Setenv(addLanes, lanes)
 		var stdout, stderr bytes.Buffer
-		code := command.Command(t.Context(), []string{"check", "--servers", "nats://127.0.0.1:1", "--seed-file", "unread", "--set", "native"}, &stdout, &stderr)
-		require.Equal(t, 1, code, "a run without lanes must get as far as its seed file: %s", stderr.String())
+		code := command.Command(t.Context(), []string{"check", "--servers", "nats://127.0.0.1:1", "--seed-file", "unread", "--set", set}, &stdout, &stderr)
+		require.Equal(t, 1, code, "a run with the lanes %q must get as far as its seed file: %s", lanes, stderr.String())
 	}
 }
 
@@ -67,7 +67,8 @@ func TestTopologyJudgesTheLogByTheNamedLanes(t *testing.T) {
 	require.Empty(t, absent.stdout)
 	require.Contains(t, absent.stderr, "added no lane to stream ENVOY_NOTIFICATIONS: the hub has no such stream")
 
-	addNotifications(t, h.admin)
+	h.makeReserved(t, rowOf(t, topology.Stream))
+	testnats.AwaitStreamCopies(t, h.admin, topology.Stream, 3)
 	watch.take(t)
 	require.Equal(t, missing, h.run(t, "check", alone...))
 	t.Setenv(addLanes, "")

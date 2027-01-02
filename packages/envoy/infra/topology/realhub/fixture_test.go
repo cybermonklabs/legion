@@ -32,6 +32,7 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,6 +47,17 @@ var (
 	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
 	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
+
+// TestMain runs every test, and each envoy-infra it starts, under the hold, the production default.
+func TestMain(m *testing.M) {
+	for name, value := range map[string]string{"ENVOY_TOPOLOGY_HOLD": "reserved", "ENVOY_COPIED_BUCKET_REPAIR": "create"} {
+		if err := os.Setenv(name, value); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", name, err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(testwait.Run(m))
+}
 
 type binaries struct{ server, infra, callout string }
 
@@ -103,16 +115,15 @@ type hub struct {
 	ctx      context.Context
 }
 
+// newHub starts the hub with each bucket a listener copies already made.
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
-	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
-	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
-		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
-	}, nil)
+	h := newEmptyHub(t, bin, natsgrant.Topology(), cutConsumerCreate)
+	h.makeCopiedBuckets(t)
 	return h
 }
 
-func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
+func newEmptyHub(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
 	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
@@ -235,6 +246,18 @@ cluster {
 	require.NoError(t, err, "start three external nats-server processes")
 	h.awaitCluster(t)
 	return h
+}
+
+// makeCopiedBuckets makes each bucket a listener copies with its row's configuration, as a stack that
+// ran before its first apply holds it.
+func (h *hub) makeCopiedBuckets(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			admin.api(t, jsAPI+"STREAM.CREATE."+store.Name(), store.CreateConfig(), nil)
+		}
+	}
 }
 
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
@@ -736,6 +759,7 @@ func (p *probe) streamNames(t *testing.T) []string {
 	return inventory.Streams
 }
 
+// defaultDurables are consumers that an apply makes.
 var defaultDurables = map[string][]string{
 	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
 	"ENVOY_CI_COPIES":   {"dispatch-ci"},
@@ -856,4 +880,108 @@ func (got result) want(t *testing.T, exit int, lines ...string) {
 		want = strings.Join(lines, "\n") + "\n"
 	}
 	require.Equal(t, want, got.stdout)
+}
+
+func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
+	t.Helper()
+	require.Equal(t, exit, got.exit)
+	var rest []string
+	owed := 0
+	for _, line := range strings.Split(strings.TrimSuffix(got.stdout, "\n"), "\n") {
+		switch {
+		case line == "":
+		case strings.Contains(line, ": owed, ") || strings.HasPrefix(line, "left stream ") || strings.HasPrefix(line, "left consumer "):
+			owed++
+		default:
+			rest = append(rest, line)
+		}
+	}
+	require.Equal(t, lines, rest)
+	require.Positive(t, owed, "the notification stream's keyed lanes print as owed")
+}
+
+// takesAMessage connects as a listener does to a hub whose streams an operator made, publishes one stored
+// message and reads it back from the hub.
+func (h *hub) takesAMessage(t *testing.T) {
+	t.Helper()
+	environment := map[string]string{natscred.NkeySeedFileEnvVar: h.seeds["admin"], bus.StreamsOperatorMadeEnvVar: "1"}
+	client, err := bus.Connect(h.urls, bus.WithName(t.Name()), bus.WithEnvironment(func(key string) (string, bool) {
+		value, ok := environment[key]
+		return value, ok
+	}))
+	require.NoError(t, err, "a client's start on the hub")
+	t.Cleanup(client.Close)
+	const topic = "notifications.dispatch.issue.T-1.comment.created"
+	require.NoError(t, client.Publish(contracts.Envelope{
+		EventID: "event-first", Source: "dispatch", SourceEventID: "first", Topic: topic, DedupeKey: "dispatch.event.first",
+	}))
+	js, err := h.open(t, user("admin")).conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	stored, err := js.GetLastMsg(topology.Stream, topic)
+	require.NoError(t, err)
+	require.Contains(t, string(stored.Data), "event-first")
+}
+
+// firstHeldLines are the held lines of a hub's first apply, which finds ENVOY_NOTIFICATIONS and makes
+// ENVOY_MAILBOXES. heldLines are those of each later one.
+func firstHeldLines() []string { return []string{heldLine(topology.Stream)} }
+
+func heldLines() []string { return append(firstHeldLines(), heldLine(topology.MailboxStream)) }
+
+func heldLine(stream string) string {
+	return "held stream " + stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it as the hub holds it"
+}
+
+// makeReserved makes ENVOY_NOTIFICATIONS with its complete row but its keyed lanes and a stream
+// identity, as a hub that ran before its first apply holds it.
+func (h *hub) makeReserved(t *testing.T) {
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.Stream {
+			continue
+		}
+		config := row.CreateConfig()
+		config.Metadata[topology.StreamIDMetadataKey] = "0123456789abcdef0123456789abcdef"
+		var made nats.StreamInfo
+		h.open(t, user("admin")).api(t, jsAPI+"STREAM.CREATE."+topology.Stream, config, &made)
+		require.Equal(t, topology.Stream, made.Config.Name)
+		return
+	}
+	t.Fatalf("the table holds no row %s", topology.Stream)
+}
+
+// makeReservedConsumers makes each declared consumer of ENVOY_NOTIFICATIONS with the create apply
+// sends, as an apply that held the stream leaves them, and waits for their copies.
+func (h *hub) makeReservedConsumers(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.Stream {
+			continue
+		}
+		testnats.AwaitSettledStream(t, js, topology.Stream)
+		for _, consumer := range row.Consumers {
+			admin.api(t, jsAPI+"CONSUMER.CREATE."+topology.Stream+"."+consumer.Config.Durable,
+				map[string]any{"stream_name": topology.Stream, "config": consumer.Config, "action": "create"}, nil)
+			testnats.AwaitConsumerCopies(t, js, topology.Stream, consumer.Config.Durable, row.Config().Replicas)
+		}
+		return
+	}
+	t.Fatalf("the table holds no row %s", topology.Stream)
+}
+
+func madeLines() []string {
+	var made []string
+	for _, store := range topology.Declared() {
+		if store.Unresolved() || store.Copied || store.Name() == topology.Stream || store.Name() == handledStream {
+			continue
+		}
+		made = append(made, "made stream "+store.Name())
+		for _, consumer := range store.Consumers {
+			made = append(made, "made consumer "+consumer.Config.Durable+" on stream "+store.Name())
+		}
+	}
+	return made
 }

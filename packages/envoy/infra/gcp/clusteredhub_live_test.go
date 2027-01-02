@@ -152,8 +152,8 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args := clusteredArgs()
 	args.ServiceName = "envoy-nats-client"
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
-	args.DiskSizeGb = pulumi.IntRef(12)
-	args.MaxFileStoreGb = pulumi.IntRef(8)
+	args.DiskSizeGb = pulumi.IntRef(tableDiskGiB)
+	args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB)
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
 	args.NatsComputeClassName = pulumi.StringRef("example-class")
 	args.Users = []gcp.NATSUserArgs{
@@ -458,9 +458,9 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Equal(t, s.NatsImage, r.container(t, "nats")["image"])
 	require.Equal(t, s.ReloaderImage, r.container(t, "reloader")["image"])
 	require.Equal(t, s.ExporterImage, r.container(t, "prom-exporter")["image"])
-	require.Equal(t, "2Gi", s.NatsMemory)
-	require.Equal(t, "2Gi", dig(t, r.container(t, "nats"), "resources", "limits", "memory"))
-	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "GOMEMLIMIT", "value": "1638MiB"})
+	require.Equal(t, "43Gi", s.NatsMemory)
+	require.Equal(t, "43Gi", dig(t, r.container(t, "nats"), "resources", "limits", "memory"))
+	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "GOMEMLIMIT", "value": "28551MiB"})
 	require.Equal(t, []string{
 		"-pid", "/var/run/nats/nats.pid", "-config", "/etc/nats-config/nats.conf", "-config", "/etc/nats-config/auth.conf",
 	}, stringList(t, r.container(t, "reloader")["args"]), "the reloader watches auth.conf beside nats.conf")

@@ -49,9 +49,11 @@ func (c *cluster) bucketsCreate(t testing.TB) {
 func (c *cluster) applyTable(t testing.TB) {
 	t.Helper()
 	conn, ctx := c.connect(t, 0), testwait.Context(t)
+	// The session listener makes ENVOY_NOTIFICATIONS, which Apply leaves to its stack's operator.
+	rows := slices.DeleteFunc(topology.Declared(), func(row topology.Store) bool { return row.Reserved })
 	var changes []reconcile.Change
 	testwait.UntilPolling(t, poll, "the table's Apply", func() (string, bool) {
-		made, err := reconcile.Apply(ctx, conn, topology.Declared())
+		made, err := reconcile.Apply(ctx, conn, rows, reconcile.Options{MakeMissing: true})
 		changes = append(changes, made...)
 		switch {
 		case err == nil:

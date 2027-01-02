@@ -92,16 +92,28 @@ func (c *Cluster) awaitInitial(t testing.TB) {
 
 type FileStoreLimit int64
 
-// LargeFileStoreLimit is a limit nats-server takes as given, above the declared stores' reservation
-// on each member.
-const LargeFileStoreLimit FileStoreLimit = 2 << 40
+// LargeFileStoreLimit is a limit nats-server takes as given, so far above the declared stores' reservation
+// on each member that no size of a row reaches it. A stream made again right after its delete needs its room
+// twice, until each member has reported the delete.
+const LargeFileStoreLimit FileStoreLimit = 1 << 50
 
 const noFileStoreLimit FileStoreLimit = 0
 
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
+	return l.startReady(t, memoryDirectoryOrDisk(t), n)
+}
+
+// StartClusterOnDisk is StartCluster for a test whose stores hold more than memoryStoreRoom.
+func (l FileStoreLimit) StartClusterOnDisk(t testing.TB, n int) *Cluster {
+	t.Helper()
+	return l.startReady(t, "", n)
+}
+
+func (l FileStoreLimit) startReady(t testing.TB, parent string, n int) *Cluster {
+	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, "")
+	cluster := l.startCluster(t, parent, n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }

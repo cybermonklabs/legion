@@ -994,6 +994,15 @@ func (h *privateHold) mayHide() bool {
 	return err != nil || len(unnamed) > 0
 }
 
+// shownEntry says of an entry whether the rule shows its session to the caller. It is nil where the
+// rule hides no session from him.
+func (h *privateHold) shownEntry() func(session.SessionEntry) bool {
+	if !h.mayHide() {
+		return nil
+	}
+	return func(entry session.SessionEntry) bool { return h.unseen(entry.SessionID, entryScope(entry)) == nil }
+}
+
 func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 	if h == nil {
 		return false, nil

@@ -50,7 +50,11 @@ func newBrokerRig(t *testing.T) *brokerRig {
 
 func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	t.Helper()
-	client := setupPublishTestClient(t, options...)
+	return newBrokerRigOn(t, setupPublishTestClient(t, options...))
+}
+
+func newBrokerRigOn(t *testing.T, client *bus.Client) *brokerRig {
+	t.Helper()
 	ctx := testwait.Context(t)
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {

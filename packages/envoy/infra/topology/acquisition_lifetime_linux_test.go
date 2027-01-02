@@ -94,6 +94,7 @@ func TestTopologyAcceptedSeedReaderEndsBeforeReplacement(t *testing.T) {
 			defer held.close()
 			require.Empty(t, stderr.String())
 			connected := held.conn.ConnectedUrlRedacted()
+			testnats.AllowReconnect(t, held.conn)
 			testnats.OwnConnectTimeout(t, held.conn)
 			_, err = held.RequestWithContext(held.work, "$JS.API.STREAM.INFO.KV_envoy_listener", nil)
 			require.ErrorIs(t, err, context.Canceled)
@@ -159,6 +160,7 @@ func TestTopologyAcceptedSeedReaderEndsBeforeReplacement(t *testing.T) {
 }
 
 func TestTopologyCanceledCallerStartsNoCredentialOrDial(t *testing.T) {
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
 	for _, word := range []string{"apply", "check"} {
 		for _, flag := range []string{"--token-file", "--seed-file"} {
 			t.Run(word+"/"+flag, func(t *testing.T) {

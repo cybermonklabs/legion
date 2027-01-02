@@ -53,11 +53,18 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
 `create` makes every absent operator-managed bucket (or each `--bucket`), at `--replicas` copies or
-else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
-own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
-configuration the listeners' bus declares for it - file storage, one value a key, and the session
-bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It reads each
-named bucket first, and changes no bucket that is there, so it can run again:
+else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with every other
+setting of the bucket's row in the topology table this release carries (`packages/envoy/topology`,
+the table `envoy-infra topology list --json` prints): its byte limit, file storage, one value a
+key, and the session bucket's age, the known sessions' 30 days and the CI state's 7 days of age.
+The session bucket's age is `ENVOY_SESSION_MAX_AGE`, read as the topology Job reads it: 2 hours
+where it is unset or blank, and a value that is no positive Go duration exits 2. The bucket's
+stream carries the row's stamps, `envoy.topology.version` and `envoy.topology.inputs`, so the
+topology Job's `apply` and `check` find nothing to change on a bucket `create` made at the row's
+copies, 3 on a clustered hub. The server reserves each byte limit in its file store as it makes the
+bucket, and refuses the create where its `max_file_store` has no room for it: `envoy_ci_state`'s
+limit is 22,723 MiB. It reads each named bucket first, and changes no bucket that is there, so it
+can run again:
 
 - a bucket there at those copies with that configuration is present: the run prints
   `<bucket> present at <n> copies with its own configuration: left as it is` and exits 0;
@@ -66,14 +73,15 @@ named bucket first, and changes no bucket that is there, so it can run again:
   a cap on its messages or consumers, a sealed stream, writes persisted asynchronously, a mirror,
   a source or a republish, among others), refuses the run with exit 1, naming each difference
   (`differs: KV_<bucket>: replicas 1, want 3`), and nothing is created, the absent buckets
-  included. It is compared with the stream nats.go's create makes of the bucket's configuration
-  (`bus.CopiedBucketStreamConfig`), field by field, both read as the server answers a stream's
+  included. It is compared with the stream nats.go's create makes of the bucket's row
+  (`bus.CreatedCopiedBucketStream`), field by field, both read as the server answers a stream's
   configuration (`bus.ServedStreamConfig`): every field nats-server 2.15 answers, `persist_mode`,
   `allow_atomic` and the other fields nats.go's legacy configuration drops among them. A field
-  this build's nats.go does not hold, as a newer server can answer, fails the read naming it. Two
+  this build's nats.go does not hold, as a newer server can answer, fails the read naming it. These
   values are not compared: the session bucket's age, which the listeners set from
-  `ENVOY_SESSION_MAX_AGE` on the running bucket, and the metadata nats-server writes on every
-  stream itself (its `_nats.` keys);
+  `ENVOY_SESSION_MAX_AGE` on the running bucket; the byte limit and the two topology stamps, which
+  the topology Job's `apply` raises and sets, so a bucket an older `create` made with neither is
+  present; and the metadata nats-server writes on every stream itself (its `_nats.` keys);
 - a read the server does not answer fails the run with exit 1, and nothing is created;
 - a connection that reports no server version, as one that is not connected does, refuses the run
   with exit 1 before any read (`refused: the connection reports no server version`), and nothing
@@ -89,7 +97,9 @@ named bucket first, and changes no bucket that is there, so it can run again:
   hub holds.
 
 For each absent bucket, the run sends a create with no writer proof
-(`bus.CreateMissingCopiedBucket`). Where a JetStream cluster answers it with `did_create`, the run
+(`bus.CreateMissingCopiedBucket`). The create gives the bucket a fresh identity, `envoy_stream_id`
+in its metadata. A run that finds the bucket there leaves out of its comparison the identity and the
+`envoy_recovery.` records that the bucket holds. Where a JetStream cluster answers it with `did_create`, the run
 prints `created <bucket> (<n> copies)`. A successful cluster reply without `did_create` includes
 the existing stream's configuration. The run compares that configuration without another request.
 If it matches, the run exits 0; if it differs, it exits 1 and names each difference. With no lost
@@ -97,8 +107,9 @@ create answer, the present line is `<bucket>
 present at <n> copies with its own configuration, made by another client after the read: left as
 it is`. After a lost create answer, the run does not say who made the bucket: its own create may
 have made it. The run reads the configuration separately when the create's own lookup finds it,
-or when the server answers "stream name already in use". A standalone server answers two equal
-creates the same, so there the run prints
+or when the server answers "stream name already in use", as it does where another client made the
+bucket under another identity. A standalone server's answer does not say whether it made the bucket,
+so there the run prints
 `created <bucket> (<n> copies), unless another client created it at the same moment`.
 
 The create never raises or changes a bucket. It sends no stream update even when the server
@@ -208,6 +219,22 @@ The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `en
 Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
 For other deployments, run the command as described under [first deployment](#first-deployment-replacement-and-restore).
 Deleting a bucket loses the writes it acknowledged.
+
+The listener and `envoy-listener raise-holder-epochs` each name the repair of a missing bucket.
+Neither can read whether the hub has a static user to run `create`, so the deployment sets `ENVOY_COPIED_BUCKET_REPAIR` on each:
+
+| Value | The repair they name |
+| --- | --- |
+| `create` | `envoy-infra buckets create` |
+| `restore` | [Recovery of the hub](nats-hub.md#recovery-of-the-hub), for a hub whose only static user is the auth service's |
+| unset | `envoy-infra buckets create`, run as a listener's NATS user with `--inbox-prefix _INBOX.`, or as the bucket operator |
+
+Any other value stops the listener's start, and ends `raise-holder-epochs` and `envoy-infra topology apply` before they connect.
+The topology command names both repairs of every missing store, whatever the value, and makes one only where the value says so.
+Under `create` it makes each missing store itself, empty.
+It alone also takes `create:<name>[,<name>]...` and `create:all`, for stores that a release has just added and for those that [nobody can bring back](nats-hub.md#recovery-of-the-hub).
+So set the `create:` values on the topology Job, and leave the listener at `restore`.
+
 A listener can serve without `envoy_known_sessions`.
 Missing required buckets affect startup, writes, and health checks.
 
@@ -223,7 +250,8 @@ Missing required buckets affect startup, writes, and health checks.
   wait fail, and a readiness probe takes it out of rotation. A running listener whose bucket goes
   missing answers 200 `"degraded"` naming it under `"missing_buckets"` while every other check
   passes, and 503 when any other check fails. Every check, every 30 seconds, logs the ERROR
-  `listener KV bucket is missing` with the bucket's name, until a read confirms the bucket is back.
+  `listener KV bucket is missing` with the bucket's name and, under `action`, the repair, until a
+  read confirms the bucket is back.
   The AWS listener's `bucket-missing` alarm pages on that line, and the listener's
   `envoy_kv_buckets_missing` gauge counts the buckets missing;
 - `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
@@ -232,7 +260,7 @@ Missing required buckets affect startup, writes, and health checks.
   above (the AWS listener's `bucket-missing` alarm also raises on that WARN), and the known-session
   store answers no 30-day record and writes none, so a registration is answered, a publish carries
   no recipient count, and a send to a session with no registry entry answers 404. The store opens
-  the bucket within a check of the operator creating it, with no restart.
+  the bucket within a check of its being there again, with no restart.
 
 ## First deployment, replacement and restore
 
@@ -248,7 +276,8 @@ Missing required buckets affect startup, writes, and health checks.
   `--replicas` or `ENVOY_NATS_REPLICAS` set to the deployment's count.
   A listener that starts first waits for the buckets and serves once they exist.
 - **A bucket goes missing while listeners run:** see [the symptoms above](#missing-buckets-and-replica-counts).
-  The listeners do not recreate the bucket on their own.
+  The listeners do not recreate the bucket on their own. Follow the repair that the listener's
+  finding names.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
   see [Updating a hub](nats-hub.md#updating-a-hub)) comes up with no bucket. Run
   `envoy-infra buckets create` against it as a user with `buckets.Grant` or, without such a user's

@@ -17,8 +17,8 @@ const presenceKey = "s1.i1"
 // three-member hub, it makes KV_envoy_presence, which nats.go opens as the bucket envoy_presence:
 // a put and a get of a presence key work, and a purge, which nats.go sends with a rollup header,
 // is refused, the key kept. Over the bucket nats.go's CreateKeyValue made with the row's other
-// settings, the apply refuses nothing and sets the rollup flag alone, and the key put before it
-// is kept.
+// settings and no byte limit, the apply sets the first limit, turns rollup headers off, sets the
+// table's stamps and the stream's identity, and keeps the key put before it.
 func TestThePresenceRowOpensAsABucket(t *testing.T) {
 	t.Parallel()
 	row := rowNamed(t, "KV_envoy_presence")
@@ -44,6 +44,7 @@ func TestThePresenceRowOpensAsABucket(t *testing.T) {
 
 	t.Run("an apply over the bucket nats.go made", func(t *testing.T) {
 		h := startHub(t)
+		h.api = underSettledLeaders(t, h.api)
 		kv, err := h.admin.CreateKeyValue(&nats.KeyValueConfig{
 			Bucket: "envoy_presence", History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3,
 		})
@@ -58,8 +59,10 @@ func TestThePresenceRowOpensAsABucket(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the apply over the bucket nats.go made: %v", err)
 		}
-		if got, want := changeKeys(changes), []changeKey{{"KV_envoy_presence", "", "allow_rollup_hdrs"}}; !slices.Equal(got, want) {
-			t.Fatalf("the apply over the bucket nats.go made returned %v, want the rollup flag set alone", changes)
+		want := []changeKey{{row.Name(), "", "max_bytes"}, {row.Name(), "", "allow_rollup_hdrs"}, {row.Name(), "", "metadata.envoy.topology.inputs"},
+			{row.Name(), "", "metadata.envoy.topology.version"}, {row.Name(), "", "metadata." + topology.StreamIDMetadataKey}}
+		if keys := changeKeys(changes); !slices.Equal(keys, want) {
+			t.Fatalf("the apply over the bucket nats.go made returned %v, want the first byte limit, the rollup flag, the table's stamps and the stream's identity set alone", changes)
 		}
 		if h.stream(t, "KV_envoy_presence").AllowRollup {
 			t.Fatalf("after the apply KV_envoy_presence still allows rollup headers")

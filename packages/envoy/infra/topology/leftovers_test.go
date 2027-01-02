@@ -23,9 +23,11 @@ const (
 )
 
 // startLeftoverHub boots servers on which the command signs in with the topology grant alone. The second
-// seed file is of a login with that grant as an earlier release gives it.
+// seed file is of a login with that grant as an earlier release gives it. An apply on them may make every store.
 func startLeftoverHub(t *testing.T) (*commandHub, string) {
 	t.Helper()
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
 	quoted := func(subjects []string) string {
 		var list []string
 		for _, subject := range subjects {
@@ -90,8 +92,7 @@ func TestTopologyDeletesTheLeftoverStreamOnlyIfItWasNeverUsed(t *testing.T) {
 		stays  = stream + " is a leftover and stays: "
 	)
 	h, earlierSeedFile := startLeftoverHub(t)
-	addNotifications(t, h.admin)
-	require.Equal(t, setRun{stdout: madeLines()}, h.run(t, "apply"))
+	require.Equal(t, setRun{stdout: madeUnder(0, rowsOn(topology.LogServers))}, h.run(t, "apply"))
 	h.settle(t)
 	watch := h.watchWrites(t)
 	leaves := func(t *testing.T, lines ...string) {

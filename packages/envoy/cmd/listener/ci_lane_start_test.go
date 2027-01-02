@@ -256,12 +256,16 @@ func TestTheCILaneStartReadsAgainAfterACreateWhoseAnswerNeverCame(t *testing.T) 
 
 type creates struct {
 	reconcile.Requester
-	sent atomic.Int32
+	sent      atomic.Int32
+	consumers atomic.Int32
 }
 
 func (c *creates) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
 	if strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") {
 		c.sent.Add(1)
+	}
+	if strings.HasPrefix(subject, "$JS.API.CONSUMER.") && strings.Contains(subject, ".CREATE.") {
+		c.consumers.Add(1)
 	}
 	return c.Requester.RequestWithContext(ctx, subject, data)
 }
@@ -290,7 +294,7 @@ func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName {
 		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream", ciLaneStreamName, err)
 	}
-	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
+	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table where ENVOY_COPIED_BUCKET_REPAIR says so, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
 	if err.Error() != want {
 		t.Fatalf("the operator-made start on a hub with no %s ended with\n%s\nwant\n%s", ciLaneStreamName, err, want)
 	}
@@ -316,6 +320,42 @@ func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	}
 	if got := sent.sent.Load(); got != 0 {
 		t.Fatalf("the operator-made start sent %d stream creates, want none", got)
+	}
+}
+
+func TestTheCILaneStartMakesNoConsumerWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	hub := startCILaneHub(t)
+	row := ciEventsRow(t)
+	testnats.CreateStreamOn(t, hub.conn, row.Config())
+	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
+	sent := &creates{Requester: hub.conn}
+	const missing = "github ci lane: consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table where ENVOY_COPIED_BUCKET_REPAIR says so, and a change to the Job's pod template runs the Job again; the listener starts without it"
+	start := func(operatorMade bool) (consumerCreates int32, warnings int) {
+		t.Helper()
+		before := sent.consumers.Load()
+		var logs logtest.Buffer
+		ended := make(chan error, 1)
+		go func() {
+			ended <- openCIEventsStream(context.Background(), sent, operatorMade, row, logging.NewWithWriter("test", &logs))
+		}()
+		if err := testwait.Receive(t, "the CI lane's start step to end", ended); err != nil {
+			t.Fatalf("the start with operatorMade %t on the stream the hub holds = %v, want it to start", operatorMade, err)
+		}
+		return sent.consumers.Load() - before, len(ciLaneLines(&logs, missing, map[string]any{"level": "WARN"}))
+	}
+	if creates, warnings := start(true); creates != 0 || warnings != 1 {
+		t.Fatalf("the operator-made start on a stream without its consumer sent %d consumer creates and logged %d lines %q at WARN, want none and one", creates, warnings, missing)
+	}
+	if _, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("the read of %s after the operator-made start = %v, want it missing", clickHouseDurable, err)
+	}
+	if creates, warnings := start(false); creates == 0 || warnings != 0 {
+		t.Fatalf("the start that makes its own streams sent %d consumer creates and logged %d lines %q, want a create and no line", creates, warnings, missing)
+	}
+	requireClickHousesDurable(t, hub.js, 3)
+	if creates, warnings := start(true); creates != 0 || warnings != 0 {
+		t.Fatalf("the operator-made start on a stream with its consumer sent %d consumer creates and logged %d lines %q, want neither", creates, warnings, missing)
 	}
 }
 

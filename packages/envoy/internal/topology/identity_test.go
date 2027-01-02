@@ -33,18 +33,8 @@ type identityHub struct {
 
 func TestAStoresIdentity(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := &identityHub{conn: conn, js: js, row: withBucket(rowNamed(t, "KV_"+topology.PrivateProjectsBucket), func(c *nats.KeyValueConfig) { c.Replicas = 1 })}
-	for _, row := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
+	h := startIdentityHub(t, withBucket(rowNamed(t, "KV_"+topology.PrivateProjectsBucket), func(c *nats.KeyValueConfig) { c.Replicas = 1 }))
+	h.run(t, []identityCase{
 		{"IsMadeWithTheStoreAndKeptByTheNextApply", h.madeAndKept},
 		{"IsMadeByCreateOnly", h.madeByCreateOnly},
 		{"StaysThroughAnUpdateOfAnotherSetting", h.staysThroughAnUpdate},
@@ -59,9 +49,47 @@ func TestAStoresIdentity(t *testing.T) {
 		{"IsNoneThatAnOlderConfigurationHolds", h.noneOfAnOlderConfiguration},
 		{"IsGivenOnceItsLeaderHasLedForAMinute", h.givenUnderASettledLeader},
 		{"NeedsNoSettledLeaderWhereNothingDiffers", h.needsNoSettledLeader},
-	} {
+	})
+}
+
+// Every store that adopts an identity is given it by a settled leader alone, and ENVOY_NOTIFICATIONS stands
+// here for those beside envoy_private_projects. The breaks it catches are a second identity for a store that
+// has one, and a wait before a change that gives none.
+func TestTheNotificationStreamsIdentity(t *testing.T) {
+	t.Parallel()
+	row := withStream(rowNamed(t, topology.Stream), func(c *nats.StreamConfig) { c.Replicas, c.MaxBytes = 1, 1<<20 })
+	row.Consumers, row.HeldSubjects = nil, nil
+	h := startIdentityHub(t, row)
+	h.run(t, []identityCase{
+		{"IsNotGivenUnderAnUnsettledLeader", h.notGivenUnderAnUnsettledLeader},
+		{"IsGivenOnceItsLeaderHasLedForAMinute", h.givenUnderASettledLeader},
+		{"StaysWhereALeaderThatHasJustComeBackHoldsNone", h.staysWhereAnAnswerHoldsNone},
+		{"NeedsNoSettledLeaderForAnotherSetting", h.needsNoSettledLeaderForAnotherSetting},
+	})
+}
+
+type identityCase struct {
+	name string
+	run  func(*testing.T)
+}
+
+func startIdentityHub(t *testing.T, row topology.Store) *identityHub {
+	t.Helper()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &identityHub{conn: conn, js: js, row: row}
+}
+
+func (h *identityHub) run(t *testing.T, cases []identityCase) {
+	t.Helper()
+	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			if err := js.DeleteStream(h.row.Name()); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+			if err := h.js.DeleteStream(h.row.Name()); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 				t.Fatalf("clear %s: %v", h.row.Name(), err)
 			}
 			row.run(t)
@@ -69,7 +97,7 @@ func TestAStoresIdentity(t *testing.T) {
 	}
 }
 
-func TestFanoutsRowStoreAloneCarriesAnIdentity(t *testing.T) {
+func TestEachOfFanoutsStoresKeepsAnIdentityOfItsOwn(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	rows, liveness := "KV_"+native.FanoutBucket, "KV_"+topology.FanoutLivenessBucket
@@ -85,14 +113,14 @@ func TestFanoutsRowStoreAloneCarriesAnIdentity(t *testing.T) {
 	if kept := h.stream(t, rows).Metadata[bus.StreamIDMetadataKey]; kept != made {
 		t.Fatalf("the second apply changed the identity of fan-out's rows from %s to %s", made, kept)
 	}
-	if given := h.stream(t, liveness).Metadata[bus.StreamIDMetadataKey]; given != "" {
-		t.Fatalf("apply gave fan-out's liveness store the identity %s, want none", given)
+	if given := h.stream(t, liveness).Metadata[bus.StreamIDMetadataKey]; given == "" || given == made {
+		t.Fatalf("apply gave fan-out's liveness store the identity %q beside the rows' %s, want one of its own", given, made)
 	}
 }
 
 func (h *identityHub) applyOn(t *testing.T, conn reconcile.Requester) []changeKey {
 	t.Helper()
-	changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row})
+	changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row}, reconcile.Options{MakeMissing: true})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -111,7 +139,7 @@ func (h *identityHub) apply(t *testing.T, want ...changeKey) {
 
 func (h *identityHub) differences(t *testing.T) []changeKey {
 	t.Helper()
-	differences, err := reconcile.Check(testwait.Context(t), h.conn, []topology.Store{h.row})
+	differences, err := reconcile.Check(testwait.Context(t), h.conn, []topology.Store{h.row}, reconcile.Options{})
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -226,12 +254,12 @@ func (h *identityHub) givenToAStoreThatHoldsNone(t *testing.T) {
 	before := h.info(t)
 	const fresh = "a fresh identity"
 	name := h.row.Name()
-	found, err := reconcile.Check(testwait.Context(t), h.conn, []topology.Store{h.row})
-	if want := []reconcile.Difference{{Stream: name, Field: identityField, Declared: fresh, Deployed: `""`}}; err != nil || !slices.Equal(found, want) {
+	found, err := reconcile.Check(testwait.Context(t), h.conn, []topology.Store{h.row}, reconcile.Options{})
+	if want := []reconcile.Difference{{Stream: name, Field: identityField, Declared: fresh, Deployed: "absent"}}; err != nil || !slices.Equal(found, want) {
 		t.Fatalf("Check finds %v (%v), want %v", found, err, want)
 	}
-	changes, err := reconcile.Apply(testwait.Context(t), h.conn, []topology.Store{h.row})
-	if want := []reconcile.Change{{Stream: name, Field: identityField, From: `""`, To: fresh}}; err != nil || !slices.Equal(changes, want) {
+	changes, err := reconcile.Apply(testwait.Context(t), h.conn, []topology.Store{h.row}, reconcile.Options{MakeMissing: true})
+	if want := []reconcile.Change{{Stream: name, Field: identityField, From: "absent", To: fresh}}; err != nil || !slices.Equal(changes, want) {
 		t.Fatalf("Apply made the changes %v (%v), want %v", changes, err, want)
 	}
 	first, after := h.identity(t), h.info(t)
@@ -349,6 +377,12 @@ func (h *identityHub) theLastOneGiven(t *testing.T) {
 	}
 }
 
+func (h *identityHub) besideItsStamps(metadata map[string]string) map[string]string {
+	held := bus.OwnMetadata(h.row.Config().Metadata, len(metadata))
+	maps.Copy(held, metadata)
+	return held
+}
+
 func (h *identityHub) staysWithTheRecoveryKeys(t *testing.T) {
 	h.apply(t, h.changed(""))
 	recovered := map[string]string{
@@ -365,8 +399,8 @@ func (h *identityHub) staysWithTheRecoveryKeys(t *testing.T) {
 		t.Fatalf("Check finds %v, want %v", found, want)
 	}
 	h.apply(t, want...)
-	if held := bus.OwnMetadata(h.info(t).Config.Metadata, 0); !maps.Equal(held, recovered) {
-		t.Fatalf("after Apply the store holds the metadata %v, want %v", held, recovered)
+	if held, kept := bus.OwnMetadata(h.info(t).Config.Metadata, 0), h.besideItsStamps(recovered); !maps.Equal(held, kept) {
+		t.Fatalf("after Apply the store holds the metadata %v, want %v", held, kept)
 	}
 }
 
@@ -398,14 +432,31 @@ func (h *identityHub) answering(t *testing.T, answers ...infoAnswer) requestFunc
 		}
 		change := answers[0]
 		answers = answers[1:]
-		var answer map[string]any
-		if err := json.Unmarshal(reply.Data, &answer); err != nil {
-			t.Errorf("decode the answer on %s: %v", subject, err)
-			return reply, nil
+		return changedAnswer(t, subject, reply, change)
+	}
+}
+
+func changedAnswer(t *testing.T, subject string, reply *nats.Msg, change infoAnswer) (*nats.Msg, error) {
+	t.Helper()
+	var answer map[string]any
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		t.Errorf("decode the answer on %s: %v", subject, err)
+		return reply, nil
+	}
+	change(t, answer)
+	data, err := json.Marshal(answer)
+	return &nats.Msg{Subject: subject, Data: data}, err
+}
+
+// underSettledLeaders answers each read of a stream as if its leader had led for a minute, which a hub that
+// has just started cannot answer itself. Each stream that is read has to stand.
+func underSettledLeaders(t *testing.T, conn reconcile.Requester) requestFunc {
+	return func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+		reply, err := conn.RequestWithContext(ctx, subject, body)
+		if err != nil || !strings.HasPrefix(subject, "$JS.API.STREAM.INFO.") {
+			return reply, err
 		}
-		change(t, answer)
-		data, err := json.Marshal(answer)
-		return &nats.Msg{Subject: subject, Data: data}, err
+		return changedAnswer(t, subject, reply, fromLeaderOf(time.Minute))
 	}
 }
 
@@ -428,12 +479,32 @@ func notFound(_ *testing.T, answer map[string]any) {
 	answer["error"] = map[string]any{"code": 404, "err_code": 10059, "description": "stream not found"}
 }
 
+func holdingNone(_ *testing.T, answer map[string]any) {
+	delete(answer["config"].(map[string]any)["metadata"].(map[string]any), bus.StreamIDMetadataKey)
+}
+
 func inTurn(changes ...infoAnswer) infoAnswer {
 	return func(t *testing.T, answer map[string]any) {
 		for _, change := range changes {
 			change(t, answer)
 		}
 	}
+}
+
+func (h *identityHub) requireAnotherRunAsked(t *testing.T, conn requestFunc) requestFunc {
+	t.Helper()
+	var replies []recordedReply
+	remembering := rememberReplies(conn, &replies)
+	changes, err := reconcile.Apply(testwait.Context(t), remembering, []topology.Store{h.row}, reconcile.Options{MakeMissing: true})
+	if !reconcile.IsMomentary(err) || len(changes) > 0 {
+		t.Fatalf("Apply made %v and ended with %v, want nothing made and an error that asks for another run", changes, err)
+	}
+	for _, reply := range replies {
+		if strings.HasPrefix(reply.subject, "$JS.API.STREAM.UPDATE.") {
+			t.Fatalf("Apply sent %s with %s, want no update", reply.subject, reply.body)
+		}
+	}
+	return remembering
 }
 
 func (h *identityHub) noneOfAnOlderConfiguration(t *testing.T) {
@@ -466,22 +537,12 @@ func (h *identityHub) noneOfAnOlderConfiguration(t *testing.T) {
 		{"a leader of 59 seconds answers after the refused create", []infoAnswer{notFound, inTurn(older(nil), fromLeaderOf(most))}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var replies []recordedReply
-			conn := rememberReplies(h.answering(t, row.answers...), &replies)
-			changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{h.row})
-			if !reconcile.IsMomentary(err) || len(changes) > 0 {
-				t.Fatalf("Apply made %v and ended with %v, want nothing made and an error that asks for another run", changes, err)
-			}
-			for _, reply := range replies {
-				if strings.HasPrefix(reply.subject, "$JS.API.STREAM.UPDATE.") {
-					t.Fatalf("Apply sent %s with %s, want no update", reply.subject, reply.body)
-				}
-			}
+			conn := h.requireAnotherRunAsked(t, h.answering(t, row.answers...))
 			if again := h.applyOn(t, conn); len(again) > 0 {
 				t.Fatalf("the next Apply changed %v, want nothing", again)
 			}
-			if held := bus.OwnMetadata(h.info(t).Config.Metadata, 0); !maps.Equal(held, recovered) {
-				t.Fatalf("the store holds the metadata %v, want %v", held, recovered)
+			if held, kept := bus.OwnMetadata(h.info(t).Config.Metadata, 0), h.besideItsStamps(recovered); !maps.Equal(held, kept) {
+				t.Fatalf("the store holds the metadata %v, want %v", held, kept)
 			}
 		})
 	}
@@ -494,6 +555,59 @@ func (h *identityHub) givenUnderASettledLeader(t *testing.T) {
 		t.Fatalf("Apply under a leader of 60 seconds changed %v, want %v", changed, want)
 	}
 	h.identity(t)
+}
+
+var unsettledAnswers = []struct {
+	name   string
+	answer infoAnswer
+}{
+	{"a member that knows no leader", fromNoLeader},
+	{"a leader of 59 seconds", fromLeaderOf(59 * time.Second)},
+}
+
+func (h *identityHub) notGivenUnderAnUnsettledLeader(t *testing.T) {
+	h.makeWithout(t)
+	for _, row := range unsettledAnswers {
+		t.Run(row.name, func(t *testing.T) {
+			h.requireAnotherRunAsked(t, h.answering(t, row.answer))
+			if held := h.info(t).Config.Metadata[bus.StreamIDMetadataKey]; held != "" {
+				t.Fatalf("the store holds the identity %s, want none yet", held)
+			}
+		})
+	}
+}
+
+func (h *identityHub) staysWhereAnAnswerHoldsNone(t *testing.T) {
+	h.makeWithout(t)
+	h.apply(t, h.changed(identityField))
+	given := h.identity(t)
+	for _, row := range unsettledAnswers {
+		t.Run(row.name, func(t *testing.T) {
+			conn := h.requireAnotherRunAsked(t, h.answering(t, inTurn(holdingNone, row.answer)))
+			if again := h.applyOn(t, conn); len(again) > 0 {
+				t.Fatalf("the next Apply changed %v, want nothing", again)
+			}
+			if held := h.identity(t); held != given {
+				t.Fatalf("the store holds the identity %s, want the %s that it had", held, given)
+			}
+		})
+	}
+}
+
+func (h *identityHub) needsNoSettledLeaderForAnotherSetting(t *testing.T) {
+	h.makeWithout(t)
+	h.apply(t, h.changed(identityField))
+	given := h.identity(t)
+	config := h.info(t).Config
+	config.MaxBytes /= 2
+	testnats.UpdateStream(t, h.js, config)
+	want := []changeKey{h.changed("max_bytes")}
+	if changed := h.applyOn(t, h.answering(t, fromLeaderOf(10*time.Second))); !slices.Equal(changed, want) {
+		t.Fatalf("Apply under a leader of 10 seconds changed %v, want %v", changed, want)
+	}
+	if held := h.identity(t); held != given {
+		t.Fatalf("the store holds the identity %s, want the %s that it had", held, given)
+	}
 }
 
 func (h *identityHub) needsNoSettledLeader(t *testing.T) {
@@ -509,19 +623,19 @@ func TestApplysReadAfterARefusedCreateWritesItsLine(t *testing.T) {
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	row := withBucket(rowNamed(t, "KV_"+topology.PrivateProjectsBucket), func(c *nats.KeyValueConfig) { c.Replicas = 1 })
-	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}); err != nil {
+	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{MakeMissing: true}); err != nil {
 		t.Fatalf("make the store: %v", err)
 	}
 	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
 	lagging := &laggingMember{Requester: conn, missing: map[string]string{streamInfoSubject(row): streamNotFound}, always: true}
-	changes, err := reconcile.Apply(testwait.Context(t), lagging, []topology.Store{row})
+	changes, err := reconcile.Apply(testwait.Context(t), lagging, []topology.Store{row}, reconcile.Options{MakeMissing: true})
 	if err == nil || len(changes) > 0 {
 		t.Fatalf("Apply, whose second read found no store, made %v and ended with %v, want nothing made and an error", changes, err)
 	}
 	want := []eventlinetest.APIError{
 		{Family: "STREAM.INFO", Caller: "applyStore", Code: 10059},
 		{Family: "STREAM.CREATE", Caller: "makeStream", Code: 10058},
-		{Family: "STREAM.INFO", Caller: "applyStore", Code: 10059},
+		{Family: "STREAM.INFO", Caller: "makeStore", Code: 10059},
 	}
 	if got := lines.APIErrors(t); !slices.Equal(got, want) {
 		t.Fatalf("Apply wrote the API error lines %+v, want %+v", got, want)

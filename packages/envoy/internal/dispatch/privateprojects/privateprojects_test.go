@@ -677,6 +677,44 @@ func TestTheWriterNamesAMissingBucketAgainEachMinute(t *testing.T) {
 	}
 }
 
+// The key's delete marker is the record that NATS lists and no copy of the stream gives, so the pass ends at
+// its listing.
+func TestAKeyWhoseRecordNATSCannotReadIsNotWrittenAndIsCounted(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	_, err = kv.Put("PRIV", []byte("1 committed"))
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("PRIV"))
+	stored := func() uint64 {
+		t.Helper()
+		info, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
+		require.NoError(t, err)
+		return info.State.LastSeq
+	}
+	before := stored()
+	reads := envoybustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
+	reads.Fail(envoybustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, "PRIV"), -1)
+	r.server = reads.URL()
+	r.bucket = r.connect(t, "unread")
+	writer := r.writer(time.Hour, nil)
+	var counted int64
+	writer.Unreadable = func(keys int64) { counted += keys }
+
+	writer.pass(t.Context())
+	require.Equal(t, failed, writer.state)
+	require.Contains(t, r.logs.Lines("was not brought up to date"), envoybustest.ErrUnreadableSubject.Error()+": PRIV")
+	require.Equal(t, before, stored(), "the pass wrote to the bucket")
+	require.Equal(t, int64(1), counted)
+
+	reads.Heal()
+	writer.pass(t.Context())
+	r.awaitKeys(t, "PRIV")
+	require.Equal(t, synced, writer.state)
+	require.Equal(t, int64(1), counted, "a pass that wrote the key counted it")
+}
+
 // With the timed pass an hour away, a pass that found no connection is followed by one as soon as
 // the connection is there.
 func TestANewConnectionStartsAPassAtOnce(t *testing.T) {

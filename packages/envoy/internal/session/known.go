@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -202,6 +203,7 @@ type KnownSessionsOption func(*knownSessionsOpts)
 type knownSessionsOpts struct {
 	replicas   int
 	log        *slog.Logger
+	repair     bus.CopiedBucketRepair
 	now        func() time.Time
 	clock      envoyclock.Clock
 	retryFirst time.Duration
@@ -212,6 +214,8 @@ type knownSessionsOpts struct {
 	touches    KnownSessionTouches
 	counters   KnownSessionCounters
 	bucketWrap bus.KeyValueWrap
+	unreadable *metrics.Counter
+	guard      guardRequests
 	knownHooks
 }
 
@@ -221,6 +225,10 @@ func WithKnownSessionReplicas(n int) KnownSessionsOption {
 
 func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.log = log }
+}
+
+func WithKnownSessionBucketRepair(repair bus.CopiedBucketRepair) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repair = repair }
 }
 
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
@@ -246,6 +254,18 @@ type KnownSessionCounters struct {
 
 func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.counters = counters }
+}
+
+// WithKnownSessionUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects). A record's write over no entry counts on it through the guard
+// of a write that expects its subject empty (bus.CreateIfAbsent), under the writer
+// known_session_record, as does the expiry walk's first place under known_session_expiry_walk, and
+// Read's confirmation of an absent record through the same reads (bus.ReadSubject), under the writer
+// known_session_read. A process that opens the store names each series
+// (KnownSessionsUnreadableSeries) when it registers the counter, so they read 0 from the process's
+// start; OpenKnownSessions exports them at 0 too. A store opened without it counts nothing.
+func WithKnownSessionUnreadableSubjects(counter *metrics.Counter) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.unreadable = counter }
 }
 
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
@@ -279,6 +299,8 @@ type KnownSessions struct {
 	touches          KnownSessionTouches
 	counters         KnownSessionCounters
 	bucketWrap       bus.KeyValueWrap
+	unreadable       *metrics.Counter
+	guard            guardRequests
 	hooks            knownHooks
 	writeFault       registrationWriteFault
 
@@ -321,6 +343,8 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		unreadable:   opts.unreadable,
+		guard:        opts.guard,
 		hooks:        opts.knownHooks,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
@@ -338,6 +362,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 			delete(s.unknown, key)
 		},
 	})
+	bus.JetStreamAPI{Unreadable: s.unreadable}.RegisterUnreadableSeries(KnownSessionsUnreadableSeries()...)
 	s.expiryWalk = kvwatch.NewCopy(kvwatch.Rows[ExpiryWalk]{Decode: decodeExpiryWalk})
 	return s
 }
@@ -934,6 +959,24 @@ const (
 	knownKeepAttempts         = 3
 	knownRegistrationAttempts = 8
 )
+
+const (
+	knownStream           = "KV_" + bus.KnownSessionBucket
+	knownRecordWriter     = "known_session_record"
+	knownExpiryWalkWriter = "known_session_expiry_walk"
+	knownReader           = "known_session_read"
+)
+
+// KnownSessionsUnreadableSeries names the envoy_unreadable_subject_total series of the
+// known-session store's guarded writes and read (WithKnownSessionUnreadableSubjects), which
+// OpenKnownSessions also exports at 0.
+func KnownSessionsUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: knownStream, Writer: knownRecordWriter}, {Stream: knownStream, Writer: knownExpiryWalkWriter}, {Stream: knownStream, Writer: knownReader}}
+}
+
+func (s *KnownSessions) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
+	return subjectGuard(s.guard, s.unreadable, kv)
+}
 
 func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 	_, err := kv.ReadStreamState(ctx)

@@ -1,0 +1,15 @@
+# nats-store-identity-of-another-store-from-an-unsettled-leader: only the list of private projects waits for a settled leader, so a member that has just become the leader of another store and has not heard of its identity gets that store a second one.
+# package: ./internal/topology/
+# must fail: TestTheNotificationStreamsIdentity/IsNotGivenUnderAnUnsettledLeader/a_leader_of_59_seconds
+# must fail: TestTheNotificationStreamsIdentity/StaysWhereALeaderThatHasJustComeBackHoldsNone/a_leader_of_59_seconds
+--- a/packages/envoy/internal/topology/apply.go
++++ b/packages/envoy/internal/topology/apply.go
+@@ -502,7 +502,7 @@
+ 	}
+ 	replicas := update.legacy.Replicas
+ 	if len(changes) > 0 {
+-		if (compared.identifies || store.CarriesStreamID()) && !held.fromSettledLeader() {
++		if store.CarriesStreamID() && !held.fromSettledLeader() {
+ 			return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), errUnsettledLeader)
+ 		}
+ 		if compared.lowers {

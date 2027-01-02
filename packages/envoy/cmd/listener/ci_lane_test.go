@@ -3,12 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -34,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -42,7 +41,7 @@ const (
 	ciLaneStreamName   = "ENVOY_CI_EVENTS"
 	ciLaneSubjects     = "notifications.ci.>"
 	ciLaneSecret       = "ci-lane-secret"
-	ciLaneMaxBytes     = 134_836_387_840
+	ciLaneMaxBytes     = 1_808_731_734_016
 	clickHouseDurable  = "clickhouse-ci"
 	clickHouseAckWait  = 60 * time.Second
 	clickHouseInFlight = 10_000
@@ -112,16 +111,17 @@ func requireClickHousesDurable(t *testing.T, js natsgo.JetStreamContext, copies 
 
 func postSignedDelivery(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) (int, string) {
 	t.Helper()
-	mac := hmac.New(sha256.New, []byte(ciLaneSecret))
-	mac.Write(body)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("build the %s delivery %s: %v", event, delivery, err)
-	}
-	request.Header.Set("X-GitHub-Delivery", delivery)
-	request.Header.Set("X-GitHub-Event", event)
-	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	return do(t, request)
+	answer := answerSignedDelivery(t, listener, event, delivery, body)
+	return answer.status, answer.body
+}
+
+func answerSignedDelivery(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) webhookAnswer {
+	t.Helper()
+	return postWebhook(t, testwait.Context(t), "127.0.0.1:"+strconv.Itoa(listener.port), "/webhook/github", map[string]string{
+		"X-GitHub-Delivery":   delivery,
+		"X-GitHub-Event":      event,
+		"X-Hub-Signature-256": "sha256=" + hmacHex(ciLaneSecret, string(body)),
+	}, body)
 }
 
 func requireDelivered(t *testing.T, listener *listenerProcess, event, delivery string, body []byte) {
@@ -322,7 +322,7 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	hub, credential := startCalloutCILaneHub(t, machineID)
 	listener := startCILaneListener(t, hub.url, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
 
-	differences, err := reconcile.Check(testwait.Context(t), hub.conn, []topology.Store{ciEventsRow(t)})
+	differences, err := reconcile.Check(testwait.Context(t), hub.conn, []topology.Store{ciEventsRow(t)}, reconcile.Options{})
 	if err != nil || len(differences) != 0 {
 		t.Fatalf("the table's check of %s after the listener's start finds %v (%v), want no difference", ciLaneStreamName, differences, err)
 	}
@@ -574,7 +574,11 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	}
 }
 
-func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T) {
+// A full store of CI deliveries refuses a new one and drops none of those that it holds: the listener answers
+// the refused one with 503 and Retry-After, and counts it. Every other notification is stored meanwhile. The
+// breaks it catches are a full store that discards its oldest delivery with nobody told, and one that stops
+// the notifications too.
+func TestAFullCILaneRefusesANewDeliveryAndKeepsTheStoredOnes(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
 	small := ciEventsRow(t).Config()
@@ -588,15 +592,35 @@ func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T
 	if held := streamMessages(t, hub.js, ciLaneStreamName); len(held) != 1 {
 		t.Fatalf("one delivery sent twice left %d messages, want one", len(held))
 	}
+	refused := 0
 	for range 11 {
-		requireDelivered(t, listener, "workflow_job", uuid.NewString(), completed)
+		answer := answerSignedDelivery(t, listener, "workflow_job", uuid.NewString(), completed)
+		if answer.status < 300 {
+			continue
+		}
+		refused++
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(answer.body), &refusal); err != nil || answer.status != http.StatusServiceUnavailable || answer.retryAfter != "1" ||
+			!strings.HasPrefix(refusal.Error, streamFullPrefix+": ") || refusal.Code != listenerwire.CodeStreamFull {
+			t.Fatalf("a delivery to the full stream: status %d, Retry-After %q, %q; want 2xx, or 503 with Retry-After: 1, the code %s and an error that opens with %q",
+				answer.status, answer.retryAfter, answer.body, listenerwire.CodeStreamFull, streamFullPrefix)
+		}
 	}
 	held := streamMessages(t, hub.js, ciLaneStreamName)
-	if len(held) == 0 || len(held) >= 12 {
-		t.Fatalf("the full stream holds %d messages, want fewer than the 12 sent and at least one", len(held))
+	if refused == 0 || len(held)+refused != 12 {
+		t.Fatalf("of 12 deliveries the full stream holds %d and the listener refused %d, want each one it does not hold refused and at least one refused", len(held), refused)
 	}
-	if held[0].Header.Get(natsgo.MsgIdHdr) == first {
-		t.Errorf("the full stream still holds the first delivery")
+	_, metrics := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics"))
+	if want := fmt.Sprintf("%s{store=%q,method=%q} %d", bus.StoreFullRefusalsMetric, ciLaneStreamName, "publish", refused); !strings.Contains(metrics, want+"\n") {
+		t.Fatalf("/metrics does not carry %s, one count for each refused delivery:\n%s", want, metrics)
+	}
+	if held[0].Header.Get(natsgo.MsgIdHdr) != first {
+		t.Errorf("the full stream no longer holds the first delivery")
+	}
+	requireDelivered(t, listener, "push", uuid.NewString(), []byte(`{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","id":541},"sender":{"login":"octocat","type":"User"}}`))
+	const notification = "notifications.github.acme.widgets.push.branch.main"
+	if stored := githubLaneSubjects(t, hub.js); !slices.Contains(stored, notification) {
+		t.Errorf("%s holds %q while %s is full, want %s among them", bus.Stream, stored, ciLaneStreamName, notification)
 	}
 }
 

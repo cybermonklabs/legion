@@ -5129,11 +5129,12 @@ is written. A value whose methods fail or panic is written as slog writes that f
 of a value and so cannot panic for one, though slog itself can panic for a value whose failure
 it cannot print. Two kinds of text are not masked. A library that writes to stderr or stdout
 itself writes past it — the Anthropic SDK's warnings, go-retryablehttp's default client, the
-pg_query WebAssembly module's stdout and stderr, and the Google client libraries' own logger when
-`GOOGLE_SDK_GO_LOGGING_LEVEL` is set and a client was given no logger (the broker's Secret
-Manager client is given one that drops every line, since at debug it prints each response, and a
-read's response holds the value) — as does the Go runtime's report of a fatal error or a panic no
-handler recovered, and anything written before `main` runs. And a placeholder the line holds in
+pg_query WebAssembly module's stdout and stderr (which only `envoy-broker versions` runs), and
+the Google client libraries' own logger when `GOOGLE_SDK_GO_LOGGING_LEVEL` is set and a client
+was given no logger (the broker's Secret Manager client is given one that drops every line,
+since at debug it prints each response, and a read's response holds the value) — as does the
+Go runtime's report of a fatal error or a panic no handler recovered, and anything written
+before `main` runs. And a placeholder the line holds in
 another spelling: a `[]byte`, which the JSON handler writes in base64 wherever it is in a line,
 and a placeholder encoded on purpose — its characters percent-escaped, written in fullwidth
 letters, a separator written after the prefix, an invisible character written inside it, or its

@@ -62,6 +62,7 @@ func TestTopologyCanceledReadsKeepOneNativeRequestDuringReconnect(t *testing.T) 
 	work, stop := context.WithCancelCause(testwait.Context(t))
 	held := &attempt{conn: acquired.conn, owner: acquired.owner, work: work, cancel: stop}
 	defer held.close()
+	testnats.AllowReconnect(t, held.conn)
 	testnats.OwnConnectTimeout(t, held.conn)
 	first.Cut()
 	second.AwaitAttempt(t, held.conn, 0)

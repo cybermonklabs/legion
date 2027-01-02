@@ -155,10 +155,10 @@ func CutWriters(step natslayout.Step) Grants {
 // InputFor is l's input with grants: the captures of the notification stream (its carried subjects
 // and the two envoy lanes, which it can take), each bucket (its keys), each topology stream (its
 // subjects), and the intake receiver's delivery stream (its subjects) and object store (its chunks
-// and metadata) that l places, and of no other stream l places, the hold barrier, the roles'
-// mailboxes and catch-up's requests among them. At StepNative each store's captures are the ones
-// that reviewed writes for it. The input also holds the writer sets each planned cut leaves at l's
-// step. It does not name the auth service's user, which the render sets.
+// and metadata) that l places, and no other subject, the notification stream's hold barrier, the
+// roles' mailboxes and catch-up's requests among them. At StepNative each store's captures are the
+// ones that reviewed writes for it. The input also holds the writer sets each planned cut leaves at
+// l's step. It names no static user's kind, which the render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {

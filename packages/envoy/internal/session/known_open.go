@@ -24,8 +24,11 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	s := newKnownSessions(conn, opts)
 	kv, err := s.openBucket(ctx, conn)
 	if err != nil {
-		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
-			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
+		attrs := []any{slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error())}
+		if errors.Is(err, bus.ErrBucketMissing) {
+			attrs = append(attrs, slog.String("action", opts.repair.String()))
+		}
+		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket", attrs...)
 		wait := s.retryFirst
 		if errors.Is(err, bus.ErrCopiedBucketGrantBackoff) || errors.Is(err, nats.ErrPermissionViolation) {
 			wait = knownGrantWait(conn, err)

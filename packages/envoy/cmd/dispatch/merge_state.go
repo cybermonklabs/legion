@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/mergestate"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -37,7 +38,7 @@ func (m *mergeStateReads) Run(ctx context.Context) {
 }
 
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter,
-	conditional *githubapp.ConditionalReads) (*mergeStateReads, error) {
+	conditional *githubapp.ConditionalReads, unreadable *metrics.Counter) (*mergeStateReads, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -47,7 +48,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		return nil, err
 	}
 	logger := slog.Default().With(slog.String("loop", "merge-state"))
-	bucket := &mergestate.Bound{Client: natsClient, Log: logger}
+	bucket := &mergestate.Bound{Client: natsClient, Log: logger, Unreadable: unreadable}
 	writes := &mergestate.Writes{}
 	reader := &mergestate.Reader{
 		Bucket: func() (mergestate.Bucket, error) {
@@ -79,6 +80,10 @@ func mergeStateHolder(pool duty.Holds, logger *slog.Logger) func(context.Context
 		}
 		return hold, nil
 	}
+}
+
+func mergeStateUnreadableSeries() []bus.UnreadableSeries {
+	return mergestate.UnreadableSeries()
 }
 
 type appMergeStates struct{ client *githubapp.Client }

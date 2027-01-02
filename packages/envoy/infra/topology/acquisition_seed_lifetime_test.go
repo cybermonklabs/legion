@@ -32,6 +32,7 @@ func TestTopologyAcceptedSeedReconnectOutlivesAcquisitionBound(t *testing.T) {
 		11*time.Second, start.Add(11*time.Second), io.Discard, true)
 	require.NoError(t, err)
 	defer held.close()
+	testnats.AllowReconnect(t, held.conn)
 	_, hasDeadline := held.owner.ctx.Deadline()
 	require.False(t, hasDeadline)
 	connected := held.conn.ConnectedUrlRedacted()

@@ -574,7 +574,7 @@ func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRe
 		name           string
 		earlyAdmission bool
 	}{
-		{name: "admission_zero_precommit_timeout_with_older_reconcile_pending", earlyAdmission: true},
+		{name: "admission_zero_with_older_reconcile_pending", earlyAdmission: true},
 		{name: "control_no_older_reconcile_pending"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -583,7 +583,7 @@ func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRe
 			s.body = s.body.with("title", titleA)
 			older := newCausePause(t, s.id)
 			beforeBRow := newCausePause(t, s.id)
-			beforeBRetry := newCausePause(t, s.id)
+			beforeBRecord := newCausePause(t, s.id)
 			interests := &bucketWriteProbe{beforeSend: func(kind, key string) error {
 				if key == s.id && kind != "Delete" {
 					beforeBRow.hold(key)
@@ -603,10 +603,17 @@ func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRe
 				storeOptions: []store.OpenOption{store.WithBucketWrap(interests.wrap)},
 				knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(known.wrap)},
 			})
+			// B is held before the write that decides. Admitted over no record, that is its first, which the
+			// leader's read of A's record refuses unsent; over A's record, it is the retry of a write that
+			// timed out before its commit.
+			deciding, sent := int32(2), int64(1)
+			if row.earlyAdmission {
+				deciding, sent = 1, 0
+			}
 			var attempts atomic.Int32
 			b.known.SetRegistrationWriteFault(func(_ context.Context, target string, _ []byte) error {
-				if target == s.id && attempts.Add(1) == 2 {
-					beforeBRetry.hold(target)
+				if target == s.id && attempts.Add(1) == deciding {
+					beforeBRecord.hold(target)
 				}
 				return nil
 			})
@@ -672,16 +679,16 @@ func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRe
 				}
 			}
 			beforeBRow.release()
-			testwait.Receive(t, "B's retry after its precommit timeout", beforeBRetry.reached)
+			testwait.Receive(t, "B before the known-record write that decides", beforeBRecord.reached)
 			readded, readdedRevision, err := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
-			afterTimeout, timeoutRevision := storedReconcileKnown(t, r.c.url, s.id)
+			beforeWrite, beforeRevision := storedReconcileKnown(t, r.c.url, s.id)
 			if err != nil || readdedRevision <= removedRevision || !sameManifestTopics(readded.Topics, []string{kept, topicT, contracts.LegacyAgentSubject(s.id)}) {
 				t.Fatalf("B did not re-add T before its known write: row %+v at %d, removal at %d, %v", readded, readdedRevision, removedRevision, err)
 			}
-			if !timedOut.Load() || attempts.Load() != 2 || known.writes.Load() != 1 || known.conflicts.Load() != 0 || timeoutRevision != standingRevision || !reflect.DeepEqual(afterTimeout, standing) {
-				t.Fatalf("B's first attempt must time out before commit without changing A's record: timeout %t, attempts %d, writes %d, conflicts %d, revision %d, want %d", timedOut.Load(), attempts.Load(), known.writes.Load(), known.conflicts.Load(), timeoutRevision, standingRevision)
+			if timedOut.Load() == row.earlyAdmission || attempts.Load() != deciding || known.writes.Load() != sent || known.conflicts.Load() != 0 || beforeRevision != standingRevision || !reflect.DeepEqual(beforeWrite, standing) {
+				t.Fatalf("B must reach the write that decides without changing A's record: timeout %t, attempts %d, want %d, writes %d, want %d, conflicts %d, revision %d, want %d", timedOut.Load(), attempts.Load(), deciding, known.writes.Load(), sent, known.conflicts.Load(), beforeRevision, standingRevision)
 			}
-			beforeBRetry.release()
+			beforeBRecord.release()
 			gotB := testwait.Receive(t, "B's answer before the older reconcile resumes", answerB)
 			afterB, afterBRevision := storedReconcileKnown(t, r.c.url, s.id)
 			older.release()
@@ -695,8 +702,8 @@ func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRe
 			}
 			requireStatus(t, gotA, http.StatusOK, "A's readable-row reconcile")
 			if row.earlyAdmission {
-				if known.conflicts.Load() == 0 {
-					t.Error("B's retry did not reach the real CAS conflict at admission 0 over A's revision 1")
+				if made, writes := attempts.Load(), known.writes.Load(); made != deciding || writes != 0 {
+					t.Errorf("B made %d attempts at its known record and sent %d writes, want the one that the leader's read of A's revision 1 refuses unsent", made, writes)
 				}
 				if afterB.SessionID != standing.SessionID || afterB.Title != titleA || !slices.Equal(afterB.Capabilities, standing.Capabilities) || afterB.Principal != standing.Principal || afterB.PrincipalRecorded != standing.PrincipalRecorded || afterB.KeyThumbprint != standing.KeyThumbprint || afterB.ProofHash != standing.ProofHash || afterB.ScopeRecorded() != standing.ScopeRecorded() || !slices.Equal(afterB.ScopeProjects(), standing.ScopeProjects()) {
 					t.Errorf("B replaced the metadata of A's newer record: before %+v, after %+v", standing, afterB)

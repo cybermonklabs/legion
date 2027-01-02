@@ -64,6 +64,24 @@ func noLiveSession(ctx context.Context, sessions *session.SessionRegistry, hold 
 	return refusal
 }
 
+// leaderRecord is what the leader of the known-session bucket answers for a session that has no entry
+// and no record in this listener's copy. An error says that the record could not be read, so its
+// caller may not answer the session as unknown. A store that is not open holds no records, and
+// neither does an id no key can carry. A record that does not decode is none, as in the copy.
+func (d *listenerDeps) leaderRecord(ctx context.Context, hold *privateHold, sessionID string) (session.KnownSession, bool, error) {
+	read := d.known.Read
+	if hold.mayHide() {
+		read = d.known.ReadWithIndex
+	}
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(sendSessionReadTimeout))
+	defer cancel()
+	record, recorded, err := read(readCtx, sessionID)
+	if errors.Is(err, session.ErrKnownSessionsUnavailable) || errors.Is(err, bus.ErrRefused) || errors.Is(err, session.ErrMalformedKnownSession) {
+		return session.KnownSession{}, false, nil
+	}
+	return record, recorded, err
+}
+
 func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
 	if !answersFromEntry(entry) {
 		entry = sessions.LastSeenEntry(ctx, sessionID)
@@ -165,7 +183,7 @@ func writeNATSError(w http.ResponseWriter, err error, status int, message, code 
 
 const busUnansweredPrefix = contracts.BusUnansweredPrefix
 
-const streamFullPrefix = "envoy: the message bus refused the message because its stream is full"
+const streamFullPrefix = bus.StoreFullPrefix
 
 const storedCopyUnreadablePrefix = "envoy: the stream already knows this message's id, and no stored copy of it was read"
 
@@ -193,7 +211,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		return writeRetryableStoredError(w, storedCopyUnreadablePrefix+": try the same request again", code)
 	}
 	inProcess, lookupFailed := earlierAttemptInProcess(err), errors.Is(err, errKeyedLookupFailed)
-	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull)
+	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStoreFull)
 	if errors.Is(err, bus.ErrPublishDenied) && !stored && !inProcess {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
@@ -655,7 +673,16 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				}
 			}
 		}
-		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
+		// A send with a keep time goes on to resolveMarkedKeepSend, which reads the leaders itself.
+		hold := d.privateProjects.holdOf(r)
+		readTarget := func(ctx context.Context, id string) (session.SessionEntry, error) {
+			return d.sessions.RefreshConfirmed(ctx, id, hold.shownEntry())
+		}
+		if keep.For > 0 {
+			readTarget = d.sessions.Refresh
+		}
+		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone, readTarget)
+		registered := err == nil
 		var away nativeRecipient
 		if !aliasTarget {
 			away = d.recipientOf(ctx, recipientSession, found, err)
@@ -672,13 +699,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		hold, registered := d.privateProjects.holdOf(r), err == nil
 		sought, err := d.soughtAway(ctx, hold, recipientSession, found, foundState, err, away)
 		if untold := sought.unseen != nil || !sought.recorded && (sought.away.path == onNewPath || registered && err != nil); untold && !aliasTarget {
 			sought.away = d.recipientAsUnknown(ctx, recipientSession, sought.away)
 		}
-		if unread := cmp.Or(sought.recordErr, err); unread != nil && !errors.Is(unread, nats.ErrKeyNotFound) {
-			record.refuseBusUnavailable(w, unread)
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			record.refuseBusUnavailable(w, err)
 			return
 		}
 		if aliasTarget && err != nil {
@@ -726,14 +752,23 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		var entryRead legionEntryRead
 		if !target.namesProjects() {
-			if _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen}); answered {
+			_, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen})
+			if !answered && target.recordErr != nil {
+				record.refuseBusUnavailable(w, target.recordErr)
 				return
 			}
-			var needsList bool
-			if target.soughtSession, needsList = target.withAgent(entryRead, hold); needsList {
+			judged, needsList, err := d.withAgentConfirmed(ctx, hold, target.sessionID, target.soughtSession, entryRead)
+			switch {
+			case answered:
+				return
+			case err != nil:
+				record.refuseBusUnavailable(w, err)
+				return
+			case needsList:
 				refuseWithoutList(w, record)
 				return
 			}
+			target.soughtSession = judged
 		}
 		if item.Role == "" {
 			var answered bool
@@ -1558,7 +1593,10 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 const sessionRegistrationView = "registration"
 
 func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	found, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	hold := d.privateProjects.holdOf(r)
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	found, err := d.sessions.RefreshFromLeaderFor(readCtx, sessionID, hold.shownEntry())
 	hidden, hideErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, sessionID, found, err)
 	switch {
 	case errors.Is(err, bus.ErrRefused):
@@ -1571,8 +1609,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 		return
 	}
-	hold := d.privateProjects.holdOf(r)
-	sought, err := d.sought(hold, sessionID, found, session.Gone, err)
+	sought, err := d.sought(d.known.Look(), hold, sessionID, found, session.Gone, err, knownRecordOf)
 	entry := sought.entry
 	_, needsList := sought.withAgent(legionEntryRead{}, hold)
 	switch {
@@ -1833,9 +1870,9 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		found, foundState, err := d.shownSessionEntry(ctx, r, sessionID, sendRequestBound(roleHolderReadTimeout), accept)
+		found, foundState, err := d.shownSessionEntry(ctx, r, sessionID, sendRequestBound(roleHolderReadTimeout), accept, d.sessions.Refresh)
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
-		sought, err := d.sought(hold, sessionID, found, foundState, err)
+		sought, err := d.sought(d.known.Look(), hold, sessionID, found, foundState, err, knownRecordOf)
 		entry, state := sought.entry, sought.state
 		switch {
 		case errors.Is(err, bus.ErrRefused):
@@ -2557,7 +2594,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			var notApplied *bus.GuardedWriteNotAppliedError
 			if errors.As(err, &notApplied) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer) || errors.Is(err, bus.ErrWriteUnknown) {
-				writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", busUnansweredPrefix, err))
+				prefix := busUnansweredPrefix
+				if errors.Is(err, bus.ErrStoreFull) {
+					prefix = streamFullPrefix
+				}
+				writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", prefix, err))
 				return
 			}
 			if err != nil {
@@ -3106,8 +3147,8 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // entry's, the last as a sessionEntryWriteError with no registration beside it. It is also the
 // error of a consumer call
 // that brought no answer because NATS is reconnecting or its request was lost with the
-// connection (deliveryRefusal.unanswered): the bus did not answer that call, as it does not
-// answer store work in the same outage, and the route answers the two alike (writeStoreError).
+// connection, or of one whose selection record a full bucket refused (deliveryRefusal.unanswered):
+// store work fails the same ways, and the route answers the two alike (writeStoreError).
 //
 // A registration that is not answered leaves the filter of its last pass on the session's
 // consumer. Its entry is stored only where the row's read after the entry's write failed or showed

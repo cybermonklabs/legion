@@ -105,6 +105,7 @@ func stores() []store {
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
+	bucket(topology.CIEvidenceBucket, StoreAccount, noCalls)
 	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
 	for _, stream := range catchupStores() {

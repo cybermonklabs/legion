@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -293,10 +294,24 @@ type sessionRegistryOpts struct {
 	now               func() time.Time
 	clock             envoyclock.Clock
 	bucketWrap        bus.KeyValueWrap
+	unreadable        *metrics.Counter
+	guard             guardRequests
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
+}
+
+// WithSessionUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects). A registration's write over no entry counts on it through the
+// guard of a write that expects its subject empty (bus.CreateIfAbsent), under the writer
+// session_registration, and RefreshFromLeader's confirmation of an absent session through the
+// same reads (bus.ReadSubject), under the writer session_read. A process that opens the registry
+// names both series (SessionRegistryUnreadableSeries) when it registers the counter, so they read 0
+// from the process's start; OpenSessionRegistry exports them at 0 too. A registry opened without it
+// counts nothing.
+func WithSessionUnreadableSubjects(counter *metrics.Counter) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.unreadable = counter }
 }
 
 const BucketMaxAge = bus.SessionBucketMaxAge
@@ -425,8 +440,9 @@ type SessionRegistry struct {
 	lapsed     []string
 	deleted    []string
 	ownDeletes map[string]int
-
 	leaderSeam storedByWriterSeam
+	unreadable *metrics.Counter
+	guard      guardRequests
 }
 
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
@@ -589,7 +605,10 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		ttl:               ttl,
 		lastSeen:          map[string]lastSeenSession{},
 		log:               opts.log,
+		unreadable:        opts.unreadable,
+		guard:             opts.guard,
 	}
+	r.subjectGuard(kv).RegisterUnreadableSeries(SessionRegistryUnreadableSeries()...)
 	r.cache = newSessionCopy(r)
 	watchOptions := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
 	if opts.scanIdle > 0 {
@@ -885,8 +904,15 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // last: the write stamps the entry with the moment it was made (stampClaim), so StateOf judges
 // the latest heartbeat on the registry's live/gone windows, whose defaults are LiveWindow and
 // GoneHorizon. It is written by compare-and-set (write), so the registration it ran on is the one
-// replaced. The entry written carries the gap mark of the registration it replaces
-// (SessionEntry.RepositoryGap), whatever entry's own field says (write), and its told resume point
+// replaced. A write over no entry at all goes out only through the guard of a write that expects
+// its subject empty (bus.CreateIfAbsent, updateEntry), which every writer of an entry shares: a
+// value the guard finds is a write lost to another writer, and a subject the stream's leader lists
+// but cannot read stores nothing and is the error (bus.ErrUnreadableSubject, counted under the
+// writer session_registration, WithSessionUnreadableSubjects). A write the stream refused over a
+// subject that then holds no value (bus.ErrWriteUnknown) is made again from the leader's read, as a
+// lost one is, and is the error, never ErrWriteConflict, where it is the last attempt's answer. The
+// entry written carries the gap mark of the registration it replaces (SessionEntry.RepositoryGap),
+// whatever entry's own field says (write), and its told resume point
 // (SessionEntry.ToldResumeGap) where entry records none: only a registration whose answer told a
 // resume point's gap records one, so every other write, a heartbeat's among them, keeps the point
 // its session was told. It also carries the fields this build does not know of a registration
@@ -966,6 +992,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
+	var unknown error
 	for range entryWriteLosses {
 		if read {
 			var err error
@@ -990,10 +1017,10 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 			entry.RepositoryGap = cur.RepositoryGap
 		}
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, revision, sent)
-		if err != nil {
+		if err != nil && !errors.Is(err, bus.ErrWriteUnknown) {
 			return Written{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
-		if !lost {
+		if err == nil && !lost {
 			r.recordSeen(ctx, kv, sessionID, written)
 			answer := Written{Revision: written, UpdatedAt: entry.UpdatedAt}
 			if found {
@@ -1001,9 +1028,17 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 			}
 			return answer, nil
 		}
+		unknown = err
 		read, fromLeader = true, true
 	}
-	return Written{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return Written{}, lastWriteRefused(sessionID, unknown)
+}
+
+func lastWriteRefused(sessionID string, unknown error) error {
+	if unknown != nil {
+		return fmt.Errorf("write session %s to the bucket: %w", sessionID, unknown)
+	}
+	return fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {
@@ -1058,6 +1093,91 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 	return read, err
 }
 
+const (
+	sessionStream             = "KV_" + bus.SessionBucket
+	sessionRegistrationWriter = "session_registration"
+	sessionReader             = "session_read"
+)
+
+// SessionRegistryUnreadableSeries names the envoy_unreadable_subject_total series of the session
+// registry's guarded write and read (WithSessionUnreadableSubjects), which OpenSessionRegistry also
+// exports at 0.
+func SessionRegistryUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: sessionStream, Writer: sessionRegistrationWriter}, {Stream: sessionStream, Writer: sessionReader}}
+}
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+type leaderRequests struct{ conn *nats.Conn }
+
+func (l leaderRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return bus.RequestConfirmedOnConn(ctx, l.conn, subject, data)
+}
+
+func subjectGuard(requests guardRequests, unreadable *metrics.Counter, kv bus.KeyValue) bus.JetStreamAPI {
+	if requests == nil {
+		requests = leaderRequests{conn: kv.Conn()}
+	}
+	return bus.JetStreamAPI{Requests: requests, Unreadable: unreadable}
+}
+
+func (r *SessionRegistry) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
+	return subjectGuard(r.guard, r.unreadable, kv)
+}
+
+func createIfAbsent(ctx context.Context, api bus.JetStreamAPI, kv bus.KeyValue, key, writer string, value []byte) (uint64, error) {
+	written, err := bus.CreateIfAbsent(ctx, api, "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key, writer, func(ctx context.Context, expected uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, expected)
+	})
+	if errors.Is(err, bus.ErrSubjectExists) {
+		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return written, err
+}
+
+func confirmAbsent(ctx context.Context, api bus.JetStreamAPI, kv bus.KeyValue, key, reader string) error {
+	stream, subject := "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key
+	read, err := bus.ReadSubject(ctx, api, stream, subject, reader)
+	switch {
+	case err != nil:
+		return err
+	case read.Listed && !read.Marker:
+		return fmt.Errorf("bus: stream %s, subject %s holds a value at sequence %d stored after the read that found none: %w", stream, subject, read.Seq, bus.ErrSubjectExists)
+	}
+	return nil
+}
+
+// readIndex makes, of a key that holds a record, the request that confirmAbsent makes of one that
+// holds none.
+func readIndex(ctx context.Context, api bus.JetStreamAPI, kv bus.KeyValue, key string) error {
+	for range 4 {
+		_, err := bus.ListSubjects(ctx, api, "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key)
+		if !errors.Is(err, bus.ErrNotFromLeader) && !errors.Is(err, bus.ErrOtherAnswer) {
+			return err
+		}
+	}
+	return bus.ErrNoLeaderAnswer
+}
+
+type causeUntold struct{ err error }
+
+func (causeUntold) Error() string {
+	return "the session's record could not be read from its stream's leader"
+}
+
+func (e causeUntold) Unwrap() error { return e.err }
+
+func untold(logger *slog.Logger, sessionID string, err error) error {
+	if err == nil || errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, bus.ErrRefused) {
+		return err
+	}
+	logger.Warn("session read failed for a caller who may not see every session; its answer names no cause",
+		slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	return causeUntold{err}
+}
+
 func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt int64, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
 	buf, err := encodeSessionEntry(entry)
 	if err != nil {
@@ -1078,7 +1198,11 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 
 func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, value []byte, revision uint64, sent bus.Sent) (written uint64, answered bool, err error) {
 	written, answered, err = bus.BoundedOn(ctx, kv, func() (uint64, error) {
-		return kv.CountingSends(sent).UpdateWithin(ctx, sessionID, value, revision)
+		counting := kv.CountingSends(sent)
+		if revision == 0 {
+			return createIfAbsent(ctx, r.subjectGuard(counting), counting, sessionID, sessionRegistrationWriter, value)
+		}
+		return counting.UpdateWithin(ctx, sessionID, value, revision)
 	})
 	if err != nil {
 		return 0, answered, err
@@ -1253,7 +1377,8 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // call has stored the same change by then: a claim is known by the time that its own refresh
 // stamped, and two claims of one time could each record its projects over the other's. The claim
 // route answers that 503 with Retry-After, and its client claims again. An empty machineID is
-// refused with ErrEntryUnbound.
+// refused with ErrEntryUnbound. A write whose answer is bus.ErrWriteUnknown counts as one of those
+// losses, and is the error in place of ErrWriteConflict where it is the last one's answer.
 //
 // It answers prior, the record it decided on, as that read found it and so as it stood before this
 // write, and own true, where that record is the session's own writer's record naming its key (the
@@ -1290,6 +1415,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
 	kv, epoch := r.watcher.Handle()
+	var unknown error
 	for range entryWriteLosses {
 		stored, revision, found, err := r.readForClear(ctx, kv, sessionID)
 		if err != nil {
@@ -1332,10 +1458,11 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 			entry.CredentialAt = entry.UpdatedAt
 		}
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, revision, nil)
-		if err != nil {
+		if err != nil && !errors.Is(err, bus.ErrWriteUnknown) {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
-		if !lost {
+		unknown = err
+		if err == nil && !lost {
 			r.recordSeen(ctx, kv, sessionID, written)
 			if !own {
 				return SessionEntry{}, false, claimRegistrationOf(entry), nil
@@ -1343,7 +1470,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 			return stored, true, claimRegistrationOf(entry), nil
 		}
 	}
-	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return SessionEntry{}, false, ClaimRegistration{}, lastWriteRefused(sessionID, unknown)
 }
 
 func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
@@ -1855,29 +1982,56 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 	return r.applyRead(sessionID, epoch, got, err)
 }
 
+// RefreshConfirmed is Refresh for a caller that acts on an absence. Any server of the stream answers
+// Refresh's direct get, so where it finds no entry the session is missing (nats.ErrKeyNotFound) only
+// if the stream's leader holds none. An entry that shown refuses is read as RefreshFromLeaderFor reads
+// it; a nil shown refuses none.
+func (r *SessionRegistry) RefreshConfirmed(ctx context.Context, sessionID string, shown func(SessionEntry) bool) (SessionEntry, error) {
+	entry, err := r.Refresh(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && shown != nil && !shown(entry) {
+		return r.RefreshFromLeaderFor(ctx, sessionID, shown)
+	}
+	return entry, err
+}
+
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
-	entry, _, err := r.RefreshNewestFromLeader(ctx, sessionID)
+	entry, _, err := r.refreshFromLeader(ctx, sessionID, nil)
 	return entry, err
 }
 
 // RefreshNewestFromLeader is RefreshFromLeader that also reports absent: the key's newest message
-// on the bucket's stream, which its one read takes from the stream's leader
+// on the bucket's stream, which its read takes from the stream's leader
 // (bus.KeyValue.NewestFromLeader), is none at all, neither a record nor a delete or purge marker
-// nor a put the server wrote. A record the bucket's maximum age drops leaves its key so, while a
+// nor a put the server wrote, and the leader's index lists none either (confirmAbsent). A record the
+// bucket's maximum age drops leaves its key so, while a
 // delete or a purge leaves its marker there until that age; that state of the bucket is the one
 // thing that tells a session whose record lapsed from one a stop or the reaper ended, whatever any
 // listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it. A record that
 // the registry's watch left out because the leader cannot read it (kvwatch.Watcher.Unread) is
 // bus.ErrUnreadableSubject and not absent, for as long as the leader lists it.
 func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID string) (entry SessionEntry, absent bool, err error) {
+	return r.refreshFromLeader(ctx, sessionID, nil)
+}
+
+// RefreshFromLeaderFor is RefreshFromLeader for a caller who may not see every session: shown says
+// which entries he may see. The leader gets the same two requests for a session he may not see and
+// for one with no entry, so that they do not tell him which it is. An entry stored between the two is
+// read again and judged as any other. The error names no subject, sequence or cause: the log does. A nil
+// shown refuses none, and then the error is RefreshFromLeader's.
+func (r *SessionRegistry) RefreshFromLeaderFor(ctx context.Context, sessionID string, shown func(SessionEntry) bool) (SessionEntry, error) {
+	entry, _, err := r.refreshFromLeader(ctx, sessionID, shown)
+	if errors.Is(err, bus.ErrSubjectExists) {
+		entry, _, err = r.refreshFromLeader(ctx, sessionID, shown)
+	}
+	if shown == nil {
+		return entry, err
+	}
+	return entry, untold(r.logger(), sessionID, err)
+}
+
+func (r *SessionRegistry) refreshFromLeader(ctx context.Context, sessionID string, shown func(SessionEntry) bool) (entry SessionEntry, absent bool, err error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
-		newest, err := kv.NewestFromLeader(ctx, sessionID)
-		if errors.Is(err, nats.ErrKeyNotFound) && slices.Contains(r.watcher.Unread(), sessionID) {
-			return kv.GetListedFromLeader(ctx, sessionID)
-		}
-		return newest, err
-	})
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.newestFromLeader(ctx, kv, sessionID, shown != nil) })
 	if !answered {
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
@@ -1889,7 +2043,37 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 		got, err = nil, nats.ErrKeyNotFound
 	}
 	entry, err = r.applyRead(sessionID, epoch, got, err)
+	if got == nil || shown == nil || err == nil && shown(entry) {
+		return entry, absent, err
+	}
+	if indexErr := readIndex(ctx, r.subjectGuard(kv), kv, sessionID); indexErr != nil {
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, indexErr)
+	}
 	return entry, absent, err
+}
+
+// newestFromLeader is the key's newest message, a marker or a put the server wrote among them. With
+// indexMarker it makes, for a message that holds no record, the request that confirmAbsent makes of a
+// key that holds none.
+func (r *SessionRegistry) newestFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string, indexMarker bool) (nats.KeyValueEntry, error) {
+	newest, err := kv.NewestFromLeader(ctx, sessionID)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		if slices.Contains(r.watcher.Unread(), sessionID) {
+			return kv.GetListedFromLeader(ctx, sessionID)
+		}
+		if absentErr := confirmAbsent(ctx, r.subjectGuard(kv), kv, sessionID, sessionReader); absentErr != nil {
+			return nil, fmt.Errorf("read session %s from the bucket: %w", sessionID, absentErr)
+		}
+		return nil, err
+	case err != nil:
+		return nil, err
+	case indexMarker && newest.Operation() != nats.KeyValuePut:
+		if indexErr := readIndex(ctx, r.subjectGuard(kv), kv, sessionID); indexErr != nil {
+			return nil, fmt.Errorf("read session %s from the bucket: %w", sessionID, indexErr)
+		}
+	}
+	return newest, nil
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {

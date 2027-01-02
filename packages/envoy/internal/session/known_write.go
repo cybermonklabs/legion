@@ -312,6 +312,9 @@ func (s *KnownSessions) writeNext(ctx context.Context, watcher *kvwatch.Watcher,
 				return 0, fmt.Errorf("the known-session bucket was created again after the record's read: %w", nats.ErrKeyRevisionMismatch)
 			}
 		}
+		if held.revision == 0 {
+			return createIfAbsent(ctx, s.subjectGuard(kv), kv, sessionID, knownRecordWriter, value)
+		}
 		return kv.UpdateWithin(ctx, sessionID, value, held.revision)
 	})
 	return s.writeRecord(ctx, watcher, held.kv, held.epoch, sessionID, next, buf, held.unknown, held.layout, head, sent)

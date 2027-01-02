@@ -85,7 +85,7 @@ func (c *Client) ReconnectWorkDone() bool {
 	return !c.reconnectRunning && len(c.reconnectQueue) == 0
 }
 
-var RequestOutcomeForTest = requestOutcome
+var RequestOutcomeForTest = (&Client{}).requestOutcome
 
 var ExpectedStreamMismatch = expectedStreamMismatch
 

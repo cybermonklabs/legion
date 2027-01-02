@@ -28,11 +28,16 @@ func onNativeServers(t *testing.T, streams []string) []string {
 
 func TestEachDeclaredStoreHasItsServers(t *testing.T) {
 	t.Parallel()
-	var streams []string
+	streams := []string{"KV_" + topology.SessionConsumersBucket}
 	for _, store := range topology.Declared() {
 		streams = append(streams, store.Name())
 	}
-	require.ElementsMatch(t, []string{"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records"}, onNativeServers(t, streams))
+	for _, stream := range topology.Retired() {
+		streams = append(streams, stream.Name)
+	}
+	require.Equal(t, []string{
+		"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records",
+	}, onNativeServers(t, streams))
 }
 
 func TestOnlyTheRoleGroupsOfTheRoleServiceStandBesideTheLog(t *testing.T) {

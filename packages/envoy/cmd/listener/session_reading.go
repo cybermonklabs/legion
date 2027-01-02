@@ -336,11 +336,14 @@ func writeListedWithoutEntryError(w http.ResponseWriter, err error) {
 }
 
 type soughtSession struct {
-	away      nativeRecipient
-	entry     session.SessionEntry
-	state     session.State
-	known     session.KnownSession
-	recorded  bool
+	away     nativeRecipient
+	entry    session.SessionEntry
+	state    session.State
+	known    session.KnownSession
+	recorded bool
+	// copied is whether the record is this listener's copy, which soughtConfirmed takes without a
+	// request.
+	copied    bool
 	recordErr error
 	unseen    error
 }
@@ -380,16 +383,16 @@ func (s soughtSession) refusal(ctx context.Context, sessions *session.SessionReg
 	return noLiveSession(ctx, sessions, hold, sessionID, s.entry, s.state)
 }
 
-func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, sessionID string, bound time.Duration, accept func(session.State) bool) (session.SessionEntry, session.State, error) {
+func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, sessionID string, bound time.Duration, accept func(session.State) bool, readEntry func(context.Context, string) (session.SessionEntry, error)) (session.SessionEntry, session.State, error) {
 	scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
 	if scope == nil && !hold.mayHide() {
-		return liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+		return liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, readEntry)
 	}
 	entry, state := d.sessions.Lookup(sessionID)
 	if accept(state) && scope.shows(entry) && hold.unseen(sessionID, entryScope(entry)) == nil {
 		return entry, state, nil
 	}
-	read, readState, err := readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+	read, readState, err := readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, readEntry)
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return session.SessionEntry{}, session.Gone, err
 	}
@@ -416,14 +419,14 @@ func knownRecordOf(records session.KnownLook, sessionID string) (session.KnownSe
 
 func (d *listenerDeps) soughtAway(ctx context.Context, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error, away nativeRecipient) (soughtSession, error) {
 	if away.path != onNewPath {
-		sought, err := d.sought(hold, sessionID, entry, state, err)
+		sought, err := d.soughtConfirmed(ctx, hold, sessionID, entry, state, err)
 		sought.away = away
 		return sought, err
 	}
 	if away.entry.SessionID != "" {
 		entry, err = away.entry, nil
 	}
-	sought, err := d.sought(hold, sessionID, entry, state, err)
+	sought, err := d.soughtConfirmed(ctx, hold, sessionID, entry, state, err)
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
@@ -449,8 +452,7 @@ func (d *listenerDeps) soughtAway(ctx context.Context, hold *privateHold, sessio
 	return sought, nats.ErrKeyNotFound
 }
 
-func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
-	records := d.known.Look()
+func (d *listenerDeps) sought(records session.KnownLook, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error, readRecord func(session.KnownLook, string) (session.KnownSession, bool, error)) (soughtSession, error) {
 	if err == nil {
 		unseen := hold.unseen(sessionID, entryScope(entry))
 		switch {
@@ -464,7 +466,7 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
-	known, recorded, recordErr := knownRecordOf(records, sessionID)
+	known, recorded, recordErr := readRecord(records, sessionID)
 	known, shown, hidden, hideErr := hold.shownRecord(records, sessionID, entry, known, recorded)
 	switch {
 	case hidden:
@@ -475,4 +477,45 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		return soughtSession{}, hideErr
 	}
 	return soughtSession{entry: entry, state: state, known: known, recorded: shown, recordErr: recordErr}, err
+}
+
+// soughtConfirmed is sought for a caller that acts on an absence: where this listener's copy holds no
+// record, the bucket's leader is asked for one. It is asked the same of a session the private rule
+// hides, so that the reads do not tell a hidden session from a missing one.
+func (d *listenerDeps) soughtConfirmed(ctx context.Context, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
+	records := d.known.Look()
+	sought, soughtErr := d.sought(records, hold, sessionID, entry, state, err, copiedRecord)
+	if !errors.Is(soughtErr, nats.ErrKeyNotFound) || sought.recorded {
+		sought.copied = sought.recorded
+		return sought, soughtErr
+	}
+	record, recorded, unread := d.leaderRecord(ctx, hold, sessionID)
+	if unread != nil && hold.mayHide() {
+		return soughtSession{}, unread
+	}
+	if sought.unseen != nil {
+		return sought, soughtErr
+	}
+	return d.sought(records, hold, sessionID, entry, state, err, func(session.KnownLook, string) (session.KnownSession, bool, error) {
+		return record, recorded, unread
+	})
+}
+
+// withAgentConfirmed is withAgent for what soughtConfirmed answered. A session that only the read of its
+// Legion agent registry entry hides, or whose entry could not be read, can have a record in this
+// listener's copy, so the leader is asked for that record here, as for the other sessions the private
+// rule hides.
+func (d *listenerDeps) withAgentConfirmed(ctx context.Context, hold *privateHold, sessionID string, sought soughtSession, read legionEntryRead) (soughtSession, bool, error) {
+	judged, needsList := sought.withAgent(read, hold)
+	if judged.unseen != nil && sought.copied {
+		if _, _, unread := d.leaderRecord(ctx, hold, sessionID); unread != nil {
+			return soughtSession{}, false, unread
+		}
+	}
+	return judged, needsList, nil
+}
+
+func copiedRecord(records session.KnownLook, sessionID string) (session.KnownSession, bool, error) {
+	record, recorded, _ := records.Lookup(sessionID)
+	return record, recorded, nil
 }

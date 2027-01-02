@@ -2,10 +2,11 @@ kind: Added
 body: |-
   `envoy-infra topology apply` can add lanes to the notification stream. `ENVOY_TOPOLOGY_ADD_LANES`
   names them, separated by commas: `notifications.envoy.list.*`, `notifications.envoy.notice.>`,
-  `notifications.envoy.deadletter.*.*` and `notifications.envoy.brokerwake.>`. Any other name, and the
+  `notifications.envoy.deadletter.*.*`, `notifications.envoy.brokerwake.>` and
+  `private.*.notifications.legion.wake`. Any other name, and the
   setting with `--set native`, ends the command with exit code 2 before it connects. `apply` changes
   nothing else of the stream, and `check` names each of these lanes that the stream lacks and exits 1.
-  Without the setting neither looks at the stream's lanes. `apply` refuses a stream with interest
+  Without the setting `apply` adds none of them. `apply` refuses a stream with interest
   retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`), which would store no message of an added lane.
 
   Keep this order on each hub:
@@ -13,8 +14,9 @@ body: |-
   1. Update each auth service that answers the hub, which gives the topology Job the right to update
      `ENVOY_NOTIFICATIONS`. On a hub with no auth callout, copy `natsgrant.Topology()` into the
      topology user's rules again.
-  2. Raise the hub to login level 1 or higher, which denies these lanes to every login but those that
-     write them. A hub that stands there already needs no step.
+  2. Raise the hub to login level 1 or higher, and to 4 or higher for
+     `private.*.notifications.legion.wake`. These levels deny the lanes to every login but those that
+     write them, and the Job does not look at the level. A hub that stands there already needs no step.
   3. Before you name `notifications.envoy.deadletter.*.*`, update each session listener. An earlier one
      lets a session follow the records of refused messages.
   4. Only then set `ENVOY_TOPOLOGY_ADD_LANES` on the Job.

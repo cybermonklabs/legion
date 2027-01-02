@@ -92,7 +92,9 @@ type sendTarget struct {
 }
 
 func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
-	readEntry, read := liveSessionEntry, d.sessions.Refresh
+	readEntry, read := liveSessionEntry, func(ctx context.Context, id string) (session.SessionEntry, error) {
+		return d.sessions.RefreshConfirmed(ctx, id, nil)
+	}
 	if project != nil {
 		readEntry, read = readSessionEntry, d.sessions.RefreshFromLeader
 	}

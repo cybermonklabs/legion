@@ -5,6 +5,7 @@ package realhub_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,8 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 	bin := binaries{server: bazelBinary(t, "nats-server", *serverPath), infra: bazelBinary(t, "envoy-infra", *infraPath), callout: bazelBinary(t, "calloutd", *calloutPath)}
 	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"})
 	require.NoError(t, err)
-	h := newHubWithoutLog(t, bin, protected.Deny(natsgrant.Topology(), natsgrant.TopologyOwner()), false)
+	h := newEmptyHub(t, bin, protected.Deny(natsgrant.Topology(), natsgrant.TopologyOwner()), false)
+	h.makeCopiedBuckets(t)
 	admin := h.open(t, user("admin"))
 	admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
 		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
@@ -37,8 +39,7 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 	before := logConfig()
 	args := []string{"topology", "apply", "--set", "one", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"], "--placement-wait", "30s"}
 	got := runCommand(t, bin.infra, args, cleanEnvironment(), nil)
-	require.Equal(t, 0, got.exit, got.stderr)
-	require.Equal(t, madeLines(), strings.Split(strings.TrimSpace(got.stdout), "\n"))
+	got.wantBesideOwed(t, 0, slices.Concat(firstHeldLines(), reservedConsumerLines(), madeLines())...)
 
 	for slice := range 8 {
 		for _, reader := range []struct {
@@ -58,7 +59,6 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 	}
 
 	got = runCommand(t, bin.infra, args, cleanEnvironment(), nil)
-	require.Equal(t, 0, got.exit, got.stderr)
-	require.Empty(t, got.stdout)
+	got.wantBesideOwed(t, 0, heldLines()...)
 	require.Equal(t, before, logConfig())
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -13,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
+// ErrBucketMissing names no repair: a finding that shows it adds the deployment's CopiedBucketRepair.
+var ErrBucketMissing = fmt.Errorf("bucket is missing; no listener creates a bucket it copies: %w", nats.ErrBucketNotFound)
 
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
@@ -30,20 +33,20 @@ func (r *BucketExistsReply) StreamConfig() (jetstream.StreamConfig, error) {
 }
 
 func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
-	return openCopiedBucket(ctx, conn, js, bucket, replicas, openOrCreate)
-}
-
-func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
-	return openCopiedBucket(ctx, conn, js, bucket, replicas, createOnly)
-}
-
-func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
 		return KeyValue{}, fmt.Errorf("bucket %q is outside the operator-managed set", bucket)
 	}
 	owner := clientOwning(conn)
-	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, openOrCreate, nil)
+}
+
+func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, metadata map[string]string) (KeyValue, error) {
+	if !slices.Contains(CopiedBuckets(), config.Bucket) {
+		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", config.Bucket)
+	}
+	owner := clientOwning(conn)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, createOnly, metadata)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {
@@ -51,10 +54,23 @@ func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string)
 	if !ok {
 		return nats.StreamConfig{}, false
 	}
+	return CreatedCopiedBucketStream(config, nil, serverVersion)
+}
+
+// CreatedCopiedBucketStream is the stream CreateMissingCopiedBucket makes of config and metadata on
+// a server reporting serverVersion: config made into a stream as nats.go's CreateKeyValue makes it
+// (bucketStreamConfig), so its subjects, discard policy and direct get among the rest, with
+// metadata. `envoy-infra buckets create` compares a bucket the server holds against it. It is false
+// when config's bucket is no copied bucket, or nats.go refuses config.
+func CreatedCopiedBucketStream(config nats.KeyValueConfig, metadata map[string]string, serverVersion string) (nats.StreamConfig, bool) {
+	if !slices.Contains(CopiedBuckets(), config.Bucket) {
+		return nats.StreamConfig{}, false
+	}
 	stream, err := bucketStreamConfig(&config, serverVersion)
 	if err != nil {
 		return nats.StreamConfig{}, false
 	}
+	stream.Metadata = maps.Clone(metadata)
 	return *stream, true
 }
 

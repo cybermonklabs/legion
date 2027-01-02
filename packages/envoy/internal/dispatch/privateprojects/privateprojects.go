@@ -72,19 +72,23 @@ var errNotListed = errors.New("the private-projects bucket does not hold the pro
 // stores and stored its repairs, or the error of the first pass that NATS refused the bucket or
 // that found none. A pass that finds no connection sends nothing.
 //
+// Unreadable, where it is set, is told how many keys a pass did not write because NATS lists a record
+// of the key and cannot read it (envoybus.PrivateProjectsSync).
+//
 // A refusal of the bucket by the NATS hub's grant is a state the deployment can be in, an auth
 // service whose build does not yet grant it, and not a failure: the Writer logs it once and runs
 // on. A Dispatch that runs without NATS (DISPATCH_NATS_DISABLED=1), or that connects as a static
 // user, runs no Writer (cmd/dispatch, startPrivateProjects).
 type Writer struct {
-	Bucket   *envoybus.PrivateProjects
-	DB       *store.Pool
-	Events   *events.Broker
-	Admins   []string
-	Wake     <-chan struct{}
-	Compared chan<- error
-	Logger   *slog.Logger
-	Interval time.Duration
+	Bucket     *envoybus.PrivateProjects
+	DB         *store.Pool
+	Events     *events.Broker
+	Admins     []string
+	Wake       <-chan struct{}
+	Compared   chan<- error
+	Unreadable func(keys int64)
+	Logger     *slog.Logger
+	Interval   time.Duration
 
 	missingLine pace.Repeat
 	state       outcome
@@ -187,6 +191,9 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		delete(listed, key)
 	}
 	w.logKeys(result)
+	if result.Unreadable > 0 && w.Unreadable != nil {
+		w.Unreadable(result.Unreadable)
+	}
 	if result.Marked && (err == nil || result.RewritesFailed) {
 		w.tellListed(listed)
 	}

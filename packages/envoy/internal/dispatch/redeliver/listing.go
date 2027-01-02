@@ -397,6 +397,12 @@ func (r *sweepRun) discoverPage(attempts []githubapp.Delivery, seg segment) (rea
 			continue
 		}
 		delivery, found, err := r.s.openRedelivered(guid, r.now)
+		if recordUnread(err) {
+			r.report.Complete = false
+			r.decided[guid] = true
+			finished = false
+			continue
+		}
 		if err != nil {
 			return reached, false, err
 		}
@@ -427,6 +433,11 @@ func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bo
 	}
 	guid := delivery.attempt.GUID
 	current, revision, err := r.s.readRecord(guid)
+	if recordUnread(err) {
+		r.report.Complete = false
+		r.decided[guid] = true
+		return true, nil
+	}
 	if err != nil {
 		return true, err
 	}
@@ -540,7 +551,7 @@ func (r *sweepRun) act(delivery deliveryCandidate, delivered bool) (left, limite
 		return true, true, nil
 	}
 	switch {
-	case errors.Is(err, errNotWritten):
+	case errors.Is(err, errNotWritten), recordUnread(err):
 		r.report.Complete = false
 		left = true
 		if decision.Outcome != "" {

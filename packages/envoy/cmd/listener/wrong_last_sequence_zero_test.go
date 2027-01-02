@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
@@ -26,6 +27,7 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		const role = "refused-at-zero-role"
 		subject := bus.KeptRoleCursorSubject(role)
 		url, expected := testnats.StartRefusingAtZero(t, subject)
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{Replicas: 1})
 		client := bustest.HeldClient(t, url)
 		lane := &roleKeepLaneCursor{
 			cfg:     listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
@@ -73,14 +75,12 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 func storeOlderCursor(t *testing.T, js natsgo.JetStreamContext, subject string, cursor bus.KeptRoleCursor) {
 	t.Helper()
 	seed := bus.KeptRoleCursorSubject("seeds-the-older-cursor")
-	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name:             bus.Stream,
-		Subjects:         []string{seed},
-		SubjectTransform: &natsgo.SubjectTransformConfig{Source: seed, Destination: subject},
-		Storage:          natsgo.FileStorage,
-	}); err != nil {
-		t.Fatalf("create %s transforming %s to %s: %v", bus.Stream, seed, subject, err)
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
+	info.Config.SubjectTransform = &natsgo.SubjectTransformConfig{Source: seed, Destination: subject}
+	testnats.UpdateStream(t, js, info.Config)
 	body, err := json.Marshal(cursor)
 	if err != nil {
 		t.Fatal(err)

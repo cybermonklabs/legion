@@ -1,5 +1,8 @@
 package topology
 
-const RequestTimeout = requestTimeout
+const (
+	RequestTimeout = requestTimeout
+	RoomWait       = roomWait
+)
 
 var CappedBytes = cappedBytes

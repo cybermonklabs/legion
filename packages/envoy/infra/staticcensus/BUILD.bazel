@@ -1,9 +1,13 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "staticcensus_test",
     size = "small",  # keep
-    srcs = ["render_test.go"],
+    srcs = [
+        "bucket_writers_test.go",
+        "render_test.go",
+    ],
     deadline = 60,  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -11,7 +15,32 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/natslevel",
         "//packages/envoy/staticcensus",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_dispatch_listener_keeps_the_merge_state",
+    size = "small",
+    timeout = "short",
+    filter = "TestEachDeclaredBucketHasTheseWritersAlone/KV_envoy_merge_state",
+    library = "//packages/envoy/natsgrant",
+    message = "envoy_merge_state.>",
+    patch = "faults/dispatch-listener-keeps-the-merge-state.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":staticcensus_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/infra/staticcensus/faults/"],
+    runs = [":control_dispatch_listener_keeps_the_merge_state"],
 )

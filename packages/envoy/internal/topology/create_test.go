@@ -64,8 +64,30 @@ func (f *createOnlyFixture) makesMissingStore(t *testing.T) {
 	if err != nil || len(differences) != 0 || len(changes) != 2 {
 		t.Fatalf("CreateOnly made %v and found %v (%v), want the stream and its consumer made", changes, differences, err)
 	}
-	if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}); err != nil || len(found) != 0 {
+	if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{}); err != nil || len(found) != 0 {
 		t.Fatalf("Check finds %v (%v) after CreateOnly, want nothing", found, err)
+	}
+	identity := func() string {
+		t.Helper()
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := js.StreamInfo(row.Name(), testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Config.Metadata[topology.StreamIDMetadataKey]
+	}
+	made := identity()
+	if !streamID.MatchString(made) {
+		t.Fatalf("CreateOnly made the stream with %s %q, want a fresh 32-hex identity", topology.StreamIDMetadataKey, made)
+	}
+	if changes, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row); err != nil || len(changes) != 0 || len(differences) != 0 {
+		t.Fatalf("a second CreateOnly made %v and found %v (%v), want nothing", changes, differences, err)
+	}
+	if again := identity(); again != made {
+		t.Fatalf("after a second CreateOnly the identity is %q, want it kept at %q", again, made)
 	}
 }
 
@@ -128,7 +150,7 @@ func (f *createOnlyFixture) comparesAckLimit(t *testing.T) {
 		if _, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row); err != nil || len(differences) != 0 {
 			t.Fatalf("CreateOnly found %v (%v), want nothing", differences, err)
 		}
-		if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}); err != nil || len(found) != 0 {
+		if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{}); err != nil || len(found) != 0 {
 			t.Fatalf("Check finds %v (%v) on a consumer made at its declared 10,000, want nothing", found, err)
 		}
 	})
@@ -149,7 +171,7 @@ func (f *createOnlyFixture) comparesAckLimit(t *testing.T) {
 		if _, err := js.AddConsumer(config.Name, &held, testnats.MaxWait(t)); err != nil {
 			t.Fatal(err)
 		}
-		found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row})
+		found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{})
 		want := reconcile.Difference{Stream: config.Name, Consumer: held.Durable, Field: "max_ack_pending", Declared: "10000", Deployed: "1000"}
 		if err != nil || len(found) != 1 || found[0] != want {
 			t.Fatalf("Check finds %v (%v), want exactly %v", found, err, want)

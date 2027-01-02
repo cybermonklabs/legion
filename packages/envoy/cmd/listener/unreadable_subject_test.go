@@ -79,7 +79,7 @@ func (r *unreadableTakeover) write(t *testing.T, record bus.TakeoverRecord) bus.
 	if record.ClaimedAt == 0 {
 		record.ClaimedAt = time.Now().Add(-takeoverRecordLife - 10*time.Minute).UnixMilli()
 	}
-	if err := r.harness.client.WriteTakeoverRecord(testwait.Context(t), bus.TakeoverSubject(r.role, r.previous, id.New()), record); err != nil {
+	if err := r.harness.client.WriteTakeoverRecord(testwait.Context(t), bus.NewTakeoverAttempt(r.role, r.previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record of %s: %v", r.role, err)
 	}
 	return r.record(t)
@@ -143,14 +143,14 @@ func TestASweepRunsNoPassOfARecordThatNamesAWildcardAsTheFormerHolder(t *testing
 	r := newUnreadableTakeover(t, "wildcard-holder")
 	ctx, client := testwait.Context(t), r.harness.client
 	wild := bus.TakeoverRecord{Role: r.role, Previous: "*", ClaimedAt: time.Now().UnixMilli(), Next: r.first}
-	if err := client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(r.role, "*", id.New()), wild); err != nil {
+	if err := client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(r.role, "*", id.New()), wild); err != nil {
 		t.Fatalf("write a takeover record of *: %v", err)
 	}
 	if err := client.WriteHandoverRecord(ctx, bus.HandoverSubject(r.role, "*", "ses_wildcard_successor"), wild); err != nil {
 		t.Fatalf("write a handover record of *: %v", err)
 	}
-	subject := bus.TakeoverSubject(r.role, r.previous, id.New())
-	if err := client.WriteTakeoverRecord(ctx, subject, bus.TakeoverRecord{Role: r.role, Previous: r.previous, ClaimedAt: wild.ClaimedAt, Next: r.first}); err != nil {
+	attempt := bus.NewTakeoverAttempt(r.role, r.previous, id.New())
+	if err := client.WriteTakeoverRecord(ctx, attempt, bus.TakeoverRecord{Role: r.role, Previous: r.previous, ClaimedAt: wild.ClaimedAt, Next: r.first}); err != nil {
 		t.Fatalf("write the takeover record of %s: %v", r.previous, err)
 	}
 	before := len(r.reads.Reads())
@@ -163,7 +163,7 @@ func TestASweepRunsNoPassOfARecordThatNamesAWildcardAsTheFormerHolder(t *testing
 	if copies := copiesOf(storedEnvelopes(t, client, bus.KeptRoleSubject(r.role)), r.eventID); copies != 1 {
 		t.Errorf("role %s's kept lane holds %d copies of message %s, want the one of %s's record", r.role, copies, r.eventID, r.previous)
 	}
-	if stored := r.record(t); stored.Subject != subject || stored.Record.Next <= r.first {
+	if stored := r.record(t); stored.Subject != attempt.Subject() || stored.Record.Next <= r.first {
 		t.Errorf("the role's record is %+v, want that of %s, moved past message %d", stored, r.previous, r.first)
 	}
 }
@@ -556,8 +556,9 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 			const blockedRole, pendingRole = "a-unreadable-sweep", "b-pending-sweep"
 			const blockedPrevious, previous, successor = "ses_sweep_blocked", "ses_sweep_pending", "ses_sweep_successor"
 			now := time.Now()
-			blocked := bus.TakeoverSubject(blockedRole, blockedPrevious, id.New())
-			if err := harness.client.WriteTakeoverRecord(ctx, blocked, bus.TakeoverRecord{
+			blockedAttempt := bus.NewTakeoverAttempt(blockedRole, blockedPrevious, id.New())
+			blocked := blockedAttempt.Subject()
+			if err := harness.client.WriteTakeoverRecord(ctx, blockedAttempt, bus.TakeoverRecord{
 				Role: blockedRole, Previous: blockedPrevious, ClaimedAt: now.UnixMilli(),
 			}); err != nil {
 				t.Fatalf("store the independently unreadable record: %v", err)
@@ -834,7 +835,7 @@ func TestTheProductionMainClientSeparatesSessionAndRoleUnreadableReads(t *testin
 		{role: "production-unreadable-record", previous: "ses_production_record_previous", writer: "listener_role"},
 		{role: "production-unreadable-agent", previous: "ses_production_agent_previous", writer: "listener_session", agent: true},
 	} {
-		recordSubject := bus.TakeoverSubject(row.role, row.previous, id.New())
+		attempt := bus.NewTakeoverAttempt(row.role, row.previous, id.New())
 		agent := contracts.LegacyAgentSubject(row.previous)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+row.role, "production-unreadable."+id.New())
 		ack, err := publisher.JS().Publish(agent, marshalListenerEnvelope(t, item))
@@ -843,10 +844,10 @@ func TestTheProductionMainClientSeparatesSessionAndRoleUnreadableReads(t *testin
 		}
 		record := bus.TakeoverRecord{Role: row.role, Previous: row.previous, Next: ack.Sequence,
 			ClaimedAt: time.Now().Add(-takeoverRecordLife - time.Hour).UnixMilli()}
-		if err := publisher.WriteTakeoverRecord(testwait.Context(t), recordSubject, record); err != nil {
+		if err := publisher.WriteTakeoverRecord(testwait.Context(t), attempt, record); err != nil {
 			t.Fatalf("write the takeover record: %v", err)
 		}
-		faultSubject := recordSubject
+		faultSubject := attempt.Subject()
 		if row.agent {
 			faultSubject = agent
 		}
@@ -932,6 +933,13 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, sequence uint64) {
 	t.Helper()
 	requireUnreadableReadLine(t, output, subject, kind, ownerKey, owner, writer, map[string]any{"read": "sequence", "sequence": float64(sequence)})
+}
+
+func requireUnreadableNextLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, from, newest uint64) {
+	t.Helper()
+	requireUnreadableReadLine(t, output, subject, kind, ownerKey, owner, writer, map[string]any{
+		"read": "next", "from_sequence": float64(from), "newest_sequence": float64(newest),
+	})
 }
 
 func requireUnreadableReadLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, read map[string]any) {

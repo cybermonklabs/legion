@@ -338,7 +338,7 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 
 // Every call a listener makes on its state bucket and on the last-seen bucket passes under its
 // machine's grant (testnats.ListenerGrant, whose entries for the two buckets are
-// natsgrant.ListenerState's thirteen subjects and natsgrant.LastSeen's five), and the server logs no
+// natsgrant.ListenerState's fourteen subjects and natsgrant.LastSeen's five), and the server logs no
 // permission violation, each made by the listener's own code:
 //   - the open of the absent listener state bucket (openListenerState): its lookup, its create,
 //     the wait for its leader and the handle's open;

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -227,8 +228,16 @@ type Sweeper struct {
 	MaxRequests  int
 	MaxDecisions int
 	GitHubReads  githubreads.Recorder
+	// Unreadable is the process's envoy_unreadable_subject_total counter
+	// (bus.RegisterUnreadableSubjects), which a cursor's or record's first write counts on through
+	// its guard (bus.CreateIfAbsent), and a read that finds no cursor or record through its leader
+	// reads (bus.ReadSubject), under the writer webhook_redelivery. A process that runs the sweep
+	// names that series (UnreadableSeries) when it registers the counter, so it reads 0 from the
+	// process's start; the sweep exports it at 0 too when it opens its bucket. Nil counts nothing.
+	Unreadable *metrics.Counter
 
 	state             bucket
+	guardRequests     guardRequests
 	unprocessable     int
 	unprocessableAt   time.Time
 	perRepeat         time.Duration
@@ -365,7 +374,11 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	}
 	var unlisted []openRecord
 	if run.continuous {
-		unlisted, run.report.IndexEntries, err = s.openDue(floor, now, opts.DryRun)
+		var whole bool
+		unlisted, run.report.IndexEntries, whole, err = s.openDue(floor, now, opts.DryRun)
+		if !whole {
+			run.report.Complete = false
+		}
 	} else {
 		unlisted, err = s.scanOpenRecords()
 	}

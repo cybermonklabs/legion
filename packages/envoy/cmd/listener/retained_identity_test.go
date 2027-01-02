@@ -125,11 +125,11 @@ func TestRetainedFramesKeepLegacyDeliveryThroughTakeoverAndRelay(t *testing.T) {
 						awaitAcked(t, rig.consumers, previous, last.Sequence)
 					} else {
 						record := bus.TakeoverRecord{Role: retainedIdentityRole, Previous: previous, ClaimedAt: harness.config.now().UnixMilli(), Next: ack.Sequence, FloorMissed: true}
-						recordSubject := bus.TakeoverSubject(retainedIdentityRole, previous, "retained-proof")
 						if route == "handover" {
-							recordSubject = bus.HandoverSubject(retainedIdentityRole, previous, holder)
-						}
-						if err := client.WriteTakeoverRecord(ctx, recordSubject, record); err != nil {
+							if err := client.WriteHandoverRecord(ctx, bus.HandoverSubject(retainedIdentityRole, previous, holder), record); err != nil {
+								t.Fatal(err)
+							}
+						} else if err := client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(retainedIdentityRole, previous, "retained-proof"), record); err != nil {
 							t.Fatal(err)
 						}
 						records, err := client.TakeoverRecords(ctx, retainedIdentityRole)
@@ -202,7 +202,7 @@ func TestRetainedIdentityRefusalReportsBeforeTakeoverAdvances(t *testing.T) {
 					return publish(ctx, subject, copy, msgID, keep)
 				}
 				claimRoleFor(t, harness.registry, harness.sessions, holder, retainedIdentityRole, nil)
-				if err := client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(retainedIdentityRole, previous, "refused-proof"), bus.TakeoverRecord{Role: retainedIdentityRole, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), Next: ack.Sequence, FloorMissed: true}); err != nil {
+				if err := client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(retainedIdentityRole, previous, "refused-proof"), bus.TakeoverRecord{Role: retainedIdentityRole, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), Next: ack.Sequence, FloorMissed: true}); err != nil {
 					t.Fatal(err)
 				}
 				records, err := client.TakeoverRecords(ctx, retainedIdentityRole)

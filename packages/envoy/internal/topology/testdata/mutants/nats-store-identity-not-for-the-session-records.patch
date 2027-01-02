@@ -1,15 +1,14 @@
-# nats-store-identity-not-for-the-session-records: the records of the read service count as a store without an identity, so nobody gives it one and the service refuses it.
+# nats-store-identity-not-for-the-session-records: the records of the read service count as a store whose readers need no identity, so records that stood without one never get it and the service refuses the store.
 # package: ./internal/topology/
-# must fail: TestTheIdentityOfTheSessionRecords/IsMadeWithTheStoreAndKeptByTheNextApply
-# must fail: TestTheIdentityOfTheSessionRecords/IsMadeByCreateOnly
 # must fail: TestTheIdentityOfTheSessionRecords/IsGivenBesideARecord
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -412,7 +412,6 @@
+@@ -480,7 +480,7 @@
+ // gives one only where the stream's leader answers that the store holds none, and has led for a minute.
+ func (s Store) AdoptsStreamID() bool {
  	switch s.Name() {
- 	case native.MailboxStream,
- 		"KV_" + PrivateProjectsBucket,
--		"KV_" + SessionRecordsBucket,
- 		"KV_" + native.FanoutBucket:
+-	case Stream, "KV_" + PresenceBucket, "KV_" + SessionRecordsBucket, MailboxStream, "KV_" + native.TransfersBucket,
++	case Stream, "KV_" + PresenceBucket, MailboxStream, "KV_" + native.TransfersBucket,
+ 		"KV_" + PrivateProjectsBucket, "KV_" + native.FanoutBucket:
  		return true
  	}

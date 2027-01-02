@@ -78,6 +78,12 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream create --break-glass made: %v", err)
 	}
+	for path, made := range map[string]*natsgo.StreamInfo{"create --break-glass": created, "the normal path": normal} {
+		if made.Config.Metadata[bus.StreamIDMetadataKey] == "" {
+			t.Fatalf("%s made a stream without an identity", path)
+		}
+		delete(made.Config.Metadata, bus.StreamIDMetadataKey)
+	}
 	if !reflect.DeepEqual(created.Config, normal.Config) {
 		t.Fatalf("create --break-glass made %+v\nthe normal path makes %+v", created.Config, normal.Config)
 	}

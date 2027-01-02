@@ -891,9 +891,11 @@ func versionPart(version string, i int) (int, bool) {
 // to read it again, reads the marker on the current connection itself (bus.Client.OpenMarker)
 // before any consumer call, and is refused naming the marker only when that read does not open the
 // gate. Each call the hub answers 503 err_code 10008 is sent again within ctx (retryLeaderless):
-// the marker read, the stream read and the consumer's read, create or update. A create or update so
-// answered may still have been made (bus.ErrConsumerWriteUnconfirmed), so once one has been, the
-// registration's refusal says the filter may be on the consumer, whatever a later call answered.
+// the marker read, the stream read and the consumer's read, create or update. So is the fresh mode's
+// call whose first selection write no leader answered for (bus.ErrNoLeaderAnswer), which has written
+// nothing. A create or update answered 10008 may still have been made
+// (bus.ErrConsumerWriteUnconfirmed), so once one has been, the registration's refusal says the
+// filter may be on the consumer, whatever a later call answered.
 //
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
@@ -1573,6 +1575,9 @@ const (
 )
 
 func clusterUnavailable(err error) bool {
+	if errors.Is(err, bus.ErrNoLeaderAnswer) {
+		return true
+	}
 	var answer *jetstream.APIError
 	if errors.As(err, &answer) && answer.ErrorCode == jsClusterNotAvailable {
 		return true
@@ -1643,7 +1648,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 			slog.String("session_id", sessionID), slog.String("stream", bus.Stream), slog.String("error", err.Error()))
 		return consumerLimitRefusal(sessionID)
 	}
-	if unanswered(err) {
+	if unanswered(err) || errors.Is(err, bus.ErrStoreFull) {
 		return &deliveryRefusal{unanswered: fmt.Errorf("give %s its session consumer: %w", sessionID, err)}
 	}
 	level, line := slog.LevelWarn, "session consumer call failed; the registration is refused"

@@ -110,6 +110,7 @@ websocket { port: -1, no_tls: true }
 		}, true)
 	require.NoError(t, err)
 	held := &attempt{conn: acquired.conn, owner: acquired.owner, work: ctx, cancel: func(error) { cancel() }}
+	testnats.AllowReconnect(t, held.conn)
 	defer func() {
 		stop()
 		held.close()

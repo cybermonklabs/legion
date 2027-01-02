@@ -1,11 +1,14 @@
 package gcp
 
 import (
+	"math/big"
+
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type CloudConfig = cloudConfig
@@ -71,7 +74,7 @@ type ClusteredNatsHubSettings struct {
 	NatsImage, ReloaderImage, ExporterImage     string
 	NatsReplicas, StreamMaxBytes                int
 	DiskSizeGb, MaxFileStoreGb                  int
-	NatsCPU, NatsMemory                         string
+	NatsCPU, NatsMemory, GoMemLimit             string
 	StorageClassName, PriorityClassName         string
 	ClientNamespaces                            []string
 	MonitorNamespaces                           []string
@@ -110,7 +113,7 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsImage: s.images.nats, ReloaderImage: s.images.reloader, ExporterImage: s.images.exporter,
 		NatsReplicas: s.natsReplicas, StreamMaxBytes: s.streamMaxBytes,
 		DiskSizeGb: s.size.diskSizeGb, MaxFileStoreGb: s.size.maxFileStoreGb,
-		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
+		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory, GoMemLimit: s.size.goMemLimit,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
 		AuthConf:             s.authConf,
@@ -134,6 +137,58 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		settings.RouteSecretName, settings.RouteSecretKey, settings.RouteStage = r.secretName, r.secretKey, r.stage.String()
 	}
 	return settings, nil
+}
+
+func ClusteredHubStoreNeed(streamMaxBytes *int) (*big.Rat, []string, error) {
+	table, err := readClusteredHubTable(topology.OneSet)
+	if err != nil {
+		return nil, nil, err
+	}
+	need, owed := table.storeNeed(streamMaxBytes)
+	return need, owed, nil
+}
+
+var (
+	ClusteredHubMessageIDBytes      = clusteredHubMessageIDBytes
+	ClusteredHubShortMessageIDBytes = clusteredHubShortMessageIDBytes
+	ClusteredHubSubjectEntryBytes   = clusteredHubSubjectEntryBytes
+)
+
+var ClusteredHubGoMemLimit = clusteredHubGoMemLimit
+
+func ClusteredHubMemoryFloor(streamMaxBytes *int) (floor *big.Rat, owed []string, err error) {
+	table, err := readClusteredHubTable(topology.OneSet)
+	if err != nil {
+		return nil, nil, err
+	}
+	return clusteredHubMemoryFloor(table.notificationsLimit(streamMaxBytes), table.memory), table.memory.subjectsOwed, nil
+}
+
+var ClusteredHubMemoryStores = clusteredHubMemoryStores
+
+// ClusteredHubMemoryFloorOf is the memory floor where the table declares stores alone.
+func ClusteredHubMemoryFloorOf(stores []topology.Store) (*big.Rat, error) {
+	table, err := readClusteredHubTable(topology.OneSet)
+	if err != nil {
+		return nil, err
+	}
+	memory, err := readClusteredHubTableMemory(stores)
+	if err != nil {
+		return nil, err
+	}
+	return clusteredHubMemoryFloor(table.notifications, memory), nil
+}
+
+// ClusteredHubMemoryRefusal is the refusal of a natsMemory below the floor where the table declares
+// notifications as ENVOY_NOTIFICATIONS' limit and its largest owed subject count is store's.
+func ClusteredHubMemoryRefusal(natsMemory string, notifications int64, store string, subjects int64) error {
+	table, err := readClusteredHubTable(topology.OneSet)
+	if err != nil {
+		return err
+	}
+	table.notifications = notifications
+	table.memory.placeholder.store, table.memory.placeholder.subjects = store, big.NewRat(subjects, 1)
+	return memoryBelowFloor(natsMemory, nil, clusteredHubMemoryFloor(notifications, table.memory), table, 1)
 }
 
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]

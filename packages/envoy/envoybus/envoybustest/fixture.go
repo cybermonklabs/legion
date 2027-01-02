@@ -128,10 +128,10 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 
 type TopologyChange = reconcile.Change
 
-// ApplyTopology makes the server's streams and consumers as stores declares them, as the topology Job does, and returns what it changed.
+// ApplyTopology makes the server's streams and consumers as stores declares them, as a topology Job that makes each missing store does, and returns what it changed.
 func ApplyTopology(t testing.TB, conn *natsgo.Conn, stores []topology.Store) []TopologyChange {
 	t.Helper()
-	changes, err := reconcile.Apply(testwait.Context(t), conn, stores)
+	changes, err := reconcile.Apply(testwait.Context(t), conn, stores, reconcile.Options{MakeMissing: true})
 	if err != nil {
 		t.Fatalf("apply the topology: %v", err)
 	}
@@ -202,6 +202,11 @@ func FanOutBatch(n int, outcome <-chan BatchOutcome) BatchSends {
 func SetStreamAllowsBatches(t testing.TB, conn *natsgo.Conn, allowed bool) {
 	t.Helper()
 	bustest.SetStreamAllowsBatches(t, conn, allowed)
+}
+
+func SetStreamMaxMsgs(t testing.TB, conn *natsgo.Conn, messages int64) {
+	t.Helper()
+	bustest.SetStreamMaxMsgs(t, conn, messages)
 }
 
 func SetStreamMaxMsgSize(t testing.TB, conn *natsgo.Conn, size int32) {

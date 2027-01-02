@@ -11,12 +11,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -734,13 +738,13 @@ type continuityRegistration struct {
 	proof   string
 }
 
-func registerForContinuity(t *testing.T, rig *brokerRig, reg continuityRegistration, status int) string {
+func registerForContinuity(t *testing.T, rig *brokerRig, reg continuityRegistration, status int, topics ...string) string {
 	t.Helper()
 	if reg.token != "" {
 		rig.broker.Says(reg.token, reg.claims)
 	}
 	data, err := json.Marshal(map[string]any{
-		"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
+		"session_id": registrationKeySession, "topics": append([]string{registrationKeyTopic}, topics...),
 		"title":              reg.token,
 		"delivery":           map[string]any{"consumer": true, "epoch": "continuity"},
 		"registration_proof": reg.proof,
@@ -845,6 +849,61 @@ func TestRegistrationProofRequiresKeyContinuityAcrossPersons(t *testing.T) {
 		{"the person without proof", box(rig.caller, "ada@example.com", "first-box", "")},
 		{"another machine login without proof", service},
 	}, other.JKT(), moved)
+}
+
+type registrationStores struct {
+	revisions map[string]uint64
+	consumers map[string]natsgo.ConsumerConfig
+}
+
+func readRegistrationStores(t *testing.T, conn *natsgo.Conn) registrationStores {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	stores := registrationStores{revisions: map[string]uint64{}, consumers: map[string]natsgo.ConsumerConfig{}}
+	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket, bus.KnownSessionBucket} {
+		kv, err := js.KeyValue(bucket)
+		if err != nil {
+			t.Fatalf("open bucket %s: %v", bucket, err)
+		}
+		entry, err := kv.Get(registrationKeySession)
+		if err != nil {
+			t.Fatalf("read %s of bucket %s: %v", registrationKeySession, bucket, err)
+		}
+		stores.revisions[bucket] = entry.Revision()
+	}
+	for info := range js.ConsumersInfo(bus.Stream) {
+		stores.consumers[info.Name] = info.Config
+	}
+	return stores
+}
+
+func TestARegistrationWhoseKnownRecordCannotBeReadChangesNoStore(t *testing.T) {
+	url := testnats.URL(t)
+	reads := bustest.StartUnreadableKeys(t, url, bus.KnownSessionBucket)
+	rig := newBrokerRigOn(t, setupPublishTestClientOn(t, reads.URL()))
+	rig.deps.known = openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	eve := ciphertokentest.NewCaller(t)
+	const evesTopic = "notifications.team.registration-key-eve"
+	taking := continuityRegistration{rig.handler, eve, "eve-box", boxClaims("eve@example.com", "eve-box", eve), ""}
+	proof := registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "first-box", boxClaims("ada@example.com", "first-box", rig.caller), ""}, http.StatusOK)
+	observer := testnats.Connect(t, url)
+	before := readRegistrationStores(t, observer)
+	if len(before.consumers) == 0 {
+		t.Fatal("the holder's registration made no consumer, so the case compares none")
+	}
+
+	reads.Fail(bustest.LastRead, testnats.KVSubject(bus.KnownSessionBucket, registrationKeySession), -1)
+	registerForContinuity(t, rig, taking, http.StatusServiceUnavailable, evesTopic)
+	if after := readRegistrationStores(t, observer); !reflect.DeepEqual(after, before) {
+		t.Fatalf("another person's registration, refused because the session's known record cannot be read, left the stores as %+v, want them as they were: %+v", after, before)
+	}
+
+	reads.Heal()
+	registerForContinuity(t, rig, taking, http.StatusForbidden, evesTopic)
+	requireLeaderKey(t, rig, rig.caller.JKT(), proof, "the refused registrations changed the leader's key or proof hash")
 }
 
 func TestAReadableChunkedHeadKeepsKeyContinuityWhenItsBodyCannotDecode(t *testing.T) {

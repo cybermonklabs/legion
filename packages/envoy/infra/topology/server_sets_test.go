@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,16 +23,15 @@ import (
 
 const nativeRecords = "KV_" + topology.SessionRecordsBucket
 
-func defaultRows() []topology.Store {
-	return slices.DeleteFunc(topology.Declared(), func(row topology.Store) bool { return row.Name() == webhookHandledStream })
+// everyRow are the rows that a command takes with --set one alone.
+func everyRow() []topology.Store {
+	return slices.DeleteFunc(topology.Declared(), func(row topology.Store) bool { return row.Name() == "KV_"+topology.WebhookHandledBucket })
 }
 
-func rowsOn(t *testing.T, servers topology.ServerSet) []topology.Store {
-	t.Helper()
-	return slices.DeleteFunc(defaultRows(), func(row topology.Store) bool {
+func rowsOn(servers topology.ServerSet) []topology.Store {
+	return slices.DeleteFunc(everyRow(), func(row topology.Store) bool {
 		on, err := topology.ServersOf(row.Name())
-		require.NoError(t, err)
-		return on != servers
+		return err != nil || on != servers
 	})
 }
 
@@ -51,23 +51,18 @@ func madeUnder(limit int64, rows []topology.Store) []string {
 			line += fmt.Sprintf(" with max_bytes %d, below the declared %d", limit, declared)
 		}
 		made = append(made, line)
-		for _, consumer := range row.Consumers {
-			made = append(made, "made consumer "+consumer.Config.Durable+" on stream "+row.Name())
+		for _, durable := range durablesOf(row) {
+			made = append(made, "made consumer "+durable+" on stream "+row.Name())
 		}
 	}
 	return made
 }
 
-func readerLines() []string {
-	var made []string
-	for _, reader := range topology.FanoutLogReaders() {
-		made = append(made, "made consumer "+reader.Consumer.Config.Durable+" on stream "+reader.Stream)
-	}
-	return made
-}
-
+// startNamedHub starts a hub of that name. An apply on it may make every store.
 func startNamedHub(t *testing.T, name string) *commandHub {
 	t.Helper()
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
 	seed, key := testnats.User(t)
 	cluster := testnats.LargeFileStoreLimit.StartNamedCluster(t, name, 3, fmt.Sprintf("authorization { users: [ { nkey: %q } ] }\n", key), seed)
 	url := cluster.Servers[0].URL()
@@ -85,12 +80,17 @@ type setRun struct {
 	stderr string
 }
 
+// run leaves out the lines of what is owed: a run on every hub prints the same ones.
 func (h *commandHub) run(t *testing.T, word string, flags ...string) setRun {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	args := append([]string{word, "--servers", h.url, "--seed-file", h.seedFile}, flags...)
 	code := command.Command(testwait.Context(t), args, &stdout, &stderr)
-	return setRun{code: code, stdout: lines(stdout.String()), stderr: stderr.String()}
+	printed := slices.DeleteFunc(unowedLines(stdout.String()), func(line string) bool { return strings.Contains(line, " unmade: ") })
+	if len(printed) == 0 {
+		printed = nil
+	}
+	return setRun{code: code, stdout: printed, stderr: stderr.String()}
 }
 
 func (h *commandHub) streams(t *testing.T) []string {
@@ -123,17 +123,16 @@ func (h *commandHub) refusesOtherSets(t *testing.T, watch *writeWatch, cluster s
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 	h := startNamedHub(t, "envoy-test")
-	addNotifications(t, h.admin)
 	watch := h.watchWrites(t)
-	today, native := rowsOn(t, topology.LogServers), rowsOn(t, topology.NativeServers)
+	today, native := rowsOn(topology.LogServers), rowsOn(topology.NativeServers)
 	require.Contains(t, namesOf(native), nativeRecords)
 
 	t.Run("the_native_run_ends_before_any_change", func(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-test", []string{"--set", "native"})
 	})
 	t.Run("makes_no_native_store", func(t *testing.T) {
-		require.Equal(t, setRun{stdout: madeLines()}, h.run(t, "apply"))
-		require.ElementsMatch(t, append(namesOf(today), "ENVOY_NOTIFICATIONS"), h.streams(t))
+		require.Equal(t, setRun{stdout: madeUnder(0, today)}, h.run(t, "apply"))
+		require.ElementsMatch(t, namesOf(today), h.streams(t))
 	})
 	h.settle(t, today...)
 	t.Run("misses_no_native_store", func(t *testing.T) {
@@ -157,27 +156,8 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 	})
 	t.Run("one_set_of_servers_takes_every_row", func(t *testing.T) {
 		require.Equal(t, setRun{stdout: madeUnder(0, native)}, h.run(t, "apply", "--set", "one"))
-		h.settle(t, defaultRows()...)
+		h.settle(t, slices.Concat(today, native)...)
 		require.Equal(t, setRun{}, h.run(t, "check", "--set", "one"))
-	})
-	t.Run("selected_stores_bring_the_readers_of_a_named_set", func(t *testing.T) {
-		for _, set := range []string{"today", "one"} {
-			for _, reader := range topology.FanoutLogReaders() {
-				require.NoError(t, h.admin.DeleteConsumer(reader.Stream, reader.Consumer.Config.Durable, nats.Context(testwait.Context(t))))
-			}
-			watch.take(t)
-			alone := []string{"--stores", topology.MeasureStream}
-			require.Equal(t, setRun{}, h.run(t, "check", alone...))
-			require.Equal(t, setRun{}, h.run(t, "apply", alone...))
-			require.Empty(t, watch.take(t))
-			named := append(alone, "--set", set)
-			missing := h.run(t, "check", named...)
-			require.Equal(t, 1, missing.code)
-			require.Len(t, missing.stdout, len(readerLines()))
-			require.Equal(t, setRun{stdout: readerLines()}, h.run(t, "apply", named...))
-			h.settle(t)
-			require.Equal(t, setRun{}, h.run(t, "check", named...))
-		}
 	})
 	t.Run("a_lost_store_of_its_own_is_missing", func(t *testing.T) {
 		require.NoError(t, h.admin.DeleteStream(topology.MeasureStream, nats.Context(testwait.Context(t))))
@@ -201,14 +181,13 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 	})
 }
 
-// A run with --set native makes, judges and misses only what belongs on the native servers. Fan-out's
-// readers of the log are not among that: the hub has no such stream, and no run says so.
+// A run with --set native makes, judges and misses only what belongs on the native servers.
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 	h := startNamedHub(t, "envoy-native-test")
 	watch := h.watchWrites(t)
-	native := rowsOn(t, topology.NativeServers)
+	native := rowsOn(topology.NativeServers)
 
 	t.Run("every_other_run_ends_before_any_change", func(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-native-test", nil, []string{"--set", "today"}, []string{"--set", "one"})
@@ -221,7 +200,7 @@ func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 		require.Contains(t, got.stdout, "made stream "+nativeRecords+" with max_bytes 20000000000, below the declared 68719476736")
 		require.ElementsMatch(t, namesOf(native), h.streams(t))
 	})
-	h.settleRows(t, native...)
+	h.settle(t, native...)
 	t.Run("makes_the_mailboxes_with_their_reader", func(t *testing.T) {
 		made, err := h.admin.StreamInfo("ENVOY_MAILBOXES", nats.Context(testwait.Context(t)))
 		require.NoError(t, err)
@@ -256,7 +235,10 @@ func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 	})
 	t.Run("a_lost_store_of_its_own_is_missing", func(t *testing.T) {
 		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
-		require.Equal(t, setRun{code: 1, stdout: []string{"stream " + nativeRecords + " is missing"}}, h.run(t, "check", capped...))
+		got := h.run(t, "check", capped...)
+		require.Equal(t, 1, got.code)
+		require.Equal(t, []string{"stream " + nativeRecords + " is missing"}, got.stdout)
+		requireRepairs(t, strings.Join(got.stdout, "\n"), got.stderr)
 	})
 }
 
@@ -316,16 +298,17 @@ func TestTopologyRefusesWhatIsNotOnItsSetBeforeItConnects(t *testing.T) {
 
 func TestTopologyListCountsOnlyTheStoresOfItsSet(t *testing.T) {
 	t.Parallel()
+	retired := topology.Retired()
 	for _, row := range []struct {
-		flags []string
-		rows  []topology.Store
-		log   int
+		flags   []string
+		rows    []topology.Store
+		retired []topology.RetiredStream
 	}{
-		{nil, rowsOn(t, topology.LogServers), 16},
-		{[]string{"--set", "today"}, rowsOn(t, topology.LogServers), 16},
-		{[]string{"--set", "native"}, rowsOn(t, topology.NativeServers), 0},
-		{[]string{"--set", "one"}, defaultRows(), 16},
-		{[]string{"--set", "one", "--webhook-intake"}, topology.Declared(), 16},
+		{nil, rowsOn(topology.LogServers), retired},
+		{[]string{"--set", "today"}, rowsOn(topology.LogServers), retired},
+		{[]string{"--set", "native"}, rowsOn(topology.NativeServers), nil},
+		{[]string{"--set", "one"}, everyRow(), retired},
+		{[]string{"--set", "one", "--webhook-intake"}, topology.Declared(), retired},
 	} {
 		listed := listTopology(t, row.flags...)
 		var names []string
@@ -333,12 +316,7 @@ func TestTopologyListCountsOnlyTheStoresOfItsSet(t *testing.T) {
 			names = append(names, store.Name)
 		}
 		require.Equal(t, namesOf(row.rows), names, "%v", row.flags)
-		readers := 0
-		for _, on := range listed.Readers {
-			require.Equal(t, "ENVOY_NOTIFICATIONS", on.Stream, "%v", row.flags)
-			readers += len(on.Consumers)
-		}
-		require.Equal(t, row.log, readers, "%v", row.flags)
-		require.Equal(t, reconcile.FileStore(row.rows), listed.FileStore, "%v", row.flags)
+		require.Len(t, listed.Retired, len(row.retired), "%v", row.flags)
+		require.Equal(t, reconcile.FileStore(row.rows, row.retired), listed.FileStore, "%v", row.flags)
 	}
 }

@@ -798,7 +798,7 @@ GROUPS = [
         "TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt",
         "TestAFixedSessionMarkerNeverGatesTheListenersDurable",
         "TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone",
-        "TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery",
+        "TestAFullCILaneRefusesANewDeliveryAndKeepsTheStoredOnes",
         "TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate",
         "TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed",
         "TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed",

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const redeliveryPace = time.Second
@@ -35,7 +36,7 @@ const serverSweepAppID = 0
 var errNATSClosed = errors.New("the NATS connection that holds the sweep's state is closed for good; run the command again")
 
 func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
-	conditional *githubapp.ConditionalReads) (*redeliver.Sweeper, error) {
+	conditional *githubapp.ConditionalReads, unreadable *metrics.Counter) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -56,7 +57,7 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
 	}
 	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, AwaitNATS: natsClient.AwaitConnected, Limits: limits,
-		ReportHold: github.ReportCallerHold(string(githubreads.WebhookRedelivery)), AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
+		ReportHold: github.ReportCallerHold(string(githubreads.WebhookRedelivery)), AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace, Unreadable: unreadable}, nil
 }
 
 func redeliveryHook(env settingValues) (string, error) {
@@ -174,7 +175,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	if *continuous {
 		appID = serverSweepAppID
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, appID, nil, nil)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, appID, nil, nil, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

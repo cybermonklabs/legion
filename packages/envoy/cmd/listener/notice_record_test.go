@@ -223,6 +223,10 @@ func TestARefusedLookAtTheStreamLeavesOnlyWhatTheListenerKnows(t *testing.T) {
 					t.Fatal("UNKNOWN: the unanswered letter recorded no ids, so the row tests nothing")
 				}
 				pastTheClaim()
+			} else {
+				// A lane's first cursor asks the leader for the stream's index, which the narrowed grant
+				// refuses too, so without one the walk would end before its look.
+				writeCursor(t, rig.client(), role, bus.KeptRoleCursor{}, 0)
 			}
 			head, err := readKeptLaneHead(t.Context(), rig.client(), lane)
 			if err != nil {

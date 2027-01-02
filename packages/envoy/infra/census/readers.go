@@ -90,7 +90,9 @@ func parseMonitoredServer(value string) (natscensus.MonitoredServer, bool) {
 func storesAfterDeploy() []natscensus.Store {
 	stores := []natscensus.Store{natscensus.NotificationStore()}
 	for _, store := range topology.Declared() {
-		stores = append(stores, natscensus.Store{Name: store.Name(), Subjects: store.Config().Subjects})
+		if store.Name() != topology.Stream {
+			stores = append(stores, natscensus.Store{Name: store.Name(), Subjects: store.Config().Subjects})
+		}
 	}
 	return stores
 }

@@ -255,11 +255,11 @@ func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 			rig.store(t, subject, item, nil)
 
 			ctx := testwait.Context(t)
-			record := bus.TakeoverSubject(role, projectAgentPrevious, id.New())
-			if err := owner.client.WriteTakeoverRecord(ctx, record, bus.TakeoverRecord{Role: role, Previous: projectAgentPrevious, ClaimedAt: rig.cfg.now().UnixMilli(), FloorMissed: true}); err != nil {
+			attempt := bus.NewTakeoverAttempt(role, projectAgentPrevious, id.New())
+			if err := owner.client.WriteTakeoverRecord(ctx, attempt, bus.TakeoverRecord{Role: role, Previous: projectAgentPrevious, ClaimedAt: rig.cfg.now().UnixMilli(), FloorMissed: true}); err != nil {
 				t.Fatalf("write the takeover record: %v", err)
 			}
-			runPassOfRecord(t, owner.client, rig.cfg, role, record)
+			runPassOfRecord(t, owner.client, rig.cfg, role, attempt.Subject())
 			if copies, want := copiesOf(storedEnvelopes(t, owner.client, bus.KeptRoleSubject(role)), item.EventID), map[bool]int{false: 1}[row.forged]; copies != want {
 				t.Fatalf("the pass kept %d copies of the message on %s, want %d", copies, subject, want)
 			}

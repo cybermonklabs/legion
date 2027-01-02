@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/topology/topology.go b/packages/envoy/topology/topology.go
+--- a/packages/envoy/topology/topology.go
++++ b/packages/envoy/topology/topology.go
+@@ -528,7 +528,7 @@
+ 		MaxMsgs:           -1,
+ 		MaxConsumers:      -1,
+ 		AllowDirect:       true,
+-		Discard:           nats.DiscardNew,
++		Discard:           nats.DiscardOld,
+ 	}
+ }
+ 

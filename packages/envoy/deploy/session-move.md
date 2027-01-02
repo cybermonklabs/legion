@@ -29,6 +29,7 @@ The command needs the platform identity token of the tool that moves sessions, w
 The hub gives that login the grant `natsgrant.SessionMove`, and the sign-in service admits it by its `session-move` entry.
 The sign-in service must offer the native path to the session, and the session's program must have said that it can run it.
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
+The topology Job makes that bucket once the hub has its accounts.
 Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
 Before a session that follows `notifications.envoy.github_rate.…` moves, the stack must run a release whose mail service delivers that lane.
 Open no move while the alarm for a listener's scan of these records fires: a listener that has not seen the record of a session can make a consumer for it beside the new side.

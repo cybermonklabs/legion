@@ -3,14 +3,14 @@
 # must fail: TestAStoresIdentity/IsMadeWithTheStoreAndKeptByTheNextApply
 # must fail: TestAStoresIdentity/IsTheLastOneWhereTwoAppliesGiveItAtOnce
 # must fail: TestAStoresIdentity/ComesBackWithARestoredSnapshot
---- a/packages/envoy/internal/topology/identity.go
-+++ b/packages/envoy/internal/topology/identity.go
-@@ -21,7 +21,7 @@
+--- a/packages/envoy/internal/topology/check.go
++++ b/packages/envoy/internal/topology/check.go
+@@ -252,7 +252,7 @@
+ 	if err != nil {
+ 		return comparison[nats.StreamConfig]{}, err
  	}
- 	config.Metadata = bus.OwnMetadata(config.Metadata, 1)
- 	for key, value := range deployed.Metadata {
--		if key == bus.StreamIDMetadataKey || strings.HasPrefix(key, topology.RecoveryMetadataPrefix) {
-+		if strings.HasPrefix(key, topology.RecoveryMetadataPrefix) {
- 			config.Metadata[key] = value
- 		}
- 	}
+-	identifies := store.AdoptsStreamID() && deployed.Metadata[topology.StreamIDMetadataKey] == ""
++	identifies := store.AdoptsStreamID()
+ 	if identifies || store.CarriesStreamID() {
+ 		if err := bus.AnsweredByLeader(stream.cluster, deployed.Replicas); err != nil {
+ 			return comparison[nats.StreamConfig]{}, err

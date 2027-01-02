@@ -487,10 +487,11 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 }
 
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
-// change or remove a stream, but the topology service's, which keeps the create and update of its
-// table's streams, the update of the log, the delete of the leftover one and nothing else: a
-// session's and every other service kind's grant holds no publish entry that reaches a stream
-// create, update, delete or restore, by nats-server's own reading of two subjects
+// change or remove a stream, or a consumer of ENVOY_CI_EVENTS, but the topology service's, which
+// keeps the create and update of its table's streams, the create of that stream's declared consumer,
+// the delete of the leftover stream and nothing else: a session's and every other service kind's
+// grant holds no publish entry that reaches a stream create, update, delete or restore, by
+// nats-server's own reading of two subjects
 // (server.SubjectsCollide), except that the two audit drills keep the delete of audit/drill, a
 // stream that cannot exist. A create or an update carries a configuration of the caller's choosing,
 // and a source or a republish in it reads every stream of the account. The operator's answer is
@@ -535,7 +536,9 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 		require.NoError(t, err, user)
 		require.Equal(t, off.Grant, on.Grant, "%s's grant changed with the setting, although it holds no stream call", user)
 	}
-	calls := []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"}
+	calls := []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>",
+		"$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.>", "$JS.API.CONSUMER.DELETE.ENVOY_CI_EVENTS.>"}
 	var offenders []string
 	for name, req := range requests {
 		decision, err := Decide(t.Context(), deps, services, req)
@@ -549,16 +552,14 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 			}
 		}
 	}
-	kept := []string{
-		"topology/" + topologyAccount + ": $JS.API.STREAM.UPDATE." + bus.Stream,
-		"topology/" + topologyAccount + ": $JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS",
-	}
+	reader := "topology/" + topologyAccount + ": $JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci"
+	kept := []string{reader, reader + ".>", "topology/" + topologyAccount + ": $JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS"}
 	for _, store := range topology.Declared() {
 		for _, verb := range []string{"CREATE", "UPDATE"} {
 			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())
 		}
 	}
-	require.ElementsMatch(t, kept, offenders, "an answer of the auth service but the topology service's may make, change or remove a stream, or the topology service's lost or gained one")
+	require.ElementsMatch(t, kept, offenders, "an answer of the auth service but the topology service's may make, change or remove a stream or a consumer of ENVOY_CI_EVENTS, or the topology service's lost or gained one")
 }
 
 // With BROKER_NATS_STREAMS_OPERATOR_MADE on, every service's answer but the operator's and the

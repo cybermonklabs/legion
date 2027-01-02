@@ -316,11 +316,13 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 	return Written{Revision: revision, Layout: layout, Stored: true}, nil
 }
 
-// Refused says whether err is the server's answer that it stored nothing for a write. Any other
-// error of a write that was sent leaves open whether the bucket takes it.
+// Refused says whether err is the server's answer that it stored nothing for a write, or a guard's that
+// the write was not sent (bus.GuardedWriteNotAppliedError). Any other error of a write that was sent
+// leaves open whether the bucket takes it.
 func Refused(err error) bool {
 	var refused *nats.APIError
-	return errors.As(err, &refused) || errors.Is(err, bus.ErrRefused)
+	var notApplied *bus.GuardedWriteNotAppliedError
+	return errors.As(err, &refused) || errors.As(err, &notApplied) || errors.Is(err, bus.ErrRefused)
 }
 
 func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {

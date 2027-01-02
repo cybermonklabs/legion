@@ -85,9 +85,9 @@ func leaderReadListenerState(t *testing.T, cluster *testnats.Cluster) bus.KeyVal
 
 // A standby's take of a deleted lease record that loses to a write of the key still being
 // replicated, on a bucket of three copies, is a lost race, as one that loses to a write already
-// stored is. A read answers no record for a key whose last message is a delete marker, so the take
-// is a Create, and nats.go's Create sends its write again at the marker's revision and returns that
-// write's 10164 as it is, which nats.ErrKeyExists does not match. The standby reads the record again
+// stored is. A read answers no record for a key whose last message is a delete marker, so the take goes
+// through bus.CreateIfAbsent. It writes at the marker's revision, and answers that write's 10164 as
+// bus.ErrWriteUnknown, since no value stands there yet. The standby reads the record again
 // at once and notes no failure, and its next take holds the lease. It catches a standby that notes
 // the lost take as a failed bucket call and waits a whole poll.
 func TestALeaseTakeOverADeletedRecordThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {

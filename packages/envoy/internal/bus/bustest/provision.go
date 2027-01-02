@@ -90,6 +90,13 @@ func SetStreamMaxMsgSize(t testing.TB, conn *natsgo.Conn, size int32) {
 	})
 }
 
+func SetStreamMaxMsgs(t testing.TB, conn *natsgo.Conn, messages int64) {
+	t.Helper()
+	changeServedStream(t, conn, "max messages", func(config *jetstream.StreamConfig) {
+		config.MaxMsgs = messages
+	})
+}
+
 func SetStreamAllowsBatches(t testing.TB, conn *natsgo.Conn, allowed bool) {
 	t.Helper()
 	changeServedStream(t, conn, "allow_batched", func(config *jetstream.StreamConfig) {

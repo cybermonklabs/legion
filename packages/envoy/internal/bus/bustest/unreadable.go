@@ -87,6 +87,22 @@ func StartUnreadableKeys(t testing.TB, target, bucket string) *UnreadableReads {
 	return startUnreadable(t, target, "KV_"+bucket, testnats.KVSubject(bucket, neverHeldKey))
 }
 
+// ReadThroughLeaderAlone turns off the direct reads of a bucket for the handles opened after it. Any
+// server of the stream answers a direct read, and UnreadableReads fails the leader's alone.
+func ReadThroughLeaderAlone(t testing.TB, conn *nats.Conn, bucket string) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	info, err := js.StreamInfo("KV_" + bucket)
+	if err != nil {
+		t.Fatalf("read the stream of bucket %s: %v", bucket, err)
+	}
+	info.Config.AllowDirect = false
+	testnats.UpdateStream(t, js, info.Config)
+}
+
 // StartUnreadableCopies is StartUnreadableKeys where no other copy of the bucket's stream helps a reader:
 // each watch of the bucket delivers nothing.
 func StartUnreadableCopies(t testing.TB, target, bucket string) *UnreadableReads {

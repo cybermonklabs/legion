@@ -228,7 +228,7 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 	case errors.Is(err, errStoredCopyUnread):
 		rec.write(status, outcomeStoredCopyUnreadable, slog.String("error", err.Error()))
 		return
-	case errors.Is(err, bus.ErrStreamFull):
+	case errors.Is(err, bus.ErrStoreFull):
 		outcome = outcomeStreamFull
 	case status == http.StatusRequestEntityTooLarge:
 		outcome = outcomeTooLarge

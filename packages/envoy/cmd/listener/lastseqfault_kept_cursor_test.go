@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -100,7 +101,8 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 //   - Under a fault placed before the second walk's reads, a walk that takes the lane it cannot read
 //     for one drained to its end: it marks the cursor at the stream's last sequence, past every
 //     copy the lane holds, so the sweep stops listing the lane (markDrained). It cannot read the
-//     cursor either, so its write expects 0.
+//     cursor either, so its write expects 0, and it sends that write without the guard
+//     (bus.CreateIfAbsent), which would find the first walk's cursor and write nothing.
 //   - Where the second walk's write moved the cursor back behind the first walk's Kept, a reader
 //     that hands the walk after the fault a head with its Kept at the end of the lane: a change
 //     that, to keep a walk from forwarding again what the first walk finished, reads a cursor that
@@ -318,8 +320,8 @@ func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
 
 // markDrained is the planted walk that takes a lane it cannot read for one drained to its end: it
 // reads the cursor, takes one it cannot read for none, and marks it at the stream's last sequence,
-// which is past every copy the lane holds, through roleKeepLaneCursor.write at the sequence that
-// read gave.
+// which is past every copy the lane holds, at the sequence that read gave. It publishes the mark itself:
+// bus.Client.PublishCursorAt sends no write that expects 0 on a subject the leader lists a message on.
 func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 	stored, err := r.second.client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
 	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
@@ -330,8 +332,15 @@ func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 		return err
 	}
 	r.markedDrained = info.State.LastSeq
-	hold := &roleKeepLaneCursor{cfg: r.second, role: lsfKeptRole, holder: lsfKeptHolder, subject: lane.cursorSubject(), seq: stored.Sequence}
-	return hold.write(ctx, bus.KeptRoleCursor{Kept: info.State.LastSeq})
+	body, err := json.Marshal(bus.KeptRoleCursor{Kept: info.State.LastSeq})
+	if err != nil {
+		return err
+	}
+	writeCtx, cancel := clock.WithShownTimeout(r.second.clk(), ctx, bus.PublishBound)
+	defer cancel()
+	_, err = r.second.client.JS().Publish(lane.cursorSubject(), body,
+		natsgo.ExpectLastSequencePerSubject(stored.Sequence), natsgo.RetryAttempts(0), natsgo.Context(writeCtx))
+	return err
 }
 
 // storedSecond are the copies of the cursor stored after the first walk's last write, each a

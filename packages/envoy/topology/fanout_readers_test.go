@@ -1,6 +1,8 @@
 package topology_test
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,7 +21,6 @@ const (
 	ownerConditionHeaderBytes = conditionHeaderBytes + len("Nats-Expected-Last-Subject-Sequence-Subject: \r\n") + native.FanoutOwnerSubjectMaxBytes
 	rowHeaderBytes            = conditionHeaderBytes + len("Nats-TTL: 144h\r\n")
 	markEndHeaderBytes        = ownerConditionHeaderBytes + len("KV-Operation: DEL\r\n") + len("Nats-TTL: 1h\r\n")
-	holdBarrierBytes          = 81
 )
 
 func storedRecordBytes(subject, header, data int) int {
@@ -69,7 +70,7 @@ func TestFanoutRows(t *testing.T) {
 	})
 
 	t.Run("stock", func(t *testing.T) {
-		stock := int64(holdBarrierBytes)
+		stock := int64(0)
 		for _, f := range forms {
 			record := storedRecordBytes(f.subject, f.header, f.body)
 			t.Logf("%s: subject %d, header %d, body %d, stored %d B, %d at ten times", f.name, f.subject, f.header, f.body, record, f.count)
@@ -121,8 +122,14 @@ func TestFanoutRows(t *testing.T) {
 			}, config, "%s can be set back to any number and never ends by itself", name)
 		}
 		require.Equal(t, want, got)
+		declared := map[string]bool{}
 		for _, store := range topology.Declared() {
-			require.NotEqual(t, consumernames.NotificationStream, store.Name(), "a second row for the log")
+			for _, consumer := range store.Consumers {
+				if strings.HasPrefix(consumer.Config.Durable, "fanout-") {
+					declared[store.Name()+" "+consumer.Config.Durable] = true
+				}
+			}
 		}
+		require.ElementsMatch(t, slices.Collect(maps.Keys(want)), slices.Collect(maps.Keys(declared)), "the readers on the table's rows")
 	})
 }

@@ -78,18 +78,20 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsTries        bus.StartTries
-	natsLog          *slog.Logger
-	natsClient       *bus.Client
-	replyPath        *bus.ReplyPath
-	outboxLaneWindow int
-	outboxRoundTrips *outbox.RoundTrips
-	presence         *streamPresence
-	agentStream      agentstream.Source
-	agentRelay       acpview.Dial
-	agentPublisher   core.AgentPublisher
-	natsAccess       natsAccesses
-	roleSender       rolesend.Sender
+	natsTries          bus.StartTries
+	natsLog            *slog.Logger
+	natsClient         *bus.Client
+	replyPath          *bus.ReplyPath
+	outboxLaneWindow   int
+	outboxRoundTrips   *outbox.RoundTrips
+	unreadableSubjects *metrics.Counter
+	storeFullRefusals  *metrics.Counter
+	presence           *streamPresence
+	agentStream        agentstream.Source
+	agentRelay         acpview.Dial
+	agentPublisher     core.AgentPublisher
+	natsAccess         natsAccesses
+	roleSender         rolesend.Sender
 
 	database, requests        *store.Store
 	mergeWindow               []string

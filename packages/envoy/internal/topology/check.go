@@ -2,6 +2,7 @@ package topology
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,16 +30,28 @@ type Difference struct {
 	Declared, Deployed string
 	// Lane is set for a lane that CheckLanes misses, and Consumer and Field are then empty.
 	Lane string
+	Owed string
+	// Owing is which kind of step Owed leaves the difference to; it is set exactly where Owed is.
+	Owing Owing
 }
 
 func (d Difference) String() string {
 	if d.Lane != "" {
 		return named(d.Stream, "") + " lacks the lane " + d.Lane
 	}
+	line := fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
 	if d.Field == "" {
-		return named(d.Stream, d.Consumer) + " is missing"
+		line = named(d.Stream, d.Consumer) + " is missing"
 	}
-	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
+	if d.Owed != "" {
+		line += ": owed, " + d.Owed
+	}
+	return line
+}
+
+func (d Difference) plain() Difference {
+	d.Owed, d.Owing = "", 0
+	return d
 }
 
 func named(stream, consumer string) string {
@@ -71,7 +84,10 @@ func Stands(ctx context.Context, conn Requester, store topology.Store) (bool, er
 	return found, nil
 }
 
-func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
+// Check reads each store of stores through conn and returns, without a write, each difference between the
+// hub and its row, owed where Apply under options would leave it owed. A store the hub lacks is missing
+// whether or not options let Apply make it.
+func Check(ctx context.Context, conn Requester, stores []topology.Store, options Options) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
@@ -81,13 +97,17 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
-			differences = append(differences, Difference{Stream: name})
+			owed, owing := "", Owing(0)
+			if store.Unresolved() {
+				owed, owing = unresolvedReason(store), OwedUnresolved
+			}
+			differences = append(differences, Difference{Stream: name, Owed: owed, Owing: owing})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
+				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable, Owed: owed, Owing: owing})
 			}
 			continue
 		}
-		stream, err := compareStream(store, held)
+		stream, err := compareStream(store, held, options)
 		if err != nil {
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
@@ -125,6 +145,13 @@ type comparison[C any] struct {
 	deployed C
 	fields   fields[C]
 	keys     []keyDifference
+	owed     []Difference
+	// kept is each setting that stays as the hub holds it though no row declares it, by its name.
+	kept map[string]string
+	// lowers is whether an update toward the row lowers the stream's byte limit (Options.LowerEmpty).
+	lowers bool
+	// identifies is whether an update toward the row gives the stream an identity (topology.Store.AdoptsStreamID).
+	identifies bool
 }
 
 func (c comparison[C]) differences(stream, consumer string) []Difference {
@@ -135,54 +162,197 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 	for _, key := range c.keys {
 		differences = append(differences, key.difference(stream, consumer))
 	}
-	return differences
+	return append(differences, c.owed...)
 }
 
-func compareStream(store topology.Store, held heldConfig) (comparison[nats.StreamConfig], error) {
-	deployed, err := legacyConfig[nats.StreamConfig](held.Config)
+func (c comparison[C]) owedDifferences(stream, consumer string) []Difference {
+	var owed []Difference
+	for _, field := range c.fields {
+		if field.owed != "" {
+			owed = append(owed, field.difference(stream, consumer))
+		}
+	}
+	return append(owed, c.owed...)
+}
+
+// left is each difference an update toward the row leaves: the refused ones and the owed ones.
+func (c comparison[C]) left(stream, consumer string) []Difference {
+	left := c.owedDifferences(stream, consumer)
+	for _, field := range c.fields {
+		if field.refused != "" {
+			left = append(left, field.difference(stream, consumer))
+		}
+	}
+	for _, key := range c.keys {
+		if key.refused != "" {
+			left = append(left, key.difference(stream, consumer))
+		}
+	}
+	return left
+}
+
+func (c comparison[C]) heldRefusals(stream, consumer string) []error {
+	var refusals []error
+	for _, field := range c.fields {
+		if field.owed == "" {
+			refusals = append(refusals, &Refusal{Difference: field.difference(stream, consumer), Reason: cmp.Or(field.refused, reservedHeld)})
+		}
+	}
+	for _, key := range c.keys {
+		refusals = append(refusals, &Refusal{Difference: key.difference(stream, consumer), Reason: cmp.Or(key.refused, reservedHeld)})
+	}
+	return refusals
+}
+
+const laneOwed = "apply adds it only where ENVOY_TOPOLOGY_ADD_LANES names it"
+
+func laneDifferences(stream string, lanes []string) []Difference {
+	var owed []Difference
+	for _, lane := range lanes {
+		owed = append(owed, Difference{Stream: stream, Field: "subjects", Declared: show(lane), Deployed: "absent", Owed: laneOwed, Owing: OwedLane})
+	}
+	return owed
+}
+
+// subjectsToward is the subjects of an update toward the row, for a stream that captures deployed, and what
+// it leaves: each keyed lane the stream lacks, and each captured subject the row does not declare.
+// nats-server deletes nothing where a subject goes, but its messages would no longer be stored.
+func subjectsToward(store topology.Store, deployed []string) ([]string, []Difference) {
+	declared, lanes := declaredSubjects(store, deployed)
+	toward := slices.Clone(deployed)
+	owed := laneDifferences(store.Name(), lanes)
+	for _, subject := range declared {
+		if !slices.Contains(deployed, subject) {
+			toward = append(toward, subject)
+		}
+	}
+	for _, subject := range deployed {
+		if !slices.Contains(declared, subject) {
+			owed = append(owed, Difference{Stream: store.Name(), Field: "subjects", Declared: "absent", Deployed: show(subject), Owed: newerRelease, Owing: OwedNewerRelease})
+		}
+	}
+	return toward, owed
+}
+
+func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes []string) {
+	subjects = store.Config().Subjects
+	for _, subject := range store.HeldSubjects {
+		if !slices.Contains(deployed, subject) {
+			subjects = slices.DeleteFunc(subjects, func(s string) bool { return s == subject })
+			lanes = append(lanes, subject)
+		}
+	}
+	return subjects, lanes
+}
+
+func unresolvedReason(store topology.Store) string {
+	return "no apply makes it while its byte limit waits for these numbers: " + strings.Join(store.Owed(), "; ")
+}
+
+type shown string
+
+func (s shown) String() string { return string(s) }
+
+func compareStream(store topology.Store, stream heldConfig, options Options) (comparison[nats.StreamConfig], error) {
+	held := stream.config
+	declared := store.Config()
+	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	if store.CarriesStreamID() {
-		if err := bus.AnsweredByLeader(held.Cluster, deployed.Replicas); err != nil {
+	identifies := store.AdoptsStreamID() && deployed.Metadata[topology.StreamIDMetadataKey] == ""
+	if identifies || store.CarriesStreamID() {
+		if err := bus.AnsweredByLeader(stream.cluster, deployed.Replicas); err != nil {
 			return comparison[nats.StreamConfig]{}, err
 		}
 	}
-	declared := declaredFor(store, deployed)
-	keys, err := keyDifferences(streamRules, held.Config, declared.Metadata)
+	declared.MaxBytes = cappedBytes(declared.MaxBytes, store.MaxBytesCap, deployed.MaxBytes)
+	if declared.MaxBytes <= 0 {
+		declared.MaxBytes = deployed.MaxBytes
+	}
+	subjects, owed := subjectsToward(store, deployed.Subjects)
+	declared.Subjects = subjects
+	rules := streamRules
+	keepsBatched := store.Name() == topology.Stream
+	if store.AllowAtomic || keepsBatched {
+		rules = maps.Clone(rules)
+	}
+	if store.AllowAtomic {
+		rules["allow_atomic"] = serverDefault(`true`)
+	}
+	kept := map[string]string{}
+	for key, value := range deployed.Metadata {
+		if KeptStreamMetadata(key) && !serverMetadata(key) {
+			kept[metadataPrefix+key] = value
+		}
+	}
+	if keepsBatched {
+		rules["allow_batched"] = declaredKey
+		kept["allow_batched"] = showJSON(held["allow_batched"])
+	}
+	keys, err := keyDifferences(rules, held, declared.Metadata, KeptStreamMetadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	fields := streamFields(declared, deployed)
-	for i := range fields {
-		if store.CarriesStreamID() && fields[i].name == metadataPrefix+bus.StreamIDMetadataKey {
-			fields[i].declared = "a fresh identity"
+	f := streamFields(declared, deployed, stream.stored)
+	lowers := false
+	if options.lowers(store, stream.stored) {
+		for i := range f {
+			if f[i].name == "max_bytes" && f[i].owing == OwedSmaller {
+				f[i].owed, f[i].owing = "", 0
+				lowers = true
+			}
 		}
 	}
-	return comparison[nats.StreamConfig]{held: held.Config, deployed: deployed, fields: fields, keys: keys}, nil
+	if identifies {
+		f.add(metadataPrefix+topology.StreamIDMetadataKey, shown("a fresh identity"), shown("absent"), "", func(c *nats.StreamConfig) {
+			c.Metadata = withFreshIdentity(c.Metadata)
+		})
+	}
+	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed, kept: kept, lowers: lowers, identifies: identifies}, nil
 }
 
-func compareConsumer(consumer topology.Consumer, held heldConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
-	deployed, err := legacyConfig[nats.ConsumerConfig](held.Config)
+// KeptStreamMetadata reports whether a stream may hold the metadata key though no row declares it:
+// the server's own, the stream's identity, its recovery records and the listener builds' stamp.
+func KeptStreamMetadata(key string) bool {
+	return strings.HasPrefix(key, topology.ServerMetadataPrefix) || key == topology.StreamIDMetadataKey || key == topology.StreamGenerationMetadataKey ||
+		strings.HasPrefix(key, topology.RecoveryMetadataPrefix) && len(key) > len(topology.RecoveryMetadataPrefix)
+}
+
+func serverMetadata(key string) bool {
+	return strings.HasPrefix(key, topology.ServerMetadataPrefix)
+}
+
+func compareConsumer(consumer topology.Consumer, reader heldConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
+	held := reader.config
+	deployed, err := legacyConfig[nats.ConsumerConfig](held)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	keys, err := keyDifferences(consumerRules, held.Config, consumer.Config.Metadata)
+	keys, err := keyDifferences(consumerRules, held, consumer.Config.Metadata, serverMetadata)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	return comparison[nats.ConsumerConfig]{held: held.Config, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
+	for i := range keys {
+		if keys[i].key == "inactive_threshold" && deployed.Durable == "" {
+			keys[i].refused = notDurableThreshold
+		}
+	}
+	return comparison[nats.ConsumerConfig]{held: held, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
 }
 
 type field[C any] struct {
 	name               string
 	declared, deployed string
 	refused            string
-	set                func(*C)
+	// owed is why Apply leaves the field to another step, and owing which kind of step.
+	owed  string
+	owing Owing
+	set   func(*C)
 }
 
 func (f field[C]) difference(stream, consumer string) Difference {
-	return Difference{Stream: stream, Consumer: consumer, Field: f.name, Declared: f.declared, Deployed: f.deployed}
+	return Difference{Stream: stream, Consumer: consumer, Field: f.name, Declared: f.declared, Deployed: f.deployed, Owed: f.owed, Owing: f.owing}
 }
 
 type fields[C any] []field[C]
@@ -191,16 +361,58 @@ func (f *fields[C]) add(name string, declared, deployed any, refused string, set
 	*f = append(*f, field[C]{name: name, declared: show(declared), deployed: show(deployed), refused: refused, set: set})
 }
 
-func limit[C any, N number](f *fields[C], name string, declared, deployed N, lowered string, set func(*C)) {
+func limit[C any, N number](f *fields[C], name string, declared, deployed N, smaller string, set func(*C)) {
 	if sameLimit(declared, deployed) {
 		return
 	}
-	refused := ""
+	added := field[C]{name: name, declared: show(declared), deployed: show(deployed), set: set}
 	if lowers(declared, deployed) {
-		refused = lowered
+		added.owed, added.owing = smallerValue+smaller, OwedSmaller
 	}
-	f.add(name, declared, deployed, refused, set)
+	*f = append(*f, added)
 }
+
+// ageLimit is limit for a stream's age, whose first one Apply never sets.
+func ageLimit(f *fields[nats.StreamConfig], declared, deployed time.Duration, set func(*nats.StreamConfig)) {
+	if declared <= 0 || deployed > 0 {
+		limit(f, "max_age", declared, deployed, loweredAge, set)
+		return
+	}
+	*f = append(*f, field[nats.StreamConfig]{name: "max_age", declared: show(declared), deployed: show(deployed), owed: firstAge, owing: OwedFirstAge, set: set})
+}
+
+// deny is a deny of a stream's deletes or purges, which nats-server turns off on no update.
+func deny(f *fields[nats.StreamConfig], name string, declared, deployed bool, set func(*nats.StreamConfig)) {
+	if declared == deployed {
+		return
+	}
+	added := field[nats.StreamConfig]{name: name, declared: show(declared), deployed: show(deployed), set: set}
+	if deployed {
+		added.owed, added.owing = newerRelease, OwedNewerRelease
+	}
+	*f = append(*f, added)
+}
+
+// storeLimit is limit for a stream's byte or message limit, whose first one Apply sets on a stream that
+// keeps every message at it.
+func storeLimit(f *fields[nats.StreamConfig], name string, declared, deployed int64, stored uint64, discard nats.DiscardPolicy, smaller string, set func(*nats.StreamConfig)) {
+	if declared <= 0 || deployed > 0 {
+		limit(f, name, declared, deployed, smaller, set)
+		return
+	}
+	added := field[nats.StreamConfig]{name: name, declared: show(declared), deployed: show(deployed), set: set}
+	switch {
+	case discard != nats.DiscardNew:
+		added.refused = firstLimitDiscards
+	case stored*10 > uint64(declared)*firstLimitFill:
+		added.owed = fmt.Sprintf("Apply sets a first limit only where a stream holds at most %d%% of it: this one holds %d, and the limit is %d", 10*firstLimitFill, stored, declared)
+		added.owing = OwedFirstLimit
+	}
+	*f = append(*f, added)
+}
+
+// firstLimitFill is the tenths of a first limit a stream may hold when Apply sets it.
+const firstLimitFill = 7
 
 type number interface{ ~int | ~int32 | ~int64 }
 
@@ -213,24 +425,29 @@ func lowers[N number](declared, deployed N) bool {
 }
 
 const (
-	loweredBytes           = "Apply never lowers a byte limit: the server deletes the stored messages past a lower one"
-	loweredMessages        = "Apply never lowers a message limit: the server deletes the stored messages past a lower one"
+	loweredBytes           = "Apply never lowers a byte limit, but that of an empty stream whose row allows it: past a lower one a store that discards new messages refuses every write, and one that discards old messages deletes them"
+	loweredMessages        = "Apply never lowers a message limit: past a lower one a store that discards new messages refuses every write, and one that discards old messages deletes them"
 	loweredPerSubject      = "Apply never lowers a per-subject message limit, a bucket's history: the server deletes the stored messages past a lower one at once"
 	loweredAge             = "Apply never lowers an age: the server deletes the stored messages older than a lower one"
 	loweredReplicas        = "Apply never lowers a replica count: the hub would keep fewer copies of what it stores"
+	loweredConsumers       = "Apply never lowers a stream's limit of consumers: the server makes no consumer past a lower one"
 	changedRetention       = "Apply never changes retention: a change from limits to interest deletes the stored messages no consumer wants"
 	changedStorage         = "nats-server changes no stream's storage in place"
-	deleteAllowed          = "nats-server turns no stream's deny delete off in place"
-	purgeAllowed           = "nats-server turns no stream's deny purge off in place"
-	ttlsKept               = "nats-server makes no such change in place: \"message TTL status can not be disabled\""
+	msgTTLDisallowed       = "nats-server turns no stream's per-message TTLs off in place: \"message TTL status can not be disabled\""
+	msgTTLUnmeasured       = "nats-server reads every stored message while it holds the stream to turn per-message TTLs on, and nobody has measured for how long, so Apply does it on an empty stream alone"
+	firstLimitDiscards     = "Apply sets a first limit only on a stream that refuses a new message when it is full: one that discards old messages meets a limit by deleting them"
+	firstAge               = "first age: Apply gives no standing store its first one, since the server deletes the stored messages older than a new age at once"
+	smallerValue           = "smaller value: "
+	newerRelease           = "newer release: this release's table does not declare it, so a later one set it, and Apply takes nothing of that back"
 	notDurable             = "nats-server makes no consumer of another name or durability in place"
+	notDurableThreshold    = "nats-server gives a consumer that is not durable a threshold of 5 seconds where an update names none, and deletes the consumer once it is idle that long"
 	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
 	changedConsumerStorage = "nats-server changes no consumer's storage in place"
 	loweredAckPending      = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
 )
 
-func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig] {
+func streamFields(declared, deployed nats.StreamConfig, stored storedState) fields[nats.StreamConfig] {
 	declared = withServerDefaults(declared)
 	var f fields[nats.StreamConfig]
 	if !sameSubjects(declared.Subjects, deployed.Subjects) {
@@ -246,36 +463,37 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if declared.Discard != deployed.Discard {
 		f.add("discard", declared.Discard, deployed.Discard, "", func(c *nats.StreamConfig) { c.Discard = declared.Discard })
 	}
-	limit(&f, "max_age", declared.MaxAge, deployed.MaxAge, loweredAge, func(c *nats.StreamConfig) { c.MaxAge = declared.MaxAge })
-	limit(&f, "max_bytes", declared.MaxBytes, deployed.MaxBytes, loweredBytes, func(c *nats.StreamConfig) { c.MaxBytes = declared.MaxBytes })
-	limit(&f, "max_msgs", declared.MaxMsgs, deployed.MaxMsgs, loweredMessages, func(c *nats.StreamConfig) { c.MaxMsgs = declared.MaxMsgs })
+	ageLimit(&f, declared.MaxAge, deployed.MaxAge, func(c *nats.StreamConfig) { c.MaxAge = declared.MaxAge })
+	storeLimit(&f, "max_bytes", declared.MaxBytes, deployed.MaxBytes, stored.Bytes, declared.Discard, loweredBytes, func(c *nats.StreamConfig) { c.MaxBytes = declared.MaxBytes })
+	storeLimit(&f, "max_msgs", declared.MaxMsgs, deployed.MaxMsgs, stored.Messages, declared.Discard, loweredMessages, func(c *nats.StreamConfig) { c.MaxMsgs = declared.MaxMsgs })
 	limit(&f, "max_msgs_per_subject", declared.MaxMsgsPerSubject, deployed.MaxMsgsPerSubject, loweredPerSubject, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = declared.MaxMsgsPerSubject })
 	if !sameLimit(declared.MaxMsgSize, deployed.MaxMsgSize) {
 		f.add("max_msg_size", declared.MaxMsgSize, deployed.MaxMsgSize, "", func(c *nats.StreamConfig) { c.MaxMsgSize = declared.MaxMsgSize })
 	}
+	limit(&f, "max_consumers", declared.MaxConsumers, deployed.MaxConsumers, loweredConsumers, func(c *nats.StreamConfig) { c.MaxConsumers = declared.MaxConsumers })
 	if declared.Duplicates != deployed.Duplicates {
 		f.add("duplicate_window", declared.Duplicates, deployed.Duplicates, "", func(c *nats.StreamConfig) { c.Duplicates = declared.Duplicates })
 	}
 	if declared.AllowRollup != deployed.AllowRollup {
 		f.add("allow_rollup_hdrs", declared.AllowRollup, deployed.AllowRollup, "", func(c *nats.StreamConfig) { c.AllowRollup = declared.AllowRollup })
 	}
-	if declared.DenyDelete != deployed.DenyDelete {
-		f.add("deny_delete", declared.DenyDelete, deployed.DenyDelete, refusedIf(deployed.DenyDelete, deleteAllowed), func(c *nats.StreamConfig) { c.DenyDelete = declared.DenyDelete })
-	}
-	if declared.DenyPurge != deployed.DenyPurge {
-		f.add("deny_purge", declared.DenyPurge, deployed.DenyPurge, refusedIf(deployed.DenyPurge, purgeAllowed), func(c *nats.StreamConfig) { c.DenyPurge = declared.DenyPurge })
-	}
+	deny(&f, "deny_delete", declared.DenyDelete, deployed.DenyDelete, func(c *nats.StreamConfig) { c.DenyDelete = declared.DenyDelete })
+	deny(&f, "deny_purge", declared.DenyPurge, deployed.DenyPurge, func(c *nats.StreamConfig) { c.DenyPurge = declared.DenyPurge })
 	if declared.DiscardNewPerSubject != deployed.DiscardNewPerSubject {
 		f.add("discard_new_per_subject", declared.DiscardNewPerSubject, deployed.DiscardNewPerSubject, "", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = declared.DiscardNewPerSubject })
-	}
-	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
-		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refusedIf(deployed.AllowMsgTTL, ttlsKept), func(c *nats.StreamConfig) { c.AllowMsgTTL = declared.AllowMsgTTL })
 	}
 	if declared.AllowDirect != deployed.AllowDirect {
 		f.add("allow_direct", declared.AllowDirect, deployed.AllowDirect, "", func(c *nats.StreamConfig) { c.AllowDirect = declared.AllowDirect })
 	}
 	if declared.MirrorDirect != deployed.MirrorDirect {
 		f.add("mirror_direct", declared.MirrorDirect, deployed.MirrorDirect, "", func(c *nats.StreamConfig) { c.MirrorDirect = declared.MirrorDirect })
+	}
+	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
+		refused := refusedIf(stored.Messages > 0, msgTTLUnmeasured)
+		if deployed.AllowMsgTTL {
+			refused = msgTTLDisallowed
+		}
+		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refused, func(c *nats.StreamConfig) { c.AllowMsgTTL = declared.AllowMsgTTL })
 	}
 	metadataFields(&f, declared.Metadata, deployed.Metadata, func(c *nats.StreamConfig) *map[string]string { return &c.Metadata })
 	if len(deployed.Sources) > 0 {
@@ -319,6 +537,9 @@ func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 	}
 	if config.MaxMsgSize <= 0 {
 		config.MaxMsgSize = -1
+	}
+	if config.MaxConsumers <= 0 {
+		config.MaxConsumers = -1
 	}
 	if config.Duplicates == 0 && config.Mirror == nil && len(config.Sources) == 0 {
 		config.Duplicates = 2 * time.Minute
@@ -502,7 +723,7 @@ var streamRules = map[string]Rule{
 	"description":               serverDefault(""),
 	"subjects":                  declaredKey,
 	"retention":                 declaredKey,
-	"max_consumers":             serverDefault(`-1`),
+	"max_consumers":             declaredKey,
 	"max_msgs":                  declaredKey,
 	"max_bytes":                 declaredKey,
 	"max_age":                   declaredKey,
@@ -593,7 +814,7 @@ func (k keyDifference) difference(stream, consumer string) Difference {
 
 const metadataPrefix = "metadata."
 
-func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[string]string) ([]keyDifference, error) {
+func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[string]string, kept func(string) bool) ([]keyDifference, error) {
 	keys := slices.Collect(maps.Keys(held))
 	for key, rule := range rules {
 		if rule.Kind == RuleServerDefault && held[key] == nil {
@@ -612,10 +833,9 @@ func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[
 			if err := json.Unmarshal(held[key], &metadata); err != nil {
 				return nil, fmt.Errorf("decode its metadata: %w", err)
 			}
-			own := bus.OwnMetadata(metadata, 0)
-			for _, name := range slices.Sorted(maps.Keys(own)) {
-				if _, declared := declaredMetadata[name]; !declared {
-					differences = append(differences, keyDifference{key: metadataPrefix + name, declared: showJSON(nil), deployed: show(own[name])})
+			for _, name := range slices.Sorted(maps.Keys(metadata)) {
+				if _, declared := declaredMetadata[name]; !declared && !kept(name) {
+					differences = append(differences, keyDifference{key: metadataPrefix + name, declared: showJSON(nil), deployed: show(metadata[name])})
 				}
 			}
 		case rule.Kind == RuleServerDefault && !sameJSON(held[key], rule.Default):

@@ -318,11 +318,11 @@ func TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope(t *testin
 			if handover {
 				handOverMail(t, harness.client, cfg, role, previous, next)
 			} else {
-				record := bus.TakeoverSubject(role, previous, id.New())
-				if err := harness.client.WriteTakeoverRecord(testwait.Context(t), record, bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}); err != nil {
+				attempt := bus.NewTakeoverAttempt(role, previous, id.New())
+				if err := harness.client.WriteTakeoverRecord(testwait.Context(t), attempt, bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}); err != nil {
 					t.Fatalf("write the takeover record: %v", err)
 				}
-				runPassOfRecord(t, harness.client, cfg, role, record)
+				runPassOfRecord(t, harness.client, cfg, role, attempt.Subject())
 			}
 			kept := storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role))
 			handed := storedEnvelopes(t, harness.client, contracts.LegacyAgentSubject(next))

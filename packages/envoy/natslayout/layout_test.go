@@ -50,6 +50,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_refusals":           "STORE",
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
+	"KV_envoy_ci_evidence":        "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -652,7 +653,8 @@ func TestFanoutReaders(t *testing.T) {
 }
 
 func fanoutReader(r Reader) topology.FixedReader {
-	reader := topology.FanoutLogReaders()[0]
+	readers := topology.FanoutReaders()
+	reader := readers[len(readers)-1]
 	reader.Stream, reader.Consumer.Config.Durable = r.Stream, r.Durable
 	return reader
 }
@@ -1467,9 +1469,7 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 		publishes = append(publishes, call.Call)
 	}
 	require.ElementsMatch(t, natsgrant.CatchupStore().Publish, publishes)
-	require.Equal(t, map[string][]string{
-		"ENVOY_NOTIFICATIONS": {"notifications.envoy.list.*", "notifications.envoy.deadletter.*.*"},
-	}, in.CatchupStreamSubjects)
+	require.Empty(t, in.CatchupStreamSubjects)
 }
 
 func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
@@ -1548,7 +1548,7 @@ func TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt(t *testing.T) {
 		named         []string
 	}{
 		{"overlapping-a-capture", "notifications.envoy.exceptions.>", []string{"ENVOY_NOTIFICATIONS", "notifications.envoy.exceptions.notifications.agent.>"}},
-		{"a-mailbox-family", "notifications.envoy.mailbox.session.s1", []string{"ENVOY_MAILBOXES"}},
+		{"a-mailbox-family", "notifications.envoy.mailbox.session.s1", []string{"ENVOY_MAILBOXES", "notifications.envoy.mailbox.session.>", "FANOUT"}},
 		{"an-undeclared-bucket", "$KV.unknown.k1", nil},
 		{"a-reply", "_INBOX_envoy.session.s1.c1.catchup.r1", nil},
 	} {
@@ -1785,6 +1785,29 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 			require.NoError(t, err, "%s refuses a peer call that names its target", step)
 		}
 	})
+}
+
+// Each account whose service import carries a publish into a store has a name that the bound of the
+// Nats-Request-Info line counts (topology.ImportingAccountNameMaxBytes), and one name fills it. The
+// break it catches is an importing account with a longer name, whose largest write a store sized by
+// that bound refuses.
+func TestEachImportingAccountsNameFitsTheRequestInfoBound(t *testing.T) {
+	t.Parallel()
+	in := fixtureCatchupInputs(t)
+	longest := 0
+	for _, step := range declaredSteps {
+		for _, account := range declared(t, step, in).Accounts {
+			for _, i := range account.ServiceImports {
+				for stream, captures := range declaredCaptures(in) {
+					if slices.ContainsFunc(captures, func(capture string) bool { return natsgrant.SubjectsOverlap(i.Subject, capture) }) {
+						require.LessOrEqual(t, len(account.Name), topology.ImportingAccountNameMaxBytes, "%s imports %s, which %s captures", account.Name, i.Subject, stream)
+						longest = max(longest, len(account.Name))
+					}
+				}
+			}
+		}
+	}
+	require.Equal(t, topology.ImportingAccountNameMaxBytes, longest, "no importing account's name fills the bound")
 }
 
 // The operator signs in to CLIENTS, so each of its calls for the check of a slice's note reaches the

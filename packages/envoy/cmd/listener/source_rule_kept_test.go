@@ -181,11 +181,11 @@ func sourceRulePass(t *testing.T, rig *sizedRig, handover bool, role, previous, 
 		return
 	}
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.cfg.now().UnixMilli(), FloorMissed: true}
-	subject := bus.TakeoverSubject(role, previous, id.New())
-	if err := rig.harness.client.WriteTakeoverRecord(sourceRuleContext(t), subject, record); err != nil {
+	attempt := bus.NewTakeoverAttempt(role, previous, id.New())
+	if err := rig.harness.client.WriteTakeoverRecord(sourceRuleContext(t), attempt, record); err != nil {
 		t.Fatal(err)
 	}
-	runPassOfRecord(t, rig.harness.client, rig.cfg, role, subject)
+	runPassOfRecord(t, rig.harness.client, rig.cfg, role, attempt.Subject())
 }
 
 func TestSourceRulePassesRefuseBeforeCopyAndSizeChecks(t *testing.T) {

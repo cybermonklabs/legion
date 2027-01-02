@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/bus"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
@@ -47,7 +48,7 @@ func (a *NatsTopologyArgs) validate(args *NatsServiceArgs, storeGb int) error {
 	if err != nil {
 		return core.InputErrorf("topology.stores", "%v", err)
 	}
-	if need := reconcile.FileStore(rows); need >= int64(storeGb)<<30 {
+	if need := reconcile.FileStore(rows, nil); need >= int64(storeGb)<<30 {
 		return core.InputErrorf("topology.stores", "the selected declarations need at least %d bytes per member including Raft headroom, above maxFileStoreGb", need)
 	}
 	if (a.SeedSecretArn != nil) == (a.NatsAudience != "") {
@@ -195,6 +196,7 @@ func natsTopologyDefinitions(a *NatsTopologyArgs, urls []string, seed, logGroup,
 		{Key: "name", Value: natsTopologyContainer}, {Key: "image", Value: a.Image}, {Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, natsTopologyContainer)},
+		{Key: "environment", Value: []core.Object{environment(bus.CopiedBucketRepairEnvVar, "create")}},
 	}
 	script := "set -eu\n" + wait
 	var containers []core.Object

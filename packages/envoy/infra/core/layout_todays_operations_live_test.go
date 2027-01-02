@@ -333,9 +333,14 @@ func todaySubjects(t *testing.T, stream string) []string {
 	if subjects, ok := todayCaptures()[stream]; ok {
 		return subjects
 	}
+	return rowSubjects(t, stream)
+}
+
+func rowSubjects(t *testing.T, stream string) []string {
+	t.Helper()
 	declared := topology.Declared()
 	i := slices.IndexFunc(declared, func(s topology.Store) bool { return s.Name() == stream })
-	require.GreaterOrEqual(t, i, 0, "the test makes no stream %s", stream)
+	require.GreaterOrEqual(t, i, 0, "the topology table declares no stream %s", stream)
 	return declared[i].Config().Subjects
 }
 

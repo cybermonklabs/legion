@@ -455,14 +455,14 @@ type headRefusingJS struct {
 
 func (j headRefusingJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
 	if key == j.kv.key {
-		return 0, errStorageRefused
+		return 0, j.kv.refusal
 	}
 	return j.KeyValue.Create(ctx, key, value, opts...)
 }
 
 func (j headRefusingJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	if key == j.kv.key {
-		return 0, errStorageRefused
+		return 0, j.kv.refusal
 	}
 	return j.KeyValue.Update(ctx, key, value, revision)
 }

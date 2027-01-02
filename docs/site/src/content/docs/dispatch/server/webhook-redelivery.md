@@ -53,6 +53,7 @@ Before the first such pass of a process it is 1.6 seconds.
 After a pass that stopped at a limit of GitHub, or at the share of the App's budget that the sweep leaves to other calls, the time counts from the end of that limit, and at the earliest from one minute after the pass.
 
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
+The sweep leaves a delivery whose record the bucket's leader lists but cannot read to a later sweep, and decides the others: it cannot tell whether that delivery was already asked for.
 A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
 While it owes older pages, the server's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
 A page whose next link has no readable cursor is an error, so that a listing that was cut short does not pass for a whole one.

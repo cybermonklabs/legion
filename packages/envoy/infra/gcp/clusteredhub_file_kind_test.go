@@ -84,10 +84,7 @@ func (h *kindHub) args(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs
 	args.ReloaderImage = requiredEnv(h.t, "HUB_KIND_RELOADER_IMAGE")
 	args.ExporterImage = requiredEnv(h.t, "HUB_KIND_EXPORTER_IMAGE")
 	args.NatsCpu, args.NatsMemory = pulumi.StringRef("150m"), pulumi.StringRef("512Mi")
-	args.DiskSizeGb, args.StorageClassName = pulumi.IntRef(10), pulumi.StringRef("standard")
-	if args.MaxFileStoreGb == nil {
-		args.MaxFileStoreGb = pulumi.IntRef(4)
-	}
+	args.DiskSizeGb, args.StorageClassName = pulumi.IntRef(5), pulumi.StringRef("standard")
 	return args
 }
 
@@ -320,7 +317,7 @@ func TestHubFileOnKubernetes(t *testing.T) {
 	fileA := func() *gcp.ClusteredNatsHubArgs { return accountsHub("example.a") }
 	fileB := func() *gcp.ClusteredNatsHubArgs {
 		args := accountsHub("example.b")
-		args.MaxFileStoreGb = pulumi.IntRef(5)
+		args.SyncAlways = true
 		return args
 	}
 	var before [3]kindServer

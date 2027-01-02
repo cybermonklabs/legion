@@ -60,7 +60,9 @@ func storesAfterDeploy(file string) ([]natscensus.Store, error) {
 		if store.Name == "" || store.Subjects == nil {
 			return nil, errors.New("the image of the Job that makes the stores gave a list without the subjects of each store, so a reader that only this deploy's stores take would be missed. Its release is older than the field `subjects` of `" + storesList + "`: give that Job a later one")
 		}
-		stores = append(stores, natscensus.Store{Name: store.Name, Subjects: *store.Subjects})
+		if store.Name != stores[0].Name {
+			stores = append(stores, natscensus.Store{Name: store.Name, Subjects: *store.Subjects})
+		}
 	}
 	return stores, nil
 }

@@ -1254,6 +1254,21 @@ func TestCatchupsRecordCapturesPassTheFamilyTable(t *testing.T) {
 	}
 }
 
+// At each step the verifier refuses a layout whose catch-up storage account can write a session's
+// mailbox, a family whose one writer is fan-out. natslayout.Declared makes no such layout, so the test
+// adds the crossing. Without it the verifier refuses nothing of that family.
+func TestCatchupWritesNoMailboxOfFanouts(t *testing.T) {
+	const call, family = "notifications.envoy.mailbox.session.s1", "notifications.envoy.mailbox.session.>"
+	for step, holder := range map[natslayout.Step]string{firstHold: natslayout.JetStreamAccount, containment: natslayout.MailboxesAccount} {
+		t.Run(string(step), func(t *testing.T) {
+			l := declared(t, step, natslayout.Inputs{})
+			requireNoRefusal(t, Check(InputFor(l, kindGrants(t, l))), RuleClassification)
+			importService(t, &l, natslayout.CatchupStoreAccount, holder, call)
+			requireRefusal(t, Check(InputFor(l, kindGrants(t, l))), RuleClassification, family)
+		})
+	}
+}
+
 func TestARefusalNamesItsRuleFirst(t *testing.T) {
 	r := Refusal{Rule: RuleWakeCrossing, Account: natslayout.FanoutAccount, Subject: bus.LegionWakeTopic, Detail: "fixture"}
 	require.True(t, strings.HasPrefix(r.Error(), string(RuleWakeCrossing)+":"), r.Error())

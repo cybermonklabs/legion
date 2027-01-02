@@ -306,6 +306,12 @@ accounts {
   # The job that makes the stores, the only identity that may create or change one.
   TOPOLOGY {
     imports: [
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_session_records"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_session_records"}, "share": true}
@@ -339,12 +345,6 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.CREATE.ENVOY_MAILBOXES"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail"}, "share": true}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>"}, "share": true}
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }

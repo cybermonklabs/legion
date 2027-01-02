@@ -234,9 +234,10 @@ func TestTheResolveSaysUnavailableWhileTheTargetsAgentCannotBeRead(t *testing.T)
 		rig.deps.handoff.agents = newLegionAgentRegistry(agents)
 	}
 	unreadSession := func(t *testing.T, rig *endpointsRig) {
-		var targetRead atomic.Bool
+		const ofTheTarget = 2 // any server's answer, then the leader's
+		var reads atomic.Int64
 		faultSessionReads(t, rig.deps.consumers, rig.harness.sessions, func(string) error {
-			if targetRead.CompareAndSwap(false, true) {
+			if reads.Add(1) <= ofTheTarget {
 				return nil
 			}
 			return errors.New("the bucket did not answer")

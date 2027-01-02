@@ -1,0 +1,119 @@
+kind: Changed
+body: |-
+  **Update in this order:** first the auth service and the hub's grants, then the listeners and Dispatch,
+  last the topology Job. Check before the first step that `ENVOY_CI_EVENTS` holds `clickhouse-ci`, since an
+  earlier webhook listener may not be able to make it afterwards. Between the first step and the last, run
+  no Job of `legion-envoy` 83.1.0 or a later release that still reads `ENVOY_NEW_STORES_IN_GLOBAL`: the new
+  auth service refuses a question that it asks, and its whole run stops. Where one deployment updates the
+  auth service and the Job, give the new Job `--admit-wait`.
+
+  The new calls are:
+  - for the topology service, each declared store's create;
+  - for the listener, host and Dispatch users, `$JS.API.STREAM.MSG.GET.KV_envoy_listener`. The get
+    names no key, so a host's user can read each machine's lease record;
+  - for the listener, listener host, webhook listener and edge users,
+    `$JS.API.STREAM.INFO.KV_envoy_session_consumers`. Without it no session's first consumer-name
+    record is written.
+  Copy these grants again into each hub user whose `permissions` you wrote yourself. The `measure`
+  grant no longer reads the info of `ENVOY_CI_EVENTS`.
+
+  **The topology table** now declares Envoy's streams and buckets, each with its writer, its
+  backup mark and the source of its byte limit. The role service's stores have no row yet.
+  `envoy_session_records` is not backed up.
+  Every limit but one leaves half of itself free at ten times today's load: the 64 GiB of
+  `envoy_session_records` hold its largest expected stock, 37.5 GiB, once.
+  `ENVOY_NOTIFICATIONS` takes 104,854 MiB, `ENVOY_CI_EVENTS`
+  1,724,941 MiB, `ENVOY_INTAKE_DELIVERIES` 38,570 MiB, `envoy_intake_bodies` 4,453 MiB,
+  `envoy_ci_evidence` 198,676 MiB and `envoy_ci_state` 22,723 MiB. `ENVOY_CI_COPIES` takes 243 GB,
+  which counts copies that hold only the fields Dispatch reads. `ENVOY_CI_RECEIPTS` takes 627 GB, which
+  leaves room for a second receipt of each delivery.
+  `envoy-infra topology list --json` prints each byte limit, and now also `maxMsgsPerSubject` and
+  `subjects` of each store, and under `retired` the streams that no build uses and a hub can still
+  hold.
+
+  `ENVOY_CI_EVENTS` now refuses a new message when it is full, and its duplicate window is 6 hours, as
+  is that of `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`. So a delivery that GitHub sends again within
+  6 hours is stored once in each. `envoy_private_projects` refuses roll-ups, by which one write could
+  delete every other key.
+
+  **On AWS,** the topology job passes `--set`, so it needs an image of this release or a later one.
+
+  **The first run on a hub that may not lose a store** names the stores that this release adds. Set
+  `ENVOY_COPIED_BUCKET_REPAIR` on its topology job for that deploy, and take it back afterwards:
+  - with `--set today`, `create:envoy_ci_evidence,envoy_transfers`;
+  - with `--set native`, `create:ENVOY_MAILBOXES,envoy_fanout,envoy_fanout_liveness,envoy_session_records`;
+  - with `--set one`, the names of both lists.
+
+  Run `topology check` first: it names each store that the hub lacks. One that is not in the list for its set
+  was lost, and the word would make it empty. A store that stands keeps what it holds.
+
+  **`envoy-infra topology apply`** makes the stores that it is told to make and raises limits. The one limit it
+  lowers is the byte limit of `ENVOY_CI_COPIES` while that stream is empty:
+  - `ENVOY_TOPOLOGY_HOLD`, `reserved` where it is unset, leaves `ENVOY_NOTIFICATIONS` and
+    `ENVOY_MAILBOXES` as the hub holds them, but for a missing declared consumer. `off` ends that.
+  - A store that the hub lacks is named with its repair, and the run exits 1, since no run can tell a
+    lost store from a new one. `ENVOY_COPIED_BUCKET_REPAIR` says what may be made: `create` every missing
+    store, for a hub whose stores may start empty, and `create:<name>` or `create:all` the named or all of
+    them, once. A `create:` value needs `ENVOY_TOPOLOGY_REPORT`. Unset and `restore` make none.
+    `aws:NatsService` sets `create` on its topology job.
+  - A first limit is set only where the messages fill at most 70% of it. A smaller limit, a first age,
+    and what a newer release set are named as owed and left alone.
+  - `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*`, `notifications.envoy.brokerwake.>`,
+    `notifications.envoy.notice.>` and `private.*.notifications.legion.wake` are declared for
+    `ENVOY_NOTIFICATIONS`. A run adds one only where `ENVOY_TOPOLOGY_ADD_LANES` names it, and names each
+    other one that the stream lacks as owed.
+  - No run looks at the hub's login level. The native servers have to stand at level 8 or higher before a
+    run makes `ENVOY_MAILBOXES`.
+  - `--max-store-bytes` caps only a store that declares a byte limit. A store without one gets none.
+  - `ENVOY_TOPOLOGY_REPORT` names a ConfigMap in which a run records its result, what it refused,
+    what it left owed and, as `lanes`, which subjects under `notifications.envoy.` the log captured at its
+    end. `ENVOY_TOPOLOGY_STAND_UP` takes `1` and changes nothing yet.
+
+  `topology check --owed-report` is a check for a schedule. It fails on a missing store unless the last
+  run's record owes it.
+
+  `envoy-infra buckets create` makes each copied bucket from its row of the table, byte limit included.
+  The listener reads `ENVOY_COPIED_BUCKET_REPAIR` too and names that repair in its log and on `/healthz`.
+  Any value but `create` and `restore` stops its start.
+
+  **`gcp:ClusteredNatsHub`** sizes its file store from the table: 3,331.64 GiB on each server with
+  `streamMaxBytes`. An explicit `maxFileStoreGb` below the need is refused. With `streamMaxBytes` or
+  `maxFileStoreGb`, `natsMemory` must hold the message ids and the subject index, with
+  `ENVOY_NOTIFICATIONS` at the larger of `streamMaxBytes` and its own limit, which makes its default
+  `43Gi`: a smaller value is refused. `GOMEMLIMIT` is then 70% of it less 2,271 MiB. `syncAlways`, off
+  by default, writes each message to disk on two of the three servers before it is acknowledged.
+
+  **A full store** answers 503 with `Retry-After: 1` on every route, for a bucket as for a stream, and
+  each refused write counts once in `envoy_store_full_refusals_total`, by `store` and `method`.
+
+  **The message for a missing store** names the topology Job for `legion_agents` and
+  `envoy_dpop_proofs`, and the recovery of the hub for `ENVOY_NOTIFICATIONS`.
+
+  **A record that NATS lists but cannot read** is no longer taken for a missing one. The first write of
+  a registration, an interest row, a send receipt, a CI state, a delivery lease and each other record
+  asks the store's leader first. Where the leader cannot read the record, the write is refused, the
+  request answers 503, and `envoy_unreadable_subject_total` counts it by `writer`. A listener that finds
+  its lease record so waits 5 seconds for the holder before it takes the lease. The redelivery sweep
+  passes such a record over and decides the others. Where no leader answers, as can happen in a new
+  bucket's first seconds, nothing is written, and a registration in the fresh naming mode asks again
+  within its time.
+
+  `envoy_unreadable_subjects` and `envoy_store_full_refusals` are gauges beside those two counters.
+  Managed Prometheus drops the first sample of a new counter series and keeps a gauge's, so read the
+  gauge to see a first count.
+
+  `topology apply` makes each store with an `envoy_stream_id`. It also gives one to `ENVOY_NOTIFICATIONS`,
+  `envoy_presence`, `envoy_private_projects` and `envoy_session_records` where they stand without it: the
+  read service refuses the session records' store without one. It gives a standing store one only once the stream's leader has led
+  for a minute, and runs again until then.
+
+  Fixed: Dispatch settles the delivery of a post with a keep time of its own when that time ends. A
+  repeated send and a repeated GitHub delivery read their stored message by its number, so nats-server
+  no longer searches the stream while every publish waits. A listener that makes `ENVOY_CI_EVENTS` at
+  its start gives it an `envoy_stream_id`.
+
+  For Go callers: `kvask.Ask` takes the connection of its bucket's stream, and `bus.ErrStoreFull` names
+  a full stream or bucket.
+time: 2026-12-30T08:00:00Z
+custom:
+  Issue: INFRA-7052

@@ -3,12 +3,12 @@
 # must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/a-lane-the-log-can-take
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -100,7 +100,7 @@
- }
- 
- func declaredCaptures(in Inputs) map[string][]string {
--	captures := map[string][]string{bus.Stream: bus.StreamCapturableSubjects()}
-+	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
- 	for _, st := range stores() {
- 		if bucket, ok := strings.CutPrefix(st.stream, kvStream); ok {
- 			captures[st.stream] = []string{kvKeys + bucket + ".>"}
+@@ -106,7 +106,7 @@
+ 	}
+ 	for _, s := range topology.Declared() {
+ 		if s.Stream != nil {
+-			captures[s.Name()] = slices.Clone(s.Config().Subjects)
++			captures[s.Name()] = slices.DeleteFunc(slices.Clone(s.Config().Subjects), func(subject string) bool { return slices.Contains(s.HeldSubjects, subject) })
+ 		}
+ 	}
+ 	for _, s := range intakestores.Declared(intakestores.Copies) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 type leaseAnswerEntry struct {
@@ -210,6 +212,37 @@ func (l *leaseAnswerLink) Update(ctx context.Context, _ string, value []byte, la
 	return answer.revision, answer.err
 }
 
+// RequestWithContext is the bucket's leader, which returns the record also where a fault of the link keeps
+// the pod from reading it.
+func (l *leaseAnswerLink) RequestWithContext(ctx context.Context, subject string, _ []byte) (*natsgo.Msg, error) {
+	l.store.t.Helper()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key, latest := testnats.KVSubject(bus.ListenerStateBucket, leaseTestKey), l.store.latest()
+	var answer map[string]any
+	switch subject {
+	case "$JS.API.STREAM.INFO." + leaseStream:
+		listed := map[string]int{}
+		if latest.revision > 0 {
+			listed[key] = 1
+		}
+		answer = map[string]any{
+			"type":    "io.nats.jetstream.api.v1.stream_info_response",
+			"total":   len(listed),
+			"config":  map[string]any{"name": leaseStream, "num_replicas": 1},
+			"state":   map[string]any{"last_seq": l.store.sequence, "subjects": listed},
+			"cluster": map[string]any{"leader": "lease-answer-server"},
+		}
+	case "$JS.API.STREAM.MSG.GET." + leaseStream:
+		answer = map[string]any{"message": map[string]any{"subject": key, "seq": latest.revision, "data": latest.value}}
+	default:
+		l.store.t.Fatalf("the lease asked the server on %s, want its bucket's stream info or message get", subject)
+	}
+	data, err := json.Marshal(answer)
+	return &natsgo.Msg{Data: data}, err
+}
+
 type leaseAnswerLegacy struct{ natsgo.KeyValue }
 
 func (leaseAnswerLegacy) Bucket() string { return bus.ListenerStateBucket }
@@ -250,7 +283,9 @@ func newLeaseAnswerRig(t *testing.T) *leaseAnswerRig {
 func (r *leaseAnswerRig) pod(instance string) *leaseAnswerPod {
 	link := &leaseAnswerLink{store: r.store}
 	kv := bus.NewKeyValue(leaseAnswerLegacy{}, link, leaseAnswerStreams{link: link})
-	return &leaseAnswerPod{lease: testLease(kv, instance, productionLeaseConfig(), r.clock.now), link: link}
+	l := testLease(kv, instance, productionLeaseConfig(), r.clock.now)
+	l.leaderRequests = func(bus.KeyValue) bus.Requester { return link }
+	return &leaseAnswerPod{lease: l, link: link}
 }
 
 func (r *leaseAnswerRig) check() {

@@ -5,9 +5,11 @@ package realhub_test
 import (
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -43,6 +46,7 @@ const (
 func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	t.Parallel()
 	h := newHub(t, binaries{server: bazelBinary(t, "nats-server", *serverPath), infra: bazelBinary(t, "envoy-infra", *infraPath)}, false)
+	h.makeReserved(t)
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "platform-key")
 	otherSigning := oidctest.NewKey(t, "platform-key")
@@ -89,10 +93,18 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, admin.Flush())
-	noWrites := func(t *testing.T) {
+	takeWrites := func(t *testing.T) []string {
 		t.Helper()
 		require.NoError(t, admin.Flush())
-		require.Empty(t, writes)
+		var subjects []string
+		for len(writes) > 0 {
+			subjects = append(subjects, (<-writes).Subject)
+		}
+		return subjects
+	}
+	noWrites := func(t *testing.T) {
+		t.Helper()
+		require.Empty(t, takeWrites(t))
 	}
 	for _, row := range []struct{ name, token, refusal string }{
 		{"unlisted identity", mint(googleUnlisted, intakeAudience, signing), "Authorization Violation"},
@@ -111,27 +123,23 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 			}
 		})
 	}
-	created := madeLines()
-	apply(writerToken).want(t, 0, created...)
+	made := slices.Concat(reservedConsumerLines(), madeLines())
+	apply(writerToken).wantBesideOwed(t, 0, append(firstHeldLines(), made...)...)
 	h.settle(t)
-	require.NoError(t, admin.Flush())
-	require.Len(t, writes, len(created), "watch must see the first apply's writes")
+	require.Len(t, takeWrites(t), len(made), "watch must see the first apply's writes")
 	_, err = js.StreamInfo(handledStream)
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
-	for len(writes) > 0 {
-		<-writes
-	}
-	apply(writerToken).want(t, 0)
+	apply(writerToken).wantBesideOwed(t, 0, heldLines()...)
 	noWrites(t)
 
-	apply(writerToken, "--webhook-intake").want(t, 0, "made stream "+handledStream)
+	apply(writerToken, "--webhook-intake").wantBesideOwed(t, 0, append(heldLines(), "made stream "+handledStream)...)
 	handled := testnats.AwaitStreamCopies(t, js, handledStream, len(h.members))
 	require.Equal(t, int64(25<<30), handled.Config.MaxBytes)
 	require.Equal(t, 72*time.Hour, handled.Config.MaxAge)
 	require.NoError(t, admin.Flush())
 	require.Len(t, writes, 1)
 	require.Equal(t, "$JS.API.STREAM.CREATE."+handledStream, (<-writes).Subject)
-	apply(writerToken, "--webhook-intake").want(t, 0)
+	apply(writerToken, "--webhook-intake").wantBesideOwed(t, 0, heldLines()...)
 	noWrites(t)
 
 	const eventSubject = "notifications.ci.example.widgets.workflow_job"
@@ -150,13 +158,19 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	require.True(t, applied.Config.AllowRollup)
 	require.True(t, applied.Config.AllowDirect)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bodyBucket, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 3181 << 20})
+	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bodyBucket, Storage: nats.FileStorage, Replicas: 3, MaxBytes: topology.IntakeBodiesBytes})
 	require.NoError(t, err)
 	clientMade, err := js.StreamInfo(bodyStream)
 	require.NoError(t, err)
-	require.Equal(t, clientMade.Config, applied.Config)
+	appliedConfig := applied.Config
+	appliedConfig.Metadata = maps.Clone(applied.Config.Metadata)
+	delete(appliedConfig.Metadata, topology.VersionMetadataKey)
+	delete(appliedConfig.Metadata, topology.InputsMetadataKey)
+	require.Regexp(t, "^[0-9a-f]{32}$", appliedConfig.Metadata[topology.StreamIDMetadataKey], "the identity apply gives a stream it makes")
+	delete(appliedConfig.Metadata, topology.StreamIDMetadataKey)
+	require.Equal(t, clientMade.Config, appliedConfig)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	apply(writerToken).want(t, 0, "made stream "+bodyStream)
+	apply(writerToken).wantBesideOwed(t, 0, append(heldLines(), "made stream "+bodyStream)...)
 	testnats.AwaitSettledStream(t, js, bodyStream)
 }
 

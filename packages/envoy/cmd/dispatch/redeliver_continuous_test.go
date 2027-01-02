@@ -155,7 +155,7 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 	for i := range 2 {
 		github.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%d", i), Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
 	}
-	sweeper, err := webhookSweeper(client, database, &auth.AppConfig{ClientID: "Iv1.continuous", PEM: pemText}, github.URL(), 1, "", serverSweepAppID, nil, nil)
+	sweeper, err := webhookSweeper(client, database, &auth.AppConfig{ClientID: "Iv1.continuous", PEM: pemText}, github.URL(), 1, "", serverSweepAppID, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -544,12 +544,12 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 			ask             func() int
 			refilling, then int
 		}{
-			"the list":                         {get("/v1/sessions?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
-			"the read of a session at work":    {get("/v1/registry/" + running + "?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
-			"the read of its registration":     {get("/v1/registry/" + running + "?view=registration"), http.StatusNotFound, http.StatusNotFound},
-			"the read of it as a live session": {get("/v1/registry/" + running), http.StatusNotFound, http.StatusNotFound},
-			"a send to it":                     {send(running), http.StatusServiceUnavailable, http.StatusOK},
-			"a send to a registered session":   {send(registered), http.StatusOK, http.StatusOK},
+			"the list":                                    {get("/v1/sessions?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
+			"the read of a session at work":               {get("/v1/registry/" + running + "?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
+			"the read of its registration":                {get("/v1/registry/" + running + "?view=registration"), http.StatusNotFound, http.StatusNotFound},
+			"the read of it as a live session":            {get("/v1/registry/" + running), http.StatusNotFound, http.StatusNotFound},
+			"a send to it, whose record the leader reads": {send(running), http.StatusOK, http.StatusOK},
+			"a send to a registered session":              {send(registered), http.StatusOK, http.StatusOK},
 		}
 		for what, route := range routes {
 			if got := route.ask(); got != route.refilling {

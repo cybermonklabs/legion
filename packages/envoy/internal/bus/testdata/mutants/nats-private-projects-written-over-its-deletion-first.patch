@@ -3,16 +3,13 @@
 # must fail: TestAProjectIsMadePrivateAgainWhereTheLeaderCannotOpenItsDeletion
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -325,11 +325,7 @@
- 
- func (p *PrivateProjects) write(ctx context.Context, project string, at, deletedAt uint64, says ProjectPrivacy) error {
+@@ -373,9 +373,6 @@
  	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
--	_, err := p.kv.UpdateWithin(ctx, project, value, at)
--	if at != 0 || deletedAt == 0 || !IsCASConflict(err) {
--		return err
--	}
--	_, err = p.kv.UpdateWithin(ctx, project, value, deletedAt)
-+	_, err := p.kv.UpdateWithin(ctx, project, value, max(at, deletedAt))
- 	return err
- }
- 
+ 	if read := cmp.Or(at, deletedAt); read != 0 {
+ 		_, err := p.kv.UpdateWithin(ctx, project, value, read)
+-		if at == 0 && WrongLastSequenceAtZero(err) {
+-			_, err = p.kv.UpdateWithin(ctx, project, value, 0)
+-		}
+ 		return err
+ 	}
+ 	var refused error

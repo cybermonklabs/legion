@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
@@ -111,6 +112,7 @@ type connectOpts struct {
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	batchGateVersion            func(context.Context, *nats.Conn) string
 	unreadable                  unreadableSeries
+	storeFullRefusals           *metrics.Counter
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -512,6 +514,7 @@ type Client struct {
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
 	subjectGuard            JetStreamAPI
+	storeFullRefusals       *metrics.Counter
 	acknowledgedSends       atomic.Pointer[func(AcknowledgedSend)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
@@ -776,6 +779,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		stopCh:                      make(chan struct{}),
 		operatorMade:                operatorMade,
 		logger:                      opts.logger,
+		storeFullRefusals:           opts.storeFullRefusals,
 		messageIDKey:                opts.messageIDKey,
 	}
 	if opts.keptSearchesInTurn {
@@ -2353,27 +2357,6 @@ var ErrInvalidSubject error = refusal("not a subject NATS accepts")
 
 var ErrInvalidKey error = refusal("not a key nats.go accepts")
 
-var ErrStreamFull = errors.New("stream " + Stream + " is full")
-
-const (
-	jsStreamStoreFailed = 10077
-	maxBytesExceeded    = "maximum bytes exceeded"
-)
-
-// IsStreamFull reports whether JetStream refused a write because the stream reached its byte limit.
-func IsStreamFull(err error) bool {
-	var apiErr *nats.APIError
-	return errors.Is(err, ErrStreamFull) ||
-		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded
-}
-
-func streamFull(err error) error {
-	if IsStreamFull(err) && !errors.Is(err, ErrStreamFull) {
-		return fmt.Errorf("%w: %w", ErrStreamFull, err)
-	}
-	return err
-}
-
 var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
 
 // StreamDuplicateInProcess is the server's code for ErrDuplicateInProcess.
@@ -2387,8 +2370,8 @@ func duplicateInProcess(err error) error {
 	return err
 }
 
-func storedRefusal(err error) error {
-	return duplicateInProcess(streamFull(err))
+func (c *Client) storedRefusal(stream string, err error) error {
+	return duplicateInProcess(c.streamFull(stream, storeWritePublish, err))
 }
 
 const maxSubjectBytes = 4<<10 - 64
@@ -2724,7 +2707,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		if denied := c.deniedSend(msg.Subject, sent.Load()); denied != nil {
 			return StoredAck{}, unacknowledged(denied, firstMayHold)
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
+		return StoredAck{}, unacknowledged(c.storedRefusal(expected, c.refused(err, msg)), mayHold)
 	}
 	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)

@@ -25,7 +25,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
 ## Commands and runbooks
 
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
-- <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
+- <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers. `envoy-infra topology --help` gives its credentials, pod input, waits and exit codes; [the record of a run](#the-record-of-a-topology-run) says what `apply` writes for a Job.
   Pass `--set one` where the deployment has a single set of NATS servers. Without it, a run leaves out the stores that belong on the native servers of a deployment with two sets.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
@@ -95,7 +95,8 @@ Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.t
 Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
 With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
 The task role needs the matching AWS role-token policy and the broker's `topology` grant.
-The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
+The topology grant covers the stores listed by `envoy-infra topology list --json --set one`.
+This job runs with `ENVOY_COPIED_BUCKET_REPAIR=create`, so it makes each store of `topology.stores` that the hub lacks, empty, also one that the hub has lost.
 Use the dedicated bucket operator for the copied listener buckets.
 
 Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
@@ -497,6 +498,7 @@ Use the release that you are going to deploy, because the command compares the r
 
 The store stores each message that the reader delivers as a new message.
 A NATS server with the rule against this refuses to make such a reader, and refuses to give a store a subject to which a reader delivers.
+In a cluster, only the server that holds a direct reader knows it, so the hub can still give a store the subject to which a direct reader delivers.
 A reader from before that rule goes on, but nobody can make it again after it ends.
 So find these readers before you roll out a server build with the rule.
 
@@ -540,6 +542,36 @@ It exits 2 for a flag that it cannot use.
 - The reading is of one moment.
 - On a hub with an account layout, a store that moves to another account is compared only where it is now.
   A store that no account has yet is compared in every account.
+
+## The record of a topology run
+
+With `ENVOY_TOPOLOGY_REPORT` set to `<namespace>/<name>`, `envoy-infra topology apply` records its run in that ConfigMap.
+The ConfigMap must exist, and the pod's ServiceAccount needs a get and an update of it and of no other.
+
+| Key | What it holds |
+| --- | --- |
+| `run-id` | 32 lowercase hex characters, new for each run |
+| `digest` | the lowercase hex SHA-256 of the bytes that `envoy-infra topology list --json` prints with the run's `--set` |
+| `result` | `passed`; `refused`, where the run refused a difference or found a store missing that it may not make; `failed`, where another error ended it |
+| `refused` | `{"store","consumer","field","hub","row"}` for each refused difference, with the field `room` where the hub had no file-store room, a missing stream with `hub` `absent` and `row` `declared`, and `{"missingBucket":...}` for each missing copied bucket |
+| `owed` | `{"store","consumer","field","subject","reason"}` for each owed difference, with one of the reasons below; `subject` is the capture that a stream lacks, with `lane key` alone |
+| `lanes` | a list of the subjects under `notifications.envoy.` that `ENVOY_NOTIFICATIONS` captured when the run ended; no key where the run's set has no such stream, the hub holds none, or the run could not read it |
+| `created` | `{"word","made","stood","done"}`, with a `create:` value of `ENVOY_COPIED_BUCKET_REPAIR` alone: the value, each name that its runs were about to make, those of them whose store the hub held when a run ended while the value still had others to make, and whether nothing that it names is missing any more |
+| `failure` | the error, with `failed` alone |
+
+| Reason in `owed` | What it is given for |
+| --- | --- |
+| `topology hold` | a stream that the run left as the hub holds it, since `ENVOY_TOPOLOGY_HOLD` is `reserved` or unset |
+| `unresolved` | a store whose byte limit waits for its owners |
+| `lane key` | a keyed lane's captured subject |
+| `smaller value` | a setting that the table would make smaller |
+| `first limit` | a first limit that the stream's messages fill to more than 70% |
+| `first age` | a first age, by which the server would delete the older messages at once |
+| `newer release` | a subject or a refusal of deletes that a newer release set |
+
+Before its first request to the hub, the run writes `run-id`, `digest` and `created`, and removes the other keys.
+So a record with no `result` is that of a run that has not ended, or that was stopped.
+The run writes its result only while `run-id` is still its own.
 
 ## Writer hold recovery
 

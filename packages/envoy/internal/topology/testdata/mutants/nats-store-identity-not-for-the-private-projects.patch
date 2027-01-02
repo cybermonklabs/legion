@@ -1,14 +1,16 @@
-# nats-store-identity-not-for-the-private-projects: the list of private projects counts as a store without an identity, so nobody gives it one.
+# nats-store-identity-not-for-the-private-projects: the list of private projects counts as a store whose readers need no identity, so a list that stood without one never gets it.
 # package: ./internal/topology/
-# must fail: TestAStoresIdentity/IsMadeWithTheStoreAndKeptByTheNextApply
 # must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
+# must fail: TestAStoresIdentity/IsGivenBesideTheKeysAndTheirMarker
+# must fail: TestAStoresIdentity/IsNewWhereAnOlderStepRemovedIt
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -411,7 +411,6 @@
- func (s Store) CarriesStreamID() bool {
+@@ -489,7 +489,7 @@
+ func (s Store) AdoptsStreamID() bool {
  	switch s.Name() {
- 	case native.MailboxStream,
--		"KV_" + PrivateProjectsBucket,
- 		"KV_" + SessionRecordsBucket,
- 		"KV_" + native.FanoutBucket:
+ 	case Stream, "KV_" + PresenceBucket, "KV_" + SessionRecordsBucket, MailboxStream, "KV_" + native.TransfersBucket,
+-		"KV_" + PrivateProjectsBucket, "KV_" + native.FanoutBucket:
++		"KV_" + native.FanoutBucket:
  		return true
+ 	}
+ 	return false

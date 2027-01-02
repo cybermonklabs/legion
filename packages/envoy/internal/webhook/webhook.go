@@ -129,6 +129,9 @@ func answerFailure(w http.ResponseWriter, err error, status int, answer string) 
 		http.Error(w, answer, status)
 		return
 	}
+	if errors.Is(err, bus.ErrStoreFull) {
+		w.Header().Set("Retry-After", "1")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
@@ -137,14 +140,14 @@ func answerFailure(w http.ResponseWriter, err error, status int, answer string) 
 
 // failureCode names why a delivery failed with a 503, as the listener's /v1 routes name the same
 // answer of the bus: an earlier publish of the same delivery still in process, or one whose
-// acknowledgement was lost, may have stored it; a full stream stored nothing; a subject the
+// acknowledgement was lost, may have stored it; a full store stored nothing; a subject the
 // deployed stream does not capture sent nothing; a record that changed under every attempt of a
 // write is a store conflict; anything else is the bus, or a bucket on it, not answering.
 func failureCode(err error) string {
 	switch {
 	case errors.Is(err, errRepeatActive), errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, bus.ErrUnacknowledged):
 		return listenerwire.CodeMaybeStored
-	case bus.IsStreamFull(err):
+	case errors.Is(err, bus.ErrStoreFull):
 		return listenerwire.CodeStreamFull
 	case errors.Is(err, bus.ErrSubjectNotDeployed):
 		return listenerwire.CodeNotSent
@@ -170,6 +173,8 @@ func failureOutcome(err error) (result string, status int, answer string) {
 		return "refused", http.StatusUnprocessableEntity, err.Error()
 	case errors.Is(err, bus.ErrDuplicateInProcess):
 		return "in process", http.StatusServiceUnavailable, "service unavailable"
+	case errors.Is(err, bus.ErrStoreFull):
+		return "failed", http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", bus.StoreFullPrefix, err)
 	}
 	return "failed", http.StatusServiceUnavailable, "service unavailable"
 }

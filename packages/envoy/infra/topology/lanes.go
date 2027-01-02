@@ -5,19 +5,21 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const addLanesEnvVar = "ENVOY_TOPOLOGY_ADD_LANES"
 
-var addableLanes = []string{native.SessionListPrefix + "*", native.NoticePrefix + ">", native.DeadLetterPrefix + "*.*", native.BrokerWakePrefix + ">"}
+var addableLanes = []string{native.SessionListPrefix + "*", native.NoticePrefix + ">", native.DeadLetterPrefix + "*.*", native.BrokerWakePrefix + ">", bus.PrivateLegionWakeSubjects()}
 
 func lanesToAdd(setting, set string) ([]string, error) {
 	setting = strings.TrimSpace(setting)
 	if setting == "" {
 		return nil, nil
 	}
-	if set == nativeSet {
+	if set == topology.NativeSet {
 		return nil, fmt.Errorf("%s names lanes of the notification stream, which belongs on %s, and the run is for --set %s", addLanesEnvVar, otherServers(set), set)
 	}
 	lanes := strings.Split(setting, ",")

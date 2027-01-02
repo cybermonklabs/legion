@@ -74,9 +74,8 @@ func TestMandatoryKeptMetadataCannotLeaveATakeoverStalledAtThePayloadLimit(t *te
 		t.Fatal(err)
 	}
 	claimRoleFor(t, harness.registry, harness.sessions, successor, role, nil)
-	recordSubject := bus.TakeoverSubject(role, previous, "size-proof")
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), Next: large.Sequence, FloorMissed: true}
-	if err := reader.WriteTakeoverRecord(ctx, recordSubject, record); err != nil {
+	if err := reader.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(role, previous, "size-proof"), record); err != nil {
 		t.Fatal(err)
 	}
 	records, err := reader.TakeoverRecords(ctx, role)
@@ -213,9 +212,8 @@ func TestAnAmpersandTakeoverKeyDoesNotBlockTheFollowingMail(t *testing.T) {
 		item.EventID, item.DedupeKey, item.PayloadSummary = "ampersand-following-event", "fitting-key", "following mail"
 	}
 	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
-	recordSubject := bus.TakeoverSubject(role, previous, "ampersand-proof")
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), Next: first.Sequence, FloorMissed: true}
-	if err := reader.WriteTakeoverRecord(ctx, recordSubject, record); err != nil {
+	if err := reader.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(role, previous, "ampersand-proof"), record); err != nil {
 		t.Fatal(err)
 	}
 	records, err := reader.TakeoverRecords(ctx, role)
@@ -278,7 +276,7 @@ func TestHeaderBlockMetadataOverflowKeepsPublisherAndSourceLessEndsLogOnly(t *te
 			}
 			claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
 			record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), Next: first.Sequence, FloorMissed: true}
-			if err := reader.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, "header-block-proof"), record); err != nil {
+			if err := reader.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(role, previous, "header-block-proof"), record); err != nil {
 				t.Fatal(err)
 			}
 			records, err := reader.TakeoverRecords(ctx, role)

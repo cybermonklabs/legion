@@ -393,6 +393,7 @@ exports_files(
 
 _FORCED_ORDER_LINKED = [
     "./internal/bus",
+    "./internal/topology",
     "./consumernames",
 ]
 
@@ -402,6 +403,7 @@ _FORCED_ORDER_LINKED_SOURCES = [
     "//packages/envoy/consumernames:all_files",
     "//packages/envoy/internal/bus:all_files",
     "//packages/envoy/internal/testnats:all_files",
+    "//packages/envoy/internal/topology:all_files",
 ]
 
 _FORCED_ORDER_DISPATCH = {
@@ -460,6 +462,7 @@ go_module_seed(
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
         "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
+        "//packages/envoy/internal/topology:topology_test_shard_1",
     ],
 )
 
@@ -662,6 +665,7 @@ go_srcs(
     deps = [
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
+        "//packages/envoy/internal/topology:topology_test_shard_1",
     ],
 )
 

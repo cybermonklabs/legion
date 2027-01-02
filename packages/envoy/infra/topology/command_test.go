@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -68,6 +69,8 @@ func writeFile(t *testing.T, dir, name, value string) string {
 
 func startHub(t *testing.T, binary string, prepare bool, grants string) *commandHub {
 	t.Helper()
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
 	require.NoError(t, (testnats.CalloutKeys{
@@ -87,15 +90,13 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	addNotifications(t, js)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
+	h.makeHeld(t)
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, rowsOn(t, topology.LogServers))
-		require.NoError(t, err)
-		_, _, err = reconcile.ApplyReaders(testwait.Context(t), conn, topology.FanoutLogReaders())
+		_, err = reconcile.Apply(testwait.Context(t), conn, defaultRows(), reconcile.Options{MakeMissing: true})
 		require.NoError(t, err)
 		h.settle(t)
 	}
@@ -109,27 +110,49 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	return h
 }
 
-func addNotifications(t *testing.T, js nats.JetStreamContext) {
+// makeHeld makes, at once, each copied bucket and each reserved stream of the table: each is a store
+// that an apply names as missing where no variable says that it may make it.
+func (h *commandHub) makeHeld(t *testing.T) {
 	t.Helper()
-	_, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20})
-	require.NoError(t, err)
-	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
+	stores := defaultRows()
+	made := make(chan error, len(stores))
+	making := 0
+	for _, store := range stores {
+		if !store.Copied && !store.Reserved {
+			continue
+		}
+		making++
+		go func() { made <- createMissing(testwait.Context(t), h.adminConn, store) }()
+	}
+	for range making {
+		require.NoError(t, <-made)
+	}
 }
 
+func (h *commandHub) makeReserved(t *testing.T, store topology.Store) {
+	t.Helper()
+	require.NoError(t, createMissing(testwait.Context(t), h.adminConn, store))
+}
+
+func createMissing(ctx context.Context, conn *nats.Conn, store topology.Store) error {
+	_, err := reconcile.Apply(ctx, conn, []topology.Store{store}, reconcile.Options{MakeMissing: true})
+	return err
+}
+
+func heldBeforeApply(store topology.Store) bool {
+	return store.Copied || store.Reserved && !store.Unresolved()
+}
+
+// settle waits for every copy of the rows, those of defaultRows where none is named.
 func (h *commandHub) settle(t *testing.T, rows ...topology.Store) {
 	t.Helper()
-	h.settleRows(t, rows...)
-	for _, reader := range topology.FanoutLogReaders() {
-		testnats.AwaitConsumerCopies(t, h.admin, reader.Stream, reader.Consumer.Config.Durable, 3)
-	}
-}
-
-func (h *commandHub) settleRows(t *testing.T, rows ...topology.Store) {
-	t.Helper()
 	if len(rows) == 0 {
-		rows = rowsOn(t, topology.LogServers)
+		rows = defaultRows()
 	}
 	for _, store := range rows {
+		if store.Unresolved() {
+			continue
+		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			copies := consumer.Config.Replicas
@@ -145,31 +168,97 @@ func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
 }
 
-func madeLines() []string {
-	made := []string{
-		"made stream KV_envoy_listener",
-		"made stream ENVOY_MEASURE",
-		"made stream KV_legion_tasks",
-		"made stream KV_envoy_private_projects",
-		"made stream ENVOY_CI_EVENTS",
-		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
-		"made stream ENVOY_INTAKE_DELIVERIES",
-		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
-		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
-		"made stream OBJ_envoy_intake_bodies",
-		"made stream KV_envoy_merge_state",
-		"made stream KV_envoy_webhook_redelivery",
-		"made stream KV_envoy_presence",
-		"made stream ENVOY_CI_COPIES",
-		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
-		"made stream ENVOY_CI_RECEIPTS",
-		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+// defaultRows are the rows that a command takes without a flag.
+func defaultRows() []topology.Store { return rowsOn(topology.LogServers) }
+
+func owedReason(store topology.Store) string {
+	return "no apply makes it while its byte limit waits for these numbers: " + strings.Join(store.Owed(), "; ")
+}
+
+func appliedLines() []string {
+	var applied []string
+	for _, store := range defaultRows() {
+		switch {
+		case heldBeforeApply(store):
+			continue
+		case store.Unresolved():
+			applied = append(applied, "left stream "+store.Name()+" unmade: "+owedReason(store))
+			continue
+		}
+		applied = append(applied, "made stream "+store.Name())
+		for _, consumer := range store.Consumers {
+			applied = append(applied, "made consumer "+consumer.Config.Durable+" on stream "+store.Name())
+		}
 	}
-	for slice := range 8 {
-		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
-			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
+	return applied
+}
+
+var owedFieldLine = regexp.MustCompile(`^left stream (\S+): (\S+) is (.*), declared (.*): owed, `)
+
+var owedDifferenceLine = regexp.MustCompile(`^stream (\S+): (\S+) is (.*), declared (.*): owed, `)
+
+func storeLines(stdout string) []string {
+	return slices.DeleteFunc(lines(stdout), owedFieldLine.MatchString)
+}
+
+func owedFields(stdout string) []string {
+	var owed []string
+	for _, line := range lines(stdout) {
+		if match := owedFieldLine.FindStringSubmatch(line); match != nil {
+			owed = append(owed, match[1]+" "+match[2]+" "+match[4])
+		}
 	}
-	return made
+	return owed
+}
+
+func wantOwedFields() []string {
+	var owed []string
+	for _, store := range defaultRows() {
+		if store.Copied || store.Unresolved() {
+			continue
+		}
+		for _, subject := range store.HeldSubjects {
+			owed = append(owed, store.Name()+` subjects "`+subject+`"`)
+		}
+	}
+	return owed
+}
+
+func unowedLines(stdout string) []string {
+	return slices.DeleteFunc(lines(stdout), func(line string) bool { return strings.Contains(line, ": owed, ") })
+}
+
+func unmadeLines() []string {
+	return slices.DeleteFunc(appliedLines(), func(line string) bool { return !strings.HasPrefix(line, "left ") })
+}
+
+func madeCount() int {
+	return len(appliedLines()) - len(unmadeLines())
+}
+
+func missingLines() []string {
+	var missing []string
+	for _, store := range defaultRows() {
+		if heldBeforeApply(store) {
+			continue
+		}
+		owed := ""
+		if store.Unresolved() {
+			owed = ": owed, " + owedReason(store)
+		}
+		missing = append(missing, "stream "+store.Name()+" is missing"+owed)
+		for _, consumer := range store.Consumers {
+			missing = append(missing, "consumer "+consumer.Config.Durable+" on stream "+store.Name()+" is missing"+owed)
+		}
+	}
+	return missing
+}
+
+func requireOwedOnly(t *testing.T, stdout string) {
+	t.Helper()
+	for _, line := range lines(stdout) {
+		require.Contains(t, line, ": owed, ")
+	}
 }
 
 func lines(text string) []string {
@@ -216,27 +305,17 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyMakesNoLogReaderWithoutTheNotificationStream(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false, "")
-	require.NoError(t, h.admin.DeleteStream("ENVOY_NOTIFICATIONS", nats.Context(testwait.Context(t))))
-	onLog := func(line string) bool { return strings.HasSuffix(line, " on stream ENVOY_NOTIFICATIONS") }
-	rows := slices.DeleteFunc(madeLines(), onLog)
-	require.Len(t, rows, len(madeLines())-16)
-	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Equal(t, rows, lines(stdout.String()))
-	require.Contains(t, stderr.String(), "made no reader on stream ENVOY_NOTIFICATIONS")
-	h.settleRows(t)
-	stdout.Reset()
-	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	var missing []string
-	for _, line := range madeLines() {
-		if onLog(line) {
-			missing = append(missing, strings.TrimPrefix(line, "made ")+" is missing")
-		}
+// requireRepairs requires one line of a check's stderr for each store that its stdout names as missing.
+func requireRepairs(t *testing.T, stdout, stderr string) {
+	t.Helper()
+	missing := slices.DeleteFunc(lines(stdout), func(line string) bool {
+		return !strings.HasPrefix(line, "stream ") || !strings.HasSuffix(line, " is missing")
+	})
+	named := lines(stderr)
+	require.Len(t, named, len(missing), stderr)
+	for i, line := range named {
+		require.Contains(t, line, missing[i]+": ")
 	}
-	require.Equal(t, missing, lines(stdout.String()))
 }
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
@@ -245,14 +324,11 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	var missing []string
-	for _, made := range madeLines() {
-		missing = append(missing, strings.TrimPrefix(made, "made ")+" is missing")
-	}
-	require.Equal(t, missing, lines(stdout.String()))
-	require.Empty(t, stderr.String())
+	require.Equal(t, missingLines(), slices.DeleteFunc(lines(stdout.String()), owedDifferenceLine.MatchString))
+	requireRepairs(t, stdout.String(), stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
+	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	noHandledBucket := func(t *testing.T) {
 		t.Helper()
@@ -261,23 +337,26 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	}
 	noHandledBucket(t)
 	h.settle(t)
-	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), madeCount(), "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.NotEmpty(t, stdout.String())
+	requireOwedOnly(t, stdout.String())
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
 
 	t.Run("webhook_intake", func(t *testing.T) {
+		stdout.Reset()
 		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check", "--webhook-intake"), &stdout, &stderr), stderr.String())
-		require.Equal(t, "stream "+webhookHandledStream+" is missing\n", stdout.String())
-		require.Empty(t, stderr.String())
+		require.Equal(t, []string{"stream " + webhookHandledStream + " is missing"}, unowedLines(stdout.String()))
+		requireRepairs(t, stdout.String(), stderr.String())
 		require.Empty(t, watch.take(t), "opted-in check must send no writes")
 		noHandledBucket(t)
 
 		stdout.Reset()
+		stderr.Reset()
 		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply", "--webhook-intake"), &stdout, &stderr), stderr.String())
-		require.Equal(t, "made stream "+webhookHandledStream+"\n", stdout.String())
+		require.Equal(t, append([]string{"made stream " + webhookHandledStream}, unmadeLines()...), storeLines(stdout.String()))
 		info := testnats.AwaitStreamCopies(t, h.admin, webhookHandledStream, 3)
 		require.EqualValues(t, webhookHandledBytes, info.Config.MaxBytes)
 		require.Equal(t, 72*time.Hour, info.Config.MaxAge)
@@ -287,7 +366,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 
 		stdout.Reset()
 		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check", "--webhook-intake"), &stdout, &stderr), stderr.String())
-		require.Empty(t, stdout.String())
+		requireOwedOnly(t, stdout.String())
 		require.Empty(t, stderr.String())
 		require.Empty(t, watch.take(t))
 	})
@@ -298,56 +377,71 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Equal(t, madeLines(), lines(stdout.String()))
+	require.Equal(t, appliedLines(), storeLines(stdout.String()))
+	require.Equal(t, wantOwedFields(), owedFields(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
 	h.settle(t)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.Equal(t, unmadeLines(), storeLines(stdout.String()))
+	require.Equal(t, wantOwedFields(), owedFields(stdout.String()))
 	require.Empty(t, watch.take(t))
-	info, err := h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
-	require.NoError(t, err)
-	info.Config.MaxBytes = 2 << 20
-	testnats.UpdateStream(t, h.admin, info.Config)
+	h.update(t, topology.MeasureStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 << 20 })
 	watch.take(t)
-	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
-	require.Empty(t, stdout.String())
-	require.Len(t, lines(stderr.String()), 1)
-	for _, text := range []string{"ENVOY_MEASURE", "max_bytes", "2097152", "1048576", "never lowers a byte limit"} {
-		require.Contains(t, stderr.String(), text)
+	stdout.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	require.Equal(t, unmadeLines(), storeLines(stdout.String()))
+	require.Equal(t, append(wantOwedFields(), "ENVOY_MEASURE max_bytes 1048576"), owedFields(stdout.String()))
+	for _, text := range []string{"max_bytes is 2097152", "never lowers a byte limit"} {
+		require.Contains(t, stdout.String(), text)
 	}
-	require.Empty(t, watch.take(t), "a refusal must send no update")
-	info, err = h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
-	require.NoError(t, err)
-	require.EqualValues(t, 2<<20, info.Config.MaxBytes)
+	require.Empty(t, stderr.String())
+	require.Empty(t, watch.take(t), "a smaller value must send no update")
+
+	t.Run("an_empty_stream_whose_row_allows_it_takes_a_smaller_limit", func(t *testing.T) {
+		const copies, update = topology.CICopiesStream, "$JS.API.STREAM.UPDATE." + topology.CICopiesStream
+		row, there := h.streamOf(t, copies)
+		require.True(t, there)
+		larger := row.MaxBytes + 1<<20
+		raise := func() {
+			h.update(t, copies, func(config *nats.StreamConfig) { config.MaxBytes = larger })
+			watch.take(t)
+		}
+		raise()
+		stdout.Reset()
+		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+		require.Contains(t, lines(stdout.String()), fmt.Sprintf("stream %s: max_bytes is %d, declared %d", copies, larger, row.MaxBytes))
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+		require.Contains(t, lines(stdout.String()), fmt.Sprintf("stream %s: set max_bytes from %d to %d", copies, larger, row.MaxBytes))
+		require.Contains(t, owedFields(stdout.String()), "ENVOY_MEASURE max_bytes 1048576", "an empty stream whose row does not allow it keeps its limit")
+		require.Equal(t, []string{update}, watch.take(t))
+
+		raise()
+		_, err := h.admin.Publish("envoy.ci.copies.example.legion.workflow_job.completed", []byte("a copy"), nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		stdout.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+		require.Contains(t, owedFields(stdout.String()), fmt.Sprintf("%s max_bytes %d", copies, row.MaxBytes))
+		require.Empty(t, watch.take(t), "a stream that holds one message keeps its limit")
+		require.Empty(t, stderr.String())
+	})
 
 	t.Run("each_refusal_gets_a_line", func(t *testing.T) {
-		info, err := h.admin.StreamInfo(topology.CIEventsStream, nats.Context(testwait.Context(t)))
-		require.NoError(t, err)
-		info.Config.MaxBytes += 1 << 20
-		testnats.UpdateStream(t, h.admin, info.Config)
+		for _, stream := range []string{topology.CIEventsStream, topology.MeasureStream} {
+			h.update(t, stream, func(config *nats.StreamConfig) { config.AllowMsgTTL = true })
+		}
 		watch.take(t)
 		stdout.Reset()
 		stderr.Reset()
 		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
-		require.Empty(t, stdout.String())
+		require.Equal(t, unmadeLines(), storeLines(stdout.String()))
 		require.Len(t, lines(stderr.String()), 2)
-		require.Contains(t, stderr.String(), "ENVOY_CI_EVENTS: max_bytes")
-		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
-		require.Empty(t, watch.take(t))
-	})
-	t.Run("a_refused_setting_leaves_out_no_reader_of_the_log", func(t *testing.T) {
-		readers := topology.FanoutLogReaders()
-		for _, reader := range readers {
-			require.NoError(t, h.admin.DeleteConsumer(reader.Stream, reader.Consumer.Config.Durable, nats.Context(testwait.Context(t))))
-		}
-		stdout.Reset()
-		stderr.Reset()
-		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
-		require.Equal(t, madeLines()[len(madeLines())-len(readers):], lines(stdout.String()), "the log's readers that apply makes beside a refused setting")
-		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
+		require.Contains(t, stderr.String(), "ENVOY_CI_EVENTS: allow_msg_ttl")
+		require.Contains(t, stderr.String(), "ENVOY_MEASURE: allow_msg_ttl")
+		require.Empty(t, watch.take(t), "a refusal must send no update")
 	})
 }
 
@@ -369,7 +463,8 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	h.settle(t)
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
-	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
+	require.Len(t, lines(stderr.String()), 1, "an apply that changed nothing has only the line of each store it leaves unmade to print")
+	require.Contains(t, stderr.String(), "no space left on device")
 }
 
 type admissionClock struct {
@@ -510,11 +605,15 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A6":
 						require.Contains(t, text, context.Canceled.Error())
 					}
-					if wantCode == 0 && word == "apply" {
-						require.Equal(t, madeLines(), lines(stdout.String()))
+					switch {
+					case wantCode == 0 && word == "apply":
+						require.Equal(t, appliedLines(), storeLines(stdout.String()))
 						h.settle(t)
-						require.Len(t, watch.take(t), len(madeLines()))
-					} else {
+						require.Len(t, watch.take(t), madeCount())
+					case wantCode == 0:
+						requireOwedOnly(t, stdout.String())
+						require.Empty(t, watch.take(t))
+					default:
 						require.Empty(t, stdout.String())
 						if row != "A5" {
 							require.Empty(t, watch.take(t))
@@ -534,10 +633,10 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
 		require.Equal(t, 0, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
 		if word == "apply" {
-			require.Equal(t, madeLines(), lines(stdout.String()))
+			require.Equal(t, appliedLines(), storeLines(stdout.String()))
 			h.settle(t)
 		} else {
-			require.Empty(t, stdout.String())
+			requireOwedOnly(t, stdout.String())
 		}
 		require.Empty(t, stderr.String())
 		require.NotContains(t, stdout.String()+stderr.String(), h.seed)
@@ -551,6 +650,53 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 			require.NotContains(t, stdout.String()+stderr.String(), h.seed)
 		})
 	}
+}
+
+func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
+	// The new age restamps every store, and a run updates a store that carries an identity only once its
+	// leader has led for a minute. So the run makes those stores.
+	for _, store := range defaultRows() {
+		if store.CarriesStreamID() {
+			h.delete(t, store.Name())
+		}
+	}
+	digest := listingDigest(t)
+	recordInput(t, "off")
+	t.Setenv("ENVOY_SESSION_MAX_AGE", "4h")
+	record := &command.FakeRecord{}
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
+	require.Equal(t, digest, record.Data["digest"], "the record's digest follows the session age")
+	h.settle(t)
+	inputs, made := topology.Inputs{SessionMaxAge: 4 * time.Hour}, namesOf(defaultRows())
+	for _, store := range topology.DeclaredFor(inputs) {
+		if !slices.Contains(made, store.Name()) || store.Unresolved() {
+			continue
+		}
+		info, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.Equal(t, topology.InputsDigest(inputs), info.Config.Metadata[topology.InputsMetadataKey], store.Name())
+		require.Equal(t, topology.Version, info.Config.Metadata[topology.VersionMetadataKey], store.Name())
+		if store.Name() == "KV_"+topology.SessionBucket {
+			require.Equal(t, 4*time.Hour, info.Config.MaxAge)
+		}
+	}
+	stdout.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	requireOwedOnly(t, stdout.String())
+
+	t.Setenv("ENVOY_SESSION_MAX_AGE", "")
+	stdout.Reset()
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Contains(t, stdout.String(), "stream KV_envoy_sessions: max_age is 4h0m0s, declared 2h0m0s")
+	require.Contains(t, stdout.String(), "metadata.envoy.topology.inputs is \""+topology.InputsDigest(inputs)+"\"")
+
+	t.Setenv("ENVOY_SESSION_MAX_AGE", "soon")
+	stdout.Reset()
+	stderr.Reset()
+	require.Equal(t, 2, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
+	require.Empty(t, stdout.String())
+	require.Contains(t, stderr.String(), `invalid ENVOY_SESSION_MAX_AGE "soon"`)
 }
 
 func connectionProbe(t *testing.T) (string, func()) {
@@ -727,7 +873,8 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 	unavailable := fmt.Errorf("read stream %s: %w", topology.CIEventsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})
 	unansweredRead := fmt.Errorf("read stream %s: %w", topology.CIEventsStream, &reconcile.UnansweredRead{Err: context.DeadlineExceeded})
-	refusal := errors.New("stream ENVOY_MEASURE: max_bytes: a lower limit would cut stored messages")
+	refusal := &reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.Stream, Field: "max_bytes", Declared: "2097152", Deployed: "1048576"}, Reason: "the hold leaves it"}
+	failure := errors.New("read stream ENVOY_MEASURE: the answer holds no config")
 
 	t.Run("a peer that stays offline past a bound", func(t *testing.T) {
 		t.Parallel()
@@ -823,11 +970,21 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		return applyRun{err: &reconcile.UnansweredWrite{Changes: []reconcile.Change{raised(from)}, Err: fmt.Errorf("update stream %s: %w", topology.CIEventsStream,
 			&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: "no suitable peers for placement, peer offline"})}}
 	}
+	owedLane := func(lane string) reconcile.Change {
+		return reconcile.Change{Stream: topology.Stream, Field: "subjects", From: "absent", To: lane, Owed: "a run adds it where it is named", Owing: reconcile.OwedLane}
+	}
+	laneAdded := reconcile.Change{Stream: topology.Stream, Field: "subjects", From: `"a"`, To: `"a", "b"`}
+	laneUnanswered := &reconcile.UnansweredWrite{Changes: []reconcile.Change{laneAdded}, Err: unansweredCreate.Err}
 	for _, row := range []struct {
 		name string
 		runs []applyRun
 		want []reconcile.Change
 	}{
+		{"a lane owed, then a run that adds it and still owes another", []applyRun{{made: []reconcile.Change{owedLane("b"), owedLane("c")}, err: peerOffline}, {made: []reconcile.Change{owedLane("c"), laneAdded}}},
+			[]reconcile.Change{owedLane("c"), laneAdded}},
+		{"a lane owed beside its unanswered update, then a run that finds it", []applyRun{{made: []reconcile.Change{owedLane("b")}, err: laneUnanswered}, {}}, []reconcile.Change{laneAdded}},
+		{"a lane owed, then a run that adds it beside a refusal", []applyRun{{made: []reconcile.Change{owedLane("b")}, err: peerOffline}, {made: []reconcile.Change{laneAdded}, err: refusal}}, []reconcile.Change{laneAdded}},
+		{"a lane owed, then a run that fails before it reads the log", []applyRun{{made: []reconcile.Change{owedLane("b")}, err: peerOffline}, {err: failure}}, []reconcile.Change{owedLane("b")}},
 		{"an unanswered create, then a run taken", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}}}, []reconcile.Change{events, durable}},
 		{"an unanswered create, then a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}, err: refusal}}, []reconcile.Change{durable}},
 		{"an unanswered create, made by the run that ends on a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{events, durable}, err: refusal}}, []reconcile.Change{events, durable}},
@@ -928,15 +1085,42 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		require.EqualValues(t, 2, runs.Load())
 	})
 	for _, row := range []struct {
+		name            string
+		kept, momentary error
+	}{
+		{"peer offline beside a refusal", refusal, peerOffline},
+		{"temporarily unavailable beside a store without room", &reconcile.RoomRefusal{Stream: topology.MeasureStream, Create: true,
+			Err: &reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: "no suitable peers for placement, insufficient storage"}}, unavailable},
+		{"an unanswered read beside a missing store", &reconcile.MissingStore{Stream: topology.Stream}, unansweredRead},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(start)
+			apply := &standIn{answers: []applyRun{{err: errors.Join(row.kept, row.momentary)}, {made: []reconcile.Change{events}, err: errors.Join(row.kept)}}}
+			var stderr bytes.Buffer
+			returned := startWait(testwait.Context(t), fake, &stderr, 0, apply.apply)
+			at := start.Add(command.MomentaryPause)
+			fake.AwaitArmedAt(t, "the pause before the second apply", at)
+			fake.Set(at)
+			got := testwait.Receive(t, "the wait's return after the second apply", returned)
+			require.ErrorIs(t, got.err, row.kept)
+			require.NotErrorIs(t, got.err, row.momentary)
+			require.Equal(t, []reconcile.Change{events}, got.made)
+			require.Equal(t, []string{start.Format(time.RFC3339Nano) + " " + row.momentary.Error() + "; applying again until a run is taken or the command is stopped"}, lines(stderr.String()))
+		})
+	}
+	for _, row := range []struct {
 		name string
 		err  error
 	}{
 		{"insufficient storage", noPlacement("no suitable peers for placement, insufficient storage")},
 		{"peer offline and insufficient storage", noPlacement("no suitable peers for placement, peer offline, insufficient storage")},
-		{"peer offline beside a refusal", errors.Join(refusal, peerOffline)},
+		{"peer offline beside another failure", errors.Join(failure, peerOffline)},
 		{"jetstream not enabled", noPlacement("no suitable peers for placement, jetstream not enabled in cluster")},
-		{"temporarily unavailable beside a refusal", errors.Join(refusal, unavailable)},
-		{"an unanswered read beside a refusal", errors.Join(refusal, unansweredRead)},
+		{"temporarily unavailable beside another failure", errors.Join(failure, unavailable)},
+		{"an unanswered read beside another failure", errors.Join(failure, unansweredRead)},
+		{"peer offline beside a refusal and another failure", errors.Join(refusal, failure, peerOffline)},
+		{"a refusal alone", errors.Join(refusal)},
 		{"a read the caller's deadline ended", fmt.Errorf("read stream %s: %w", topology.CIEventsStream, context.DeadlineExceeded)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -951,6 +1135,143 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			require.Equal(t, []reconcile.Change{events}, changes)
 			require.EqualValues(t, 1, apply.runs.Load())
 			require.Zero(t, fake.Arms(), "the wait armed a pause")
+		})
+	}
+}
+
+func TestTopologyApplyListsItsChangesInTheTablesOrder(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 19, 5, 0, 0, 0, time.UTC)
+	copies := reconcile.Change{Stream: topology.CICopiesStream}
+	var want []reconcile.Change
+	for _, store := range topology.Declared() {
+		want = append(want, reconcile.Change{Stream: store.Name()})
+		for _, consumer := range store.Consumers {
+			want = append(want, reconcile.Change{Stream: store.Name(), Consumer: consumer.Config.Durable})
+		}
+	}
+	require.NotEqual(t, copies, want[0], "the stream that the first run ends at is the table's first, so this case shows no order")
+	apply := &standIn{answers: []applyRun{
+		{err: &reconcile.UnansweredWrite{Changes: []reconcile.Change{copies}, Err: noPlacement("no suitable peers for placement, peer offline")}},
+		{made: slices.Clone(want)},
+	}}
+	fake := clocktest.New(start)
+	returned := startWait(testwait.Context(t), fake, io.Discard, 0, apply.apply)
+	fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.MomentaryPause))
+	fake.Set(start.Add(command.MomentaryPause))
+	got := testwait.Receive(t, "the wait's return after the second apply", returned)
+	require.NoError(t, got.err)
+	require.Equal(t, copies, got.made[0], "the wait lists the first run's stream first")
+	command.InTableOrder(topology.Declared(), got.made)
+	require.Equal(t, want, got.made)
+}
+
+// The hub's answers are forced: it takes the lowering, answers the create after it "peer offline", and refuses
+// the raise once, in the run after that, for want of room.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplySendsARaiseAgainAfterAPeerOfflineAnswer(t *testing.T) {
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
+	const lowered, raised, created = topology.CICopiesStream, topology.CIEventsStream, "KV_" + topology.DPoPProofBucket
+	const update, offline, noRoom = "$JS.API.STREAM.UPDATE.", "test.peer-offline", "test.no-room"
+	url := testnats.LargeFileStoreLimit.StartCluster(t, 3).Servers[0].URL()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	h := &commandHub{url: url, adminConn: conn, admin: js}
+	h.makeHeld(t)
+	limits := map[string]int64{}
+	for _, store := range topology.Declared() {
+		if name := store.Name(); name == lowered || name == raised {
+			require.NoError(t, createMissing(testwait.Context(t), conn, store))
+			limits[name] = store.Config().MaxBytes
+		}
+	}
+	h.update(t, lowered, func(config *nats.StreamConfig) { config.MaxBytes += 1 << 20 })
+	h.update(t, raised, func(config *nats.StreamConfig) { config.MaxBytes -= 1 << 20 })
+
+	watch := h.watchWrites(t)
+	forced, err := conn.ChanSubscribe("test.>", watch.messages)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = forced.Unsubscribe() })
+	testnats.RespondOn(t, conn, offline, `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`)
+	testnats.RespondOn(t, conn, noRoom, `{"error":{"code":500,"err_code":10047,"description":"insufficient storage resources available"}}`)
+	raises := testnats.StartUnansweredRelayOn(t, url, update+raised)
+	raises.Misdirect(0, 1, noRoom)
+	creates := testnats.StartUnansweredRelayOn(t, raises.URL(), "$JS.API.STREAM.CREATE."+created)
+	creates.Misdirect(0, 1, offline)
+
+	fake := &admissionClock{Fake: clocktest.New(time.Date(2026, time.December, 30, 5, 0, 0, 0, time.UTC))}
+	args := []string{"apply", "--servers", creates.URL(), "--token-file", writeFile(t, t.TempDir(), "token", listedToken)}
+	var stdout, stderr bytes.Buffer
+	code := command.CommandWithClock(testwait.Context(t), args, &stdout, &stderr, fake)
+	require.Equal(t, 0, code, stderr.String())
+	require.Equal(t, []time.Duration{command.MomentaryPause}, fake.waits, "the pauses between the runs")
+	sent := slices.DeleteFunc(watch.take(t), func(subject string) bool {
+		return !strings.HasPrefix(subject, update) && !strings.HasPrefix(subject, "test.")
+	})
+	require.Equal(t, []string{update + lowered, offline, noRoom, update + raised}, sent, "the updates and the forced answers, in their order")
+	for name, limit := range limits {
+		config, _ := h.streamOf(t, name)
+		require.Equal(t, limit, config.MaxBytes, "the byte limit of %s", name)
+	}
+}
+
+// The hub's answers are forced. In the last two rows the hold refuses a raise of ENVOY_NOTIFICATIONS
+// beside them.
+//
+//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyExitsUnderTheHoldByWhatTheHubAnswers(t *testing.T) {
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "reserved")
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
+	const create, update = "$JS.API.STREAM.CREATE." + topology.MeasureStream, "$JS.API.STREAM.UPDATE." + topology.MeasureStream
+	const noRoom, noPeerWithRoom, offline = "test.no-room", "test.no-peer-with-room", "test.peer-offline"
+	const beside = topology.Stream + "," + topology.MeasureStream
+	url := testnats.LargeFileStoreLimit.StartCluster(t, 3).Servers[0].URL()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	h := &commandHub{url: url, adminConn: conn, admin: js}
+	h.makeReserved(t, rowOf(t, topology.Stream))
+	h.update(t, topology.Stream, func(config *nats.StreamConfig) { config.MaxBytes = 64 << 20 })
+	testnats.RespondOn(t, conn, noRoom, `{"error":{"code":500,"err_code":10047,"description":"insufficient storage resources available"}}`)
+	testnats.RespondOn(t, conn, noPeerWithRoom, `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, insufficient storage"}}`)
+	testnats.RespondOn(t, conn, offline, `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`)
+	tokenFile := writeFile(t, t.TempDir(), "token", listedToken)
+	measure := rowOf(t, topology.MeasureStream)
+	pause := command.MomentaryPause
+	for _, row := range []struct {
+		name, stores, request, answer string
+		answers, code                 int
+		pauses                        []time.Duration
+	}{
+		{"a create without room, 10047", topology.MeasureStream, create, noRoom, 1, 1, nil},
+		{"a create without room, 10005", topology.MeasureStream, create, noPeerWithRoom, 1, 1, nil},
+		{"an update without room", topology.MeasureStream, update, noRoom, 1, 0, nil},
+		{"a create answered peer offline once", beside, create, offline, 1, 0, []time.Duration{pause}},
+		{"a create answered peer offline each time", beside, create, offline, 9, 1, []time.Duration{pause, pause, pause}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h.without(t, topology.MeasureStream)
+			if row.request == update {
+				require.NoError(t, createMissing(testwait.Context(t), conn, measure))
+				h.update(t, topology.MeasureStream, func(config *nats.StreamConfig) { config.MaxBytes /= 2 })
+			}
+			relay := testnats.StartUnansweredRelayOn(t, url, row.request)
+			relay.Misdirect(0, row.answers, row.answer)
+			fake := &admissionClock{Fake: clocktest.New(time.Date(2026, time.December, 30, 5, 0, 0, 0, time.UTC))}
+			args := []string{"apply", "--servers", relay.URL(), "--token-file", tokenFile, "--stores", row.stores, "--placement-wait", (3 * pause).String()}
+			var stdout, stderr bytes.Buffer
+			require.Equal(t, row.code, command.CommandWithClock(testwait.Context(t), args, &stdout, &stderr, fake), stderr.String())
+			require.Equal(t, row.pauses, fake.waits, "the pauses between the runs")
+			if row.stores == beside {
+				require.Contains(t, stderr.String(), "stream ENVOY_NOTIFICATIONS: max_bytes is 67108864")
+			}
+			_, made := h.streamOf(t, topology.MeasureStream)
+			require.Equal(t, row.code == 0, made, "the hub holds ENVOY_MEASURE")
 		})
 	}
 }
@@ -1003,7 +1324,7 @@ func TestTopologyApplyListsAStreamWhoseCreateWasAnsweredPeerOffline(t *testing.T
 			})
 			fake := clocktest.New(start)
 			returned := startWait(testwait.Context(t), fake, io.Discard, 0, func(ctx context.Context) ([]reconcile.Change, error) {
-				return reconcile.Apply(ctx, answered, []topology.Store{listener})
+				return reconcile.Apply(ctx, answered, []topology.Store{listener}, reconcile.Options{MakeMissing: true})
 			})
 			fake.AwaitArmedAt(t, "the pause after the create answered peer offline", start.Add(command.MomentaryPause))
 			fake.Set(start.Add(command.MomentaryPause))

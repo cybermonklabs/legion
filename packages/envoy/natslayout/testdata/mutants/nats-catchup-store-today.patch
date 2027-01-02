@@ -5,7 +5,7 @@
 # must fail: TestEachStepRendersItsGolden
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -86,7 +86,11 @@
+@@ -111,7 +111,11 @@
  	deliveries, bodies, _ := intakeStores()
  	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
  	for _, stream := range catchupStores() {

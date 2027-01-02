@@ -502,7 +502,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The listener beside `envoy-dispatch` shares that grant, or has one of its own that reads no consumer but its own durable, and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 - JetStream KV bucket `envoy_interests` for session subscriptions (a subscription too large for one NATS message: `internal/kvchunk`)
 - JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them).
-  The operator's `envoy-infra buckets create` provisions it with the `MaxAge` `bus.SessionBucketMaxAge`; a bucket that exists keeps its own.
+  The operator's `envoy-infra buckets create` provisions it from its topology row, with the `MaxAge` `ENVOY_SESSION_MAX_AGE` names where that is set for the create, else `bus.SessionBucketMaxAge`; a bucket that exists keeps its own.
   At start, the listener applies `ENVOY_SESSION_MAX_AGE` to an existing bucket's `MaxAge`; unset, the listener leaves an existing bucket as it is.
   That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
 - JetStream KV bucket `envoy_listener` with a 20m `MaxAge` for what a machine's listeners share: the delivery lease, its clean-hand-back and standby marks and the delivery ledger
@@ -722,7 +722,7 @@ so such a test catches a wrong or missing code only where it asserts the code it
 A refusal of what the caller sent, which the caller must change before it asks again, names no code.
 `/readyz` and `/healthz` are probes, not refusals: their `503` says the listener is not ready or not healthy, names no code, and is served outside the check.
 
-A webhook route's `503` is the same JSON refusal, its `error` keeping the words it had (`service unavailable`, `webhook body budget full`).
+A webhook route's `503` is the same JSON refusal, its `error` keeping the words it had (`service unavailable`, `webhook body budget full`, or for a full store the words that a `/v1` route opens with).
 Its code is `body_budget_full` when the delivery's body found no room,
 and otherwise names the bus's answer as a `/v1` route names it (`webhook.failureCode`):
 `maybe_stored`, `stream_full`, `not_sent`, `store_conflict` or `bus_unanswered`.
@@ -740,7 +740,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `DELEGATION_ONLY_TOKEN` | 403 | A delegated token asked for more than its policy permits |
 | `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |
 | `role_view_not_ready` | 503 | The listener's copy of the role claims cannot be served, since its watch ended or has not filled; the error keeps the words of a bus that did not answer, which deployed clients read |
-| `stream_full` | 503 | The stream refused the message because it holds its byte limit; nothing was stored |
+| `stream_full` | 503 | The stream, or a bucket that the request writes, refused the write because it holds its byte limit or its message limit; nothing was stored. A registration's error keeps the words of a bus that did not answer, which deployed clients read |
 | `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic, or the lookup of a copy stored under the message's key did not answer |
 | `maybe_stored` | 503 | An earlier attempt went out unanswered or is still in process, so the stream may hold the message |
 | `stored_copy_unread` | 503 | The stream already knew the message's id, and the listener has no copy it can answer with: it could not read one, found none at the sequence named, or, on a kept role publish, found one that had ended and then failed to keep the message again. The sender sends again under the same key |
@@ -1174,9 +1174,17 @@ The `role-epoch` entry in `tests/models/manifest.json` names all three Go tests 
 cache of it: the cache answers a hit, and a miss is read through to the `envoy_sessions` bucket
 within one second (`shownSessionEntry`, `cmd/listener/private_projects.go`), the same direct get the role
 paths already make. For a caller whom the private rule or an edge's scope may hide sessions from, a hidden
-hit is read through as well, and what the cache keeps of the session after the read decides. That read and the publish share one 3.5 s budget taken from the caller's own
-request context, so a store or a bus this listener cannot reach is answered inside the caller's
-attempt:
+hit is read through as well, and what the cache keeps of the session after the read decides. Where that
+get finds no entry the bucket's stream leader is read, and the target has none only where the leader
+lists no message under its key or a delete marker (`session.SessionRegistry.RefreshConfirmed`); a send
+with `keep_for` skips that read, since it then resolves the role's holder from the leaders
+(`resolveMarkedKeepSend`). The known-session record of a target with no entry comes from this listener's
+copy, and one the copy does not hold from that bucket's leader by the same rule, within one second more
+(`leaderRecord`, `cmd/listener/api.go`). For a session that the private rule hides from the caller, the
+listener makes the requests that it makes for a session with no entry and no record, so that they do not
+tell the two apart (`soughtConfirmed` and `withAgentConfirmed`, `cmd/listener/private_projects.go`).
+Those reads and the publish share one 3.5 s budget taken from the caller's own request context, so a
+store or a bus this listener cannot reach is answered inside the caller's attempt:
 
 | Outcome of the attempt | Answer |
 | --- | --- |
@@ -1191,7 +1199,7 @@ attempt:
 | As in the row above, and the listener cannot read which path serves a session that the known-session store holds no record of, or the request set `connected_only` and nobody can say whether the session runs: its presence cannot be read, or it is old or missing while the read service's own record does not show that the service was running (`presence.ServiceRecord.AbsenceKnown`) | `503` with code `bus_unanswered` and `Retry-After: 1`; nothing is stored, handed off or woken. A session that the caller may not see gets the same answer as one that the listener does not know |
 | The target is not connected now (`sessionVerdict.connected`): stopped (the `stopped` row above), its entry stands and its probe met no responders, or it runs with no entry and its record declares no delivery mode - none of its capabilities is `aside`, `btw` or `steer` (`listenerwire.DeclaresDeliveryMode`), so no capabilities at all and `["send","subscribe"]` alike - so a model or effort switch is never stored for it; and the request set `connected_only` | `409 {"error":"the session is stopped"}`, recorded `session_stopped`, with nothing stored, in the same words whichever way it is not connected, since Dispatch's contract names them for every `connected_only` refusal. No other state is refused |
 | Neither store knows the session (no entry within the gone horizon, no record and no list entry in the notification stream, which also covers a session id no session can register under) | `404 {"error":"no live session <id>"}` |
-| The store read did not answer (its second ran out, or the read failed any other way) | `503 {"code":"bus_unanswered","error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
+| The store read did not answer (its second ran out, the leader lists the target's entry but cannot read it, or the read failed any other way), or the target has no entry, no Legion daemon takes the message, and the read of its known-session record failed so | `503 {"code":"bus_unanswered","error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
 | The target's entry, or for a target with no entry its known-session record when that record carries capabilities, does not advertise the frame's `delivery.mode`, or that mode cannot be read unambiguously. A record that carries none takes any mode, whether the probe finds the session stopped or running: the message is stored, a stopped session judges it once its next registration declares what it takes, and a running one registers again within a heartbeat, after which its entry judges every send (`recordDeliveryModeVerdict`); an entry that advertises none refuses every mode | `403` naming the session, and the mode when it could be read |
 | The request body is longer than 4 MiB, the `/v1` body limit | `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, recorded `too_large`, with nothing read past the limit and nothing stored (see “Request body limits”) |
 | The message is past the server's max payload, its headers included: the envelope as the route built it, with the message id header its stored publish carries, or alone on a role topic, which the stream does not store. Both routes check it once the request's own field, source and principal checks pass and before the sender limit, so before any store read, probe, role resolution, wake report, keep or hand-off (`firstCopyTooLarge`, `bus.Client.TooLargeToPublishAs`). A message of Dispatch, which is one under the source `dispatch` or marked with a `role`, is held here to this bound alone, always with a message id header, and it must leave 8 KiB of the max payload free (`bus.Client.FirstCopyTooLarge`, `native.OriginHeaderRoomBytes`), so that a later copy of it has room for its origin header | `413` naming `a message of <n> bytes, its headers included, against the server's max payload of <m> bytes`, and for a message of Dispatch the bytes that it must leave free, with no `Retry-After`, recorded `too_large`, with nothing read, reported or stored. Dispatch sends such a message once more, with its payload left out ("Dispatch's stand-in", below) |
@@ -1243,9 +1251,10 @@ hide a session from the caller. So a caller never reads a refusal as the end of 
 merely quiet.
 A listener with no known-session store, or whose grant does not open its bucket yet, holds no
 records, so a target with no entry within the gone horizon gets the `404` there. While the copy of an
-opened bucket cannot be served (its first read not complete, or past its stale bound), nobody knows
-which sessions have a record, so such a target gets a `503`. One whose entry stands is still judged
-by its probe, as above.
+opened bucket cannot be served (its first read not complete, or past its stale bound), the leader's
+read answers for the copy, and such a target gets a `503` where the leader does not answer, or where
+the private rule may hide a session from the caller. One whose entry stands is still judged by its
+probe, as above.
 
 `POST /v1/messages/publish` answers the publish of a topic the stream captures that failed, and a
 role send's first role-holder resolution that did not answer, exactly the same way; that
@@ -2863,7 +2872,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `registry_unavailable` (`subscribeHandler`): the read or the write of the session's entry failed, answered with the store's error: 503 where the bus gave no answer, and 403 where the NATS server refuses the listener that read or write; fault-only
 
-- `store_unavailable` (`subscribeHandler`): another store or consumer call of the registration failed, a NATS reconnect among them, answered with the store's error; fault-only
+- `store_unavailable` (`subscribeHandler`): another store or consumer call of the registration failed, a NATS reconnect and a full selection bucket among them, answered with the store's error; fault-only
 
 - `interest_plan_conflict` (`registerSession`): another writer stored the session's interest row under each of the registration's three plans, answered 503; fault-only
 
@@ -3593,6 +3602,7 @@ Admission permits the KV update to start; it does not prove that the server rece
 
 A failed claim retains evidence that it sent nothing or received an explicit refusal, even when its post-refusal guard reread outlasts the bounded wait.
 An abandoned attempt with non-permanent nonwrite evidence answers `503` with `Retry-After: 1` and `role_claim_not_written`, with or without `if_claim_revision`.
+A claim that the full role bucket refuses gets that same answer, and its text opens as a full stream's does and names the bucket.
 Primary publish denial remains `403`, a primary payload refusal remains `413`, and another primary permanent refusal remains `400`, without retry advice.
 The store distinguishes the primary failure from recovery and cleanup failures where it joins their diagnostics; only the primary failure determines the status and machine-readable code.
 An ordinary guard, read or refusal failure cannot become success by adopting a distinct grant, even for the same session and process, or become a held-role `409` because cleanup found another holder.
@@ -3649,8 +3659,11 @@ connection lock counts as the gate shut rather than holding the registration pas
 call the hub answers `503` with `err_code` `10008` (`JetStream system temporarily unavailable`,
 which a member gives while it knows no leader of the meta group, or of the consumer's or stream's
 own Raft group) is sent again after 100 ms, then after twice the pause before, up to 1 s, each such
-answer logged at WARN (`retryLeaderless`). Every server
-takes the JetStream API on a plain subscription, so a create or update so answered may still have
+answer logged at WARN (`retryLeaderless`).
+In the fresh naming mode, a call whose first selection write ends in `bus.ErrNoLeaderAnswer` is sent again in the same way, since the guard has written nothing.
+A new stream can answer so for up to 10 s, because the member that nats-server prefers as its leader answers `STREAM.INFO` for that long even where another leads.
+Its own clients hear that answer first each time, so a short pause between the guard's four reads would not reach the leader.
+Every server takes the JetStream API on a plain subscription, so a create or update so answered may still have
 been made by the meta leader (`bus.ErrConsumerWriteUnconfirmed`): a registration refused after one,
 on any attempt, settles the session consumer's filter against the bucket's row as for a call whose
 answer was lost, whatever a later call answered. A registration whose budget ends first is refused
@@ -4538,6 +4551,14 @@ leader's name, it still ends after `keptSearchMessages` kept messages and keeps 
 looks at the walk's copy again. That limit holds for no search without the leader's name. Such a search
 keeps no progress, so one that ended at a limit would begin at the same place again.
 
+A drain cannot go without the leader's answer on a lane that has no cursor yet. It claims a copy by
+writing the lane's cursor before it forwards the copy, and the first such write expects its subject
+empty, so it goes through the expected-empty guard (`bus.CreateIfAbsent`), which asks the leader about
+the cursor's subject with a `STREAM.INFO`. While the leader does not answer, the drain hands nothing
+over and writes no cursor, until `roleKeepDrainWindow` ends its walk; the next walk asks again. So a copy
+whose keep time ends before the leader answers is not handed over, and the next walk ends it as expired.
+A lane that has a cursor does not wait: its claim is written over the cursor that the drain read.
+
 Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read
 then fails with its cursor before the damaged notice, until that notice can be read or a newer one stands.
@@ -4879,7 +4900,7 @@ the record is no error.
 The write runs the guard of a write that expects its subject empty (`bus.CreateIfAbsent`): a
 subject the stream's leader lists but whose last message it cannot read stores no record and adds
 one to `envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="handover_record"}`, a
-series the listener's client exports at 0 from its start.
+series the listener exports at 0 from its start.
 A record that did not store, and a rule the listener could not read (below), answer the claim
 `503` with `Retry-After: 1` and the code `handover_unrecorded` (`listenerwire.CodeHandoverUnrecorded`):
 the claim stands, and the client's next claim judges and writes the record. That answer carries no
@@ -5070,8 +5091,8 @@ evidence or newer-build field.
 A full registration admitted over unreadable metadata can replace it only at that exact admitted
 revision, with its own complete topics and fields, never the manifest's summary topics or an
 unverified layout used to delete chunks.
-A leader that does not answer, and a clear the
-bucket refuses, answer the registration `503` with `Retry-After: 1`
+A leader that does not answer, one that lists the record but cannot read it, so that the record may
+name another, and a clear the bucket refuses, answer the registration `503` with `Retry-After: 1`
 (`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
 A listener whose known-session bucket is not open can read and write no record until its store
 opens the bucket; the first attempt waits at most 2 s.

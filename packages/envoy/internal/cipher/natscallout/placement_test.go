@@ -621,16 +621,16 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 
 // The guard admits a grant that names a system subject only as the hold census's exact grant
 // (natsgrant.IsHoldCensus) or as the connection cut's (natsgrant.IsConnectionCut), each placed in the
-// system account, and places nothing else there. It refuses the census's grant in any other account,
+// system account. It places nothing else there. It refuses the census's grant in any other account,
 // the callout account included, whether that is the configured account or a step's CLIENTS, the
 // census's grant without its JSZ, and the census's grant with anything added: a $NRG or a reply-inbox
 // subscribe, any $SYS subscribe, or another system request. It refuses the PING requests' wildcard
 // form, the census's literals or its KICK in another kind's grant, and another kind placed in $SYS. It
 // holds the connection cut's grant to the same: any other account, and any subject more or less, is
 // refused.
-// The one other exception is a connection's request about its own login, in the exact grants of the
-// role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and of the read service's
-// (natsgrant.CatchupAnswer), and outside $SYS.
+// It admits a connection's request about its own login (natsgrant.LoginSubject) also in the exact grants
+// of the role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and of the read
+// service's (natsgrant.CatchupAnswer) outside $SYS. It refuses that request in another kind's grant.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()

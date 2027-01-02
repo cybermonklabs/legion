@@ -31,26 +31,43 @@ func (e malformedKnownSession) Unwrap() error { return e.err }
 func (e malformedKnownSession) Is(target error) bool { return target == ErrMalformedKnownSession }
 
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
-	return s.read(ctx, sessionID, false)
+	return s.read(ctx, sessionID, false, false)
+}
+
+// ReadWithIndex is Read for a caller who may not learn that a session has a record: the leader gets
+// the same two requests whether it holds one or not. A record stored between the two is read again. The
+// error names no subject, sequence or cause: the log does.
+func (s *KnownSessions) ReadWithIndex(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	return s.read(ctx, sessionID, true, false)
 }
 
 // ReadMoveRegistration cannot use a registration copied under another session's key as evidence.
 func (s *KnownSessions) ReadMoveRegistration(ctx context.Context, sessionID string) (KnownSession, bool, error) {
-	return s.read(ctx, sessionID, true)
+	return s.read(ctx, sessionID, false, true)
 }
 
-func (s *KnownSessions) read(ctx context.Context, sessionID string, requireExactID bool) (KnownSession, bool, error) {
+func (s *KnownSessions) read(ctx context.Context, sessionID string, index, requireExactID bool) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
 		return KnownSession{}, false, ErrKnownSessionsUnavailable
 	}
 	kv, _ := watcher.Handle()
-	entry, err := kv.ReadFromLeader(ctx, sessionID)
+	entry, err := s.readConfirmed(ctx, kv, sessionID)
+	if index && errors.Is(err, bus.ErrSubjectExists) {
+		entry, err = s.readConfirmed(ctx, kv, sessionID)
+	}
+	if err == nil && index && entry.Kind != bus.LeaderAbsent {
+		err = readIndex(ctx, s.subjectGuard(kv), kv, sessionID)
+	}
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
 			return KnownSession{}, false, ErrKnownSessionsUnavailable
 		}
-		return KnownSession{}, false, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		err = fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		if index {
+			err = untold(s.logger(), sessionID, err)
+		}
+		return KnownSession{}, false, err
 	}
 	if entry.Kind != bus.LeaderPut {
 		return KnownSession{}, false, nil
@@ -67,6 +84,14 @@ func (s *KnownSessions) read(ctx context.Context, sessionID string, requireExact
 	}
 	record.SessionID = sessionID
 	return record, true, nil
+}
+
+func (s *KnownSessions) readConfirmed(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.LeaderEntry, error) {
+	entry, err := kv.ReadFromLeader(ctx, sessionID)
+	if err == nil && entry.Kind == bus.LeaderAbsent {
+		err = confirmAbsent(ctx, s.subjectGuard(kv), kv, sessionID, knownReader)
+	}
+	return entry, err
 }
 
 // ErrBucketReplacedSince marks a record that says nothing about an admission, because the known-session bucket was made
@@ -462,6 +487,9 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 	var err error
 	for attempt := 1; ; attempt++ {
 		held, err = s.readHeld(ctx, watcher, sessionID)
+		if err == nil && held.revision == 0 {
+			err = confirmAbsent(ctx, s.subjectGuard(held.kv), held.kv, sessionID, knownReader)
+		}
 		if !held.full || held.origin != 0 || err != nil && !errors.Is(err, kvchunk.ErrDamaged) {
 			break
 		}

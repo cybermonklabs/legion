@@ -5,32 +5,35 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"slices"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
 type listing struct {
+	Version   string          `json:"version"`
 	FileStore int64           `json:"fileStore"`
 	Stores    []listedStore   `json:"stores"`
-	Readers   []listedReaders `json:"readers"`
+	Retired   []listedRetired `json:"retired"`
 }
 
-type listedReaders struct {
-	Stream    string   `json:"stream"`
+type listedRetired struct {
+	Name      string   `json:"name"`
+	MaxBytes  int64    `json:"maxBytes"`
+	Replicas  int      `json:"replicas"`
 	Consumers []string `json:"consumers"`
 }
 
 type listedStore struct {
-	Name      string   `json:"name"`
-	Kind      string   `json:"kind"`
-	MaxBytes  int64    `json:"maxBytes"`
-	MaxMsgs   int64    `json:"maxMsgs"`
-	MaxAge    string   `json:"maxAge"`
-	Replicas  int      `json:"replicas"`
-	Consumers []string `json:"consumers"`
-	Subjects  []string `json:"subjects"`
+	Name              string   `json:"name"`
+	Kind              string   `json:"kind"`
+	MaxBytes          int64    `json:"maxBytes"`
+	MaxMsgs           int64    `json:"maxMsgs"`
+	MaxAge            string   `json:"maxAge"`
+	Replicas          int      `json:"replicas"`
+	Consumers         []string `json:"consumers"`
+	Subjects          []string `json:"subjects"`
+	MaxMsgsPerSubject int64    `json:"maxMsgsPerSubject"`
 }
 
 func list(args []string, stdout, stderr io.Writer) int {
@@ -38,7 +41,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
-	set := flags.String("set", todaySet, "the set of servers whose rows to print: today, native or one")
+	set := flags.String("set", topology.TodaySet, "the set of servers whose rows to print: today, native or one")
 	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
@@ -58,23 +61,13 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	if !isSet(*set) {
+	if !topology.IsSet(*set) {
 		return usage(setRefusal)
 	}
-	if *webhookIntake && *set == nativeSet {
+	if *webhookIntake && *set == topology.NativeSet {
 		return usage(wrongSet(*set, "KV_"+topology.WebhookHandledBucket))
 	}
-	rows, _, err := divideRows(*set, topology.Declared())
-	if err != nil {
-		stderrf(stderr, "%s: %v\n", program, err)
-		return 1
-	}
-	readers, err := readersOn(*set)
-	if err != nil {
-		stderrf(stderr, "%s: %v\n", program, err)
-		return 1
-	}
-	data, err := listingJSON(selectedStores(rows, *webhookIntake), readers)
+	data, err := setListing(*set, *webhookIntake)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -86,11 +79,27 @@ func list(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func listingJSON(rows []topology.Store, readers []topology.FixedReader) ([]byte, error) {
+func setListing(set string, webhookIntake bool) ([]byte, error) {
+	rows, _, err := divideRows(set, topology.Declared())
+	if err != nil {
+		return nil, err
+	}
+	retired, err := retiredOn(set)
+	if err != nil {
+		return nil, err
+	}
+	return listingJSON(selectedStores(rows, webhookIntake), retired)
+}
+
+func listingJSON(rows []topology.Store, retired []topology.RetiredStream) ([]byte, error) {
 	out := listing{
-		FileStore: reconcile.FileStore(rows),
+		Version:   topology.Version,
+		FileStore: reconcile.FileStore(rows, retired),
 		Stores:    make([]listedStore, 0, len(rows)),
-		Readers:   []listedReaders{},
+		Retired:   make([]listedRetired, 0, len(retired)),
+	}
+	for _, stream := range retired {
+		out.Retired = append(out.Retired, listedRetired{Name: stream.Name, MaxBytes: stream.MaxBytes, Replicas: stream.Replicas, Consumers: stream.Consumers})
 	}
 	for _, row := range rows {
 		config := row.Config()
@@ -105,21 +114,18 @@ func listingJSON(rows []topology.Store, readers []topology.FixedReader) ([]byte,
 		for _, consumer := range row.Consumers {
 			consumers = append(consumers, consumer.Config.Durable)
 		}
+		perSubject := config.MaxMsgsPerSubject
+		if perSubject == 0 {
+			perSubject = -1
+		}
 		out.Stores = append(out.Stores, listedStore{
 			Name: row.Name(), Kind: kind,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
 			Replicas: config.Replicas, Consumers: consumers,
-			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...),
+			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...), MaxMsgsPerSubject: perSubject,
 		})
 	}
-	for _, reader := range readers {
-		at := slices.IndexFunc(out.Readers, func(listed listedReaders) bool { return listed.Stream == reader.Stream })
-		if at < 0 {
-			at = len(out.Readers)
-			out.Readers = append(out.Readers, listedReaders{Stream: reader.Stream})
-		}
-		out.Readers[at].Consumers = append(out.Readers[at].Consumers, reader.Consumer.Config.Durable)
-	}
+
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return nil, err

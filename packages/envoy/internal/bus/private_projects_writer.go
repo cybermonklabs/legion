@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -69,7 +71,8 @@ const (
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type PrivateProjects struct {
-	client *Client
+	client     *Client
+	unreadable *metrics.Counter
 
 	mu     sync.Mutex
 	kv     KeyValue
@@ -117,6 +120,11 @@ type ForeignEntry struct {
 	Found string
 }
 
+// PrivateProjectsSync is what a Sync did. Unreadable is how many keys the stream's leader lists and
+// neither it nor another copy of the stream gives, so the Sync wrote nothing, and how often the guard of
+// a key's first write found one more of these, so it left that key.
+// The caller adds it to its process's envoy_unreadable_subject_total, under
+// PrivateProjectsUnreadableSeries.
 type PrivateProjectsSync struct {
 	Compared       bool
 	Overtaken      bool
@@ -130,6 +138,11 @@ type PrivateProjectsSync struct {
 	Refused        []string
 	Lost           []string
 	Unexplained    []UnexplainedProject
+	Unreadable     int64
+}
+
+func PrivateProjectsUnreadableSeries() UnreadableSeries {
+	return UnreadableSeries{Stream: "KV_" + PrivateProjectsBucket, Writer: "private_projects"}
 }
 
 // ReadPrivacy reads what the database says of every project that is private, that has a newest
@@ -144,7 +157,9 @@ func ConnectPrivateProjects(urls []string, options ...ConnectOption) (*PrivatePr
 	if err != nil {
 		return nil, err
 	}
-	return &PrivateProjects{client: client}, nil
+	unreadable := RegisterUnreadableSubjects(metrics.New())
+	client.subjectGuard.Unreadable = unreadable
+	return &PrivateProjects{client: client, unreadable: unreadable}, nil
 }
 
 func (p *PrivateProjects) Connected() bool { return p.client.Connected() }
@@ -265,7 +280,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		}
 	}
 	var failed []error
-	onlyRewrites := true
+	onlyRewrites, counted := true, p.countedUnreadable()
 	for i, project := range slices.Concat(changed, copied, again) {
 		key, says := standing.keys[project], standing.projects[project]
 		var err error
@@ -304,11 +319,12 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		if err != nil {
 			onlyRewrites = onlyRewrites && i >= len(changed)+len(copied)
 			failed = append(failed, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err))
-			if _, answered := errors.AsType[*nats.APIError](err); !answered {
+			if _, answered := errors.AsType[*nats.APIError](err); !answered && !errors.Is(err, ErrUnreadableSubject) {
 				break
 			}
 		}
 	}
+	pass.Unreadable = p.countedUnreadable() - counted
 	if len(failed) > 0 {
 		pass.RewritesFailed = onlyRewrites
 		return pass, errors.Join(failed...)
@@ -341,13 +357,40 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	return pass, nil
 }
 
+func (p *PrivateProjects) countedUnreadable() int64 {
+	var counted int64
+	for _, series := range p.unreadable.Samples() {
+		counted += series.Value
+	}
+	return counted
+}
+
+// write puts what the database says of project over what the list read of its key: its revision at, its
+// delete marker's revision deletedAt, or neither where both are 0. A marker later than the list is a later
+// switch's, and the write leaves it. A leader that cannot open the marker's block finds no number for it and
+// takes a write at 0 alone, which replaces nothing unseen: another copy gave the list that marker.
 func (p *PrivateProjects) write(ctx context.Context, project string, at, deletedAt uint64, says ProjectPrivacy) error {
 	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
-	_, err := p.kv.UpdateWithin(ctx, project, value, at)
-	if at != 0 || deletedAt == 0 || !IsCASConflict(err) {
+	if read := cmp.Or(at, deletedAt); read != 0 {
+		_, err := p.kv.UpdateWithin(ctx, project, value, read)
+		if at == 0 && WrongLastSequenceAtZero(err) {
+			_, err = p.kv.UpdateWithin(ctx, project, value, 0)
+		}
 		return err
 	}
-	_, err = p.kv.UpdateWithin(ctx, project, value, deletedAt)
+	var refused error
+	series, subject := PrivateProjectsUnreadableSeries(), "$KV."+PrivateProjectsBucket+"."+project
+	_, err := CreateIfAbsentKeepingRead(ctx, p.client.subjectGuard, series.Stream, subject, series.Writer, func(ctx context.Context) (uint64, error) {
+		revision, err := p.kv.UpdateWithin(ctx, project, value, 0)
+		refused = err
+		return revision, err
+	})
+	if WrongLastSequenceAtZero(refused) {
+		return refused
+	}
+	if errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrChangedSinceRead) || errors.Is(err, ErrWriteUnknown) {
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
 	return err
 }
 
@@ -467,6 +510,9 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 	for {
 		listed, err := p.kv.HeldEntries(ctx, ">")
 		if err != nil {
+			if unread, ok := errors.AsType[*UnreadKeysError](err); ok {
+				pass.Unreadable = int64(len(unread.Keys))
+			}
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
 		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
