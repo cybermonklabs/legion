@@ -166,10 +166,7 @@
             "remote_cache": "grpcs://cache.example",
             "remote_upload_local_results": "true"
           },
-          "built": [
-            "//a:a_test",
-            "//a:lib"
-          ],
+          "built": ["//a:a_test", "//a:lib"],
           "failed": {},
           "tests": {
             "//a:a_test": {
@@ -197,10 +194,7 @@
             "remote_cache": "grpcs://cache.example",
             "remote_upload_local_results": "true"
           },
-          "built": [
-            "//b:b_test",
-            "//c:c_test"
-          ],
+          "built": ["//b:b_test", "//c:c_test"],
           "failed": {},
           "tests": {
             "//b:b_test": {
@@ -241,9 +235,7 @@
     {
       "label": "//b:b_test",
       "class": "sh_test",
-      "tags": [
-        "external"
-      ]
+      "tags": ["external"]
     },
     {
       "label": "//c:c_test",
@@ -267,9 +259,7 @@
         "remote_cache": "grpcs://cache.example",
         "remote_upload_local_results": "true"
       },
-      "built": [
-        "//planted:fresh_test"
-      ],
+      "built": ["//planted:fresh_test"],
       "failed": {},
       "tests": {
         "//planted:fresh_test": {
@@ -289,9 +279,7 @@
         "remote_cache": "grpcs://cache.example",
         "remote_upload_local_results": "true"
       },
-      "built": [
-        "//planted:fresh_test"
-      ],
+      "built": ["//planted:fresh_test"],
       "failed": {},
       "tests": {
         "//planted:fresh_test": {
@@ -451,10 +439,7 @@
               "remote_cache": "grpcs://cache.example",
               "remote_upload_local_results": "true"
             },
-            "built": [
-              "//a:a_test",
-              "//a:lib"
-            ],
+            "built": ["//a:a_test", "//a:lib"],
             "failed": {},
             "tests": {
               "//a:a_test": {
@@ -481,10 +466,7 @@
               "remote_cache": "grpcs://cache.example",
               "remote_upload_local_results": "true"
             },
-            "built": [
-              "//b:b_test",
-              "//c:c_test"
-            ],
+            "built": ["//b:b_test", "//c:c_test"],
             "failed": {},
             "tests": {
               "//b:b_test": {
