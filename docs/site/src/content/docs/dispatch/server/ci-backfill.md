@@ -6,7 +6,7 @@ title: CI backfill
 It reads each head that no backfill has covered since the latest activation of the [CI lane](/legion/dispatch/server/ci-lane/), and each covered head whose CI record is not whole.
 So it also reads an uncovered head whose record reads whole: if a new check suite starts on an old commit, the record can hold that suite alone, and nothing in it tells of the older results.
 It reads the head and the former heads of each open pull request, the head of each pull request merged in the last 30 days, and the newest merged commit of each open issue in each repository, however old that commit is.
-It lists those heads once, when it starts, and skips a head that is covered and whole by the time it reaches it (`ci-backfill: head whole before read`).
+It lists those heads once, when it starts, and skips a head that needs no read any more by the time it reaches it (`ci-backfill: head whole before read`).
 It reads first the heads of the open pull requests and the merged commits that open issues need, and [permits `ci-lane serve`](#the-order-and-when-a-run-is-complete) once it has read them.
 It writes no table of the record.
 With [`--compare`](#comparing-the-record-with-github) it reads nothing into the record, and names each place where the record differs from GitHub.
@@ -35,7 +35,8 @@ It does read each head that is new since then, once.
 So where a commit cannot wait for a full run that still reads old heads, stop that run, read the commit with [`--head`](#reading-one-commit), and start the full run again.
 
 The command refuses to start, in each form but `--compare`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
-It exits 2 and names the time after which it starts.
+It exits 2 then, and names the time after which it starts.
+As long as Dispatch does not answer from its record, `--needed` reads nothing and exits 0 instead.
 
 ## The order, and when a run is complete
 
@@ -127,7 +128,7 @@ It reads each of these commits that no backfill has covered since the activation
 A closed issue's page reads its results from the same record, and a full run leaves out a commit that merged more than 30 days ago.
 Run it once for an activation, before `ci-lane serve` or right after it: it does not wait for `ci-lane serve`.
 
-Both take no other flag.
+`--needed` takes no other flag, and `--needed=all` takes only `--pause-at`, `--resume-below` and `--no-event-store`.
 
 ## Starting a run
 
@@ -200,6 +201,42 @@ That is below the 60% at which the repair of lost objects stops ([CI repair](/le
 The run then exits 1, and records no full backfill if heads of the first two groups are left.
 Run it again once the stream has room, which comes only as messages reach 72 hours: the next run reads the heads that this one did not cover.
 
+The event store reads the same stream with the consumer `clickhouse-notifications`, and a long run can send more than it takes.
+So a full run, `--needed=all` and `--statuses-only` pause while the event store is behind:
+
+- The run pauses when the event store has not acknowledged 300 messages, those that still wait for it included, or when the oldest of them may be 30 seconds old.
+  The run asks before each request and before each single message, and counts the messages that it has sent since its last reading, so its own messages never make the 300.
+
+- It starts, and goes on, once there are under 150 and the oldest is under 15 seconds old.
+
+- It also pauses while the state cannot be read, a missing consumer included, and stops the installation once that has lasted 10 minutes without a break.
+  A reading that takes a second or more counts as one that failed.
+
+- While the stream has not acknowledged a message, no other message goes out, in any installation, and each of up to three repeats needs room too.
+  After the fourth attempt the run stops that installation, and counts the message as waiting until the run ends, because the stream can still store it.
+
+The run knows only the highest age that the oldest message can have: it is the time since the run last read a stream whose last message the event store has acknowledged by now.
+So a run that finds unacknowledged messages when it starts pauses for a moment.
+
+A paused run starts no request to GitHub and publishes nothing, in any installation, and reads the state about once a second.
+A page that had its turn just before the pause is still asked for, at most one in each installation, with the requests for its token, and its answer waits.
+It keeps what it has read from GitHub and publishes it when it goes on.
+The hub delivers a message to the event store again and again until the event store acknowledges it, so one message that it can never store keeps a run paused until somebody stops the run.
+Only a message that the stream has not acknowledged can still come in during a pause, and the run has counted it.
+The flags `--pause-at N` and `--resume-below N` set the two numbers of messages, 300 and 150 where they are not given, and no flag sets the two ages.
+`--resume-below` takes 10 or more, because a paused run also counts its own next message and each message that an installation gave up, and `--pause-at` must be greater than it.
+The run names its limits in its first line, and then writes one line when it pauses and one when it goes on:
+
+```
+ci-backfill: this run pauses at 300 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 150 and 15s
+ci-backfill: paused: the event store has not acknowledged <n> messages, the oldest at most <duration> old
+ci-backfill: goes on: the event store has not acknowledged <n> messages, the oldest at most <duration> old
+```
+
+`--needed` and `--head` read few commits and do not pause.
+Where nothing reads `clickhouse-notifications`, give `--no-event-store` to the forms that pause.
+The listener makes that consumer by itself, so it can exist without a reader, and then the run would never go on.
+
 ## The last line
 
 Once the CI intake has applied the answers, the command looks in the record whether each head that it read is whole now.
@@ -209,7 +246,7 @@ At the end it prints its last line:
 ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: limit <limit>; <owner>: limit <limit>
 ```
 
-`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads; with `--needed`, the merged commits that issues need), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they were covered and whole by then.
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads; with `--needed`, the merged commits that issues need), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they needed no read any more by then.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 A full run reads the status list to its end, and `--statuses-only` until it has seen every context the record holds at the head, or to its end where the record holds none, both at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 
