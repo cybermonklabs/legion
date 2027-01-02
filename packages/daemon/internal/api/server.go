@@ -104,6 +104,10 @@ type Options struct {
 	Dispatch             dispatch.Client
 	TakeTask             TaskTaker
 	DaemonURL            string
+	// ActorDaemonURL is the daemon's API as a role in an actor calls it, or empty: an agent signs
+	// its request's proof for the address it calls, so a proof signed for it passes as one signed
+	// for DaemonURL does.
+	ActorDaemonURL       string
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
@@ -296,7 +300,7 @@ func newServer(opts Options) *server {
 		source:               opts.ExperimentSource,
 		now:                  completion.now,
 		grants:               opts.Grants,
-		proofs:               newAgentProofs(opts.DaemonURL, completion.now),
+		proofs:               newAgentProofs(opts.DaemonURL, completion.now, opts.ActorDaemonURL),
 		pool:                 opts.Pool,
 		handlers:             opts.Handlers,
 		prepare:              opts.PrepareRepository,

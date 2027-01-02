@@ -23,16 +23,24 @@ const (
 )
 
 type agentProofs struct {
-	daemonURL string
-	now       func() time.Time
-	nonce     string
+	// daemonURLs are the addresses an agent may sign its request's proof for: the daemon's own,
+	// and the address roles in actors call it at, when it runs actors.
+	daemonURLs []string
+	now        func() time.Time
+	nonce      string
 
 	mu   sync.Mutex
 	used map[string]time.Time
 }
 
-func newAgentProofs(daemonURL string, now func() time.Time) *agentProofs {
-	return &agentProofs{daemonURL: strings.TrimRight(daemonURL, "/"), now: now, nonce: rand.Text(), used: map[string]time.Time{}}
+func newAgentProofs(daemonURL string, now func() time.Time, more ...string) *agentProofs {
+	urls := []string{strings.TrimRight(daemonURL, "/")}
+	for _, url := range more {
+		if url != "" {
+			urls = append(urls, strings.TrimRight(url, "/"))
+		}
+	}
+	return &agentProofs{daemonURLs: urls, now: now, nonce: rand.Text(), used: map[string]time.Time{}}
 }
 
 type proofRefusal struct {
@@ -45,9 +53,23 @@ func refusedProof(format string, args ...any) *proofRefusal {
 }
 
 func (p *agentProofs) read(r *http.Request) (requestproof.Proof, *proofRefusal) {
-	proof, err := requestproof.Read(r.Header.Get(proofHeader), r.Method, p.daemonURL+r.URL.EscapedPath())
-	if err != nil {
-		return proof, refusedProof("%v. It must be signed for %s %s", err, r.Method, p.daemonURL+r.URL.EscapedPath())
+	var proof requestproof.Proof
+	var refusal error
+	targets := make([]string, 0, len(p.daemonURLs))
+	for _, base := range p.daemonURLs {
+		target := base + r.URL.EscapedPath()
+		read, err := requestproof.Read(r.Header.Get(proofHeader), r.Method, target)
+		if err == nil {
+			proof, refusal = read, nil
+			break
+		}
+		if refusal == nil {
+			proof, refusal = read, err
+		}
+		targets = append(targets, target)
+	}
+	if refusal != nil {
+		return proof, refusedProof("%v. It must be signed for %s %s", refusal, r.Method, strings.Join(targets, " or "))
 	}
 	if proof.Nonce != p.nonce {
 		return proof, &proofRefusal{http.StatusUnauthorized, needsNonce, "sign the request again with the nonce of this answer's " + proofNonceHeader + " header"}

@@ -149,6 +149,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		WorkerStream:         workerStream,
 		OperatorRequests:     operatorRequests,
 		DaemonURL:            cfg.DaemonURL,
+		ActorDaemonURL:       actorRolesDaemonURL(cfg),
 		State:                state,
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
