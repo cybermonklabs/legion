@@ -106,7 +106,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		if read != nil {
 			answer.Read = &legionIssueRead{At: read.at.UTC(), OK: read.ok, Error: read.failure}
 		}
-		current, err = legion.ReadIssue(ctx, tx, answer.Project, key)
+		current, err = legion.ReadIssue(ctx, tx, "LINUX", key)
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}
