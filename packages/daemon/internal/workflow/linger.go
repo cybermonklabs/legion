@@ -593,8 +593,8 @@ func (e *Engine) branchStartOf(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	if newest != nil {
-		merge := e.mergeOf(issue, *newest)
-		return record.Merge{Number: merge.Number, Base: merge.Base, Head: merge.Head}, nil
+		merge, row := e.mergeOf(issue, *newest), newest.MergeSnapshot()
+		return record.Merge{Number: merge.Number, Base: cmp.Or(merge.Base, row.Base), Head: cmp.Or(merge.Head, row.Head)}, nil
 	}
 	if snapshot == nil && issue.Merge.Merged() && (issue.Merge.Repo == "" || e.sameRepository(issue.Merge.Repo, issue.Repo)) {
 		return record.Merge{Number: issue.Merge.Number, Base: issue.Merge.Base, Head: issue.Merge.Head}, nil

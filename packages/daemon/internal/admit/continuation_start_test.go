@@ -24,11 +24,11 @@ func TestAContinuationsWorkerStartsAtTheMergedBaseAndHeadOfTheRunItFollows(t *te
 	t.Parallel()
 	mergedAt := fixedNow.Add(-time.Hour)
 	for _, row := range []struct {
-		name, key string
-		merge     record.Merge
-		pull      bool
-		earlier   record.Merge
-		why       string
+		name, key      string
+		merge          record.Merge
+		pull, headless bool
+		earlier        record.Merge
+		why            string
 	}{
 		{name: "a merge that the snapshot names", key: "LEGION-1010",
 			merge: record.Merge{Number: 41, Head: strings.Repeat("41", 20), SHA: strings.Repeat("a1", 20), Base: changeBase, Repo: "acme/widgets", MergedAt: mergedAt},
@@ -40,6 +40,9 @@ func TestAContinuationsWorkerStartsAtTheMergedBaseAndHeadOfTheRunItFollows(t *te
 			earlier: record.Merge{Number: 40, Base: "main", Head: strings.Repeat("40", 20)},
 			merge:   record.Merge{Number: 43, Head: strings.Repeat("43", 20), SHA: strings.Repeat("a3", 20), Base: changeBase, Repo: "acme/widgets", MergedAt: mergedAt},
 			why:     "a change starts from the newest merge of the run that it follows, not from the merge that an earlier change started from"},
+		{name: "a merge whose snapshot names no head", key: "LEGION-1040", pull: true, headless: true,
+			merge: record.Merge{Number: 44, Head: strings.Repeat("44", 20), HeadConfirmed: true, SHA: strings.Repeat("a4", 20), Base: changeBase, Repo: "acme/widgets", MergedAt: mergedAt},
+			why:   "the merged pull request's record names its final head where the merge snapshot names none, and a start without that head gives the worker no start at all"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -63,7 +66,11 @@ func TestAContinuationsWorkerStartsAtTheMergedBaseAndHeadOfTheRunItFollows(t *te
 						t.Fatalf("record the merged pull request #%d of %s: %v", row.merge.Number, row.key, err)
 					}
 				}
-				if written, err := records.PutMergeSnapshot(ctx, tx, row.key, row.merge); err != nil || !written {
+				snapshot := row.merge
+				if row.headless {
+					snapshot.Head, snapshot.HeadConfirmed = "", false
+				}
+				if written, err := records.PutMergeSnapshot(ctx, tx, row.key, snapshot); err != nil || !written {
 					t.Fatalf("record the merge #%d of %s = %t, %v; want it written", row.merge.Number, row.key, written, err)
 				}
 			})
