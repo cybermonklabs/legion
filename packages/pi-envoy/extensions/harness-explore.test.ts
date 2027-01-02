@@ -6,7 +6,6 @@ import {
   explore,
   type HostView,
   judge,
-  type Kept,
   type MailView,
   playSteps,
   recordStep,
@@ -79,25 +78,6 @@ const CONFIGURED_ROLES = JSON.stringify({ "release-captain": [TOPICS.github] });
 const ROLE = "reviewer";
 
 type Act = Extract<ScheduleEntry, { readonly kind: "follow" | "unfollow" }>;
-
-const REPEATED_FOLLOW = [
-  "advance:4000",
-  "p1:follow:issue",
-  "p1:visit",
-  "lag:p1:-500",
-  "lag:p1:-2000",
-  "p1:dispatch-removal",
-] as const;
-
-function isRepeatedFollowLoss({ invariant, topic, read, sequence }: Kept): boolean {
-  return (
-    invariant === "followed-survives" &&
-    read === "p1's unsubscribe removed it after p1's follow" &&
-    topic !== undefined &&
-    names(expandSubscriptionTopics([ISSUE]), [topic]) &&
-    sequence.join() === REPEATED_FOLLOW.join()
-  );
-}
 
 const SCHEDULER_CHOICE = /^(call|frame|timer|advance|lag|kill):/;
 
@@ -521,23 +501,16 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     }
   );
 
-  test("the one loss that the search knows: a topic followed a second time, before a move and a clock set back twice, ends by a removal stored after it", async () => {
-    const play = async (steps: readonly string[]) => await playSteps(await opening(1), steps);
-    const kept = await play(REPEATED_FOLLOW);
-    const longer = await play([...REPEATED_FOLLOW, "advance:"]);
-    const shorter: Kept[] = [];
-    for (const at of [0, 1, 2, 4]) shorter.push(...(await play(REPEATED_FOLLOW.toSpliced(at, 1))));
-    expect({
-      known: kept.filter(isRepeatedFollowLoss).map(({ topic }) => topic),
-      others: kept.filter((each) => !isRepeatedFollowLoss(each)),
-      longer: longer.map(isRepeatedFollowLoss),
-      shorter,
-    }).toEqual({
-      known: [TOPICS.base, TOPICS.issue],
-      others: [],
-      longer: [false, false],
-      shorter: [],
-    });
+  test("a topic that is followed a second time stays where a removal stored between the two follows comes after a move and a clock set back twice", async () => {
+    const steps = [
+      "advance:4000",
+      "p1:follow:issue",
+      "p1:visit",
+      "lag:p1:-500",
+      "lag:p1:-2000",
+      "p1:dispatch-removal",
+    ];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
   });
 
   test("a follow's answer without an error that names no topic as followed counts as left out", () => {
@@ -622,11 +595,7 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     async () => {
       useRowGuard(EXPLORE_GUARD_MS);
       let runs = 0;
-      const { found } = await explore({
-        ...EXPLORE,
-        isKnown: isRepeatedFollowLoss,
-        open: () => opening(++runs),
-      });
+      const { found } = await explore({ ...EXPLORE, open: () => opening(++runs) });
       expect(found).toEqual({});
     }
   );

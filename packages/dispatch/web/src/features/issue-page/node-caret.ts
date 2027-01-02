@@ -131,7 +131,8 @@ export function tabStopsFrom(
       !box.contains(stop) ||
       stop === editable ||
       block.contains(stop) ||
-      shownBar?.contains(stop) === true
+      shownBar?.contains(stop) === true ||
+      (!editable.contains(stop) && stop.closest('[role="alert"]') !== null)
     ) {
       return true;
     }

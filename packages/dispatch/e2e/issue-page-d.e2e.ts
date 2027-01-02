@@ -44,6 +44,7 @@ import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
@@ -596,8 +597,7 @@ test("the controls are toggles with an address each, and the t chords reach them
       ["c", "conversation"],
     ] as const) {
       await focusThePage(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press(second);
+      await pressChord(page, "t", second);
       await expect(page, `t ${second} did not open ${PRESET_NAMES[view]}`).toHaveURL(
         addressOf(key, view)
       );
@@ -605,13 +605,11 @@ test("the controls are toggles with an address each, and the t chords reach them
       if (view === "conversation" || SEEDED_COUNTS[view] > 0) await expectViewTookFocus(page);
     }
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(addressOf(key, "spec"));
     await expectViewTookFocus(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page, "t s on Spec did not turn it off").toHaveURL(addressOf(key, "conversation"));
     await expect(presetToggle(page, "conversation")).toHaveAttribute("aria-pressed", "true");
 
@@ -1550,8 +1548,7 @@ test("Back after the Inbox shortcut restores Open navigation without focusing th
         await opener.focus();
         await expect(opener).toBeFocused();
         await expect(opener).toHaveAttribute("aria-expanded", "false");
-        await page.keyboard.press("g");
-        await page.keyboard.press("i");
+        await pressChord(page, "g", "i");
         await expect(page).toHaveURL((url) => url.pathname === "/");
         await inbox.expectFallback();
         await page.goBack();
