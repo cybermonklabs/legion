@@ -11,6 +11,7 @@ go_library(
         "compose_testhooks.go",
         "declared.go",
         "huma.go",
+        "issues.go",
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",
@@ -45,6 +46,7 @@ go_test(
         "declared_test.go",
         "document_members_test.go",
         "huma_test.go",
+        "issues_test.go",
         "main_test.go",
         "modules_test.go",
         "openapi_served_test.go",
@@ -58,6 +60,7 @@ go_test(
         "scratch_past_test.go",
         "scratch_rig_test.go",
         "scratch_write_test.go",
+        "selected_rule_test.go",
         "sets_test.go",
     ],
     data = [
@@ -68,6 +71,7 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         ":app",
+        "//packages/envoy/dispatchops/issues",
         "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/ciphertoken",

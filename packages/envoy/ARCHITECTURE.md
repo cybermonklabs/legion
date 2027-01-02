@@ -5434,6 +5434,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
+- `PATCH /api/v2/issues/{key}` is the one write of an issue, and the members of its body say which write it is: the fields, the state with its `reason`, a status marked with `write_id`, a verified close (`state` `done` with `request_id` and `expected_revision`), the check-in or the milestones.
+  Members of two of these writes never go together: the request is refused, names the member and writes nothing.
+  These writes answer a repeat under an `Idempotency-Key` differently, so the operation selects the rule of each request with `KeyedFor` (`routing.KeyedRule`).
+  A close takes no key, since its `request_id` says which close it is.
+  A selected rule can judge the kept answer or answer the repeat from a record of its own.
+  Where the operation's `KeptAnswer` names an issue or a project, the server refuses a request with such a rule before the handler runs, since that answer would pass the check of what the kept answer names.
+
 - A transaction that `store.Pool` begins (`Begin`, `BeginTx`) records whether it wrote, and it hands out no connection.
   A call of its `Conn` or `LargeObjects` compiles, passes `go vet` and panics when it runs, so search a change for one, and use `store.TxStatus` or `store.ConnClosed`.
   A request's write transaction has no entry point but this type.

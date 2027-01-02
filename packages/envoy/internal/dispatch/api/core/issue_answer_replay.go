@@ -170,9 +170,11 @@ func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byt
 }
 
 func answersIssue(shape RouteShape) bool {
-	switch shape.Response.(type) {
-	case model.Issue, ClaimAnswer, IssuePatchAnswer, StatusChangeAnswer:
+	switch answer := shape.Response.(type) {
+	case model.Issue, ClaimAnswer:
 		return true
+	case interface{ AnswersIssue() bool }:
+		return answer.AnswersIssue()
 	}
 	return false
 }
