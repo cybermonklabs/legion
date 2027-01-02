@@ -21,6 +21,14 @@ Each wait goes to the tape with its end, and a wait that ran out makes the resul
 `scripts/e2e/agent-view-cases.ts judge DIR` judges a tape again, without an agent.
 `scripts/e2e/agent-view-cases.ts --self-test` judges made tapes of all cases, and needs no deployment.
 
+`basic` asks the model for an answer that needs thought.
+A model can send no reasoning, and then the view has none to show.
+So the case asks the counter of the deployment, with `--reasoned`, how many answers came with reasoning, and with none the result is not known.
+
+`rewind` takes a message back while the agent writes a long answer, and not while a command runs.
+Codex counts a running command as a background job and then refuses, and Oh My Pi can end a command when the next message comes.
+`AGENT_VIEW_PROGRAM` names the program of the agent, since Claude Code and Codex cannot go back behind the first turn.
+
 Two cases need a deployment that is wrong on purpose, to show that they can fail:
 
 - `basic` must fail on an agent whose `envoy-agent` does not serve the view, since the view stays empty.

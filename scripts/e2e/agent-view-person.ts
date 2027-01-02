@@ -58,9 +58,10 @@ export class View {
   settings: Kind<"settings"> | null = null;
   earlier: string | null = null;
   refused: string | null = null;
+  newest = 0;
   replays = 0;
   private replayed = false;
-  private conversation: AgentStreamReplay["conversation"];
+  private conversation: Kind<"conversation"> | undefined;
   private readonly told = new Map<string, number>();
   private socket: WebSocket | null = null;
   private readonly watchers = new Set<() => void>();
@@ -170,24 +171,23 @@ export class View {
     }
     if (said.event === "replay") {
       const replay = said.data as AgentStreamReplay;
-      if (!this.follows(replay.conversation)) return;
+      if (replay.conversation && this.follow(replay.conversation) === "older") return;
       this.replayed = true;
       this.replays++;
       this.earlier = replay.earlier ?? null;
-      for (const frame of replay.frames)
-        if (frame.kind === "context-cleared") this.forget(frame.seq);
       for (const frame of replay.frames) this.add(frame, true, true);
     }
   }
 
-  /** As the page does: a replay of another conversation takes the place of all that came before it. */
-  private follows(next: AgentStreamReplay["conversation"]): boolean {
+  private follow(next: Kind<"conversation">): "older" | "same" | "new" {
     const now = this.conversation;
-    if (!next) return true;
-    if (now && next.seq < now.seq) return false;
+    if (now && next.seq < now.seq) return "older";
     this.conversation = next;
-    if (now ? next.id !== now.id : next.changed === true) this.forget(next.seq);
-    return true;
+    this.newest = Math.max(this.newest, next.seq);
+    this.heard({ at: Date.now(), what: "frame", frame: next, replayed: true });
+    if (now ? next.id === now.id : next.changed !== true) return "same";
+    this.forget(next.seq);
+    return "new";
   }
 
   private forget(through: number): void {
@@ -196,7 +196,14 @@ export class View {
   }
 
   private add(frame: AgentStreamFrame, newest: boolean, replayed: boolean): void {
+    if (frame.kind === "conversation") {
+      if (this.follow(frame) === "new") this.subscribe();
+      return;
+    }
     this.heard({ at: Date.now(), what: "frame", frame, replayed });
+    this.newest = Math.max(this.newest, frame.seq);
+    if (frame.kind === "conversation-cleared") this.forget(frame.seq);
+    if ("conversationSeq" in frame && frame.conversationSeq) this.forget(frame.conversationSeq);
     if (frame.kind === "message") {
       for (const old of frame.supersedes ?? []) this.rows.delete(old);
       if (newest || !this.rows.has(frame.message.id))
@@ -348,7 +355,10 @@ async function selfTest(): Promise<void> {
     async fetch(request, serving) {
       const { pathname, searchParams } = new URL(request.url);
       const { headers } = request;
-      if (headers.get("authorization") !== "Bearer person" && headers.get("x-dispatch-user") !== "ada")
+      if (
+        headers.get("authorization") !== "Bearer person" &&
+        headers.get("x-dispatch-user") !== "ada"
+      )
         return new Response("who are you", { status: 401 });
       if (pathname === "/ws/live")
         return serving.upgrade(request) ? undefined : new Response(null, { status: 400 });

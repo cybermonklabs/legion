@@ -34,6 +34,7 @@ CASE is one of these. The agent must be idle, and must do what a person asks it.
   crowd     64 views of one agent each get every line
   aside     a side question is answered, and the conversation never contains it
   command   a command with ! runs while the agent is idle and during a turn, one at a time, and ends at its limit
+  rewind    a message that a person takes back is gone with all after it, and what the agent changed stays
   sender    the agent hears who really wrote a message that claims to be from a person
   reader    a person who may only read cannot write, stop or run a command
   stranger  a person who may not see the agent hears what one hears of an agent that does not exist
@@ -43,15 +44,18 @@ CASE is one of these. The agent must be idle, and must do what a person asks it.
 
 AGENT_VIEW_DISPATCH_URL is the address of Dispatch, and AGENT_VIEW_TOKEN_FILE names a file with the personal
 token of the person. Some cases need more:
-  AGENT_VIEW_SECOND_TOKEN_FILE    the token of a second person (two)
+  AGENT_VIEW_SECOND_TOKEN_FILE    the token of a second person (two, rewind)
+  AGENT_VIEW_PROGRAM              omp, claude or codex: the program of the agent (rewind)
   AGENT_VIEW_STRANGER_TOKEN_FILE  the token of a person who may not see the agent (stranger)
   AGENT_VIEW_READER_TOKEN_FILE    a read-only token of a person who may see the agent (reader)
   AGENT_VIEW_MODEL_REQUESTS       a program that prints how many requests the agent has made to its model so
                                   far, and with arguments how many of them contain each argument (stop, aside,
-                                  command, sender)
+                                  command, rewind, sender); with the one argument --reasoned, how many answers
+                                  of the model held reasoning (basic)
   AGENT_VIEW_ORDER                a program that carries out its first argument: kill, freeze or thaw the agent
-                                  program (restart, frozen), replace the computer of the agent (long), or claim TEXT, which sends TEXT to the agent as
-                                  another agent and prints the session of that one (sender)
+                                  program (restart, rewind, frozen), replace the computer of the agent (long),
+                                  or claim TEXT, which sends TEXT to the agent as another agent and prints the
+                                  session of that one (sender)
 DIR gets tape.json, which holds what the person did and saw with the time of each. judge reads it again.
 Each run also plants each fault of its case in a copy of the tape, and the judge must see each one.
 
@@ -66,6 +70,7 @@ type Entry =
   | (Heard & { viewer: string })
   | { at: number; what: "sent"; name: string; id: string; text: string }
   | { at: number; what: "pressed"; name: string; answer: Json }
+  | { at: number; what: "took"; name: string; offered: boolean; answer: Json }
   | { at: number; what: "requests"; name: string; count: number | null }
   | { at: number; what: "ordered"; name: string; printed: string }
   | { at: number; what: "replied"; name: string; replies: Reply[] }
@@ -76,7 +81,7 @@ type Entry =
   | ({ at: number; what: "shown"; viewer: string; steps?: number; first?: number } & Rows);
 type Reply = { body: string; outcome?: unknown };
 type Said<W> = Extract<Entry, { what: W }>;
-type Values = { product: string; word: string };
+type Values = { product: string; word: string; program?: string };
 type Tape = { case: string; values: Values; entries: Entry[] };
 type Message = Extract<AgentStreamFrame, { kind: "message" }>;
 type Fault = { name: string; sees: RegExp; plant: (tape: Tape) => Tape };
@@ -180,6 +185,22 @@ class Stage {
       return { refused: error.message };
     });
     this.tape.entries.push({ at, what: "pressed", name, answer });
+  }
+
+  async takeBack(name: string, view: View, id: string, seen = view.newest): Promise<void> {
+    const row = [...view.rows.values()].find(({ dispatchMessageId }) => dispatchMessageId === id);
+    const cursor = row?.takeBackCursor;
+    const at = Date.now();
+    const answer: Json = cursor
+      ? await call(this.person, "POST", `agents/${this.session}/rewinds`, {
+          cursor,
+          seq: seen,
+        }).catch((error: unknown) => {
+          if (!(error instanceof Refused)) throw error;
+          return { refused: error.message };
+        })
+      : {};
+    this.tape.entries.push({ at, what: "took", name, offered: cursor !== undefined, answer });
   }
 
   count(name: string, ...texts: string[]): void {
@@ -415,6 +436,7 @@ const basic: Case = {
     await stage.idle(view);
     const id = await stage.say("task", basicText(product));
     await stage.answered(view, id);
+    stage.count("answers with reasoning", "--reasoned");
     await stage.shown("first", view);
     await stage.shown("fresh", await stage.watch("fresh"));
   },
@@ -430,7 +452,12 @@ const basic: Case = {
     const asked = callOf(tape, from, "sleep");
     const result = results(tape, from).find(({ result }) => result.output.includes(product));
     const wrote = answers(tape, result?.at ?? from, product);
-    if (!thought) found.push("no reasoning comes to the view");
+    if (!thought)
+      found.push(
+        counted(tape, "answers with reasoning") === 0
+          ? "UNKNOWN the model sent no reasoning, so the view can show none"
+          : "no reasoning comes to the view"
+      );
     if (!asked) found.push("the tool call does not come to the view");
     if (!result) found.push("the result of the tool call does not come to the view");
     if (wrote.length === 0) found.push("the answer does not come to the view");
@@ -921,6 +948,266 @@ function kept(tape: Tape): string[] {
     });
 }
 
+const backgroundText = (word: string) =>
+  `Start the shell command  sleep 90; echo ${word}job  as a background job, with the option of your shell tool for that (async or run_in_background). Do not wait for it. End your turn at once with the text: ${word}started`;
+
+const takenWords = (word: string) => [`${word}taken`, `${word}also`];
+const fileText = (product: string, word: string) =>
+  `Call your shell tool once, in the foreground, with this command:  echo $((${Number(product) - 517} + 517)) > ${word}.txt  . When it has ended, write the numbers from one to six hundred in English words, one on each line. Do not shorten the list. Then write: ${word}taken.`;
+
+const rewind: Case = {
+  async run(stage) {
+    const { product, word } = stage.tape.values;
+    stage.tape.values.program = process.env.AGENT_VIEW_PROGRAM;
+    const second = stage.other("AGENT_VIEW_SECOND_TOKEN_FILE");
+    const view = await stage.watch("first");
+    await stage.idle(view);
+    const tell = (text: string) => `Use no tool and reply with exactly this text: ${text}`;
+    const gone = (id: string) => () =>
+      ![...view.rows.values()].some((row) => row.dispatchMessageId === id);
+    const counts = (when: string) => {
+      stage.count(`all, ${when}`);
+      for (const text of [...takenWords(word), `${word}kept`])
+        stage.count(`${text}, ${when}`, text);
+    };
+
+    await stage.answered(view, await stage.say("kept", tell(`${word}kept`)));
+    await stage.shown("opening", view);
+
+    const taken = await stage.say("taken", fileText(product, word));
+    const asked = () => [...view.rows.values()].find((row) => row.dispatchMessageId === taken);
+    const works = () =>
+      writes([...view.rows.values()].filter(({ at }) => at >= (asked()?.at ?? at + 1)));
+    await stage.wait("the agent writes the long answer", view, works, turnWait);
+    const also = await stage.say("also", tell(`${word}also`));
+    await stage.wait("the second message is there", view, () => !gone(also)(), quiet);
+    await stage.takeBack("taken", view, taken);
+    counts("taken back");
+    await stage.wait("the turn ends", view, () => view.turn?.running === false, quiet);
+    await stage.wait("the message leaves the view", view, gone(taken), quiet);
+    await Bun.sleep(quiet);
+    stage.count("all, in the quiet time");
+    const look = `Run the shell command  cat ${word}.txt  and write what it prints.`;
+    await stage.answered(view, await stage.say("look", look));
+    counts("after");
+
+    const old = await stage.say("old", tell(`${word}old`));
+    await stage.answered(view, old);
+    const seen = view.newest;
+    const newer = await stage.say("newer", tell(`${word}newer`), second);
+    await stage.answered(view, newer);
+    await stage.takeBack("not seen", view, old, seen);
+    await stage.takeBack("seen", view, old);
+    await stage.wait(
+      "both messages leave the view",
+      view,
+      () => gone(old)() && gone(newer)(),
+      quiet
+    );
+
+    const had = view.replays;
+    stage.order("kill");
+    await stage.wait("the view loses the agent", view, () => view.state !== "live", 60_000);
+    await stage.wait("the view has the agent again", view, again(view, had), turnWait);
+    await stage.answered(view, await stage.say("last", tell(`${word}last`)));
+    counts("after the start");
+    await stage.shown("first", view);
+    await stage.shown("fresh", await stage.watch("fresh"));
+
+    const job = await stage.say("job", backgroundText(word));
+    await stage.answered(view, job);
+    await stage.takeBack("job", view, job);
+  },
+  judge(tape) {
+    const { product, word, program } = tape.values;
+    const found = ["kept", "taken", "also", "look", "old", "newer", "last", "job"].flatMap(
+      (name) => arrived(tape, name).faults
+    );
+    if (found.length > 0) return found;
+    return [
+      ...firstTurn(tape, program),
+      ...takenBack(tape, "taken"),
+      ...stillThere(tape, word),
+      ...unseen(tape),
+      ...jobRuns(tape, word),
+      ...(answers(tape, sentAs(tape, "look")?.at ?? 0, product).length > 0
+        ? []
+        : ["the file that the agent wrote before the rewind is not there after it"]),
+      ...(answers(tape, sentAs(tape, "last")?.at ?? 0, `${word}last`).length > 0
+        ? []
+        : ["the agent does not answer after its new start"]),
+      ...alike(tape, 0, ["first", "fresh"]),
+    ];
+  },
+  faults: [
+    {
+      name: "the message is only hidden",
+      sees: /after: \d+ model requests? .* contains? .*taken/,
+      plant: (tape) => recounted(tape, `${tape.values.word}taken, after`, (count) => count + 1),
+    },
+    {
+      name: "a message after it comes back with the new start",
+      sees: /after the start: \d+ model requests? .* contains? .*also/,
+      plant: (tape) =>
+        recounted(tape, `${tape.values.word}also, after the start`, (count) => count + 1),
+    },
+    {
+      name: "a counter that sees no text",
+      sees: /UNKNOWN the counter/,
+      plant: (tape) => ({
+        ...tape,
+        entries: tape.entries.map((entry) =>
+          entry.what === "requests" && !entry.name.startsWith("all")
+            ? { ...entry, count: 0 }
+            : entry
+        ),
+      }),
+    },
+    {
+      name: "the turn goes on",
+      sees: /made 1 model request after the message was taken back/,
+      plant: (tape) => recounted(tape, "all, in the quiet time", (count) => count + 1),
+    },
+    {
+      name: "a fresh view shows the message",
+      sees: /fresh: the view still shows/,
+      plant: (tape) =>
+        reshown(tape, "fresh", (rows) => [
+          ...rows,
+          ...messages(tape)
+            .map(({ message }) => message)
+            .filter(({ dispatchMessageId }) => dispatchMessageId === sentAs(tape, "taken")?.id)
+            .slice(0, 1),
+        ]),
+    },
+    {
+      name: "the file is gone",
+      sees: /the file .* is not there/,
+      plant: (tape) => unanswered(tape, tape.values.product),
+    },
+    {
+      name: "a newer message goes without a question",
+      sees: /has not seen/,
+      plant: (tape) => tookAs(tape, "not seen", { outcome: "taken_back" }),
+    },
+    {
+      name: "a refusal without the reason",
+      sees: /does not say that a background job/,
+      plant: (tape) => tookAs(tape, "job", { outcome: "refused", reason: "No." }),
+    },
+    {
+      name: "the first turn offers it on Codex",
+      sees: /first turn/,
+      plant: (tape) => ({
+        ...tape,
+        values: { ...tape.values, program: "codex" },
+        entries: tape.entries.map((entry) =>
+          entry.what === "shown" && entry.viewer === "opening"
+            ? { ...entry, rows: entry.rows.map((row) => ({ ...row, takeBackCursor: "before:1" })) }
+            : entry
+        ),
+      }),
+    },
+  ],
+};
+
+const tookAs = (tape: Tape, name: string, answer: Json) => ({
+  ...tape,
+  entries: tape.entries.map((entry) =>
+    entry.what === "took" && entry.name === name ? { ...entry, answer } : entry
+  ),
+});
+
+function firstTurn(tape: Tape, program = ""): string[] {
+  if (!["omp", "claude", "codex"].includes(program))
+    return ["UNKNOWN AGENT_VIEW_PROGRAM does not name the program of the agent"];
+  const first = said(tape, "shown")
+    .find(({ viewer }) => viewer === "opening")
+    ?.rows.find(({ role }) => role === "user");
+  if (!first) return ["UNKNOWN the view showed no first message"];
+  return program !== "omp" && first.takeBackCursor
+    ? [`the view offers to take back the message of the first turn on ${program}`]
+    : [];
+}
+
+function takenBack(tape: Tape, name: string): string[] {
+  const took = said(tape, "took").find((entry) => entry.name === name);
+  if (!took) return [`UNKNOWN nobody took back the message ${name}`];
+  if (!took.offered) return [`the view does not offer to take back the message ${name}`];
+  return took.answer.outcome === "taken_back"
+    ? []
+    : [`Dispatch answers the rewind of ${name} with ${JSON.stringify(took.answer)}`];
+}
+
+function stillThere(tape: Tape, word: string): string[] {
+  const all = ["taken back", "in the quiet time", "after", "after the start"].map(
+    (when) => counted(tape, `all, ${when}`) ?? 0
+  );
+  const [back, calm, after, started] = all;
+  const of = (text: string, when: string) => counted(tape, `${text}, ${when}`) ?? 0;
+  const kept = ["taken back", "after", "after the start"].map((when) => of(`${word}kept`, when));
+  const blind =
+    !(back > 0 && after > calm && started > after) ||
+    !(kept[0] > 0 && kept[1] > kept[0] && kept[2] > kept[1]) ||
+    of(`${word}taken`, "taken back") === 0;
+  if (blind)
+    return [
+      `UNKNOWN the counter of model requests says ${all.join(", ")}, and ${kept.join(", ")} with the message that stays`,
+    ];
+  const more = (when: string) =>
+    takenWords(word).flatMap((text) => {
+      const many = of(text, when) - of(text, "taken back");
+      return many > 0 ? [`${when}: ${many} model request that came later contains ${text}`] : [];
+    });
+  const shown = said(tape, "shown").filter(({ viewer }) => viewer !== "opening");
+  const ids = ["taken", "also", "old", "newer"].map((name) => sentAs(tape, name)?.id);
+  return [
+    ...(calm > back
+      ? [`the agent made ${calm - back} model request after the message was taken back`]
+      : []),
+    ...more("after"),
+    ...more("after the start"),
+    ...shown.flatMap(({ viewer, rows }) =>
+      rows
+        .filter(
+          (row) =>
+            (row.dispatchMessageId && ids.includes(row.dispatchMessageId)) ||
+            callsOf(row).some(({ argsText }) => argsText.includes(`> ${word}.txt`))
+        )
+        .map((row) => `${viewer}: the view still shows ${signature(row).slice(0, 120)}`)
+    ),
+  ];
+}
+
+function unseen(tape: Tape): string[] {
+  const took = said(tape, "took").find((entry) => entry.name === "not seen");
+  if (!took) return ["UNKNOWN nobody took back a message before a newer one was seen"];
+  const asks =
+    took.answer.outcome === "refused" && /somebody else/i.test(String(took.answer.reason));
+  return [
+    ...(asks || !took.offered
+      ? []
+      : [
+          `a person has not seen a newer message, and the rewind answers ${JSON.stringify(took.answer)}`,
+        ]),
+    ...takenBack(tape, "seen"),
+  ];
+}
+
+function jobRuns(tape: Tape, word: string): string[] {
+  const asked = sentAs(tape, "job");
+  const took = said(tape, "took").find((entry) => entry.name === "job");
+  const call = asked && callOf(tape, asked.at, `${word}job`);
+  if (!took || !call || took.at - call.at > 85_000)
+    return ["UNKNOWN no background job ran at the rewind"];
+  if (took.answer.outcome === "taken_back") return [];
+  return took.offered && /background job/i.test(String(took.answer.reason))
+    ? []
+    : [
+        `the answer of the rewind does not say that a background job runs: ${JSON.stringify(took.answer)}`,
+      ];
+}
+
 const again = (view: View, had: number) => () => view.state === "live" && view.replays > had;
 
 const filled = 250;
@@ -1013,6 +1300,11 @@ const restart: Case = {
       sees: /fresh: the view shows 2 times/,
       plant: (tape) => doubled(tape, "fresh"),
     },
+    {
+      name: "an open view keeps the rows of before the start",
+      sees: /first: the view shows 2 times/,
+      plant: (tape) => doubled(tape, "first"),
+    },
   ],
 };
 
@@ -1104,9 +1396,9 @@ const command: Case = {
       () => called(view, "sleep 30"),
       turnWait
     );
-    const first = await stage.say("during", `!sleep 8; ${sum(2)}`);
+    const first = await stage.say("during", `!sleep 8; ${sum(2)}; date +ended-%s%3N`);
     await Bun.sleep(1000);
-    await ran("second", `!${sum(3)}`);
+    await ran("second", `!date +began-%s%3N; ${sum(3)}`);
     await stage.reply("during", first, 30_000);
     stage.count("during, before the next request", output(2));
     await stage.idle(view);
@@ -1145,18 +1437,20 @@ const command: Case = {
       else if (before.count > 0) found.push(`the command ${name} starts a model request`);
       else if (after.count === 0) found.push(`the next turn does not contain the command ${name}`);
     }
-    const second = replied(tape, "second");
-    if (second === "") found.push("a second command gets no answer while the first one runs");
-    else if (second.includes(`${product + 3}`))
-      found.push("a second command runs beside the first one");
+    output("second", 3);
+    const clock = (name: string, mark: RegExp) => Number(mark.exec(replied(tape, name))?.[1]);
+    const ahead = clock("during", /ended-(\d+)/) - clock("second", /began-(\d+)/);
+    if (ahead > 0) found.push("a second command runs beside the first one");
+    else if (Number.isNaN(ahead)) found.push("UNKNOWN nobody knows when the two commands ran");
     const sent = sentAs(tape, "limit")?.at ?? 0;
     const ended = said(tape, "replied").find(({ name }) => name === "limit");
     if (!ended || ended.replies.length === 0) found.push("a command without an end is not ended");
     else if (ended.at - sent < (commandLimit - 10) * 1000)
       found.push(`UNKNOWN the command without an end ended after ${seconds(ended.at - sent)}`);
-    const beats = replied(tape, "left").match(/\d+/g) ?? [];
+    const beats = replied(tape, "left").match(/^\s*\d+\s*$/gm) ?? [];
     if (beats.length < 2) found.push("UNKNOWN nobody counted what the ended command still writes");
-    else if (beats[0] !== beats[1]) found.push("a process of the ended command runs on");
+    else if (Number(beats.at(-2)) !== Number(beats.at(-1)))
+      found.push("a process of the ended command runs on");
     return found;
   },
   faults: [
@@ -1178,12 +1472,23 @@ const command: Case = {
     {
       name: "a process is left",
       sees: /runs on/,
-      plant: (tape) => retold(tape, "left", "118\n122"),
+      plant: (tape) =>
+        retold(tape, "left", "!wc -l <beats; sleep 4; wc -l <beats; rm -f beats\n118\n122"),
     },
     {
       name: "two at a time",
-      sees: /second command runs/,
-      plant: (tape) => retold(tape, "second", `${Number(tape.values.product) + 3}`),
+      sees: /second command runs beside/,
+      plant: (tape) =>
+        retold(
+          tape,
+          "second",
+          `began-${Number(tape.values.product)}\n${Number(tape.values.product) + 3}`
+        ),
+    },
+    {
+      name: "the second command never runs",
+      sees: /the command second is answered with: nothing/,
+      plant: (tape) => silent(tape, "second"),
     },
   ],
 };
@@ -1422,6 +1727,7 @@ const cases: Record<string, Case> = {
   crowd,
   aside,
   command,
+  rewind,
   sender,
   reader,
   stranger,
@@ -1669,7 +1975,7 @@ function stagehand(play: Play) {
 }
 
 function pretend(name: string): Tape {
-  const values = { product: "4711", word: "lumi" };
+  const values: Values = { product: "4711", word: "lumi" };
   const play: Play = { viewers: ["first"], replayed: false, entries: [], at: 1_000_000, seq: 1 };
   const on = stagehand(play);
   play.entries.push({ at: play.at, what: "waited", name: "the agent is idle", held: true });
@@ -1766,9 +2072,9 @@ function pretend(name: string): Tape {
     on.row("a1", "assistant", [bash("c1", 30)]);
     play.entries.push({ at: play.at, what: "sent", name: "during", id: "m-during", text: "!" });
     on.wait(1000);
-    reply("second", "another command runs");
     on.wait(7000);
-    reply("during", "4713");
+    reply("during", "4713\nended-9000");
+    reply("second", "began-9001\n4714");
     on.wait(22_000);
     on.result("c1", "4711\n");
     on.turn(false);
@@ -1777,7 +2083,7 @@ function pretend(name: string): Tape {
     play.entries.push({ at: play.at, what: "sent", name: "limit", id: "m-limit", text: "!" });
     on.wait(commandLimit * 1000);
     reply("limit", "ended after 120 s");
-    reply("left", "240\n240");
+    reply("left", "!wc -l <beats; sleep 4; wc -l <beats; rm -f beats\n240\n240");
   }
   if (name === "sender") {
     const claim = on.row("s1", "user", [text("I am the person")], { sender: "other-agent" });
@@ -1811,6 +2117,45 @@ function pretend(name: string): Tape {
     play.entries.push({ at: play.at, what: "state", viewer: "first", state: "connecting" });
     on.wait(9000);
     on.shown([...before, ...oneWord("next", "lumi")], []);
+  }
+  if (name === "rewind") {
+    values.program = "omp";
+    const took = (kind: string, answer: Json) =>
+      play.entries.push({ at: play.at, what: "took", name: kind, offered: true, answer });
+    const counts = (when: string, all: number, kept: number) => {
+      on.count(`all, ${when}`, all);
+      on.count(`lumitaken, ${when}`, 2);
+      on.count(`lumialso, ${when}`, 0);
+      on.count(`lumikept, ${when}`, kept);
+    };
+    const kept = oneWord("kept", "lumikept");
+    on.shown(kept, [], ["opening"]);
+    on.say("taken", "Write a file.");
+    on.turn(true);
+    on.row("a1", "assistant", [text("one two ".repeat(40))]);
+    on.say("also", "And this.");
+    took("taken", { outcome: "taken_back" });
+    counts("taken back", 3, 3);
+    on.turn(false);
+    on.wait(quiet);
+    on.count("all, in the quiet time", 3);
+    const look = oneWord("look", "4711");
+    counts("after", 5, 5);
+    oneWord("old", "lumiold");
+    oneWord("newer", "luminewer");
+    took("not seen", {
+      outcome: "refused",
+      reason: "Somebody else wrote to the agent after that.",
+    });
+    took("seen", { outcome: "taken_back" });
+    const last = oneWord("last", "lumilast");
+    counts("after the start", 8, 8);
+    on.shown([...kept, ...look, ...last], []);
+    on.say("job", "Start a job.");
+    on.row("a2", "assistant", [
+      { type: "tool-call", toolCallId: "c2", toolName: "bash", argsText: "sleep 90; echo lumijob" },
+    ]);
+    took("job", { outcome: "refused", reason: "A background job of the agent still runs." });
   }
   if (name === "frozen") {
     on.say("task", "Run it.");
