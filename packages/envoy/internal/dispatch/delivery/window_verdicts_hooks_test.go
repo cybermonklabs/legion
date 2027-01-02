@@ -624,7 +624,7 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 			if !slices.Equal(read, []string{"acme/other"}) {
 				t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
 			}
-			other, err := ReadWindow(t.Context(), r.pool, "acme/other")
+			other, err := readWindowOf(t.Context(), r.pool, "acme/other")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1037,7 +1037,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 
 func windowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatalf("ReadWindow: %v", err)
 	}
@@ -1079,7 +1079,7 @@ func windowFree(n int) string {
 	return fmt.Sprintf("success No ready pull request of higher delivery rank conflicts with #%d", n)
 }
 
-// The snapshot carries strict check successes at the current head. ReadWindow
+// The snapshot carries strict check successes at the current head. readWindow
 // also carries GitHub's ordinary mergeability answer for the retained facts.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()

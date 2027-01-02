@@ -459,8 +459,9 @@ func TestASendPastAPlantedCopyFollowsItsRoleToTheNextHolder(t *testing.T) {
 	rig.plants(t, agent, marshalListenerEnvelope(t, first.forwarded()), first.msgID(agent))
 
 	delivery := *rig.deps.delivery
-	forward := delivery.forwardRole
+	forward, publish := delivery.forwardRole, delivery.publishAutomaticEnvelope
 	var moves sync.Once
+	move := func() { moves.Do(func() { rig.claimed(t, next, passRole, "INFRA") }) }
 	delivery.forwardRole = func(ctx context.Context, subject string, sent contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		wait, err := forward(ctx, subject, sent, msgID, timeout, keep)
 		if err != nil {
@@ -468,9 +469,14 @@ func TestASendPastAPlantedCopyFollowsItsRoleToTheNextHolder(t *testing.T) {
 		}
 		return func() (bus.StoredAck, error) {
 			ack, err := wait()
-			moves.Do(func() { rig.claimed(t, next, passRole, "INFRA") })
+			move()
 			return ack, err
 		}, nil
+	}
+	delivery.publishAutomatic = func(ctx context.Context, session, subject string, sent contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		ack, err := publish(ctx, session, subject, sent, msgID, keep)
+		move()
+		return ack, err
 	}
 	rig.deps.delivery = &delivery
 	for _, what := range []string{"the send", "its repeat on another listener"} {

@@ -152,7 +152,7 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 			near := apitest.CreateSearchIssue(t, handler, "VRRK", nearTitle, "")
 			far := apitest.CreateSearchIssue(t, handler, "VRRK", farTitle, "")
 			apitest.ProcessAllPending(t, database, embedder)
-			apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			apitest.MarkMeaningVectorsFillDone(t, database)
 			core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 			read := func(t *testing.T, suffix string) ([]string, string, testserver.StoredSearchRecord) {
 				t.Helper()
@@ -301,7 +301,6 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 	ctx := t.Context()
 	issue := apitest.CreateInteractionIssue(t, handler, "STALE", "A "+word+" survey", spec)
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "A comment of the "+word+" naming "+removed+".")
-	message := searchIssueMessage(t, handler, issue.Key, "alice", "A message of the "+word+" naming "+removed+".")
 	apitest.DrainSearchItems(t, ctx, database)
 
 	var sent []rerank.Input
@@ -314,14 +313,14 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 		t.Helper()
 		sent = nil
 		page := apitest.SearchResponse(t, handler, url.Values{"q": {word}}.Encode())
-		if page.RerankFallback != "" || len(page.Results) < 3 {
-			t.Fatalf("want the issue, its comment and its message reranked: %+v", page)
+		if page.RerankFallback != "" || len(page.Results) < 2 {
+			t.Fatalf("want the issue and its comment reranked: %+v", page)
 		}
 		texts := map[string]string{}
 		for _, input := range sent {
 			texts[input.Kind] = input.Text
 		}
-		for _, kind := range []string{"issue", "comment", "message"} {
+		for _, kind := range []string{"issue", "comment"} {
 			if _, found := texts[kind]; !found {
 				t.Fatalf("the provider got no %s among %+v", kind, sent)
 			}
@@ -371,13 +370,12 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 	t.Run("a write of each kind the index has not caught up with", func(t *testing.T) {
 		apitest.RequireEdit(t, "drop the key from the comment",
 			apitest.EditCommentAs(t, handler, comment, "A comment of the "+word+" naming nothing.", nil, nil))
-		apitest.EditIssueMessage(t, handler, message, "A message of the "+word+" naming nothing.", "alice")
 		if _, err := database.Pool.Exec(ctx,
 			`update issues set title = $2, updated_at = clock_timestamp() where key = $1`,
 			issue.Key, "A "+word+" survey, renamed"); err != nil {
 			t.Fatalf("rename the issue: %v", err)
 		}
-		for kind, id := range map[string]string{"comment": comment, "message": message, "issue": issue.Key} {
+		for kind, id := range map[string]string{"comment": comment, "issue": issue.Key} {
 			requireQueued(t, kind, id, true)
 		}
 		var indexed int
@@ -385,8 +383,8 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 			`select count(*) from search_items where text like '%' || $1 || '%'`, removed).Scan(&indexed); err != nil {
 			t.Fatalf("count the indexed rows that still hold %s: %v", removed, err)
 		}
-		if indexed != 2 {
-			t.Fatalf("search_items holds %d rows naming %s; want the comment's and the message's, the rows the worker has not rewritten", indexed, removed)
+		if indexed != 1 {
+			t.Fatalf("search_items holds %d rows naming %s; want the comment's, the row the worker has not rewritten", indexed, removed)
 		}
 		texts := providerTexts(t)
 		for kind, text := range texts {
@@ -397,10 +395,8 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 		if want := "A " + word + " survey, renamed"; !strings.Contains(texts["issue"], want) || !strings.Contains(texts["issue"], "lantern") {
 			t.Errorf("the provider's issue text is %q; want the current title %q and the specification, though its indexed row is older than the issue", texts["issue"], want)
 		}
-		for _, kind := range []string{"comment", "message"} {
-			if !strings.Contains(texts[kind], "naming nothing") {
-				t.Errorf("the provider's %s text is %q; want the written text the answer is cut from", kind, texts[kind])
-			}
+		if !strings.Contains(texts["comment"], "naming nothing") {
+			t.Errorf("the provider's comment text is %q; want the written text the answer is cut from", texts["comment"])
 		}
 	})
 
@@ -460,7 +456,7 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 		{Kind: "document", ID: "doc-1", Owner: model.SearchOwner{Kind: "issue", Key: "OWN-1"}, Snippet: "first document"},
 		{Kind: "comment", ID: "comment-1"},
 		{Kind: "document", ID: "doc-2", Owner: model.SearchOwner{Kind: "issue", Key: "OWN-1"}, Snippet: "second document", Rank: 0.23},
-		{Kind: "message", ID: "tail"},
+		{Kind: "comment", ID: "tail"},
 	}
 	*searchkit.SearchPageInputsForTest(page) = []rerank.Input{
 		{Kind: "issue", OwnerKey: "KEY-1"},
@@ -542,8 +538,8 @@ func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) 
 		fallback, outcome string
 	}{
 		{"no end", "", nil, []string{"THREE-1", "TWO-1", "ONE-1"}, "", "reranked"},
-		{"the caller's deadline", "deadline", nil, fused, core.SearchOutcomeTimedOutForTest, core.SearchOutcomeTimedOutForTest},
-		{"the caller gone", "cancel", context.Canceled, nil, "", searchkit.SearchOutcomeCanceledForTest},
+		{"the caller's deadline", "deadline", nil, fused, core.SearchOutcomeTimedOut, core.SearchOutcomeTimedOut},
+		{"the caller gone", "cancel", context.Canceled, nil, "", core.SearchOutcomeCanceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -607,12 +603,12 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 		order                       []int
 		failure                     error
 	}{
-		{"a refusal", echo, searchkit.SearchOutcomeFailedForTest, "reason=http http_status=401", http.StatusUnauthorized, nil, nil},
-		{"a failure that names a word", planted, searchkit.SearchOutcomeFailedForTest, "reason=http http_status=500", http.StatusInternalServerError, nil, nil},
-		{"an answer of another shape", echo, searchkit.SearchOutcomeFailedForTest, "reason=decode", http.StatusOK, nil, nil},
-		{"no answer in time", "", core.SearchOutcomeTimedOutForTest, "reason=timed_out", 0, nil, nil},
-		{"an order that is not the page's", "", searchkit.SearchOutcomeFailedForTest, "reason=bad_order", 0, []int{0, 0}, nil},
-		{"an error that holds the service's words", "", searchkit.SearchOutcomeFailedForTest, "reason=failed", 0, nil,
+		{"a refusal", echo, core.SearchOutcomeFailed, "reason=http http_status=401", http.StatusUnauthorized, nil, nil},
+		{"a failure that names a word", planted, core.SearchOutcomeFailed, "reason=http http_status=500", http.StatusInternalServerError, nil, nil},
+		{"an answer of another shape", echo, core.SearchOutcomeFailed, "reason=decode", http.StatusOK, nil, nil},
+		{"no answer in time", "", core.SearchOutcomeTimedOut, "reason=timed_out", 0, nil, nil},
+		{"an order that is not the page's", "", core.SearchOutcomeFailed, "reason=bad_order", 0, []int{0, 0}, nil},
+		{"an error that holds the service's words", "", core.SearchOutcomeFailed, "reason=failed", 0, nil,
 			fmt.Errorf("rerank: the service answered %s", planted)},
 		{"an answer", `{"results":[{"index":1},{"index":0}]}`, "", "", http.StatusOK, nil, nil},
 	} {
@@ -643,7 +639,7 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 				t.Fatal(err)
 			}
 			ranker := core.SearchReranking{Client: client, Timeout: time.Minute}
-			if tc.outcome == core.SearchOutcomeTimedOutForTest {
+			if tc.outcome == core.SearchOutcomeTimedOut {
 				ranker.Timeout = 200 * time.Millisecond
 			}
 			if tc.order != nil || tc.failure != nil {
@@ -694,7 +690,7 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 	if !held {
 		t.Fatal("no kind document")
 	}
-	for listsName, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+	for listsName, lists := range map[string]searchkit.SearchKeywordLists{"a list for each kind": kindLists, "the one list": oneList} {
 		for _, kinds := range []searchkit.SearchKinds{0, documents} {
 			off := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists}))
 			on := searchkit.SearchParametersStatementsForTest(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Kinds: kinds, Lists: lists, Rerank: true}))
@@ -888,15 +884,15 @@ func TestABareRunIDIsNotReranked(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	host := apitest.CreateInteractionIssue(t, handler, "RUNID", "Harbour logbook", "Daily entries.").Key
 	holders := seedSearchMessages(t, database, host, 30)
-	if written, err := database.Pool.Exec(t.Context(), `update messages set body = 'Run ' || $2 || ' passed at the quay.' where id::text = any($1::text[])`,
+	if written, err := database.Pool.Exec(t.Context(), `update comments set body = 'Run ' || $2 || ' passed at the quay.' where id::text = any($1::text[])`,
 		holders, runID); err != nil || written.RowsAffected() != int64(len(holders)) {
-		t.Fatalf("write the run ID into %d messages: %v, %d rows", len(holders), err, written.RowsAffected())
+		t.Fatalf("write the run ID into %d comments: %v, %d rows", len(holders), err, written.RowsAffected())
 	}
 	apitest.ProcessAllPending(t, database, embedder)
 	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{
 		{"a bare run ID", url.Values{"q": {runID}}, false},
 		{"its second page", url.Values{"q": {runID}, "offset": {"20"}}, false},
-		{"a bare run ID among named kinds", url.Values{"q": {runID}, "kind": {"message"}}, true},
+		{"a bare run ID among named kinds", url.Values{"q": {runID}, "kind": {"comment", "ask"}}, true},
 		{"a run ID in prose", url.Values{"q": {prose}}, true},
 	})
 }
@@ -912,14 +908,14 @@ func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
 	})
 	host := apitest.CreateInteractionIssue(t, handler, "RUNVEC", "Harbour logbook", "Daily entries.").Key
 	holders := seedSearchMessages(t, database, host, 30)
-	if written, err := database.Pool.Exec(t.Context(), `update messages set body = 'Run ' || $2 || ' passed at the quay.' where id::text = any($1::text[])`,
+	if written, err := database.Pool.Exec(t.Context(), `update comments set body = 'Run ' || $2 || ' passed at the quay.' where id::text = any($1::text[])`,
 		holders, runID); err != nil || written.RowsAffected() != int64(len(holders)) {
-		t.Fatalf("write the run ID into %d messages: %v, %d rows", len(holders), err, written.RowsAffected())
+		t.Fatalf("write the run ID into %d comments: %v, %d rows", len(holders), err, written.RowsAffected())
 	}
 	apitest.ProcessAllPending(t, database, embedder)
-	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
-	for _, query := range []url.Values{{"q": {runID}}, {"q": {runID}, "kind": {"message"}}} {
+	for _, query := range []url.Values{{"q": {runID}}, {"q": {runID}, "kind": {"comment", "ask"}}} {
 		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search/results?"+query.Encode(), "alice", "rerank-exact-vectors-test"))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%v: the search answered %d %s", query, response.Code, response.Body.String())
@@ -933,7 +929,7 @@ func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
 	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{
 		{"a bare run ID", url.Values{"q": {runID}}, false},
 		{"its second page", url.Values{"q": {runID}, "offset": {"20"}}, false},
-		{"a bare run ID among named kinds", url.Values{"q": {runID}, "kind": {"message"}}, true},
+		{"a bare run ID among named kinds", url.Values{"q": {runID}, "kind": {"comment", "ask"}}, true},
 		{"a run ID in prose", url.Values{"q": {prose}}, true},
 	})
 }

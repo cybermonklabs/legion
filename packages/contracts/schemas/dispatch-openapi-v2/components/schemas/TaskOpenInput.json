@@ -6,6 +6,10 @@
       },
       "type": "array"
     },
+    "hand_back": {
+      "$ref": "#/components/schemas/TaskHandback",
+      "description": "Asks for the hand-back act, which gives a held task back open, in one write, after its team stops before the one launch it reserved starts. Only the executing team's proven daemon sends it, with its team run, an empty ended list and the release ID it uses on a retry."
+    },
     "release_id": {
       "type": "string"
     },

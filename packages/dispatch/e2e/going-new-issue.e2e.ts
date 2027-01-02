@@ -1,5 +1,5 @@
-/** @stack real the bar creates an issue and the row re-reads what the server stored, its messages
- *  and its results */
+/** @stack real the bar creates an issue and the row re-reads what the server stored, its first
+ *  comment and its results */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import {
   createIssue,
@@ -7,11 +7,12 @@ import {
   getIssue,
   getIssueArtifactText,
   getIssueResults,
-  listIssueMessages,
+  listComments,
   listIssues,
-  replyToMessageDelivery,
+  replyToCommentDelivery,
   setNewIssueSettings,
 } from "./api";
+import { openedTurnThread } from "./editor";
 import { type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
@@ -99,20 +100,23 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     await expect
       .poll(async () => (await getSentMessages()).map((message) => message.target_session))
       .toEqual([session]);
-    const messages = await listIssueMessages(key);
-    expect(messages.map((message) => message.message.body)).toEqual([words]);
-    const first = messages[0];
+    const comments = await listComments(key);
+    expect(comments.map((comment) => comment.body)).toEqual([words]);
+    const first = comments[0];
     if (first === undefined) {
-      throw new Error("the issue holds no message to answer");
+      throw new Error("the issue holds no comment to answer");
     }
-    await replyToMessageDelivery(
-      first.message.id,
+    await replyToCommentDelivery(
+      first.id,
       { attempt: 1, body: "Taking the rota now." },
       { id: session, kind: "session" }
     );
 
     await page.goto(`/issues/${key}/conversation`);
-    await expect(page.getByText("Taking the rota now.")).toBeVisible();
+    const turn = page.locator(`[data-turn="comment:${first.id}"]`);
+    await expect(
+      (await openedTurnThread(page, turn)).getByText("Taking the rota now.")
+    ).toBeVisible();
   } finally {
     await context.close();
   }
@@ -177,7 +181,7 @@ test("the Search offer retries its first message through an outbox lease gap und
     });
     const key = new URL(refused.url()).pathname.split("/")[4] ?? "";
     expect(key).toMatch(/^CORE-\d+$/);
-    expect(await listIssueMessages(key)).toEqual([]);
+    expect(await listComments(key)).toEqual([]);
     expect(await getSentMessages()).toEqual([]);
     await expect
       .poll(() => attempts.length, { message: "the browser reissued the refused Search POST" })
@@ -196,16 +200,18 @@ test("the Search offer retries its first message through an outbox lease gap und
     const created = await secondAnswer;
     expect(created.status()).toBe(201);
     await expect(page).toHaveURL(new RegExp(`/issues/${key}$`));
-    const messages = await listIssueMessages(key);
-    expect(messages.map(({ message }) => message.body)).toEqual([words]);
-    expect(await created.json()).toMatchObject({ id: messages[0]?.message.id });
+    const comments = await listComments(key);
+    expect(comments.map((comment) => comment.body)).toEqual([words]);
+    const mentions = comments.map((comment) => comment.mentions?.map(({ target }) => target));
+    expect(mentions).toEqual([[`session:${session}`]]);
+    expect(await created.json()).toMatchObject({ id: comments[0]?.id });
     await expect
       .poll(async () => ({
-        deliveries: (await listIssueMessages(key))[0]?.message.deliveries,
+        deliveries: (await listComments(key))[0]?.deliveries,
         sends: await getSentMessages(),
       }))
       .toMatchObject({
-        deliveries: [{ attempt: 1, state: "sent" }],
+        deliveries: [{ attempt: 1, state: "sent", target: `session:${session}` }],
         sends: [
           {
             controller_delivery: "search",
@@ -246,7 +252,7 @@ test("with the session cleared the issue is still made and the bar says no conve
     expect((await getIssue(key)).labels).toEqual([label]);
     expect(((await getIssueResults(key)).checks ?? []).map((check) => check.text)).toEqual([words]);
 
-    expect(await listIssueMessages(key)).toHaveLength(0);
+    expect(await listComments(key)).toHaveLength(0);
     expect(await getSentMessages()).toHaveLength(0);
     expect((await getIssue(key)).route).toBeNull();
   } finally {

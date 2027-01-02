@@ -1,13 +1,13 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -216,8 +216,7 @@
+@@ -254,8 +254,7 @@
  func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign, error) {
  	log := s.Stores.Log
  	s.limit = nil
--	if start := lookStart(s.Place); log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() &&
+-	if start := look.StartOf(s.Place); log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() &&
 -		(start.Seq > log.LossThrough || start.Seq == log.LossThrough && start.Seq == s.Place.LogSeq) {
 +	if log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() {
  		return nil, nil
  	}
- 	stands, verdict, err := judge.Limit(ctx, log.LossThrough, log.At)
+ 	stands, sign, err := log.atLimit(ctx, judge)

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -12,38 +14,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-const keyFillControlVersion = 20261229080302
-
 func requireKeyFillPaused(t *testing.T, database *Store, when string, want bool) {
 	t.Helper()
 	var paused bool
 	if err := database.Pool.QueryRow(t.Context(), `select paused from key_fill_control`).Scan(&paused); err != nil || paused != want {
 		t.Errorf("%s, key_fill_control.paused = %t (%v), want %t", when, paused, err, want)
-	}
-}
-
-func TestTheMigrationPausesTheKeyFillWhereADatabaseHoldsRows(t *testing.T) {
-	t.Parallel()
-	for name, row := range map[string]struct {
-		table  string
-		values map[string]any
-	}{
-		"no row":    {},
-		"a project": {"projects", map[string]any{"key": "ALPHA"}},
-		"an issue":  {"issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"}},
-		"an event":  {"events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "carol"}}},
-		"a session": {"agent_sessions", map[string]any{"id": "held"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			before := migrationBefore(t, keyFillControlVersion)
-			database := openMigratedTestStore(t, before)
-			if row.table != "" {
-				plant(t, database, row.table, row.values)
-			}
-			migrateAbove(t, database, before, latestVersion)
-			requireKeyFillPaused(t, database, "after the migration over a database with "+name, row.table != "")
-		})
 	}
 }
 

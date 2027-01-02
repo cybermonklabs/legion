@@ -387,6 +387,47 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
+	for _, row := range []struct {
+		name, native string
+		withoutURLs  bool
+		withoutCut   bool
+		want         []string
+		refusal      []string
+	}{
+		{name: "none"},
+		{name: "three", native: " hub-3, hub-4 ,hub-5", want: []string{"hub-3", "hub-4", "hub-5"}},
+		{name: "without the servers", native: "hub-3", withoutURLs: true, refusal: []string{"BROKER_NATIVE_NATS_SERVER_NAMES", "BROKER_NATIVE_NATS_URLS"}},
+		{name: "with the cut switched off", native: "hub-3", withoutCut: true, refusal: []string{"BROKER_NATIVE_NATS_SERVER_NAMES is set", "BROKER_NATS_SERVER_NAMES is not"}},
+		{name: "one of today's", native: "hub-3,hub-1", refusal: []string{"BROKER_NATIVE_NATS_SERVER_NAMES entry 2", "a name of BROKER_NATS_SERVER_NAMES too"}},
+		{name: "an empty name", native: "hub-3,,hub-5", refusal: []string{"BROKER_NATIVE_NATS_SERVER_NAMES entry 2"}},
+		{name: "a name twice", native: "hub-3,hub-3", refusal: []string{"BROKER_NATIVE_NATS_SERVER_NAMES entry 2"}},
+	} {
+		t.Run("the new servers' names: "+row.name, func(t *testing.T) {
+			e := full()
+			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
+			e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
+			if !row.withoutCut {
+				e["BROKER_NATS_SERVICES"] += cut
+				e["BROKER_NATS_SERVER_NAMES"], e["NATS_SERVICE_TOKEN_FILE"] = "hub-0,hub-1,hub-2", token
+			}
+			if !row.withoutURLs {
+				e["BROKER_NATIVE_NATS_URLS"] = "nats://new.example:4222"
+			}
+			e["BROKER_NATIVE_NATS_SERVER_NAMES"] = row.native
+			cfg, err := Load(env(e))
+			if row.refusal == nil {
+				if err != nil || !slices.Equal(cfg.NATS.NativeServerNames, row.want) || len(cfg.NATS.ServerNames) != 3 {
+					t.Fatalf("read the new servers' names %q beside %q with the error %v, want %q", cfg.NATS.NativeServerNames, cfg.NATS.ServerNames, err, row.want)
+				}
+				return
+			}
+			for _, name := range row.refusal {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("want a refusal naming %s, got %v", name, err)
+				}
+			}
+		})
+	}
 	t.Run("an Envoy URL and its account token file", func(t *testing.T) {
 		e := validEnv()
 		e["BROKER_ENVOY_URL"] = "https://listener.example"

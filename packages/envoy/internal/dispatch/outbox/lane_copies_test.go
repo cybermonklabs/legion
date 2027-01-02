@@ -259,13 +259,16 @@ func TestACopyThatTheSessionFormPlacesGoesInItsLanesBatch(t *testing.T) {
 	}{
 		{"on the form", laneReader, laneReadsOn(true).subject, contracts.AgentSubject("TT", laneReader), true, true},
 		{"an addressed answer on the form", laneReader, laneReadsOn(true).subject, contracts.AgentSubject("TT", laneReader), true, false},
-		{"for a session that the form cannot name", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false, true},
+		{"for a session that the form cannot name, of an event that records no recipient", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged logtest.Recorder
 			logtest.SetDefault(t, &logged)
 			scene := newLaneScene(t)
 			scene.outbox.deps.SessionCopyForm = true
+			if !tc.onForm {
+				scene.broker.LeaveRecipients()
+			}
 			topics, appendTo := laneSubjectsOf("ask.answered"), (*laneScene).appendAnsweredTo
 			if tc.routine {
 				topics, appendTo = laneSubjects(), (*laneScene).appendCopiedTo

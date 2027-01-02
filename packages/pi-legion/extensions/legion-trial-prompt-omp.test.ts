@@ -102,7 +102,7 @@ async function requestsWithTrialText(
       providers: [{ provider: "openai", models: ["gpt-6.2-sol"], api: "openai-responses" }],
       prompt: `Work ${ISSUE}.`,
       answer: (url, body) => {
-        if (url.pathname === `/api/v1/issues/${ISSUE}`) {
+        if (url.pathname === `/api/v2/issues/${ISSUE}`) {
           return Response.json({ key: ISSUE, assignee: ASSIGNEE });
         }
         if (url.pathname !== "/openai/responses") return undefined;

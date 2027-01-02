@@ -34,7 +34,7 @@ const silentSinceAntiJoinSQL = `(select min((r.payload->>'recorded_at')::timesta
 // and the session's post in another thread, each after every reminder, and a reminder to another
 // session after the last post.
 //
-// GET /issues/{key}/check-in must answer that time, and SilentSinceSQL must agree with the first
+// GET /issues/{key}?include=check_in must answer that time, and SilentSinceSQL must agree with the first
 // form. Its plan must handle rows in number linear in the history and read only the reminders after
 // the session's last post. The first form fails the plan check: it holds each reminder against the
 // posts, so its rows grow with the square of the history.

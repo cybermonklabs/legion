@@ -3,80 +3,14 @@ package core
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-func VersionPrefix(version ApiVersion) string {
-	if version == ApiV2 {
-		return "/api/v2"
-	}
-	return "/api/v1"
-}
-
-type Successor struct {
-	Method  string
-	Pattern string
-	Query   string
-	Path    map[string]string
-	Deleted bool
-	None    string
-	Threads string
-}
-
-func SuccessorIs(method, target string, bindings ...string) Successor {
-	pattern, query, _ := strings.Cut(target, "?")
-	next := Successor{Method: method, Pattern: pattern, Query: query}
-	for _, binding := range bindings {
-		name, value, _ := strings.Cut(binding, "=")
-		if next.Path == nil {
-			next.Path = map[string]string{}
-		}
-		next.Path[name] = value
-	}
-	return next
-}
-
-func DeletedFor(method, target string, bindings ...string) Successor {
-	next := SuccessorIs(method, target, bindings...)
-	next.Deleted = true
-	return next
-}
-
-func (next Successor) WhenNone(pattern string) Successor {
-	next.None = pattern
-	return next
-}
-
-// ThreadsAt names the route that answers ?order=activity of a list whose other forms next answers.
-func (next Successor) ThreadsAt(pattern string) Successor {
-	next.Threads = pattern
-	return next
-}
-
-var (
-	jsonBodyLimit   = BodyLimitOf(MaxJSONRequestBytes, ErrJSONTooLarge)
-	UploadBodyLimit = BodyLimitOf(KeyedBodyMax, ErrUploadTooLarge)
-)
-
-func BodyLimitOf(bytes int64, tooLarge *apicode.Refused) routing.BodyLimit {
-	return routing.BodyLimit{Bytes: bytes, Code: tooLarge.Code, Message: tooLarge.Message}
-}
-
-func BodyLimitRefusal(limit routing.BodyLimit) *apicode.Refused {
-	switch {
-	case limit.Code.IsZero():
-		return nil
-	case limit == UploadBodyLimit:
-		return ErrUploadTooLarge
-	}
-	return Errorf(limit.Code, "%s", limit.Message)
-}
 
 type RouteRow struct {
 	Method       string
@@ -98,12 +32,13 @@ type RouteRow struct {
 	Position     routing.PositionField
 	CrossProject bool
 
-	Query       any
-	Body        routing.RequestBody
-	Shape       RouteShape
-	Refusals    []apicode.Refusal
-	RefusalForm routing.RefusalForm
-	List        routing.ListBounds
+	Query    any
+	Body     routing.RequestBody
+	Shape    RouteShape
+	Refusals []apicode.Refusal
+	List     routing.ListBounds
+	Orders   []keyset.Order
+	OwnPage  routing.OwnPage
 
 	Authorities             []routing.AuthorityRule
 	CreatesCredential       bool
@@ -115,6 +50,8 @@ type RouteRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
+	OnRequestPool           bool
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
@@ -130,7 +67,6 @@ type RouteRow struct {
 	ResultsScope            bool
 	DeploysScope            bool
 	TargetsPathIssue        bool
-	SendsOnLaterPost        bool
 	OutsideTeam             routing.OutsideTeam
 
 	CLI        []routing.CLIBinding
@@ -140,13 +76,16 @@ type RouteRow struct {
 	BodyLimit              routing.BodyLimit
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
+	SessionOwnsKey         bool
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
+	KeptAnswer             routing.KeptAnswer
 	NoSession              bool
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
+	KeepsDecision          func(r *http.Request, owner, key string) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
 	Recovery               RecoveryRoute
@@ -179,6 +118,8 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	}
 }
 
+// ApiRoute is one route of the server at one version of the API. Hooks are the lookups that the binding
+// of a module's operation gives its layers; a row has none.
 type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion
@@ -186,13 +127,16 @@ type ApiRoute struct {
 	TestHook  TestHookMark
 	Entries   []CaseEntry `json:"-" dispatch:"private"`
 
-	StoresNothing bool       `json:"-" dispatch:"private"`
-	Columns       bool       `json:"-" dispatch:"private"`
-	OfRow         RowAddress `json:"-" dispatch:"private"`
-	Called        RowAddress `json:"-" dispatch:"private"`
-	SwitchReads   string     `json:"-" dispatch:"private"`
-	Ref           RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
+	// HumaReads says that Huma reads the route's request, behind every layer: the decoder then keeps what
+	// the layers look at, and refuses no query.
+	HumaReads     bool          `json:"-" dispatch:"private"`
+	StoresNothing bool          `json:"-" dispatch:"private"`
+	Columns       bool          `json:"-" dispatch:"private"`
+	OfRow         RowAddress    `json:"-" dispatch:"private"`
+	Called        RowAddress    `json:"-" dispatch:"private"`
+	SwitchReads   string        `json:"-" dispatch:"private"`
+	Ref           RouteRef      `json:"-" dispatch:"private"`
+	Hooks         routing.Hooks `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {

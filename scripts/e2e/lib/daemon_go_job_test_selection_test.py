@@ -22,11 +22,13 @@ def rule(name, kind, *, test=None, **lists):
 
 
 def service_test(name, *services, gotags):
-    """The three rules of a Go test that runs beside services: its binary, its runner and itself."""
+    """The three rules of a Go test that runs beside services: its binary, its runner and itself, whose args
+    name the binary ahead of the Go arguments, as bazel/go/test_pipeline.bzl writes them."""
     label = f"{PACKAGE}:{name}"
     return [rule(f"{label}_inner", "go_test", srcs=[f"{label}.go"], tags=["ci-inner"], gotags=gotags),
             rule(f"{label}_runner", "sh_test", srcs=["//bazel/go:wrapper.sh"], data=[f"{label}_inner"], tags=["manual"]),
-            rule(label, "service_test", test=f"{label}_runner", data=[f"{label}_inner"], services=list(services))]
+            rule(label, "service_test", test=f"{label}_runner", data=[f"{label}_inner"], services=list(services),
+                 args=[f"$(rootpath :{name}_inner)"])]
 
 
 class SelectionTest(unittest.TestCase):

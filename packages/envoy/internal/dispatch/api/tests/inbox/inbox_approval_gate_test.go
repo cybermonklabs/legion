@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -174,12 +175,16 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	createGateProjects(t, handler)
 
 	seeded := map[string]gateSeeded{}
+	kindOf := map[string]string{}
 	var threads []apitest.MarkedV2
 	add := func(seed gateSeed, title, kind string) string {
 		t.Helper()
 		item := seedGateIssue(t, handler, seed, title)
 		key := item.issue.Key
-		seeded[key] = item
+		seeded[key], kindOf[key] = item, kind
+		if kind == "message" {
+			kindOf[key] = "comment"
+		}
 		threads = append(threads, apitest.ThreadV2(seedGateReply(t, handler, key, kind)))
 		return key
 	}
@@ -240,11 +245,11 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			}
 		}
 		readPage("/api/v2/me/inbox?waiting_on=anyone", "question", "approval")
-		readPage("/api/v2/me/threads?state=inbox", "ask", "comment", "message")
+		readPage("/api/v2/me/threads?state=inbox", "ask", "comment")
 		if got := testserver.DismissV2(t, handler, database, "alice", threads...); got != len(threads) {
 			t.Fatalf("dismissed %d threads, want %d", got, len(threads))
 		}
-		readPage("/api/v2/me/threads?state=dismissed", "ask", "comment", "message")
+		readPage("/api/v2/me/threads?state=dismissed", "ask", "comment")
 		if got := apitest.RestoreV2(t, handler, "alice", threads...); got != len(threads) {
 			t.Fatalf("restored %d threads, want %d", got, len(threads))
 		}
@@ -269,6 +274,26 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 				target, len(small.statements), len(small.trips), len(large.statements), len(large.trips))
 		}
 		t.Logf("GET %s: 3 and 12 rows each took %d statements in %d round trips", target, len(small.statements), len(small.trips))
+	}
+	for key, kind := range kindOf {
+		for _, route := range []string{"/api/v1/me/replies", "/api/v2/me/threads"} {
+			target := route + "?state=inbox&issue=" + key
+			response := apitest.CountedGet(t, handler, target)
+			apitest.RequireGateStatus(t, response, http.StatusOK)
+			body := apitest.DecodeBody[struct {
+				Rows  []apitest.GateReadRow `json:"rows"`
+				Items []apitest.GateReadRow `json:"items"`
+			}](t, response)
+			rows := append(body.Rows, body.Items...)
+			trips, batched := counter.TakeBatched()
+			if len(rows) != 1 || rows[0].Kind != kind {
+				t.Fatalf("GET %s returned %+v, want one %q row", target, rows, kind)
+			}
+			sent := slices.Contains(batched, inboxsql.PageCheckIns) || slices.Contains(trips, inboxsql.PageCheckIns)
+			if want := kind == "comment"; sent != want {
+				t.Fatalf("GET %s, a page of one %s thread, sent the check-in lookup: %v, want %v", target, kind, sent, want)
+			}
+		}
 	}
 }
 
@@ -352,8 +377,15 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 		trips, batched := counter.TakeBatched()
 		return apitest.DecodeBody[apitest.MyThreadsV2](t, response), trips, batched
 	}
-	details := func(trips, batched, want []string) []string {
+	details := func(trips, batched, want []string, labeled bool) []string {
 		t.Helper()
+		extra := 0
+		if labeled {
+			if len(batched) == 0 || batched[len(batched)-1] != labelfold.IssueLabelsQuery {
+				t.Fatalf("want the page's details batch to end with the statement of its issues' labels; got %q", batched)
+			}
+			batched, extra = batched[:len(batched)-1], 1
+		}
 		if len(batched) < len(want)+1 || !slices.Equal(batched[len(batched)-len(want)-1:len(batched)-1], want) ||
 			!strings.Contains(batched[len(batched)-1], titleQuery) {
 			t.Fatalf("want the page's details batch to end with %q and the title statement; got %q", want, batched)
@@ -367,8 +399,8 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 				batches = append(batches, trip)
 			}
 		}
-		if len(batches) != 2 || batches[1] != "batch of "+strconv.Itoa(len(want)+1)+" statements" {
-			t.Fatalf("want the page's batch and one details batch of %d statements, got %q", len(want)+1, trips)
+		if len(batches) != 2 || batches[1] != "batch of "+strconv.Itoa(len(want)+1+extra)+" statements" {
+			t.Fatalf("want the page's batch and one details batch of %d statements, got %q", len(want)+1+extra, trips)
 		}
 		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
 	}
@@ -381,7 +413,8 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 			issue < 0 || len(page.Items[issue].ApprovalGate) == 0 {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Items)
 		}
-		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions})
+		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks,
+			inboxsql.GateVersions, inboxsql.PageCheckIns}, true)
 	}
 	mixed("s1")
 	const title = "The canary checker"
@@ -393,7 +426,7 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	if total := apitest.ThreadsTotalV2(t, empty); len(empty.Items) != 0 || total == 0 {
 		t.Fatalf("want an empty cut of a mixed list: rows=%d total=%d", len(empty.Items), total)
 	}
-	if unbatched := details(trips, batched, []string{inboxsql.MyReplyAnswers}); !slices.Equal(unbatched, withoutBatch) {
+	if unbatched := details(trips, batched, []string{inboxsql.MyReplyAnswers}, false); !slices.Equal(unbatched, withoutBatch) {
 		t.Fatalf("the empty cut of a mixed list must read no gate and send what the full page sends besides: trips=%q, want %q",
 			unbatched, withoutBatch)
 	}

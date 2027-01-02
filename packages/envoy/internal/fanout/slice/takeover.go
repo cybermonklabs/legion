@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
@@ -48,19 +50,21 @@ type Look interface {
 }
 
 // Entries gives the stored list entries that a slice starts from, as the session records keep them: for each
-// session of the slice, and for each name whose replacement chain can lead into it, the newest entry at or
-// below place, and every one above it that the records name. An error with an Unread() []string method names
-// the sessions for which an entry could not be read, beside the entries that could.
+// session of the slice, for each name whose replacement chain can lead into it, and for each name to which a
+// handover of such a session leads, the newest entry at or below place, and every one above it that the records
+// name. An error with an Unread() []string method names the sessions for which an entry could not be read,
+// beside the entries that could.
 type Entries interface {
 	Entries(ctx context.Context, slice int, logID string, place uint64) ([]StoredList, error)
 }
 
 // Takeover is what Take reads from. Claim gives the slice's claim once its write has been answered. Look
 // gives the look at the log under the identity that Take found. History is asked for a session whose row
-// names only lists above the place; its error can name unread sessions as that of Entries does. Lists reads the
-// entry that a row names and Entries lacks. Waits, which can be nil, hears what the slice owes as far as it is known
-// before a Runner can answer, each time that Take comes further or tries again: with the cause in Stopped while
-// Take waits for one.
+// names only lists above the place, and for one whose row names a handover that Entries lacks; its error can
+// name unread sessions as that of Entries does. Lists reads the entry that a row names and Entries lacks.
+// Waits, which can be nil, hears what the slice owes as far as it is known before a Runner can answer, each time
+// that Take comes further or tries again: with the cause in Stopped while Take waits for one. Finds, which can
+// be nil too, hears each fault that Take meets, since no Runner counts it.
 type Takeover struct {
 	Claim          func(ctx context.Context, slice int) (state.Owner, error)
 	Kept           Kept
@@ -71,6 +75,23 @@ type Takeover struct {
 	Lists          ListDecoder
 	Log, Mailboxes jetstream.JetStream
 	Waits          func(Owing)
+	Finds          func(Fault)
+}
+
+// Fault is a fault of fan-out's own state that a takeover meets.
+type Fault int
+
+const (
+	// FormRefused is a stored row, mark or place that its own form refuses.
+	FormRefused Fault = iota + 1
+	// PlaceLost is a slice without a place that is no new slice.
+	PlaceLost
+)
+
+func (d Takeover) finds(fault Fault) {
+	if d.Finds != nil {
+		d.Finds(fault)
+	}
 }
 
 // Take claims a slice and reads what Run starts from. It reads nothing before the claim is answered: what a
@@ -101,7 +122,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	}
 	start.tell(d, "")
 	start.LogTime = log.at.Add(-time.Since(start.Taken))
-	if start.Stores, err = settleLosses(ctx, cfg, d); err != nil {
+	if err := start.awaitLosses(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
 	if err := start.readKept(ctx, cfg, d); err != nil {
@@ -112,6 +133,9 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	}
 	start.tell(d, "")
 	start.dropEarlierStays()
+	if err := start.oweUnderUnknownLog(ctx, d); err != nil {
+		return Start{}, err
+	}
 	if err := start.readAges(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
@@ -120,10 +144,14 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 }
 
 func (s *Start) readPlace(ctx context.Context, cfg Config, d Takeover) error {
-	place, _, err := d.Kept.ReadPlace(ctx, cfg.Slice)
+	place, revision, err := d.Kept.ReadPlace(ctx, cfg.Slice)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil
+	case err != nil && revision != 0:
+		slog.ErrorContext(ctx, "fanout: a slice's place is not readable, so the slice waits", "slice", cfg.Slice, "revision", revision, "error", err)
+		d.finds(FormRefused)
+		return err
 	case err != nil:
 		return err
 	}
@@ -154,6 +182,9 @@ func (s *Start) readRows(ctx context.Context, cfg Config, d Takeover) error {
 		case err != nil:
 			return err
 		case entry.Kind == state.BehindEntry && entry.Err != nil:
+			slog.ErrorContext(ctx, "fanout: a mark is not readable, so its slice waits",
+				"slice", cfg.Slice, "session", entry.Session, "revision", entry.Revision, "error", entry.Err)
+			d.finds(FormRefused)
 			return fmt.Errorf("slice: the mark of %s on revision %d: %w", entry.Session, entry.Revision, entry.Err)
 		case entry.Kind == state.BehindEntry && entry.Ended:
 			delete(s.Behind, entry.Session)
@@ -162,6 +193,7 @@ func (s *Start) readRows(ctx context.Context, cfg Config, d Takeover) error {
 		case entry.Err != nil:
 			slog.ErrorContext(ctx, "fanout: a row is not readable and counts as missing",
 				"slice", cfg.Slice, "session", entry.Session, "revision", entry.Revision, "error", entry.Err)
+			d.finds(FormRefused)
 			s.Rows[entry.Session] = Row{Revision: entry.Revision}
 		default:
 			s.Rows[entry.Session] = Row{Row: entry.Row, Revision: entry.Revision}
@@ -199,7 +231,7 @@ func (s *Start) lookAtPlace(ctx context.Context, cfg Config, d Takeover, judge L
 }
 
 func (s *Start) lookFromStart(ctx context.Context, judge Look) (*native.FanoutSign, error) {
-	start := lookStart(s.Place)
+	start := look.StartOf(s.Place)
 	if start.Seq == s.Place.LogSeq {
 		return nil, nil
 	}
@@ -222,20 +254,28 @@ func (s *Start) lookFromStart(ctx context.Context, judge Look) (*native.FanoutSi
 func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign, error) {
 	log := s.Stores.Log
 	s.limit = nil
-	if start := lookStart(s.Place); log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() &&
+	if start := look.StartOf(s.Place); log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() &&
 		(start.Seq > log.LossThrough || start.Seq == log.LossThrough && start.Seq == s.Place.LogSeq) {
 		return nil, nil
 	}
-	stands, verdict, err := judge.Limit(ctx, log.LossThrough, log.At)
+	stands, sign, err := log.atLimit(ctx, judge)
+	s.limit = stands
+	return sign, err
+}
+
+// atLimit compares the last number that the log's loss value has proved. It gives the message that stands there, or the
+// note of a loss.
+func (s Store) atLimit(ctx context.Context, judge Look) (*look.Known, *native.FanoutSign, error) {
+	stands, verdict, err := judge.Limit(ctx, s.LossThrough, s.At)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	case verdict == look.Sign:
-		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, ""), nil
+		return nil, signAt(look.Known{LogID: s.ID(), Seq: s.LossThrough, StoredAt: s.At.UnixNano()}, ""), nil
 	case verdict == look.NoLoss:
-		s.limit = &stands
+		return &stands, nil, nil
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func (s *Start) dropEarlierStays() {
@@ -248,11 +288,43 @@ func (s *Start) dropEarlierStays() {
 			delete(s.Behind, session)
 		case list.Raw != nil:
 			s.Behind[session] = native.FanoutBehind{
-				LogID: s.Place.LogID, LogSeq: max(lookStart(s.Place).Seq+1, list.firstSeq()), List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: s.Place.LogID,
+				LogID: s.Place.LogID, LogSeq: max(look.StartOf(s.Place).Seq+1, list.firstSeq()), List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: s.Place.LogID,
 				ListWriteID: list.Entry.WriteID, ListCountFrom: list.firstSeq(), Change: list.Entry.Change, Reason: mark.Reason, OwesSince: mark.OwesSince,
 			}
 		}
 	}
+}
+
+// oweUnderUnknownLog sends each mark that counts under a log that the present one does not name, as after two
+// recoveries, to the log's first message, by the lists that stand there. Its session is owed the gap, unless the log
+// still holds everything from the marked message on.
+func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
+	var first *route.Message
+	for session, mark := range s.Behind {
+		of, complete := look.ParseIdentity(mark.LogID)
+		if _, known := s.Stores.Log.Bound(of); complete && known {
+			continue
+		}
+		if first == nil {
+			log, err := storeOf(ctx, d.Log, bus.Stream)
+			if err != nil {
+				return err
+			}
+			m, err := messageAt(ctx, d, log.first)
+			if err != nil {
+				return err
+			}
+			m.Seq = max(log.first, 1)
+			first = &m
+		}
+		if first.StoredAt == 0 || mark.LogAt < first.StoredAt {
+			since := (&behind{mark: mark, written: s.markWritten[session]}).owedSince().Since
+			mark.OwesSince = min(cmp.Or(mark.OwesSince, since), since)
+		}
+		mark.LogID, mark.LogSeq, mark.LogAt = s.Stores.Log.ID(), first.Seq, first.StoredAt
+		s.Behind[session] = mark
+	}
+	return nil
 }
 
 func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {
@@ -260,7 +332,7 @@ func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {
 		ages, err := readAges(ctx, d.Kept, clockNow())
 		if err == nil {
 			var next route.Message
-			if next, err = messageAt(ctx, d, lookStart(s.Place).Seq+1); err == nil {
+			if next, err = messageAt(ctx, d, look.StartOf(s.Place).Seq+1); err == nil {
 				s.ages, s.next = ages, next.StoredAt
 				return nil
 			}

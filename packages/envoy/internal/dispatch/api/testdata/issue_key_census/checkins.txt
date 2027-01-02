@@ -1,9 +1,4 @@
 checkins.checkInClockInput offset_seconds none
-checkins.checkInInput interval_hours none
-checkins.checkInInput prompt none
-checkins.checkInInput session_id none
-checkins.checkInInput state none
-checkins.checkInInput thread_id none
 checkins.recordCheckInReminderInput actor.act.agent none
 checkins.recordCheckInReminderInput actor.act.run none
 checkins.recordCheckInReminderInput actor.act.scopes[] none

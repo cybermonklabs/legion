@@ -123,7 +123,7 @@ func publishedEventAt(t *testing.T, database *dispatchstore.Store, eventID int64
 	t.Helper()
 	var published *time.Time
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_at from events where id = $1`, eventID).Scan(&published); err != nil {
+		`select published_at from event_delivery where id = $1`, eventID).Scan(&published); err != nil {
 		t.Fatalf("read event %d: %v", eventID, err)
 	}
 	return published

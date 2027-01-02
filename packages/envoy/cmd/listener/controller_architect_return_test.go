@@ -739,7 +739,7 @@ func appendArchitectReturnFact(t *testing.T, database *dispatchstore.Store, reci
 func markArchitectFixturePublished(t *testing.T, database *dispatchstore.Store, id int64, subject string) {
 	t.Helper()
 	_, err := database.Pool.Exec(testwait.Context(t),
-		`update events set published_at = now(), published_destinations = array[$2::text] where id = $1`, id, subject)
+		`update event_delivery_state set published_at = now(), published_destinations = array[$2::text] where id = $1`, id, subject)
 	require.NoError(t, err)
 }
 

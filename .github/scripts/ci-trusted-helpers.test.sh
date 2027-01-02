@@ -89,6 +89,55 @@ git -C "$origin" update-ref refs/pull/12/merge "$removes_source_merge"
 adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new_base" -p "$head" -m merge)
 git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
 
+cp "$script_dir/../../bazel/check-inventory.sh" "$origin/bazel/"
+cat > "$origin/bazel/bazel_patterns.py" <<'PY'
+from pathlib import Path
+
+
+class RuleGraph:
+    @classmethod
+    def load(cls, output):
+        Path(output).touch()
+        return cls()
+
+    def tests(self):
+        return ["a test"]
+PY
+cat > "$origin/bazel/test-inventory.sh" <<'SH'
+status=0
+: > "$LEGION_INVENTORY_FINDINGS"
+while IFS= read -r name; do
+  if grep -qxF -- "$name" bazel/refused_names.py; then
+    printf '{"file": "", "message": "%s is refused"}\n' "$name" | tee -a "$LEGION_INVENTORY_FINDINGS"
+    status=1
+  fi
+done < bazel/names.txt
+echo "test inventory: complete"
+exit "$status"
+SH
+printf 'must not come\n' > "$origin/bazel/refused_names.py"
+printf 'stands on the base\n' > "$origin/bazel/names.txt"
+sound_base=$(commit 'a checker that accepts what stands on the base')
+
+git -C "$origin" checkout -q -b breaks-checker
+printf 'proposed source\n' > "$origin/proposed.txt"
+printf 'stands on the base\nmust not come\n' > "$origin/bazel/refused_names.py"
+break_merge=$(merge_of "$sound_base" "$(commit 'the checker refuses what stands on the base')" 16)
+
+printf 'stands on the base\nmust not come\n' > "$origin/bazel/refused_names.py"
+checker_base=$(commit 'a checker that refuses what stands on its own base')
+
+git -C "$origin" checkout -q -b repairs-checker
+printf 'proposed source\n' > "$origin/proposed.txt"
+printf 'must not come\n' > "$origin/bazel/refused_names.py"
+repair_merge=$(merge_of "$checker_base" "$(commit 'the checker accepts what stands on the base')" 14)
+
+git -C "$origin" checkout -q -b loosens-checker repairs-checker
+: > "$origin/bazel/refused_names.py"
+printf 'must not come\n' >> "$origin/bazel/names.txt"
+printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
+loosen_merge=$(merge_of "$checker_base" "$(commit 'the checker accepts a new fault too')" 15)
+
 job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base'
   'Check test inventory beside Build and test')
 python3 -B - "$workflow" "$script_dir/../../REPO.bazel" "$work" "${job_steps[@]}" <<'PY'
@@ -132,7 +181,7 @@ for index, name in enumerate(sys.argv[4:]):
 
 # The background inventory is the foreground step's pull request inventory without the comparison:
 # each of its lines is one of the foreground step's, in that order, and each line of the foreground
-# step's pull request checkout, checker swap and inventory is one of its lines.
+# step's pull request checkout and inventory is one of its lines.
 foreground = [line.strip() for line in named_step("Check test inventory against the comparison base")["run"].splitlines()]
 beside_step = named_step("Check test inventory beside Build and test")
 beside = [line.strip() for line in beside_step["run"].splitlines()]
@@ -142,9 +191,8 @@ remaining = iter(foreground)
 extra = [line for line in commands if line not in remaining]
 if extra:
     sys.exit(f"The background inventory runs a line that the foreground step does not, or out of its order: {extra[0]!r}")
-pull_request_only = {'if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then', "inventory_checkout=$tree"}
-checkout_and_swap = foreground[foreground.index("checker_paths() {"):foreground.index('chmod +x "$inventory_bazel"') + 1]
-missing = [line for line in checkout_and_swap if line and not line.startswith("#") and line not in pull_request_only
+own_checkout = foreground[foreground.index("tree=$scratch/source"):foreground.index('chmod +x "$inventory_bazel"') + 1]
+missing = [line for line in own_checkout if line and not line.startswith("#") and line != "inventory_checkout=$tree"
            and line not in commands]
 if missing:
     sys.exit(f"The background inventory lacks the foreground step's pull request line {missing[0]!r}")
@@ -307,7 +355,7 @@ refused() {
   check "the root holds the expected commit" "$(is "$(root_commit "$case")" "$want_root")"
   tested_tree_kept "$case"
 }
-ran='the trusted helper ran with the trusted module on the proposed source'
+ran='the trusted helper ran with the proposed module on the proposed source'
 inventories() { grep -cF "$ran" "$work/$1/output" || true; }
 in_foreground() {
   check "the inventory runs once ($1)" "$(is "$(inventories "$1")" 1)"
@@ -407,9 +455,10 @@ check "the step fetches three times" "$(is "$(wc -l < "$broken/attempts")" 3)"
 check "the step fails" "$(is "$gave_up" failed)"
 check "the step makes no checkout" "$(is "$([[ -e $broken/root/.worktrees ]] || echo none)" none)"
 
+beside_build=(LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid)
+
 echo "case: Build and test runs on the build service"
-run_job beside 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
-  ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid
+run_job beside 7 "$new_base" "$merge" "${beside_build[@]}"
 check "the job passes" "$(is "$(<"$work/beside/status")" 0)"
 check "the foreground step leaves the inventory to the background step" \
   "$(contains "$(<"$work/beside/output")" 'the next step checks the test inventory beside it.')"
@@ -423,8 +472,7 @@ check "without sudo the background step keeps the priority of its step" \
 check "without sudo it changes no priority" "$(is "$(grep -c '^priority: ' "$work/beside/output" || true)" 0)"
 
 echo "case: beside Build and test on a runner with sudo"
-run_job beside-sudo 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
-  ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid "PATH=$work/priority/sudo:$PATH"
+run_job beside-sudo 7 "$new_base" "$merge" "${beside_build[@]}" "PATH=$work/priority/sudo:$PATH"
 check "the job passes" "$(is "$(<"$work/beside-sudo/status")" 0)"
 check "the inventory runs once" "$(is "$(inventories beside-sudo)" 1)"
 check "with sudo it changes no priority either" "$(is "$(grep -c '^priority: ' "$work/beside-sudo/output" || true)" 0)"
@@ -514,6 +562,23 @@ check "the compiler's bazel-bin comes from the server that built it" \
   "$(is "$(call_wrapper "$tree_b" true info bazel-bin)" "target|$wrapper_workspace|--output_base=$base_compiler info bazel-bin")"
 check "a caller that names an output base keeps it" \
   "$(is "$(call_wrapper "$tree_a" true --batch --output_base=/own query //...)" "inventory|$tree_a|--batch --output_base=/own query //...")"
+
+echo "case: the pull request breaks a checker, which then refuses what stands on the base"
+run_job breaks-checker 16 "$sound_base" "$break_merge" "${beside_build[@]}"
+check "the job fails" "$(is "$(<"$work/breaks-checker/status")" 1)"
+check "the pull request's own checker names what it refuses" \
+  "$(contains "$(<"$work/breaks-checker/output")" 'stands on the base is refused')"
+
+echo "case: the pull request repairs a checker that refuses what stands on the base"
+run_job repairs-checker 14 "$checker_base" "$repair_merge" "${beside_build[@]}"
+check "the job passes" "$(is "$(<"$work/repairs-checker/status")" 0)"
+
+echo "case: the pull request loosens a checker and adds what the base's checker refuses"
+run_job loosens-checker 15 "$checker_base" "$loosen_merge" "${beside_build[@]}"
+check "the job fails" "$(is "$(<"$work/loosens-checker/status")" 1)"
+check "the base's checker names the new fault alone" \
+  "$(is "$(grep '^::error::' "$work/loosens-checker/output")" \
+    "::error::The checker of $checker_base finds in this tree, compared with $checker_base: must not come is refused")"
 
 echo "case: the merge commit's first parent is outside the target branch"
 run_job outside 8 "$new_base" "$outside_merge"

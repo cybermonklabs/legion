@@ -127,7 +127,7 @@ func TestAnArchitectFactWaitsWhileItsArchitectHandedItBackOnEitherForm(t *testin
 				IssueKey: new("TT-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.ChildStatusEventPayload{ChildKey: "TT-2", From: "todo", To: "in_progress"},
 			})
-			exec(`update events set owed_keys = $2 where id = $1`, fact.ID, []string{model.OwedIssueArchitect})
+			exec(`update event_delivery_state set owed_keys = $2 where id = $1`, fact.ID, []string{model.OwedIssueArchitect})
 			exec(`insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, handover, processed_at)
 			      values ('stream', 6, $1, $2, true, now())`, fact.ID, row.subject)
 			deps := Deps{Store: database, ControllerDeliveryGate: true}

@@ -19,7 +19,7 @@ import (
 
 func TestMeaningVectorUnkeyedRepairBesideProductDeletesLeavesNoCopy(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"comment", "message", "document"} {
+	for _, kind := range []string{"comment", "document"} {
 		for _, first := range []string{"repair", "delete"} {
 			t.Run(kind+"/"+first+" first", func(t *testing.T) {
 				t.Parallel()
@@ -31,12 +31,9 @@ func TestMeaningVectorUnkeyedRepairBesideProductDeletesLeavesNoCopy(t *testing.T
 				case "comment":
 					id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A note"}, "alice")).ID
 					windowKind, owner, target = "comment_block", "comment/"+id, "/api/v1/comments/"+id
-				case "message":
-					id = apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "A message"}, "alice")).ID
-					windowKind, owner, target = "message_block", "message/"+id, "/api/v1/messages/"+id
 				case "document":
 					id = apitest.EmptyDocument(t, handler, issue.Key, "Empty notes").ID
-					windowKind, owner, target = "document_block", id, "/api/v1/artifacts/"+id
+					windowKind, owner, target = "document_block", id, "/api/v2/artifacts/"+id
 				}
 				apitest.SeedExec(t, database, "remove the fixture's unembedded window", `delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2`, windowKind, owner)
 				apitest.SeedExec(t, database, "one source and its copy", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
@@ -81,7 +78,7 @@ func TestMeaningVectorUnkeyedRepairBesideProductDeletesLeavesNoCopy(t *testing.T
 					return pid
 				}
 				atBarrier := func() (int, bool) {
-					pid := waitingFor(int(store.BackendPID(barrier)))
+					pid := waitingFor(int(store.ConnForTest(barrier).PgConn().PID()))
 					return pid, pid != 0
 				}
 				if first == "repair" {
@@ -143,7 +140,7 @@ func TestMeaningVectorDocumentRemovalRefusesCommentsAndQuestions(t *testing.T) {
 			} else {
 				apitest.SeedExec(t, database, "add a document question", `insert into asks (artifact_id, author, question) values ($1::uuid, '{"kind":"user","id":"alice"}', 'Question?')`, document.ID)
 			}
-			response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice")
 			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "ARTIFACT_NOT_UNTOUCHED") {
 				t.Fatalf("removal with %s: %d %s", kind, response.Code, response.Body.String())
 			}

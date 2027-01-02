@@ -128,9 +128,12 @@ test("the selection bar stands centred on the column of the list it marks, clear
             (overlapTop + overlapBottom) / 2
           )
         : document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      if (hit === null || overlaps) return navigation.contains(hit);
+      const over = hit.getBoundingClientRect();
       return (
-        hit !== null &&
-        (overlaps ? navigation.contains(hit) : hit === navigation.previousElementSibling)
+        getComputedStyle(hit).position === "fixed" &&
+        over.width === innerWidth &&
+        over.height === innerHeight
       );
     }, NAVIGATION_DRAWER);
     if (!covered)

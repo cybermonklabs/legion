@@ -306,6 +306,15 @@ type drivenRead[T any] struct {
 	Armed []time.Time
 }
 
+// One answer mints the installation's token and the others wait for it, on no clock. So a simulation
+// whose time moves only once every answer waits on its clock needs the token before it starts.
+func (h *harness) mintToken(r *Reconciler) {
+	h.t.Helper()
+	if _, _, err := r.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
+		h.t.Fatalf("mint the installation token the answers share: %v", err)
+	}
+}
+
 func (h *harness) replica() *Reconciler {
 	h.t.Helper()
 	limits := ratelimit.New(h.pool)

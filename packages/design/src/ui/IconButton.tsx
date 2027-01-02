@@ -8,9 +8,14 @@ interface IconCount {
   readonly unit: string;
 }
 
-export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby"> & {
+export type IconButtonProps = Omit<
+  PressProps,
+  "aria-label" | "aria-labelledby" | "aria-pressed"
+> & {
+  readonly "aria-pressed"?: never;
   readonly label: string;
   readonly icon: IconName;
+  readonly filled?: boolean;
 } & SquareLook &
   ({ readonly count: IconCount; readonly "aria-description"?: never } | { readonly count?: never });
 
@@ -18,6 +23,7 @@ export function IconButton({
   label,
   icon,
   count,
+  filled = false,
   variant = "ghost",
   fill,
   "aria-description": description,
@@ -25,7 +31,6 @@ export function IconButton({
 }: IconButtonProps) {
   const shown = count !== undefined && count.value > 0 ? count : undefined;
   const look: SquareLook = variant === "secondary-small" ? { variant } : { fill, variant };
-  const filled = props["aria-pressed"] === true;
   const drawn =
     variant === "secondary-small" ? (
       <span className="*:inline-block *:size-[1em]">

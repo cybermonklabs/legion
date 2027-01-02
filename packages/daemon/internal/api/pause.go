@@ -234,6 +234,10 @@ func PauseStateTx(ctx context.Context, tx pgx.Tx, project string, now time.Time)
 	if err != nil {
 		return nil, nil, err
 	}
+	held, err = pause.AppendHeldTaskStarts(ctx, tx, held, p.ID, now)
+	if err != nil {
+		return nil, nil, err
+	}
 	return pausedViewOf(p, stops, held), nil, nil
 }
 

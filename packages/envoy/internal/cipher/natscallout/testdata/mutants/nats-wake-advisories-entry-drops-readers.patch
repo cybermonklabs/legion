@@ -1,0 +1,14 @@
+# nats-wake-advisories-entry-drops-readers: the auth service builds the wake-advisories grant with no reader, whatever BROKER_NATS_WAKE_READERS enrolls.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheWakeAdvisoriesEntryTakesTheHubsWakeReaders
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -822,7 +822,7 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
+ 
+ func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+ 	if entry.Kind == config.NATSWakeAdvisories {
+-		grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), deps.wakeReaders)
++		grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), nil)
+ 		if err != nil {
+ 			return natsgrant.Permissions{}, refuse(labelHeldToProjects, "the hub's wake readers cannot build the wake-advisories grant").because(err)
+ 		}

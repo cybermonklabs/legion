@@ -3,12 +3,12 @@
 # must fail: TestTodaysServersAloneFinishNothing/one_process
 --- a/packages/envoy/cmd/cipherd/connection_cut.go
 +++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -227,7 +227,7 @@
+@@ -243,7 +243,7 @@
  			return err
  		}
  	}
--	if l.ends.OtherServers || len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
-+	if len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
+-	if l.ends.OtherServers || len(report.Unnamed) > 0 || slices.ContainsFunc(l.sets, func(set cutSet) bool { return set.unasked(report) }) {
++	if len(report.Unnamed) > 0 || slices.ContainsFunc(l.sets, func(set cutSet) bool { return set.unasked(report) }) {
  		return nil
  	}
- 	return l.lists.FinishLooks(ctx, l.servers)
+ 	return l.lists.FinishLooks(ctx, l.servers())

@@ -180,12 +180,13 @@ func recovers(t *testing.T, picture image) {
 	r.daemon.states, r.daemon.got = picture.states, picture.ends
 	r.opened = r.daemon.last().Conversation
 	r.launch()
+	var gone string
 	select {
 	case err := <-r.ended:
 		if !errors.Is(err, agentrun.ErrConversationGone) {
 			t.Fatal(err)
 		}
-		r.opened = ""
+		gone, r.opened = r.opened, ""
 		r.launch()
 	default:
 	}
@@ -225,6 +226,11 @@ func recovers(t *testing.T, picture image) {
 	}
 	var next uint64 = 1
 	for _, end := range r.daemon.ends() {
+		// The conversation was not on the disk yet: the program had said that it asks the model, and had not written the
+		// prompt. So the launcher opened a new one and gave the daemon the open turn of the old one as interrupted.
+		if gone != "" && end.Conversation == gone && end.Reason == launcherwire.EndReasonInterrupted {
+			continue
+		}
 		if end.Conversation != r.opened {
 			t.Errorf("the daemon got the end %+v of another conversation", end)
 		}

@@ -1,3 +1,4 @@
+import type { AskRead, MyAnswerRow, OpenAskOwner } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -10,9 +11,7 @@ import {
   useEffect,
   useState,
 } from "react";
-
 import { askThreadQuery, issueQuery } from "../../api/queries";
-import type { AskRead, MyAnswerRow, OpenAskOwner } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";

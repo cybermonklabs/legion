@@ -62,7 +62,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	if !reads {
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener can no longer read the session's consumer, so the copy it holds reports the session's wake",
 			sessionID, item.Topic, item.EventID, "consumer_unreadable")
-		reportConsumerCopyWake(cfg, message, item, sessionID)
+		reportConsumerCopyWake(cfg, message, item, sessionID, sessionID)
 		return
 	}
 	took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
@@ -74,16 +74,16 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer, dedupe.Attempt{})
 		return
 	}
-	reportConsumerCopyWake(cfg, message, item, sessionID)
+	reportConsumerCopyWake(cfg, message, item, sessionID, sessionID)
 }
 
-func reportConsumerCopyWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+func reportConsumerCopyWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID, woken string) {
 	attempt, deliver, retryIn := reportLedgerAttempt(cfg, message, item, sessionID)
 	if !deliver {
 		message.finish(cfg, retryIn)
 		return
 	}
-	reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{}, attempt)
+	reportNoRecordWake(cfg, message, item, sessionID, woken, legionEntryRead{}, attempt)
 }
 
 const consumerCopyUnheldLine = "listener could not hold a copy for its session's consumer"

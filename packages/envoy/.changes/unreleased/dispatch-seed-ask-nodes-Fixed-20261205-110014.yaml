@@ -3,7 +3,7 @@ body: |-
   `dispatch-seed` states each ask on its graph node and each ask follower as that node's
   `followed_by`, and each asks and ask_followers row names the ask's node, as the server's own
   writers do. A resolved ask the seed writes holds the resolution the resolve route records, and the seed's
-  answers and declines are written through `asks.SettleAtOnce`, so each node states what its row holds.
+  answers and declines are written through `askstest.SettleAtOnce`, so each node states what its row holds.
   The seed writes no open ask on an issue it writes closed: an ask its cycle leaves open there is
   withdrawn, as a close withdraws it, and its settle step refuses a data set holding an issue
   whose asks the server's ask repair would withdraw or restore. Each seeded ask's facts, and each

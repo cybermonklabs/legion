@@ -48,6 +48,8 @@ type stubListener struct {
 	claims        []listenerwire.RoleSetRequest
 	claimRefusals int
 	standing      *listenerwire.RoleSetRequest
+	topics        map[string][]string
+	elsewhere     bool
 	lookups       int
 	during        func(path int, text string)
 	beforeClaim   func()
@@ -56,7 +58,7 @@ type stubListener struct {
 
 func newStubListener(t *testing.T) *stubListener {
 	t.Helper()
-	stub := &stubListener{status: [len(paths)]int{http.StatusOK, http.StatusOK}}
+	stub := &stubListener{status: [len(paths)]int{http.StatusOK, http.StatusOK, http.StatusOK}, topics: map[string][]string{}}
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, text := -1, ""
 		switch r.URL.Path {
@@ -68,18 +70,27 @@ func newStubListener(t *testing.T) *stubListener {
 			}
 			stub.mu.Lock()
 			stub.registrations = append(stub.registrations, body)
-			refuse := stub.refusals > 0
+			refuse, elsewhere := stub.refusals > 0, stub.elsewhere
 			if refuse {
 				stub.refusals--
 			}
+			merged := slices.Concat(stub.topics[body.SessionID], body.Topics)
+			slices.Sort(merged)
+			stub.topics[body.SessionID] = slices.Compact(merged)
+			answer := listenerwire.SubscribeResponse{Interest: listenerwire.Interest{SessionID: body.SessionID, Topics: slices.Clone(stub.topics[body.SessionID])}}
 			stub.mu.Unlock()
+			if elsewhere {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(listenerwire.DeliveryRefusal{Error: "the session is on another path", Reason: listenerwire.CodePathElsewhere})
+				return
+			}
 			if refuse {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"error":"service starting"}`))
 				return
 			}
-			_, _ = w.Write([]byte("{}"))
+			_ = json.NewEncoder(w).Encode(answer)
 			return
 		case roleSetRoute:
 			var body listenerwire.RoleSetRequest
@@ -131,11 +142,19 @@ func newStubListener(t *testing.T) *stubListener {
 			return
 		case sendRoute:
 			var body listenerwire.SendRequest
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.TargetSession != stateSession || body.SourceSession != stateSender {
-				http.Error(w, "not the probe's direct send", http.StatusBadRequest)
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "unreadable send", http.StatusBadRequest)
 				return
 			}
-			path, text = directPath, body.Message
+			switch [2]string{body.SourceSession, body.TargetSession} {
+			case [2]string{stateSender, stateSession}:
+				path, text = directPath, body.Message
+			case [2]string{stateSession, nativeID}:
+				path, text = nativeSessionPath, body.Message
+			default:
+				http.Error(w, "not one of the probe's direct sends", http.StatusBadRequest)
+				return
+			}
 		case publishRoute:
 			var body listenerwire.PublishRequest
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Topic != "notifications.role."+stateRole || body.SourceSession != stateSender {
@@ -240,10 +259,10 @@ func newStateRig(t *testing.T) *stateRig {
 	t.Helper()
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	return newStateRigOn(t, newStubListener(t), transport)
+	return newStateRigOn(t, newStubListener(t), transport, "")
 }
 
-func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper) *stateRig {
+func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper, third string) *stateRig {
 	t.Helper()
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte("a bearer the stub reads not\n"), 0o600); err != nil {
@@ -253,14 +272,14 @@ func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper
 	out := &logtest.Buffer{}
 	p, err := New(Settings{
 		ListenerURL: stub.server.URL, NATSURLs: []string{"nats://127.0.0.1:4222"}, SessionID: stateSession, SenderID: stateSender, Role: stateRole,
-		Interval: DefaultInterval, ReceiptBound: DefaultReceiptBound, MetricsAddr: "127.0.0.1:0", TokenFile: token,
+		Interval: DefaultInterval, ReceiptBound: DefaultReceiptBound, MetricsAddr: "127.0.0.1:0", TokenFile: token, NativeSessionID: third,
 	}, Deps{Clock: fake, Stdout: out, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	presenting := p.holderHTTP.Transport.(bearer)
+	presenting := p.holder.http.Transport.(bearer)
 	presenting.base = transport
-	p.holderHTTP.Transport = presenting
+	p.holder.http.Transport = presenting
 	p.startSending()
 	t.Cleanup(p.stop)
 	return &stateRig{clock: fake, listener: stub, probe: p, out: out}
@@ -310,7 +329,7 @@ func (r *stateRig) copyOf(t *testing.T, text string) *[]string {
 	data, header := stateFrame(t, text, uint64(r.sends), nil)
 	words := &[]string{}
 	var mu sync.Mutex
-	r.probe.handleFrame(frame{header: header, data: data, reply: func(word string) error {
+	r.probe.handleFrame(frame{header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		*words = append(*words, word)
@@ -321,7 +340,7 @@ func (r *stateRig) copyOf(t *testing.T, text string) *[]string {
 
 func (r *stateRig) deliverFrame(data []byte, header nats.Header) []string {
 	var words []string
-	r.probe.handleFrame(frame{header: header, data: data, reply: func(word string) error {
+	r.probe.handleFrame(frame{header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
 		words = append(words, word)
 		return nil
 	}})
@@ -379,13 +398,22 @@ func TestTheProbeStateTable(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
 		want := map[string]float64{}
-		for _, path := range paths {
+		for _, path := range paths[:nativeSessionPath] {
 			want[on(OverdueTotalMetric, path)] = 0
 			want[on(OverdueMetric, path)] = 0
 			want[on(OldestUnreceivedMetric, path)] = 0
 			want[on(LastSendMetric, path)] = 0
 		}
 		r.expect(t, want)
+	})
+
+	t.Run("P0: the third session's last send starts at the probe's start", func(t *testing.T) {
+		t.Parallel()
+		r := newStateRigOn(t, newStubListener(t), http.DefaultTransport, nativeID)
+		r.expect(t, map[string]float64{
+			on(LastSendMetric, PathDirect): 0, on(LastSendMetric, PathRole): 0, on(LastSendMetric, PathNativeSession): seconds(stateStart),
+			on(OldestUnreceivedMetric, PathNativeSession): 0,
+		})
 	})
 
 	t.Run("P1: a receipt 5 s after the send is observed at 5 s and counts no overdue", func(t *testing.T) {
@@ -725,7 +753,7 @@ func TestARefusedOrLostRoleClaimIsClaimedAgain(t *testing.T) {
 		claimed, looked := len(r.listener.claims), r.listener.lookups
 		r.listener.mu.Unlock()
 		r.probe.mu.Lock()
-		holderRetry, senderRetry := r.probe.holderRegistration.retry, r.probe.senderRegistration.retry
+		holderRetry, senderRetry := r.probe.holder.retry, r.probe.sender.retry
 		r.probe.mu.Unlock()
 		readied := strings.Count(r.out.Lines(`"event":"ready"`), "\n")
 		if claimed != claims || looked != lookups || len(armed) != retries || readied != ready || (holderRetry != 0) != holderPending || senderRetry != 0 {
@@ -898,7 +926,7 @@ func TestARedirectedSendIsNotAcceptedAndCarriesNoCredential(t *testing.T) {
 		t.Fatalf("the redirect's target was sent %d requests, carrying %q", len(got), got)
 	}
 
-	followed := &http.Client{Transport: r.probe.senderHTTP.Transport}
+	followed := &http.Client{Transport: r.probe.sender.http.Transport}
 	response, err := followed.Post(r.listener.server.URL+sendRoute, "application/json", strings.NewReader(`{"target_session":"`+stateSession+`","source_session":"`+stateSender+`"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -945,7 +973,7 @@ func TestReceivedNumbersAreKeptAsJoinedRanges(t *testing.T) {
 func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	newSeries(registry, clock.Real())
+	newSeries(registry, clock.Real(), paths[:])
 	newNativeSeries(registry, func() (int64, bool) { return 0, false })
 	names := []string{
 		LastSendMetric, OldestUnreceivedMetric, OverdueTotalMetric, OverdueMetric, SendToReceiptMetric, SendToReceiptMetric + "_max", SendsMetric, DuplicatesMetric,
@@ -971,7 +999,7 @@ func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 func TestEveryProbeHistogramHasItsMaxGauge(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	newSeries(registry, clock.Real())
+	newSeries(registry, clock.Real(), paths[:])
 	if err := metricstest.CheckMaxGauges(registry, SendToReceiptMetric); err != nil {
 		t.Fatal(err)
 	}

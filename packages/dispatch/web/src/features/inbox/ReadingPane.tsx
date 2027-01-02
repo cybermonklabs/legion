@@ -1,3 +1,4 @@
+import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -20,10 +21,10 @@ import {
 } from "../../api/artifact-version";
 import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
+import { putTheBoxAt } from "../../lib/readers-place";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import type { ApprovalFootPress } from "../ask-body/AskBody";
@@ -33,7 +34,6 @@ import { documentPlace } from "../doc/document-define";
 import { useDocumentQuoteReply } from "../doc/document-quote";
 import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
-import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
@@ -620,9 +620,7 @@ function ApprovalBody({
               ) : null}
               {!drawsDocument || shown === undefined ? (
                 pickFailed ? null : (
-                  <div className="min-h-[calc(24rem+3.5rem)]">
-                    <LoadingSkeleton label={`Opening ${pickedName}`} />
-                  </div>
+                  <LoadingSkeleton label={`Opening ${pickedName}`} />
                 )
               ) : (
                 <>

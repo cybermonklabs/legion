@@ -1,8 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "searchkit",
     srcs = [
+        "ask_compare_nearest.go",
         "bridge_documents_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_routes_testhooks.go",
@@ -47,12 +48,14 @@ go_library(
         "search_meaning_filtered.go",
         "search_meaning_helpers.go",
         "search_meaning_kept.go",
+        "search_meaning_nohooks.go",
         "search_meaning_page.go",
         "search_meaning_queue_answer.go",
         "search_meaning_queue_items.go",
         "search_meaning_queue_time.go",
         "search_meaning_queue_trace.go",
         "search_meaning_snapshot.go",
+        "search_meaning_testhooks.go",
         "search_meaning_vector_arms.go",
         "search_meaning_vector_parts.go",
         "search_meaning_vectors.go",
@@ -81,6 +84,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchsettings",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -88,6 +92,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/documentkit",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/compare",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/azurefoundry",
@@ -99,7 +104,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/rerank",
-        "//packages/envoy/internal/dispatch/searchbound",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
@@ -113,4 +117,30 @@ go_library(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_sync//semaphore",
     ],
+)
+
+go_test(
+    name = "searchkit_test",
+    size = "small",  # keep
+    srcs = ["search_meaning_stand_ins_test.go"],
+    embed = [":searchkit"],
+    shards = 1,  # keep
+    deps = ["//packages/envoy/internal/dispatch/api/core"],
+)
+
+# searchkit_test compiles with testhooks, so only this target runs what the package compiles without
+# it (search_meaning_nohooks.go).
+# keep
+go_test_part(
+    name = "searchkit_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "searchkit_test",
+    args = [
+        "-test.run",
+        anchored(["TestAMeaningSearchWithNoHookSetTakesProductionsSteps"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )

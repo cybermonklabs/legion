@@ -75,7 +75,7 @@ func checkAcceptedSearchOrdering(t *testing.T, relayOnly, searchDue bool) {
 		}
 		if !relayOnly {
 			execOne(t, rig, "make the writer's event eligible in the publisher's retry pass", `
-				update events set published_at = now() where id = $1`, *intent.EventID)
+				update event_delivery_state set published_at = now() where id = $1`, *intent.EventID)
 		}
 		return intent
 	}

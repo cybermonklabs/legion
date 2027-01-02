@@ -132,6 +132,7 @@ export interface Follows extends NewsQueue, NamedChanges {
   readonly lostList?: LostList;
   readonly hostQuestion?: { readonly taken?: TakenList; readonly isByMark?: boolean };
   readonly listWasAsked: boolean;
+  readonly owesKnewList?: true;
   readonly listAsk?: number;
   readonly askCount: number;
   readonly isPastGaps?: true;
@@ -177,6 +178,7 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
       newsCount: 0,
       listWasAsked: options.listWasAsked ?? false,
       ...(options.listWasAsked ? { listAsk: 1 } : {}),
+      ...(options.savedList === undefined && !options.listWasAsked ? { owesKnewList: true } : {}),
       askCount: 1,
       split: [],
       mostNotices: Infinity,

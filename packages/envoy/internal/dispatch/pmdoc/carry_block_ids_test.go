@@ -606,7 +606,7 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := text.Extract(stored, text.Origins{})
+		found := text.Refs(text.ExtractAt(stored, text.Origins{}))
 		if len(found) != 1 || found[0].Kind != "block" {
 			t.Fatalf("the markdown the upload stored holds %d references (%v), want the one block reference:\n%s", len(found), found, stored)
 		}
@@ -642,6 +642,43 @@ func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	for index, block := range after.Children[1:] {
 		if got, want := blockIDsOf(block), blockIDsOf(live.Children[index+1]); !slices.Equal(got, want) {
 			t.Errorf("the unchanged %s at block %d has ids %q, want live's %q", block.Type, index+1, got, want)
+		}
+	}
+}
+
+func nameHeadings(tree *Node, ids ...string) *Node {
+	Walk(tree, func(block *Node) bool {
+		if block.Type == "heading" {
+			attrs := attrsOf[HeadingAttrs](block.Attrs.Core)
+			attrs.ID, ids = Some(ids[0]), ids[1:]
+			block.Attrs.Core = attrs
+		}
+		return true
+	})
+	return tree
+}
+
+func pageIDOf(block *Node) string { return attrsOf[HeadingAttrs](block.Attrs.Core).ID.Value() }
+
+func TestAnUploadKeepsBothIDsOfAHeading(t *testing.T) {
+	t.Parallel()
+	doc, frag, live := writeLiveDocument(t, nameHeadings(parsedDoc(t, "# Plan\n\nText.\n\n# Plan\n\n:::callout{}\n## Inside\n:::\n\n## Steps\n"), "plan", "plan-2", "inside", "steps"))
+
+	after, _ := uploadOver(t, doc, frag, live, "# Plan\n\nText, changed.\n\n# Plan\n\n:::callout{}\n## Inside\n:::\n\n## The steps\n")
+
+	before, uploaded := blockChildren(live), blockChildren(after)
+	before, uploaded = append(before, before[3].Children[0]), append(uploaded, uploaded[3].Children[0])
+	for at, held := range before {
+		kept := at != 1 && at != 4
+		if got := uploaded[at].ID() == held.ID(); got != kept {
+			t.Errorf("the %s %q keeps its block id: %t, want %t", held.Type, TextContent(held), got, kept)
+		}
+		want := pageIDOf(held)
+		if !kept {
+			want = ""
+		}
+		if got := pageIDOf(uploaded[at]); got != want {
+			t.Errorf("the %s %q holds the page id %q after the upload, want %q", held.Type, TextContent(held), got, want)
 		}
 	}
 }

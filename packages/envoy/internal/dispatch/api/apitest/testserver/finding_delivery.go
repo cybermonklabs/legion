@@ -36,8 +36,9 @@ func NewHeldFinding(t *testing.T) HeldFinding {
 	tester := f.Worker(t, "session-finding-tester")
 	testBinding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, FailedBuild())
+	legacyFix := f.TakeLegacyCIFix(t, "work", work)
 	view := f.Workflow(t)
-	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work {
+	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Fix != legacyFix {
 		t.Fatalf("the failed build started the fixes %+v, want one of %s", view.CIFailures, work)
 	}
 	fix, fixer := view.CIFailures[0].Fix, f.Worker(t, apitest.TourRecipient)
@@ -64,7 +65,7 @@ func (f HeldFinding) RelayCheckedPast(t *testing.T, bound time.Duration) {
 		with aged as (
 			update delivery_intents set created_at = now() - make_interval(secs => $2) where id = $1 returning post_id
 		)
-		update message_deliveries d set created_at = now() - make_interval(secs => $2) from aged where d.message_id = aged.post_id
+		update comment_deliveries d set created_at = now() - make_interval(secs => $2) from aged where d.comment_id = aged.post_id
 	`, f.Intent.ID, (bound - left).Seconds()); err != nil {
 		t.Fatalf("age the finding to its bound less %s: %v", left, err)
 	}

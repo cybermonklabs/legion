@@ -2,13 +2,9 @@ package core
 
 import (
 	"context"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
-
-const BlockIndexOwedRetryAfter = int(docs.BlockIndexOwedWait / time.Second)
 
 // BlockIndexOwed refuses a read of block, whose document's newest version is not indexed. Its words
 // say what a request sent again under the same Idempotency-Key gets on the route that ctx mounts.

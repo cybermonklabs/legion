@@ -32,7 +32,7 @@ func TestSessionTuplesAbsentTargetsAgreeInCachedAndPlainGuards(t *testing.T) {
 				values(1,'session','no-row','session','no-row','user_agent_state.updated','{"session_id":"no-row"}')`)
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), "select to_jsonb(t) from "+name+" t"),
 				`{"target_owner_required":true,"target_parties":[]}`)
-			required, parties, err := probe.ownerGuard(name, false, nil)
+			required, parties, err := probe.ownerGuard(name, inPlace{})
 			if err != nil {
 				t.Fatal(err)
 			}

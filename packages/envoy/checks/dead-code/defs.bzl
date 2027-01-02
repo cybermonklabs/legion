@@ -51,6 +51,7 @@ cd "$work/ws/packages/envoy"
 
 status=0
 "$@" >"$report" || status=$?
+sed -i "s#^[^: ]*/ws/dispatch/#../../dispatch/#" "$report"
 echo "$label: ${SECONDS} s" >&2
 
 found=$(awk '

@@ -5,10 +5,7 @@ package store
 import (
 	"fmt"
 	"maps"
-	"strings"
 )
-
-const issueSessionsParentHeader = "-- Deferred event maintenance cannot create a pair after its live issue has disappeared.\nset local lock_timeout = '3s';\n"
 
 const issueSessionsParentFunctionsSQL = `create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -65,7 +62,7 @@ $$;
 revoke all on function public.events_issue_sessions_inserted() from public;
 `
 
-// RowSecurityIssueSessionsSQL renders parent-safe maintenance before enabling the required live-issue stamp.
+// RowSecurityIssueSessionsSQL renders the maintenance that makes no pair once its issue is gone, and the stamp that requires a live issue.
 func RowSecurityIssueSessionsSQL(classes RowSecurityList) (string, error) {
 	classes = maps.Clone(classes)
 	table, found := classes["issue_sessions"]
@@ -78,34 +75,5 @@ func RowSecurityIssueSessionsSQL(classes RowSecurityList) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return issueSessionsParentHeader + issueSessionsParentFunctionsSQL + stamp, nil
-}
-
-// RowSecurityIssueSessionsDownSQL drops the stamper and restores the preceding owner-run functions.
-func RowSecurityIssueSessionsDownSQL() (string, error) {
-	source, err := migrationFiles.ReadFile("migrations/20261204124951_events_issue_sessions.up.sql")
-	if err != nil {
-		return "", err
-	}
-	var sql strings.Builder
-	sql.WriteString(dropStampSQL("issue_sessions"))
-	for _, function := range []struct{ name, arguments string }{
-		{"recompute_issue_session", "text, text"},
-		{"events_issue_sessions_inserted", ""},
-	} {
-		declaration := "create function " + function.name + "("
-		start := strings.Index(string(source), declaration)
-		if start < 0 {
-			return "", fmt.Errorf("issue sessions: original function %s is absent", function.name)
-		}
-		body := string(source[start:])
-		end := strings.Index(body, "\n$$;")
-		if end < 0 {
-			return "", fmt.Errorf("issue sessions: original function %s is unterminated", function.name)
-		}
-		sql.WriteString(restoredFunctionSQL(strings.Replace(body[:end+len("\n$$;")], "create function ", "create or replace function public.", 1)))
-		signature := "public." + function.name + "(" + function.arguments + ")"
-		fmt.Fprintf(&sql, "alter function %s security definer;\nalter function %s set search_path = pg_catalog, public, pg_temp;\nrevoke all on function %s from public;\n", signature, signature, signature)
-	}
-	return sql.String(), nil
+	return issueSessionsParentFunctionsSQL + stamp, nil
 }

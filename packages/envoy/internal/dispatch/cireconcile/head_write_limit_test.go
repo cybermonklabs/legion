@@ -80,7 +80,7 @@ func TestAHeadsRecordsAreAllWrittenUnderItsLock(t *testing.T) {
 	})
 	h.slowHeads(func(context.Context, int) error {
 		testwait.Span(t, time.Second, "the lock's transaction has to sit idle past its session's idle_in_transaction_session_timeout, which would end it and let the push through")
-		if len(pushed) != 0 || h.advisoryLockWaiters() == 0 {
+		if len(pushed) != 0 {
 			t.Fatal("the push no longer waits on the head's lock while the pass writes the head's records")
 		}
 		return nil

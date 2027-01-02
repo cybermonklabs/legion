@@ -32,7 +32,7 @@ type MentionListener struct {
 	stalls          map[string]*mentionStall
 	answers         map[string]*mentionStall
 	dedupe          bool
-	delivered       map[string]struct{}
+	Delivered       map[string]struct{}
 	Landed          func(MentionListenerSend)
 	arrived         chan string
 	lookupsHeld     int
@@ -45,8 +45,8 @@ type mentionStall struct {
 }
 
 type MentionListenerSend struct {
-	Session, Body, Key string
-	Duplicate          bool
+	Session, Role, Body, Payload, Key string
+	Duplicate                         bool
 }
 
 func (s MentionListenerSend) Is(session, body string) bool {
@@ -65,7 +65,7 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 		Refused:   map[string]struct{}{},
 		stalls:    map[string]*mentionStall{},
 		answers:   map[string]*mentionStall{},
-		delivered: map[string]struct{}{},
+		Delivered: map[string]struct{}{},
 		arrived:   make(chan string, 64),
 	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +101,8 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			WriteSessionRecordAt(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
 			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/legion-test-reviewer":
+			_, _ = w.Write([]byte(`{"role":"legion-test-reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unheld":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder for role unheld","reason":"unclaimed"}`))
@@ -119,7 +121,9 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
 				TargetSession  string `json:"target_session"`
+				Role           string `json:"role"`
 				Message        string `json:"message"`
+				Payload        string `json:"payload"`
 				IdempotencyKey string `json:"idempotency_key"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -142,11 +146,11 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			repeat := false
 			if state.dedupe && !refused {
 				frame := request.TargetSession + " " + request.IdempotencyKey
-				_, repeat = state.delivered[frame]
-				state.delivered[frame] = struct{}{}
+				_, repeat = state.Delivered[frame]
+				state.Delivered[frame] = struct{}{}
 			}
 			landedSend := MentionListenerSend{
-				Session: request.TargetSession, Body: request.Message,
+				Session: request.TargetSession, Role: request.Role, Body: request.Message, Payload: request.Payload,
 				Key: request.IdempotencyKey, Duplicate: repeat,
 			}
 			state.sends = append(state.sends, landedSend)
@@ -230,6 +234,13 @@ func (l *MentionListener) HoldLookups(path string) func() {
 	l.HeldLookups[path] = gate
 	l.Mu.Unlock()
 	return sync.OnceFunc(func() { close(gate) })
+}
+
+func ListenerLookupPath(target string) string {
+	if role, isRole := strings.CutPrefix(target, "role:"); isRole {
+		return "/v1/roles/" + role
+	}
+	return "/v1/registry/" + strings.TrimPrefix(target, "session:")
 }
 
 const PastAnyRun = 24 * time.Hour

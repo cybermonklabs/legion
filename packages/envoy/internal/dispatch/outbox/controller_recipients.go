@@ -154,6 +154,9 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		if textOf(created.AskID) != "" || textOf(created.ReplyTo) == "" {
 			return nil
 		}
+		if created.ReplyTarget != "" && !created.InheritedTarget && created.ReplyTarget != created.ReplyThreadTarget {
+			return nil
+		}
 		var err error
 		leave, err = readThreadLeave(event, look, d, func() (mentionOutcomes, error) {
 			return mentionOutcomesOf(event, look)
@@ -198,6 +201,7 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 			if id := message.ID; uuid.Validate(id) == nil {
 				d.messageReplyRecipient = addressed
 				d.messageReplyID = id
+				d.messageReplyTarget = target
 			}
 		}
 	default:

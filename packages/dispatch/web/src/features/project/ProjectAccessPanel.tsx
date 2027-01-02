@@ -1,3 +1,4 @@
+import type { ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 import { Button, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -11,7 +12,6 @@ import {
 import { useAnyPendingMutation } from "../../api/pending-writes";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
@@ -27,7 +27,9 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { doubtedNote } from "../writes/keyed-write";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =

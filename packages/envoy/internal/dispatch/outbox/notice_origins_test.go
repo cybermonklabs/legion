@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,12 +19,12 @@ import (
 const originQuestion = "HiddenSessionClause"
 
 type originQuestions struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	fail bool
 }
 
 func (q *originQuestions) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = q.statementTracer.TraceQueryStart(ctx, conn, data)
+	ctx = q.StatementArgsRecorder.TraceQueryStart(ctx, conn, data)
 	if !q.fail || !strings.Contains(data.SQL, originQuestion) {
 		return ctx
 	}
@@ -70,11 +71,12 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, visibility string
-		fail             bool
+		fail, byLookup   bool
 		hidden           []string
 		questions        int
 	}{
 		{name: "while a project is private", visibility: "private", hidden: []string{"several", "none", "visitor"}, questions: 1},
+		{name: "while a project is private, with no recorded recipient", visibility: "private", byLookup: true, hidden: []string{"several", "none", "visitor"}, questions: 1},
 		{name: "while the question fails", visibility: "private", fail: true, hidden: []string{"several", "none", "elsewhere", "visitor", "member"}, questions: 1},
 		{name: "while no project is private", visibility: "public"},
 	} {
@@ -94,7 +96,11 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 					Message: model.Message{ID: id, IssueKey: &issue, Author: author, Body: "from " + author.ID},
 				}}
 			}
-			written := appendEvents(t, database, events.NewBroker(),
+			broker := events.NewBroker()
+			if test.byLookup {
+				broker.LeaveRecipients()
+			}
+			written := appendEvents(t, database, broker,
 				message("8f14e45f-ceea-467a-9c1e-000000000001", "TT-1", several),
 				model.Event{IssueKey: new("TT-1"), Type: "comment.created", Actor: none, Payload: model.CommentEventPayload{
 					Comment: model.Comment{ID: "8f14e45f-ceea-467a-9c1e-000000000002", IssueKey: new("TT-1"), Author: none, Body: "from none"},
@@ -108,8 +114,22 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				message("8f14e45f-ceea-467a-9c1e-000000000004", "TT-1", visitor),
 				message("8f14e45f-ceea-467a-9c1e-000000000005", "TT-1", member),
 				message("8f14e45f-ceea-467a-9c1e-000000000006", "OTHER-1", none),
+				model.Event{IssueKey: new("TT-1"), Type: "issue.claimed", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueClaimEventPayload{
+					Key: "TT-1", Reason: "takeover",
+					Claim:    &model.IssueClaim{Actor: elsewhere, At: fixtureTime},
+					Previous: &model.IssueClaim{Actor: none, At: fixtureTime},
+				}},
 			)
-			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}}
+			fromNone := written[len(written)-1].ID
+			var recorded bool
+			if err := database.Pool.QueryRow(t.Context(),
+				`select exists (select from event_recipients where event_id = $1 and addressee = 'none' and at_commit)`, fromNone).Scan(&recorded); err != nil {
+				t.Fatalf("read the recipients that the write recorded: %v", err)
+			}
+			if recorded == test.byLookup {
+				t.Fatalf("the write recorded the session whose claim ended as a recipient = %t, want %t", recorded, !test.byLookup)
+			}
+			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}, {"elsewhere", "none"}}
 
 			questions := &originQuestions{fail: test.fail}
 			publisher := &recordingPublisher{}
@@ -121,13 +141,17 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 			if batch.published != len(written) {
 				t.Errorf("the batch published %d events, want %d", batch.published, len(written))
 			}
-			if asked := len(questions.matching(originQuestion)); asked != test.questions {
+			if asked := len(questions.Matching(originQuestion)); asked != test.questions {
 				t.Errorf("the batch asked %d times which agents work in a private project, want %d", asked, test.questions)
 			}
 
-			frames := map[string][]string{}
+			frames, reachedNone := map[string][]string{}, false
 			for _, item := range publisher.all() {
 				frames[item.SourceEventID] = append(frames[item.SourceEventID], item.Payload)
+				reachedNone = reachedNone || item.SourceEventID == strconv.FormatInt(fromNone, 10) && item.Topic == contracts.LegacyAgentSubject("none")
+			}
+			if !reachedNone {
+				t.Errorf("the session whose claim event %d ends got no copy of it", fromNone)
 			}
 			ids := make([]int64, len(written))
 			for index, event := range written {

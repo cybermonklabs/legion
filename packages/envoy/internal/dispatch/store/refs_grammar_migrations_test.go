@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeRefsGrammar      = 20261101183525
-	lastRefsGrammarTrigger = 20261103205041
-)
-
 type owedSource struct{ kind, id string }
 
 func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
@@ -60,6 +55,21 @@ type refsGrammarFixture struct {
 	document, image, ask, comment, message, direct string
 }
 
+func (f refsGrammarFixture) twin() owedSource { return owedSource{"comment", f.message} }
+
+func (f refsGrammarFixture) directTwin() owedSource { return owedSource{"comment", f.direct} }
+
+func migrateAndCopy(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := CopyMovedPosts(ctx, store.Pool, MovedPostsCopy{}); err != nil {
+		t.Fatalf("copy the moved posts: %v", err)
+	}
+}
+
 func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 	t.Helper()
 	seedBlockIndexIssue(t, store)
@@ -97,52 +107,6 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 	return fixture
 }
 
-func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeRefsGrammar)
-	fixture := writeRefsGrammarFixture(t, store)
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	assertOwedIn(t, store, "refs_grammar_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"scope", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
-}
-
-func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, lastRefsGrammarTrigger)
-	fixture := writeRefsGrammarFixture(t, store)
-	owed := readOwedIn(t, store, "refs_grammar_owed")
-	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
-	if !ok {
-		t.Fatalf("the triggers owed %v, want the comment among them", owed)
-	}
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	after := assertOwedIn(t, store, "refs_grammar_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"scope", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
-	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
-		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
-	}
-}
-
 func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -157,7 +121,8 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	owed := assertOwedIn(t, store, queue, document, scope, comment, ask, message)
+	twin, directTwin := fixture.twin(), fixture.directTwin()
+	owed := assertOwedIn(t, store, queue, document, scope, comment, ask, message, twin, directTwin)
 
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
@@ -178,7 +143,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update messages set body = body || ' And #q1.' where id = $1`, fixture.direct); err != nil {
 		t.Fatalf("edit the direct message: %v", err)
 	}
-	assertOwedIn(t, store, queue, comment, message)
+	assertOwedIn(t, store, queue, comment, message, twin, directTwin)
 
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `update refs_grammar_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past); err != nil {
@@ -266,7 +231,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if !strings.Contains(plan, "refs_grammar_owed_enqueued") || strings.Contains(plan, "Sort") {
 		t.Errorf("the owed read's plan does not read refs_grammar_owed_enqueued in order:\n%s", plan)
 	}
-	if len(owed) != 5 {
-		t.Fatalf("the fixture owed %v, want one row per source and one scope", owed)
+	if len(owed) != 7 {
+		t.Fatalf("the fixture owed %v, want one row per source, the issue message's twin, the direct message's comment and one scope", owed)
 	}
 }

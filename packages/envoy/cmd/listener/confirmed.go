@@ -848,6 +848,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				bounded, cancel := clock.WithShownTimeout(d.clk(), ctx, window)
 				ack, err = d.delivery.publishAutomaticEnvelope(bounded, send.holder, subject, attempt, msgID, keep)
 				cancel()
+				var elsewhere *bus.StoredOnAnotherSubjectError
+				if errors.As(err, &elsewhere) {
+					ack, err = bus.StoredAck{Sequence: elsewhere.Sequence, Duplicate: true}, nil
+				}
 				if err != nil && !errors.Is(err, bus.ErrUnacknowledged) {
 					send.refused(err)
 					return

@@ -31,7 +31,7 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 
 // RecordReachedProjects records each project of keys as one that the sessions tied to people reached
 // (session_reached_projects), for each of these people who no longer sees it. Each session tied to a
-// limited member gets the pair, since the rules for one do not read agent_sessions. A full member's
+// limited member gets the pair, since a credential without a list leaves no project in agent_sessions. A full member's
 // credential reaches a private project only when its list names it, so a session tied to one gets the
 // pair only where its agent_sessions row names the project.
 //
@@ -44,8 +44,7 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	lost := lostProjectSQL(`
 		join projects lost on lost.key = any($1::text[])`, `tied.login = any($2::text[])`, "lost")
 	return store.AsOwner(ctx, tx, store.OwnerRecordsReachedProjects, func(tx pgx.Tx) error {
-		lock, args := advisorystore.LockSessionOwners(people).Fragment()
-		if err := store.ExecLockWait(ctx, tx, lock, args...); err != nil {
+		if _, err := advisorystore.LockSessionOwners(people).Exec(ctx, tx); err != nil {
 			return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 		}
 		if _, err := tx.Exec(ctx, insertReachedSQL("lost.key", lost), keys, people); err != nil {

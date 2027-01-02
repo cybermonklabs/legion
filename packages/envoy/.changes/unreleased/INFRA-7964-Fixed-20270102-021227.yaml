@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A branch rule that requires checks, reviews or code scanning tools now leaves the branch's rules
+  unread where GitHub's answer lacks the parameter that says which (`required_status_checks`,
+  `required_approving_review_count` or `code_scanning_tools`), or lists a check with no context or
+  a tool with no name. Before, the merge window dropped that part of the rule: such a rule required
+  no checks, or no approvals, so the window could judge a pull request ready before that rule's
+  checks passed, and the merge bot's staging list left them out.
+time: 2027-01-02T02:12:27Z
+custom:
+  Issue: INFRA-7964

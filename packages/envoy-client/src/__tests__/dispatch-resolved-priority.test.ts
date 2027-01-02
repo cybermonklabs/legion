@@ -182,18 +182,15 @@ const server = Bun.serve({
         offset: Number(searchParams.get("offset")),
       });
     }
-    const issue = pathname.match(/^\/api\/v[12]\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
-    if (issue !== null && issue[1] !== undefined && issue[1] in ISSUES) {
-      const [, key, part] = issue;
-      if (part === undefined) return Response.json(issueBody(key));
+    const issue = pathname.match(/^\/api\/(v[12])\/issues\/(ACME-\d+)(\/[a-z]+)?$/);
+    if (issue !== null && issue[2] !== undefined && issue[2] in ISSUES) {
+      const [, version, key = "", part = ""] = issue;
+      if (version === "v2" && part === "") return Response.json(issueBody(key));
       if (part === "/events") return Response.json([]);
       if (part === "/coverage") return Response.json({ gaps: [] });
-      if (part === "/references") {
-        return Response.json({ node: { kind: "issue", id: key }, edges: [], members: [] });
-      }
     }
-    if (pathname === "/api/v1/references") {
-      return Response.json({ node: { kind: "issue", id: "ACME-1" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "ACME-1" }, items: [], total: 0 });
     }
     if (pathname === "/api/v1/asks/open") {
       return Response.json({

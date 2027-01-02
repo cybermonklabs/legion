@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -119,11 +120,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	threadLeaver := func(t *testing.T, rig *relayRig) map[string]any {
 		root := seedThreadComment(t, rig.database, relayIssue, "", alice, nil)
 		seedThreadComment(t, rig.database, relayIssue, "", mentioned, &root)
-		if _, err := rig.database.Pool.Exec(context.Background(), `
-			insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, false)
-		`, root, session); err != nil {
-			t.Fatalf("leave the thread of %s: %v", root, err)
-		}
+		storetest.FollowThreads(t, rig.database, storetest.ThreadFollow{Root: root, Session: session})
 		return map[string]any{"reply_to": root}
 	}
 	for _, row := range []struct {
@@ -160,8 +157,8 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 				listener := newStandInListener(t, map[string]string{session: answer}, nil)
 				rig := newRelayRig(t, listener)
-				if stored.marked {
-					rig.broker.RecordRecipients()
+				if !stored.marked {
+					rig.broker.LeaveRecipients()
 				}
 				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
 				intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
@@ -406,7 +403,7 @@ func TestFailedExplicitMentionFallbackKeepsItsDeliberateOrder(t *testing.T) {
 		publishedAt(t, rig.database, routineEvent) != nil {
 		t.Fatalf("ordinary route event has attempts=%d due=%v; want a real pending back-off", attempts, due)
 	}
-	exec(`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, routineEvent)
+	exec(`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, routineEvent)
 
 	comment := rig.mention(t, fallbackBody, nil, target)
 	mention := requireCommittedIntents(t, rig.database, comment, 1)[0]
@@ -434,7 +431,7 @@ func TestFailedExplicitMentionFallbackKeepsItsDeliberateOrder(t *testing.T) {
 			reachedFallback.Load(), got, listener.sendsUnder(later.DedupeID))
 	}
 	var owesRecipient bool
-	if err := rig.database.Pool.QueryRow(ctx, `select $2 = any(owed_keys) from events where id = $1`,
+	if err := rig.database.Pool.QueryRow(ctx, `select $2 = any(owed_keys) from event_delivery where id = $1`,
 		fallbackEvent, contracts.LegacyAgentSubject(session)).Scan(&owesRecipient); err != nil || !owesRecipient {
 		t.Fatalf("failed fallback owes the deliberate recipient=%t, error=%v", owesRecipient, err)
 	}
@@ -527,7 +524,7 @@ func TestRoutineEventDebtDoesNotHoldDeliberateDelivery(t *testing.T) {
 				setDeliberateDebtSubjects(t, stream, dispatchTopicPrefix)
 			}
 			if tc.persisted {
-				execDebtTest(t, rig, `update events set published_at = now() where id = $1`, *later.EventID)
+				execDebtTest(t, rig, `update event_delivery_state set published_at = now() where id = $1`, *later.EventID)
 			}
 			scan()
 			failed := readEventRow(t, rig.database, earlierEvent)
@@ -541,7 +538,7 @@ func TestRoutineEventDebtDoesNotHoldDeliberateDelivery(t *testing.T) {
 			}
 			if tc.persisted {
 				execDebtTest(t, rig, `
-					update events
+					update event_delivery_state
 					set owed_keys = array[$2::text],
 					    owed_seq = (select last_seq from issues where key = $3)
 					where id = $1`, earlierEvent, tc.debt, relayIssue)
@@ -601,11 +598,11 @@ func TestIncompleteRoutineLookupKeepsExactDeliberateDebt(t *testing.T) {
 		t.Fatalf("earlier mention = %+v; want its real JetStream send to have failed and left a retry", attempted)
 	}
 	setDeliberateDebtSubjects(t, stream, "")
-	execDebtTest(t, rig, `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, *earlier.EventID)
+	execDebtTest(t, rig, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, *earlier.EventID)
 	execDebtTest(t, rig, `update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID)
 	later := writeDebtTestMessage(t, rig, target, "Later mail to the same recipient.")
 	unrelated := writeDebtTestMessage(t, rig, "session:"+other, "Mail to a different recipient.")
-	execDebtTest(t, rig, `update events set published_at = now() where id = any($1::bigint[])`, []int64{*later.EventID, *unrelated.EventID})
+	execDebtTest(t, rig, `update event_delivery_state set published_at = now() where id = any($1::bigint[])`, []int64{*later.EventID, *unrelated.EventID})
 	scan()
 
 	owed, _, _, _ := eventRecord(t, rig.database, *earlier.EventID)

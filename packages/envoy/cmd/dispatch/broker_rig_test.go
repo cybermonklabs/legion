@@ -4,20 +4,17 @@ package main
 
 import (
 	"crypto/ecdsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 )
 
 const (
@@ -25,40 +22,52 @@ const (
 	revokeOrigin = "http://" + revokeHost
 )
 
-func brokerToken(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) string {
+const brokerAccountToken = "the-account-token-of-dispatch"
+
+type brokerRig struct {
+	*cipherfake.Broker
+	URL string
+}
+
+func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
-	form := url.Values{
-		"grant_type":         {cipherclient.GrantTypeTokenExchange},
-		"client_id":          {cipheroauth.ExchangeClientID},
-		"subject_token":      {rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, uuid.NewString())},
-		"subject_token_type": {cipheroauth.SubjectTokenTypeKubernetes},
-	}
-	request, err := http.NewRequest(http.MethodPost, rig.URL+cipherclient.TokenPath, strings.NewReader(form.Encode()))
+	broker := cipherfake.New()
+	server := httptest.NewServer(broker)
+	t.Cleanup(server.Close)
+	return &brokerRig{Broker: broker, URL: server.URL}
+}
+
+func (r *brokerRig) introspect(t *testing.T, token string) ciphertoken.Introspection {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, r.URL+ciphertoken.IntrospectPath, strings.NewReader(url.Values{"token": {token}}.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := (&http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}).Do(request)
+	request.Header.Set("Authorization", "Bearer "+brokerAccountToken)
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("trade at the broker: %v", err)
+		t.Fatalf("introspect the token at the broker: %v", err)
 	}
 	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	var traded struct {
-		AccessToken string `json:"access_token"`
+	var answer ciphertoken.Introspection
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("introspect the token at the broker: %d, %v; want 200 and an answer", response.StatusCode, err)
 	}
-	if err := json.Unmarshal(body, &traded); err != nil || response.StatusCode != http.StatusOK || traded.AccessToken == "" {
-		t.Fatalf("trade at the broker: %d %s, want 200 and an access token", response.StatusCode, body)
-	}
-	return traded.AccessToken
+	return answer
+}
+
+func brokerToken(t *testing.T, rig *brokerRig, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	return rig.MintToken(cipherfake.Token{
+		Session: cipheroauth.LegionDaemonSessionPrefix + "EXAMPLE", Person: "ada@example.com",
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"EXAMPLE"}, Scope: cipheroauth.ScopeLegionStatus,
+		Thumbprint: ciphertokentest.NewCallerWith(t, key).JKT(),
+	})
 }
 
 func brokerHeaders(t *testing.T, key *ecdsa.PrivateKey, token, method, path string) http.Header {
 	t.Helper()
-	hash := sha256.Sum256([]byte(token))
-	proof, err := ciphertest.SignDPoP(key, method, revokeOrigin+path, "", base64.RawURLEncoding.EncodeToString(hash[:]))
-	if err != nil {
-		t.Fatalf("sign a proof: %v", err)
-	}
-	return http.Header{"Authorization": {"DPoP " + token}, "Dpop": {proof}}
+	signed := ciphertokentest.NewCallerWith(t, key).Signed(t, method, revokeOrigin+path, token)
+	return http.Header{"Authorization": signed.Header["Authorization"], "Dpop": signed.Header["Dpop"]}
 }

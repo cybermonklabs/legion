@@ -61,7 +61,7 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	}
 	// The second message's event is published, so its intent is the intent pass's to relay
 	// (intentPassEligibleSQL) when the pass below reads.
-	second := eventOfPost(t, rig.database, "message.created", messages[1])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	waitFor(t, fmt.Sprintf("the second message's event %d published", second), func() bool {
 		return publishedAt(t, rig.database, second) != nil
 	})
@@ -103,7 +103,7 @@ func TestUntriedDeliberateIntentDoesNotExpireWhileEarlierDeliveryRetries(t *test
 	stream, rig, box, _ := newDeliberateDebtRig(t)
 	const target = "session:S"
 	earlier := writeDebtTestMessage(t, rig, target, "Earlier deliberate mail to S.")
-	execDebtTest(t, rig, `update events set published_at = now() where id = $1`, *earlier.EventID)
+	execDebtTest(t, rig, `update event_delivery_state set published_at = now() where id = $1`, *earlier.EventID)
 	stream.refuse(t, "notifications.agent.")
 	runDebtIntentPass(t, box)
 	tried := intentByID(t, rig.database, earlier.ID)
@@ -119,7 +119,7 @@ func TestUntriedDeliberateIntentDoesNotExpireWhileEarlierDeliveryRetries(t *test
 		earlier.Target != later.Target || earlier.EventSeq >= later.EventSeq {
 		t.Fatalf("earlier = %+v, later = %+v; want ordered intents of the same issue and recipient", earlier, later)
 	}
-	execDebtTest(t, rig, `update events set published_at = now() where id = $1`, *later.EventID)
+	execDebtTest(t, rig, `update event_delivery_state set published_at = now() where id = $1`, *later.EventID)
 	runDebtIntentPass(t, box)
 	if held := intentByID(t, rig.database, later.ID); held.State != model.IntentPending || held.FirstTriedAt != nil ||
 		len(rig.listener.sendsUnder(later.DedupeID)) != 0 {
@@ -238,7 +238,7 @@ func TestRoutineIntentBackoffDoesNotBlockDeliberateMail(t *testing.T) {
 				if intent.EventID == nil {
 					t.Fatalf("no event on intent %+v", intent)
 				}
-				exec(`update events set published_at = now() where id = $1`, *intent.EventID)
+				exec(`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID)
 			}
 			checkBackoff := func() {
 				t.Helper()
@@ -351,7 +351,7 @@ func TestMentionRetryReplansAnIntentSelectedUnderItsOldClass(t *testing.T) {
 				}
 				intent := requireCommittedIntents(t, rig.database, post, 1)[0]
 				if !tc.batch {
-					exec(`update events set published_at = now() where id = $1`, *intent.EventID)
+					exec(`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID)
 				}
 				return intent
 			}
@@ -437,7 +437,7 @@ func TestMentionRetryReplansAnIntentSelectedUnderItsOldClass(t *testing.T) {
 					t.Fatalf("event for the reclassified intent was recorded as published or tried: subjects=%v attempts=%d", subjects, attempts)
 				}
 				var owed []string
-				if err := rig.database.Pool.QueryRow(ctx, `select owed_keys from events where id = $1`, *first.EventID).Scan(&owed); err != nil {
+				if err := rig.database.Pool.QueryRow(ctx, `select owed_keys from event_delivery where id = $1`, *first.EventID).Scan(&owed); err != nil {
 					t.Fatal(err)
 				}
 				recipient := contracts.LegacyAgentSubject(session)

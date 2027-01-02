@@ -28,11 +28,7 @@ func closeUnplacedRows(classes RowSecurityList) {
 }
 
 func (l RowSecurityList) runNotesSources(name string, read stampReader) string {
-	run, noted := l[name].Parents[0], fmt.Sprintf("p.shape >= %d", GoingRunShapeWithSources)
-	if read != nil {
-		return read.exists(run, noted)
-	}
-	return "exists (select from public." + run.Table + " p where (" + run.On + ") and " + noted + ")"
+	return read.exists(l[name].Parents[0], fmt.Sprintf("p.shape >= %d", GoingRunShapeWithSources))
 }
 
 func (l RowSecurityList) closedCopies(name string, read stampReader) string {
@@ -45,11 +41,7 @@ func (l RowSecurityList) closedCopies(name string, read stampReader) string {
 		}) {
 			continue
 		}
-		exists := "exists (select from public." + edge.Table + " p where (" + edge.On + ") and (" + held + "))"
-		if read != nil {
-			exists = read.exists(edge, held)
-		}
-		closed = append(closed, exists)
+		closed = append(closed, read.unready(edge, held))
 	}
 	return strings.Join(closed, " or ")
 }

@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { EditorState, EditorView } from "@legion/proof-editor/testing";
 import { cleanup, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -20,7 +20,13 @@ beforeAll(async () => {
 });
 
 function summary(key: string): IssueReferenceSummary {
-  return { documents: [], key, project: "CORE", status: "in_progress", title: `Issue ${key}` };
+  return {
+    documents: [pictureDocument("shot-png")],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  };
 }
 
 const testWindow = window as unknown as HappyDOMWindow;
@@ -59,7 +65,7 @@ const PICTURES: readonly Picture[] = [
     markdown: "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)",
     name: "a Dispatch artifact picture",
     ownLink: (surface) => (surface.editor ? null : "/issues/CORE-1/artifacts/shot-png?v=1"),
-    src: "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1",
+    src: "/api/v2/artifacts/artifact-shot-png/versions/1",
   },
 ];
 
@@ -81,8 +87,9 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
   });
   view.setProps({
     nodeViews: {
-      image: pictureNodeView(view, () => {
-        throw new Error("a picture pinned to its version watches nothing");
+      image: pictureNodeView(view, (_route, onPicture) => {
+        onPicture("/api/v2/artifacts/artifact-shot-png/versions/1");
+        return () => {};
       }),
     },
   });
@@ -90,7 +97,7 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
   return view.dom;
 }
 
-function body(surface: "margin-comment-body" | "conversation-message" | "ask-card-question") {
+function body(surface: "margin-comment-body" | "ask-card-question") {
   return (markdown: string): HTMLElement =>
     renderWithQueries(
       <MarkdownBody
@@ -116,7 +123,6 @@ const SURFACES: readonly Surface[] = [
     name: "a past version's picture view",
   },
   { draw: body("margin-comment-body"), editor: false, inert: false, name: "a comment" },
-  { draw: body("conversation-message"), editor: false, inert: false, name: "a message" },
   { draw: body("ask-card-question"), editor: false, inert: false, name: "an ask" },
   {
     draw: (markdown) =>

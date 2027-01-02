@@ -16,17 +16,14 @@ import (
 
 // DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
 // the write that makes the delivery commits in its own transaction and the outbox's relay sends
-// after the commit (dispatch://INFRA-7343). It settles one attempt row - comment_deliveries keyed
-// by (comment, target, attempt), message_deliveries by (message, attempt) - and its post, target
-// and attempt are that row's.
+// after the commit. It settles one attempt row, the one its post, target and attempt name
+// (IntentAttemptSQL).
 //
 // EventID is nil only for an attempt that an older build left and whose event the relay did not find.
 // EventOwner and EventSeq are the event's ordering key: the owner key that events.Broker locks, and
-// the event's seq in that owner, 0 for an ownerless message's event, which its id orders.
+// the event's seq in that owner, 0 for an ownerless post's event, which its id orders.
 //
-// DedupeID is the idempotency key that every sender of the attempt row sends it under. A message's
-// Retry in the mode of an earlier attempt repeats that attempt's key, so two intents of a message can
-// carry one.
+// DedupeID is the idempotency key that every sender of the attempt row sends it under.
 //
 // ClaimedAt has the value of the attempt row's claimed_at while the relay holds the intent.
 //
@@ -53,9 +50,10 @@ import (
 // ignores it: its own name says whether it is a project's controller role.
 //
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
-// selects an intent, and the relay sets it where it cannot decode the intent's post, attempt or event
-// IntentMaxRetryAge after its commit. The relay decides expiry from the first-try time that its claim
-// returns, since an unsent try may have cleared the time that the selection read.
+// selects an intent (IntentBoundSQL), and the relay sets it where it cannot decode the intent's post,
+// attempt or event IntentMaxRetryAge after its commit. The relay decides expiry (RetryDeadline) from
+// the first-try time that its claim returns, since an unsent try may have cleared the time that the
+// selection read.
 type DeliveryIntent struct {
 	ID                     string
 	PostKind               string
@@ -210,12 +208,8 @@ func (intent DeliveryIntent) hasRecordedFailure() bool {
 
 // IntentPastBoundSQL tests whether a delivery_intents row has reached the relay's retry bound.
 func IntentPastBoundSQL(row string) string {
-	attemptCreated := fmt.Sprintf(`(case when %[1]s.post_kind = 'comment'
-		then (select original.created_at from comment_deliveries original
-			where original.comment_id = %[1]s.post_id and original.attempt = %[1]s.attempt
-			  and original.target = %[1]s.target)
-		else (select original.created_at from message_deliveries original
-			where original.message_id = %[1]s.post_id and original.attempt = %[1]s.attempt) end)`, row)
+	attemptCreated := `(select original.created_at from comment_deliveries original
+		where ` + IntentAttemptSQL(row, "original") + `)`
 	return `coalesce(` + RoleTriesEndSQL(row) + ` <= now(), ` + fmt.Sprintf(`(
 		least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds'
 		or (%[1]s.created_at <= now() - interval '%[2]d seconds'
@@ -238,7 +232,7 @@ func IntentPastBoundSQL(row string) string {
 func NewerPendingIntentSQL(row string) string {
 	return `exists (
 		      select 1 from delivery_intents newer
-		      where newer.post_kind = ` + row + `.post_kind
+		      where newer.post_kind in ('comment', ` + row + `.post_kind)
 		        and newer.post_id = ` + row + `.post_id
 		        and newer.target = ` + row + `.target
 		        and (newer.post_kind = 'comment' or newer.dedupe_id = ` + row + `.dedupe_id)
@@ -256,14 +250,13 @@ func EarlierPendingIntentSQL(row, filter string) string {
 		        and %s
 		        and not %s
 		        and earlier.target = %s.target
-		        and not %s
 		        and not (earlier.post_kind = 'comment' and %s)
 		        and %s = %s
 		        and coalesce(earlier.event_owner, '') = coalesce(%s.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(%s.event_seq, 0), coalesce(%s.event_id, 0), %s.created_at, %s.id)
 		        and not %s
-		  )`, filter, IntentPastBoundSQL("earlier"), row, LaterReleaseIntentSQL("earlier"),
+		  )`, filter, IntentPastBoundSQL("earlier"), row,
 		MentionDeliveredAfterSQL("earlier.post_id", "earlier.target", "earlier.attempt"),
 		IntentDeliveryClassSQL("earlier"), IntentDeliveryClassSQL(row), row, row, row, row, row, NewerPendingIntentSQL("earlier"))
 }
@@ -297,10 +290,9 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 // A nil FirstTriedAt means the first try is now. The relay of a message meant only for a session
 // running now ends it at the end of that day, tried or not (relayAttemptState.deadline in
 // internal/dispatch/api): the longer window would send it to a session it no longer concerns.
-// Pending at its bound, an intent settles failed without another send, tried or not. The intent
-// pass's read of a past-bound intent spells this rule in SQL (intentPastBoundOf in
-// internal/dispatch/outbox), without the earlier end of a message for a running session, which the
-// relay alone knows.
+// Pending at its bound, an intent settles failed without another send, tried or not. IntentBoundSQL
+// is this rule on the database, without the earlier end of a message for a running session, which
+// the relay alone knows.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
 	if end, ok := intent.roleTriesEnd(intent.ControllerDelivery); ok {
 		return end
@@ -324,21 +316,20 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	return window
 }
 
-// DeliveryFrame is the frame a direct message or a mention goes to its session as: the post's event,
+// DeliveryFrame is the frame a direct post or a mention goes to its session as: the post's event,
 // and the delivery attempt that carries it, which tells the session how the post reached it.
 type DeliveryFrame struct {
 	Event    Event         `json:"event"`
 	Delivery FrameDelivery `json:"delivery"`
 }
 
-// FrameDelivery is the delivery attempt a DeliveryFrame carries. CommentID and Target are of a
-// mention alone, since a message's event names the message and its target. The members stand in
-// the order of their JSON names, which keeps a frame the same bytes in every release that sends it.
+// FrameDelivery is the delivery attempt a DeliveryFrame carries. The members stand in the order of
+// their JSON names, which keeps a frame the same bytes in every release that sends it.
 type FrameDelivery struct {
 	Attempt   int    `json:"attempt"`
-	CommentID string `json:"comment_id,omitempty"`
+	CommentID string `json:"comment_id"`
 	Mode      string `json:"mode"`
-	Target    string `json:"target,omitempty"`
+	Target    string `json:"target"`
 }
 
 // IntentMaxRetryAge bounds retries by the intent's commit.
@@ -356,6 +347,31 @@ const RoleSendMargin = 30 * time.Second
 // repeat of a key for contracts.DeliveryDuplicateWindow, and a try that it stored later would be a second copy.
 // The texts that name the limit say that window.
 const RoleMaxTryAge = contracts.DeliveryDuplicateWindow - RoleSendMargin
+
+// IntentBoundSQL is RetryDeadline over the delivery_intents row named row as the database holds it,
+// so an intent never tried has its window bound: the moment its relay gives it up. Its attempt's
+// creation is read from comment_deliveries, which holds every attempt of every post kind (a
+// message's and a broadcast copy's under its target, by the bridge). least passes over a null, so
+// an attempt that is gone and a first try outside IntentMaxRetryAge shorten nothing.
+func IntentBoundSQL(row string) string {
+	day, window := secondsInterval(IntentMaxRetryAge), secondsInterval(IntentSendWindow)
+	return `case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
+		then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + `
+		else least(` + row + `.created_at + ` + window + `,
+		(select bound_attempt.created_at + ` + window + ` from comment_deliveries bound_attempt
+		 where ` + IntentAttemptSQL(row, "bound_attempt") + `),
+		case when ` + row + `.first_tried_at < ` + row + `.created_at + ` + day + ` then ` + row + `.created_at + ` + day + ` end) end`
+}
+
+// IntentAttemptSQL is whether the comment_deliveries row named attempt is the one the
+// delivery_intents row named intent settles, whatever the intent's post kind: a message's attempt
+// is its comment's at the message's target, under the same number. It names each kind, the first
+// key of delivery_intents_attempt, so a read of an attempt's intents is a probe of that index.
+func IntentAttemptSQL(intent, attempt string) string {
+	return intent + `.post_kind in ('` + IntentPostComment + `', '` + IntentPostMessage + `', '` + IntentPostBroadcast + `') and ` +
+		attempt + `.comment_id = ` + intent + `.post_id and ` + attempt + `.target = ` + intent + `.target and ` +
+		attempt + `.attempt = ` + intent + `.attempt`
+}
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
@@ -392,6 +408,7 @@ var intentDeliveryRules = [...]struct {
 	actors   []intentActorClass
 }{
 	{IntentPostMessage, IntentReasonSearchIntake, contracts.ControllerDeliverySearch, nil},
+	{IntentPostComment, IntentReasonSearchIntake, contracts.ControllerDeliverySearch, nil},
 	{IntentPostMessage, IntentReasonDirect, "", addressedIntentActorClasses},
 	{IntentPostComment, IntentReasonMention, "", addressedIntentActorClasses},
 	{IntentPostBroadcast, IntentReasonBroadcast, "", []intentActorClass{
@@ -442,19 +459,15 @@ func IntentDeliveryClassSQL(row string) string {
 	return sql.String()
 }
 
-func intentActorKindSQL(row, postKind string) string {
-	if postKind == IntentPostComment {
-		return fmt.Sprintf(`(
+// intentActorKindSQL reads the kind of the actor an intent's attempt is sent for. Every post kind's
+// attempt is a comment_deliveries row (IntentAttemptSQL): a message or a broadcast copy is stored as a
+// comment, so postKind chooses no other table.
+func intentActorKindSQL(row, _ string) string {
+	return `(
 			select coalesce(nullif(a.requested_by, 'null'::jsonb), p.author) ->> 'kind'
 			from comment_deliveries a join comments p on p.id = a.comment_id
-			where a.comment_id = %[1]s.post_id and a.target = %[1]s.target and a.attempt = %[1]s.attempt
-		)`, row)
-	}
-	return fmt.Sprintf(`(
-		select coalesce(a.requested_by, p.author) ->> 'kind'
-		from message_deliveries a join messages p on p.id = a.message_id
-		where a.message_id = %[1]s.post_id and a.attempt = %[1]s.attempt
-	)`, row)
+			where ` + IntentAttemptSQL(row, "a") + `
+		)`
 }
 
 // SearchIntakeRelayTokenPrefix starts the outbox hold token of a relay that reads
@@ -474,6 +487,11 @@ const (
 	IntentFailed  = "failed"
 	IntentRefused = "refused"
 )
+
+// IntentPostKinds is every post_kind that an intent of a comment can hold: IntentPostBroadcast on a
+// post of a broadcast, and IntentPostMessage on a comment that a build before release 1 wrote as a
+// message.
+var IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
 
 // DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
 // inserts: the six delivery writers of internal/dispatch/api and the outbox's adoption of an
@@ -501,16 +519,14 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // relay settled it (Settled true, State one of the settled Intent* constants), or a retryable
 // failure (Retry true, Error the last error text) that the outbox backs the intent off for and
 // tries again. When Settled and Retry are both false, the intent is left pending without counting a
-// failure: another sender holds its attempt, such as one that claimed it after a lapse.
-// LeftToLaterRelease means that a later release took the attempt, or it changed hands before the
-// send, whoever took it.
+// failure: another sender holds its attempt, such as one that claimed it after a lapse, before this
+// relay's claim or between that claim and the send.
 // SendWindowClosed leaves the outcome unknown and allows subsequent sends to go ahead.
 //
 // AwaitsRoleService says that the role service did not take the message; SendWindowPassed says that
 // the send limit passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
-	LeftToLaterRelease bool
-	SendWindowClosed   bool
+	SendWindowClosed bool
 
 	Unsent bool
 
@@ -552,14 +568,22 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // its commit, and refuses once the process lost the hold, so a process past its hold writes
 // nothing; nil holds nothing, a relay a test runs with no outbox. OnDelivered hears the kind of each
 // destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
-// service took that send: its answer does not say when the bus acknowledged the copy. Deadline is when
-// the hold ends, nil for a relay that a test runs with no outbox: a send that waited before it left
-// reads it, and the relay answers ErrFencePassed where it had passed.
+// service took that send: its answer does not say when the bus acknowledged the copy.
+//
+// Guard is the outbox's guard against two of its relays of one intent at once: it reports
+// whether no other relay of the outbox runs the intent, and answers the release of the take where
+// none does. The relay of a pair's later intent takes the pair's first intent through it before
+// it relays that one, as the outbox takes every intent it relays itself; nil takes every intent,
+// a relay a test runs with no outbox.
+//
+// Deadline is when the hold ends, nil for a relay that a test runs with no outbox: a send that waited
+// before it left reads it, and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
 	FenceHooks
 	Hold                 func(ctx context.Context, tx pgx.Tx) error
 	OnDelivered          func(destination string)
 	OnTakenByRoleService func()
+	Guard                func(intent DeliveryIntent) (release func(), taken bool)
 	Deadline             func() time.Time
 	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
 	OnAcknowledged func(roundTrip time.Duration)
@@ -575,6 +599,14 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return f.Hold(ctx, tx)
+}
+
+// Take takes intent through f.Guard, and takes every intent where f has none.
+func (f Fence) Take(intent DeliveryIntent) (release func(), taken bool) {
+	if f.Guard == nil {
+		return func() {}, true
+	}
+	return f.Guard(intent)
 }
 
 // Delivered calls f.OnDelivered, where it is set.

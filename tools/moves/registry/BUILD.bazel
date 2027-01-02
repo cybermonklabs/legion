@@ -113,6 +113,8 @@ _FOLD_TESTS = [
     "TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules",
 ]
 
+_PROGRAM_TESTS = ["TestASplitterIsBuiltOnceForItsSource"]
+
 _FORMAT_TESTS = [
     "TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph",
     "TestRegistryHeadTreeHoldsEachHeadPackage",
@@ -126,12 +128,13 @@ go_test(
         "declared_maps_test.go",
         "declared_test.go",
         "formatreport_test.go",
+        "goprogram_test.go",
         "registry_test.go",
         "report_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_FOLD_TESTS + _FORMAT_TESTS + FIXTURE_TESTS),
+        anchored(_FOLD_TESTS + _FORMAT_TESTS + _PROGRAM_TESTS + FIXTURE_TESTS),
     ],  # keep
     data = [
         ":registry_maps",
@@ -163,6 +166,7 @@ go_test(
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/sealedbazel",
+        "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
         "//tools/moves/internal/tsbridge",
@@ -177,6 +181,18 @@ go_test_part(
     args = [
         "-test.run",
         anchored(FIXTURE_TESTS),
+    ],
+    deadline = 30,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "registry_programs_test",
+    of = "registry_test",
+    args = [
+        "-test.run",
+        anchored(_PROGRAM_TESTS),
     ],
     deadline = 30,
     shared = True,

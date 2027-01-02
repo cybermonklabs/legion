@@ -251,8 +251,6 @@ func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart2(t *te
 	runScopedReadCostsPart(t)
 }
 
-// scopedCostPartTests holds every part test, for TestScopedReadInventoryAndCostBudgetMatchParts to
-// read their names from.
 var scopedCostPartTests = []func(*testing.T){
 	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart1,
 	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart2,
@@ -264,10 +262,8 @@ var scopedCostPartTests = []func(*testing.T){
 	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart2,
 }
 
-// scopedCostPartsPerGroup is the count of parts each route group's reads are dealt to.
 const scopedCostPartsPerGroup = 2
 
-// scopedReadGroupTestNames names each route group in the names of its part tests.
 var scopedReadGroupTestNames = map[scopedReadGroup]string{
 	scopedReadGroupInboxAndPersonal:  "InboxAndPersonal",
 	scopedReadGroupSearchAndRefs:     "SearchAndReferences",
@@ -275,21 +271,17 @@ var scopedReadGroupTestNames = map[scopedReadGroup]string{
 	scopedReadGroupCommentsAndEvents: "CommentsAndEvents",
 }
 
-// scopedCostPartTestName is the name of the test of part of group, and whether group has a name
-// for its tests at all.
 func scopedCostPartTestName(group scopedReadGroup, part int) (string, bool) {
 	name, ok := scopedReadGroupTestNames[group]
 	return "TestEachTextReadKeepsItsStatementsAndRoundTrips" + name + "Part" + strconv.Itoa(part), ok
 }
 
-// scopedCostPartOf is the part of read within its route group, from 1 to scopedCostPartsPerGroup.
 func scopedCostPartOf(read scopedRead) int {
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(read.Name()))
 	return int(hash.Sum32()%scopedCostPartsPerGroup) + 1
 }
 
-// runScopedReadCostsPart measures the reads of the group and part the test's own name names.
 func runScopedReadCostsPart(t *testing.T) {
 	var group scopedReadGroup
 	part := 0
@@ -351,7 +343,21 @@ func scopedCostOnlyReads() []scopedRead {
 			},
 		}
 	}
-	return reads
+	for _, read := range []struct{ form, query string }{
+		{"", ""}, {"with its text", "?include=text"}, {"with its blocks", "?include=blocks"}, {"with its text and blocks", "?include=text,blocks"},
+		{"one version", "?version=1"}, {"one version's text and blocks", "?version=1&include=text,blocks"},
+		{"one version's blocks and tasks", "?version=1&include=blocks,task_identities"},
+	} {
+		reads = append(reads, scopedRead{route: "/api/v2/artifacts/{id}", form: read.form, etag: true,
+			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.project + read.query }})
+	}
+	return append(reads,
+		scopedRead{route: "/api/v2/artifacts/{id}", form: "with its text and blocks at a cut", asOf: true,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/artifacts/" + f.project + "?include=text,blocks&" + core.AsOfParameterForTest + "=" + f.cut.String()
+			}},
+		scopedRead{route: "/api/v2/artifacts/{id}/versions", etag: true,
+			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.project + "/versions" }})
 }
 
 var scopedCostPasses = []string{"cold", "warm", "kept", "not modified"}

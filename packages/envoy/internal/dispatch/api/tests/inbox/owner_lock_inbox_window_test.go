@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -142,7 +143,9 @@ func markOverOneConnection(
 	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
 ) apitest.LockedItemWrite {
 	t.Helper()
-	served, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+	config, trace := deps.Store.Pool.Config(), &apitest.StatementTrace{}
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, trace)
+	served, handler, pid := testserver.OneConnectionServerOn(t, deps, config)
 	(*api.ServerInboxStatementBoundForTest(served)) = apitest.PastTheRun
 	var answer *httptest.ResponseRecorder
 	return apitest.LockedItemWrite{
@@ -154,6 +157,7 @@ func markOverOneConnection(
 			return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
 		},
 		Wrote: func(t *testing.T) { wrote(t, answer) },
+		Tried: func(t *testing.T) { apitest.AwaitInboxRowAttempt(t, trace, inbox.InboxReadLockThreadsForTest) },
 	}
 }
 
@@ -304,6 +308,37 @@ func TestAnInboxMarkLeavesARowThatReachesAnotherProjectWhileItWaits(t *testing.T
 				marks.Wrote(t)
 			})
 		}
+	}
+}
+
+func TestAThreadsReadWaitsForItsIssueAndItsProjectHoldingNoTransactionID(t *testing.T) {
+	t.Parallel()
+	for _, held := range []string{"the issue", "the project"} {
+		t.Run("held on "+held, func(t *testing.T) {
+			t.Parallel()
+			window := newInboxWindow(t, false)
+			var issue string
+			if err := window.database.Pool.QueryRow(t.Context(), `select issue_key from user_threads where login = 'alice' and thread_id = $1`,
+				window.left).Scan(&issue); err != nil {
+				t.Fatalf("read the thread's issue: %v", err)
+			}
+			read := markOverOneConnection(t, window.deps, http.MethodPut, "/api/v1/me/threads/"+window.left+"/read", window.read(),
+				func(t *testing.T, answer *httptest.ResponseRecorder) {
+					if answer.Code != http.StatusNoContent {
+						t.Fatalf("the read answered %d %s, want 204", answer.Code, answer.Body.String())
+					}
+					if state := threadStates(t, window.database, "alice", []string{window.left})[window.left]; state.unread {
+						t.Errorf("the thread is still unread: %+v", state)
+					}
+					apitest.RequireOnlyEvent(t, window.database, window.after, "user_thread_state.updated", store.ProjectOwner("LEFT"),
+						map[string]any{"thread_id": window.left})
+				})
+			read.Owner = store.IssueOwner(issue)
+			if held == "the project" {
+				read.Owner = store.ProjectOwner("LEFT")
+			}
+			apitest.HoldWriterBehindOwnerLock(t, "the thread's read", read)
+		})
 	}
 }
 

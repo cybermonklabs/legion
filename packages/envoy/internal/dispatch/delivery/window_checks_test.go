@@ -164,7 +164,7 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	seedOlderBuildsView(t, ctx, pool)
 	facts := func() *WindowFacts {
 		t.Helper()
-		read, err := ReadWindow(ctx, pool, "acme/widgets")
+		read, err := readWindowOf(ctx, pool, "acme/widgets")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -258,7 +258,7 @@ func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
 				t.Fatalf("the serving view holds %d rows, want %d: %+v", held, wantHeld, want)
 			}
 
-			read, err := ReadWindow(ctx, pool, "acme/widgets")
+			read, err := readWindowOf(ctx, pool, "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -844,7 +844,7 @@ func (w *eventWindowTest) rejectProjection(view cievents.WindowChecks) {
 
 func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread bool) {
 	w.t.Helper()
-	read, err := ReadWindow(w.ctx, w.pool, "acme/widgets")
+	read, err := readWindowOf(w.ctx, w.pool, "acme/widgets")
 	if err != nil {
 		w.t.Fatal(err)
 	}

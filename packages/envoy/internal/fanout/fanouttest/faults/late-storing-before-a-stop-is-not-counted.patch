@@ -2,7 +2,7 @@ diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/env
 --- a/packages/envoy/internal/fanout/fanouttest/measure.go
 +++ b/packages/envoy/internal/fanout/fanouttest/measure.go
 @@ -563,7 +563,7 @@
- 			logged, ok := j.loggedAt(at + set)
+ 			logged, ok := j.loggedAt(seq)
  			switch {
  			case stop != 0 && (ok && logged+slack.Nanoseconds() > stop || !ok && j.terms.LogRead && !j.terms.NoClocks):
 -				unstored++

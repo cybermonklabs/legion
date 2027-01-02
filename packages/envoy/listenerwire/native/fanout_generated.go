@@ -121,11 +121,10 @@ const (
 	FanoutIncompleteListUnresolved        = "list_unresolved"
 	FanoutIncompletePrivateListUnreadable = "private_list_unreadable"
 	FanoutIncompletePrivateListUnsynced   = "private_list_unsynced"
-	FanoutIncompletePrivateListStale      = "private_list_stale"
 )
 
 // fanoutIncompleteWords is every word, in FanoutAnswer's incomplete's order.
-var fanoutIncompleteWords = []string{FanoutIncompleteListUnresolved, FanoutIncompletePrivateListUnreadable, FanoutIncompletePrivateListUnsynced, FanoutIncompletePrivateListStale}
+var fanoutIncompleteWords = []string{FanoutIncompleteListUnresolved, FanoutIncompletePrivateListUnreadable, FanoutIncompletePrivateListUnsynced}
 
 // FanoutListEntry names one entry on a session's list subject, as a row keeps it.
 type FanoutListEntry struct {
@@ -962,7 +961,8 @@ type FanoutLoss struct {
 	// The store's loss value now.
 	Value string
 	// The loss value before it, empty at the first draw and where a rebuild of the key finds no copy
-	// that carries an older stream's value.
+	// that carries an older stream's value, or proves the present value where the log lost messages
+	// between the two.
 	Before string
 	// The store's last number up to which nothing was lost. It is 0 at the first draw and after a
 	// rebuild that cannot prove one. A rebuild of the log's key proves the highest number that a place

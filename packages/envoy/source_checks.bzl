@@ -7,7 +7,7 @@ _GOFMT_TAG = "envoy-gofmt"
 def envoy_source_checks():
     """Declare migration inputs and Go formatting checks for this package."""
     package = native.package_name()
-    if (package != "packages/envoy" and not package.startswith("packages/envoy/")) or native.existing_rule("envoy_migration_up_sql"):
+    if (package not in ["dispatch", "packages/envoy"] and not package.startswith("dispatch/") and not package.startswith("packages/envoy/")) or native.existing_rule("envoy_migration_up_sql"):
         return
     migration_patterns = ["**/migrations/*.up.sql"]
     if package.endswith("/migrations"):
@@ -19,7 +19,10 @@ def envoy_source_checks():
             exclude = ["**/testdata/**"],
             allow_empty = True,
         ),
-        visibility = ["//packages/envoy:__pkg__"],
+        visibility = [
+            "//dispatch/internal:__pkg__",
+            "//packages/envoy:__pkg__",
+        ],
     )
 
     go_files = native.glob(["**/*.go"], allow_empty = True)

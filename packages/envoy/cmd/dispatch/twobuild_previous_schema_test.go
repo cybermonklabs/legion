@@ -29,7 +29,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	for _, page := range []string{
 		"/",
 		"/api/v1/inbox",
-		"/api/v1/broadcasts",
+		"/api/v2/broadcasts",
 		"/api/v1/priorities",
 		"/api/v1/projects",
 		"/api/v1/projects/" + seedProject + "/artifacts",

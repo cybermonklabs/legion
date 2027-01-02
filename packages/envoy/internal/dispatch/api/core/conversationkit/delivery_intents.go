@@ -2,6 +2,7 @@ package conversationkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +26,7 @@ type DeliveryIntentInsert struct {
 	Addressee       string `json:"-" dispatch:"private"`
 	Reason          string `json:"-" dispatch:"private"`
 	Delivery        string `json:"-" dispatch:"private"`
-	ConnectedOnly   bool   `json:"-" dispatch:"private"`
+	connectedOnly   bool
 	DedupeID        string `json:"-" dispatch:"private"`
 	ControllerBound bool   `json:"-" dispatch:"private"`
 }
@@ -112,6 +112,9 @@ func MentionForTarget(target, delivery string) model.Mention {
 }
 
 func CommentEventOwnerKey(comment model.Comment) string {
+	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID != nil {
+		return "agent:" + *comment.DirectSessionID
+	}
 	owner := store.OwnerOf(comment.IssueKey, comment.ArtifactID)
 	if owner == nil {
 		return ""
@@ -119,22 +122,25 @@ func CommentEventOwnerKey(comment model.Comment) string {
 	return owner.LockKey()
 }
 
-func MessageEventOwnerKey(message model.Message, target string) string {
-	if message.IssueKey != nil {
-		return store.IssueOwner(*message.IssueKey).LockKey()
-	}
-	return "agent:" + IntentAddressee(target)
-}
-
 func QueueMentionAttempt(
-	ledger *docs.Ledger, commentID string, mention model.Mention, attempt *model.CommentDelivery,
+	ledger core.WriteQueue, commentID string, mention model.Mention, delivery core.AttemptDelivery, attempt *model.CommentDelivery,
 ) error {
+	var requester []byte
+	if delivery.RequestedBy != nil {
+		encoded, err := json.Marshal(delivery.RequestedBy)
+		if err != nil {
+			return err
+		}
+		requester = encoded
+	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
-			values ($1, $2, 1, $3, null, null, 'pending', now())
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
+			                                urgency, connected_only, requested_by, queues_unknown_session, created_at)
+			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5, $6, $7, coalesce($8::timestamptz, now()))
 			returning `+inboxsql.CommentDeliveryColumns,
-			commentID, mention.Target, mention.Delivery,
+			commentID, mention.Target, mention.Delivery, delivery.Urgency, model.ConnectedOnlyColumn(delivery.ConnectedOnly), requester,
+			delivery.QueuesUnknownSession, delivery.CreatedAt,
 		).QueryRow(func(row pgx.Row) error {
 			read, err := ScanCommentDelivery(row)
 			*attempt = read
@@ -145,7 +151,23 @@ func QueueMentionAttempt(
 }
 
 func QueueMentionIntents(
-	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, bound map[string]bool, ids *[]string,
+	ledger core.WriteQueue, comment model.Comment, mentions []model.Mention, delivery core.AttemptDelivery, bound map[string]bool, ids *[]string,
+) error {
+	return queueCommentIntents(ledger, comment, mentions, model.IntentReasonMention, delivery, bound, ids)
+}
+
+// QueueSearchIntakeIntents is QueueMentionIntents for the comment that carries a Search capture's
+// automatic first message: its intent has the reason model.IntentReasonSearchIntake, whose class
+// (model.ClassifyIntentDelivery) the relay never sends to a controller, so no write binds it to one.
+func QueueSearchIntakeIntents(
+	ledger core.WriteQueue, comment model.Comment, mentions []model.Mention, delivery core.AttemptDelivery, ids *[]string,
+) error {
+	return queueCommentIntents(ledger, comment, mentions, model.IntentReasonSearchIntake, delivery, nil, ids)
+}
+
+func queueCommentIntents(
+	ledger core.WriteQueue, comment model.Comment, mentions []model.Mention, reason string, delivery core.AttemptDelivery,
+	bound map[string]bool, ids *[]string,
 ) error {
 	ownerKey := CommentEventOwnerKey(comment)
 	return ledger.Queue(func(b *store.WriteBatch) error {
@@ -157,8 +179,9 @@ func QueueMentionIntents(
 				Attempt:         1,
 				EventOwner:      ownerKey,
 				Addressee:       IntentAddressee(mention.Target),
-				Reason:          model.IntentReasonMention,
+				Reason:          reason,
 				Delivery:        mention.Delivery,
+				connectedOnly:   delivery.ConnectedOnly,
 				DedupeID:        model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery, 1),
 				ControllerBound: bound[mention.Target],
 			}, ids)
@@ -187,7 +210,7 @@ func QueueLatestEventDeliveryIntent(b *store.WriteBatch, intent DeliveryIntentIn
 		returning id::text
 	`,
 		intent.PostKind, intent.PostID, intent.Target, intent.Attempt, intent.EventOwner,
-		intent.Addressee, intent.Reason, intent.Delivery, intent.ConnectedOnly, intent.DedupeID, intent.ControllerBound,
+		intent.Addressee, intent.Reason, intent.Delivery, intent.connectedOnly, intent.DedupeID, intent.ControllerBound,
 	).QueryRow(func(row pgx.Row) error {
 		var id string
 		if err := row.Scan(&id); err != nil {
@@ -208,7 +231,7 @@ func InsertDeliveryIntentTx(
 		returning id::text
 	`,
 		intent.PostKind, intent.PostID, intent.Target, intent.Attempt, eventID, intent.EventOwner, eventSeq,
-		intent.Addressee, intent.Reason, intent.Delivery, intent.ConnectedOnly, intent.DedupeID, claimedAt, intent.ControllerBound,
+		intent.Addressee, intent.Reason, intent.Delivery, intent.connectedOnly, intent.DedupeID, claimedAt, intent.ControllerBound,
 	).Scan(&id)
 	if err == nil {
 		return id, true, nil

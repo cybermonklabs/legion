@@ -240,8 +240,8 @@ func TestARowsListThatNobodyHoldsStopsTheTakeover(t *testing.T) {
 		t.Fatalf("a start went on without the list %d that its row names and only the log holds: no copy of message %d on its topic", list, owed)
 	}
 	row, _ := rig.row(session)
-	stood := row.List.StoredAt
-	row.List.StoredAt -= 1e6
+	stood := row.List.WriteID
+	row.List.WriteID = writeID(9)
 	rig.put(rig.rowKey(session), row)
 	ctx, cancel := context.WithCancel(rig.ctx)
 	defer cancel()
@@ -263,7 +263,7 @@ func TestARowsListThatNobodyHoldsStopsTheTakeover(t *testing.T) {
 	})
 	note, revision, err := rig.states.ReadSign(rig.ctx, rig.slice)
 	if err != nil || note.Store != rig.logID || note.Seq != list || note.WriteID != row.List.WriteID || note.StoredAt != millis(row.List.StoredAt) {
-		t.Fatalf("a row whose list neither the record nor the log holds left the note %+v (%v), want the list at %d that was stored at %d, not at %d", note, err, list, row.List.StoredAt, stood)
+		t.Fatalf("a row whose list neither the record nor the log holds left the note %+v (%v), want the list at %d of the write %s, not %s", note, err, list, row.List.WriteID, stood)
 	}
 	cancel()
 	if err := testwait.Receive(t, "the waiting take to end", ended); !errors.Is(err, ErrLossSign) {

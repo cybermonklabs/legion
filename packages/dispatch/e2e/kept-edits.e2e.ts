@@ -107,7 +107,7 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
     const page = await alice.newPage();
     await page.goto("/favicon.svg");
     const origin = new URL(page.url()).origin;
-    const rebuilt = await page.request.post(`${origin}/api/v1/artifacts/${document.id}/rebuild`, {
+    const rebuilt = await page.request.post(`${origin}/api/v2/artifacts/${document.id}/rebuilds`, {
       data: {},
       headers: { "Content-Type": "application/json", Origin: origin },
     });

@@ -162,6 +162,13 @@ type LauncherHello struct {
 	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
 	// through ACP (LauncherStart.Agent).
 	SendsReports bool `json:"sendsReports,omitempty"`
+	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
+	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
+	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
+	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
+	EnvoyProgram bool `json:"envoyProgram,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -362,12 +369,13 @@ const (
 )
 
 type LauncherVolumeSize struct {
-	Path          string `json:"path"`
-	Bytes         int64  `json:"bytes"`
-	BytesOverHour int64  `json:"bytesOverHour"`
-	BytesOverDay  int64  `json:"bytesOverDay"`
-	Refused       string `json:"refused,omitempty"`
-	Refusals      int    `json:"refusals,omitempty"`
+	Path                 string `json:"path"`
+	Bytes                int64  `json:"bytes"`
+	BytesOverHour        int64  `json:"bytesOverHour"`
+	BytesOverDay         int64  `json:"bytesOverDay"`
+	Refused              string `json:"refused,omitempty"`
+	Refusals             int    `json:"refusals,omitempty"`
+	HardLinkLimitReached bool   `json:"hardLinkLimitReached,omitempty"`
 }
 
 type LauncherVolumeMissing struct {
@@ -404,6 +412,10 @@ const (
 // largest of the others as it goes, fifty in all, still in the order it measured them, and counts
 // the rest, and the report carries those fifty and that count (`walkResult.keep`,
 // `packages/daemon/internal/launcher/volumewalk.go`).
+//
+// Sizes count allocated bytes. Within a size, the walk counts each hard-linked inode
+// with at least 1 MiB allocated once, up to 4096 inodes. If the walk encounters more eligible
+// inodes, it counts their links separately and marks that size with HardLinkLimitReached.
 //
 // Only a walk that its one-minute budget or the container's stop ended before it reached every path
 // is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the
@@ -451,6 +463,7 @@ type LauncherChild struct {
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {
@@ -513,6 +526,10 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
+// ProcessKeyFileVariable names the private key with which the agent of a pane signs its requests to the daemon.
+// It is not AGENT_SECRETS_KEY_DIR, because on a box that has a sign-in of its own that one promises an enrolment.
+const ProcessKeyFileVariable = "LEGION_PROCESS_KEY_FILE"
+
 type SessionRefusal string
 
 const (
@@ -530,13 +547,21 @@ func (r SessionRefusal) Error() string {
 	return string(r)
 }
 
+type StartDisposition string
+
+const (
+	StartNotStarted StartDisposition = "not-started"
+	StartMayHaveRun StartDisposition = "may-have-run"
+)
+
 type LauncherStartResult struct {
-	ID                  string         `json:"id"`
-	OK                  bool           `json:"ok"`
-	RunningGeneration   uint64         `json:"runningGeneration,omitempty"`
-	Error               string         `json:"error,omitempty"`
-	Session             SessionRefusal `json:"session,omitempty"`
-	CheckoutUnavailable bool           `json:"checkoutUnavailable,omitempty"`
+	ID                  string           `json:"id"`
+	OK                  bool             `json:"ok"`
+	RunningGeneration   uint64           `json:"runningGeneration,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Session             SessionRefusal   `json:"session,omitempty"`
+	Disposition         StartDisposition `json:"disposition,omitempty"`
+	CheckoutUnavailable bool             `json:"checkoutUnavailable,omitempty"`
 
 	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
 	// the daemon gives it again.
@@ -1275,6 +1300,9 @@ func (f Hello2) Validate() error {
 func (f LauncherState) Validate() error {
 	if f.Child == nil {
 		return nil
+	}
+	if key := f.Child.ProcessKey; key != "" && !thumbprintShape.MatchString(key) {
+		return fmt.Errorf("%w: launcher_state child processKey is not a base64url SHA-256", ErrMalformedFrame)
 	}
 	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
 }

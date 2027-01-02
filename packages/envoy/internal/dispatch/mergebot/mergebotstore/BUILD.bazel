@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "mergebotstore",
     srcs = [
@@ -8,6 +10,7 @@ go_library(
         "design_gate.go",
         "discard.go",
         "doc.go",
+        "first_readiness.go",
         "fork_departures.go",
         "judgements.go",
         "landing.go",
@@ -59,6 +62,8 @@ go_test(
     srcs = [
         "acceptance_gap_regression_test.go",
         "build_journal_test.go",
+        "build_stall_test.go",
+        "build_unended_test.go",
         "delivery_relationships_test.go",
         "group_at_test.go",
         "group_database_time_test.go",
@@ -87,6 +92,8 @@ go_test(
         "staging_half_index_test.go",
         "staging_half_paging_test.go",
         "staging_half_retirement_race_test.go",
+        "staging_half_turn_test.go",
+        "staging_half_wait_answers_test.go",
         "staging_halves_test.go",
         "staging_landed_index_test.go",
         "staging_members_test.go",
@@ -108,8 +115,10 @@ go_test(
     services = ["postgres_dispatch"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverytest",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",

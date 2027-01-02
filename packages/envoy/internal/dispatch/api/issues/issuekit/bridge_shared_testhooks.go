@@ -4,12 +4,12 @@ package issuekit
 
 import (
 	"context"
-
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -64,9 +64,28 @@ type ReasoningWriteFieldsForTest struct {
 
 var TransactionNowForTest = TransactionNow
 
-var WriteIssueClaimForTest = writeIssueClaim
+func WriteIssueClaimForTest(ctx context.Context, tx pgx.Tx, key string, holder *model.Actor) error {
+	sql, args, err := IssueClaimStatement(key, holder, time.Time{})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, sql, args...)
+	return err
+}
 
 var WriteReasoningNodesForTest = WriteReasoningNodes
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+type ConstraintReadForTest = ConstraintRead
+
+type IssueRoleHolderForTest = IssueRoleHolder
+
+type LensFindingForTest = LensFinding
+
+type LensInvokedForTest = LensInvoked
+
+type NodeStateWrittenForTest = NodeStateWritten
+
+type RiskWrittenForTest = RiskWritten

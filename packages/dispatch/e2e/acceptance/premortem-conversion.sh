@@ -171,9 +171,9 @@ would_write() {
 }
 
 
-send GET /api/v2/lens-kinds
+send GET /api/v2/schema
 want_status 200 "$driver" "read the catalogue"
-held="$(jq -cS --argjson want "$seeded_kinds" '[.items[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
   "$work/body")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
 [[ "$held" == "$seeded_kinds" ]] ||
   fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"

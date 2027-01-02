@@ -13,20 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func readCarriedPlanWorkflow(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, prior *workflowstore.TaskWorkflow) (*workflowstore.TaskWorkflow, error) {
+func holdsCarriedHeads(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan) (bool, error) {
 	if !previous.TaskForm() {
-		return nil, nil
+		return false, nil
 	}
 	var carried bool
-	if err := tx.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
+	err := tx.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
 		where issue_key = $1 and not joined_withdrawn and landed_sha is null and (joined_scopes is not null or carry_kept))`,
-		issue).Scan(&carried); err != nil || !carried {
-		return nil, err
-	}
-	if prior != nil {
-		return prior, nil
-	}
-	return workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+		issue).Scan(&carried)
+	return carried, err
 }
 
 func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan, carried *workflowstore.TaskWorkflow) error {

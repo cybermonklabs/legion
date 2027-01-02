@@ -380,7 +380,7 @@ func TestTwoCallersOfOneCheckInstallInstallItOnce(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
 	frames := servedLeakCheck(t, leakCheckPin, runs)
-	c := newCheckInstall(leakCheckPin, dir, t.TempDir(), procgroup.NoReaper)
+	c := newCheckInstall(leakCheckPin, dir, t.TempDir(), procgroup.NoReaper, false)
 	var mu sync.Mutex
 	var logged []string
 	logf := func(format string, args ...any) {
@@ -436,7 +436,7 @@ exit 1
 func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing.T) {
 	t.Parallel()
 	dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
-	c := newCheckInstall(leakCheckPin, dir, build, procgroup.NoReaper)
+	c := newCheckInstall(leakCheckPin, dir, build, procgroup.NoReaper, false)
 	if got := c.bytecodeChecker(); got != "" {
 		t.Fatalf("before any install the launcher names the pair %q, want none", got)
 	}

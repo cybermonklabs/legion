@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -93,7 +94,7 @@ const (
 	endlessCountComments = contracts.SearchKindDepth + 20
 )
 
-func newEndlessCountWorld(t *testing.T, lists searchkit.SearchKeywordListsForTest) endlessCountWorld {
+func newEndlessCountWorld(t *testing.T, lists searchkit.SearchKeywordLists) endlessCountWorld {
 	t.Helper()
 	const nearTitle, nearSpec = "Candle core replacement", "Swap the braided cord."
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -134,7 +135,7 @@ func (w endlessCountWorld) search(keywordsOnly bool, offset int) *httptest.Respo
 // If this test fails because it is brittle, delete it.
 func TestASearchKeepsItsPageWhereItsCountRunsOutOfTime(t *testing.T) {
 	t.Parallel()
-	for name, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "one list": oneList} {
+	for name, lists := range map[string]searchkit.SearchKeywordLists{"a list for each kind": kindLists, "one list": oneList} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newEndlessCountWorld(t, lists)
@@ -168,15 +169,15 @@ func TestASearchKeepsItsPageWhereItsCountRunsOutOfTime(t *testing.T) {
 						t.Errorf("the count ran under the statement timeouts %v ms, want one of 1 to %d ms: what the page left of the bound", limits, left)
 					}
 					record := awaitSearchRecord(t, w.database, "a search whose count does not end", id)
-					counted := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepCountForTest })
-					if record.Status != core.SearchOutcomeOKForTest || record.Total == nil || *record.Total != got.Total ||
-						counted < 0 || record.Steps[counted].Outcome != core.SearchOutcomeTimedOutForTest {
+					counted := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepCountForTest })
+					if record.Status != core.SearchOutcomeOK || record.Total == nil || *record.Total != got.Total ||
+						counted < 0 || record.Steps[counted].Outcome != core.SearchOutcomeTimedOut {
 						t.Errorf("the record holds status %q, total %v and steps %+v; want ok, %d and a %s that timed out",
 							record.Status, record.Total, record.Steps, got.Total, searchkit.SearchStepCountForTest)
 					}
 
 					past := w.search(keywordsOnly, 2*endlessCountComments)
-					if past.Code != http.StatusServiceUnavailable || !strings.Contains(past.Body.String(), `"SEARCH_TIMEOUT"`) {
+					if code, _ := testserver.RefusalOf(t, past); past.Code != http.StatusServiceUnavailable || code != apicode.SearchTimeout.V1Name() {
 						t.Errorf("a page past the last hit answered %d %s beside a count that does not end, want 503 SEARCH_TIMEOUT", past.Code, past.Body.String())
 					}
 				})
@@ -190,12 +191,12 @@ func TestASearchKeepsItsPageWhereItsCountRunsOutOfTime(t *testing.T) {
 func TestASearchWhoseContextEndsWhileItCounts(t *testing.T) {
 	t.Parallel()
 	w := newEndlessCountWorld(t, kindLists)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: endlessCountWord, Project: endlessCountProject, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: endlessCountWord, Project: endlessCountProject, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	viewed := core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer)
 	search := func(ctx context.Context, end func()) (displaymodel.SearchResponse, error) {
 		w.atCount.Store(&end)
-		page, err := api.ServerRunKeywordSearchForTest(w.served, ctx, parameters, searchkit.SearchStatementBoundForTest)
+		page, err := api.ServerRunKeywordSearchForTest(w.served, ctx, parameters, searchkit.SearchStatementBoundForAPI)
 		return page.SearchResponse, err
 	}
 
@@ -217,8 +218,8 @@ func TestASearchWhoseContextEndsWhileItCounts(t *testing.T) {
 			len(got.Results), got.Total, got.TotalCapped, got.Reachable, len(whole.Results), contracts.SearchKindDepth)
 	}
 	steps := searchkit.SearchTraceStepsForTest(trace)
-	counted := slices.IndexFunc(steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepCountForTest })
-	if counted < 0 || steps[counted].Outcome != core.SearchOutcomeTimedOutForTest {
+	counted := slices.IndexFunc(steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepCountForTest })
+	if counted < 0 || steps[counted].Outcome != core.SearchOutcomeTimedOut {
 		t.Errorf("a search whose deadline passes while it counts records the steps %+v, want a %s that timed out", steps, searchkit.SearchStepCountForTest)
 	}
 

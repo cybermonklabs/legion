@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Once Dispatch answers from its own CI record, the merge window sees that a check still runs while the
+  other jobs of its workflow run. It read such a check as unread until the whole workflow had ended, so a
+  pull request lost its place in the window while its own `ci` ran.
+time: 2027-01-01T22:00:00Z
+custom:
+  Issue: INFRA-7179

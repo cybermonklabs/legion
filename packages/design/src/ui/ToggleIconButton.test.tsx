@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { PaletteScope } from "./PaletteScope";
 import { ToggleIconButton } from "./ToggleIconButton";
 
 test("a toggle says what a press does and no pressed state, and fills its icon while it is on", () => {
@@ -59,4 +60,16 @@ test("a quiet toggle keeps its large face on a wide screen and rests in the mute
   rerender(<ToggleIconButton icon="pin" label="Pin" pressed={false} />);
   expect(classes()).toContain("text-text-muted");
   expect(classes()).toContain("md:min-h-8");
+});
+
+test("a toggle inside a page's palette carries the palette's mark, and none outside it", () => {
+  const { rerender } = render(<ToggleIconButton icon="pin" label="Pin" pressed={false} />);
+  const mark = () => screen.getByRole("button", { name: "Pin" }).getAttribute("data-palette");
+  expect(mark()).toBeNull();
+  rerender(
+    <PaletteScope name="page">
+      <ToggleIconButton icon="pin" label="Pin" pressed={false} />
+    </PaletteScope>
+  );
+  expect(mark()).toBe("page");
 });

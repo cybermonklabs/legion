@@ -806,7 +806,7 @@ func TestAStaleArchitectCopyReturnsToTheNextEligibleArchitect(t *testing.T) {
 	settled := publishedAt(t, rig.database, fact.ID)
 	require.NotNil(t, settled)
 	var destinations []string
-	require.NoError(t, rig.database.Pool.QueryRow(ctx, `select published_destinations from events where id = $1`, fact.ID).Scan(&destinations))
+	require.NoError(t, rig.database.Pool.QueryRow(ctx, `select published_destinations from event_delivery where id = $1`, fact.ID).Scan(&destinations))
 	require.Contains(t, destinations, firstSubject)
 	require.NotContains(t, destinations, nextSubject)
 
@@ -1007,7 +1007,7 @@ func TestASoleArchitectReceivesAReturnedCopyAfterRegainingScope(t *testing.T) {
 		update outbox_architect_returns set returned_at = now() - interval '1 day'
 		where stream_id = $1 and stream_sequence = $2
 	`, streamID, original.Sequence)
-	rig.sql(t, `update events set next_attempt_at = now() where id = $1`, fact.ID)
+	rig.sql(t, `update event_delivery_state set next_attempt_at = now() where id = $1`, fact.ID)
 	fresh := testwait.Until(t, "the sole architect's restored scope to permit a new broker copy", func() (envoybustest.StoredMessage, bool) {
 		outbox.scan(ctx, unfenced{})
 		stored, err := rig.client.LastStoredMessage(ctx, subject)

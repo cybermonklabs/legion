@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the project's delivery-rank revision. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. Each write that changes the order appends, in its own transaction, one quiet project.updated on the project whose changed is [rank_order] and whose rank_order is {revision, keys} after the write, with the revision advanced, so a reader that missed an event reads the order here. An order that cannot be read, a dependency closure past the delivery-rank bound or a cycle, answers 200 {project, revision, unread: {code, reason}}. 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
+    "description": "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the project's delivery-rank revision. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. Each write that changes the order appends, in its own transaction, one quiet project.updated on the project whose changed is [rank_order] and whose rank_order is {revision, keys} after the write, with the revision advanced, so a reader that missed an event reads the order here. An order that cannot be read, a dependency closure past the delivery-rank bound or a cycle, answers 200 {project, revision, unread: {code, reason}}. 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "getApiV2ProjectsByKeyRankOrder",
     "parameters": [
       {
@@ -129,6 +129,7 @@
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,

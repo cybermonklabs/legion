@@ -18,5 +18,3 @@ var SearchMeaningArmsForTest = searchMeaningArms
 const SearchMeaningSimilarityForTest = searchMeaningSimilarity
 
 var SearchPresentTextsForTest = searchPresentTexts
-
-type SuggestionSourceForTest = SuggestionSource

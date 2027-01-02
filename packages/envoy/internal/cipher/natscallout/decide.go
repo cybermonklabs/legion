@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -38,9 +37,9 @@ import (
 // NativeGrant is the grant of a session on sessionpath.Native under the context id of its token's
 // authority, and Lists stores its list of projects (sessionlist.Store.Hold). Such a session is refused
 // without either, without an authority that can be read, and where the hub's layout step places sessions
-// in natslayout.ClientsAccount. Ended says whether the operator has
-// ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
-// without it no service is asked about.
+// in natslayout.ClientsAccount. Ended says whether the operator has ended pod, or the tokens of account from
+// issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
+// session's token was traded for. Without it neither is asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
@@ -62,16 +61,24 @@ type Deps struct {
 	// and the topology service is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
-	// the create and update of each stream of its table by name, since the topology Job makes those
-	// streams, and the update of the log, to which it adds lanes. It is for a hub whose every other program beside the auth service starts with
-	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
-	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
-	// calls its start sends.
+	// the create and update of each stream of its table by name, the update of the log, to which it
+	// adds lanes, and the delete of topology.LeftoverStream, since the topology Job makes the first
+	// and removes the last. It is for a hub whose every other program beside the auth service
+	// starts with ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the
+	// default, answers each its grant whole, stream calls included, so a program that makes its own
+	// streams keeps the calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
+	// wakeReaders are the readers the wake-advisories subscriber's grant enrolls
+	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). start and
+	// answerSizes set them from the settings (hubDeps).
+	wakeReaders []string
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
+	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
+	// that it answers. Without Program no decision gets a line.
+	Program, Hub string
 	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
 	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
 	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer
@@ -134,6 +141,12 @@ type Decision struct {
 	// It then lasts unreadEndLife at most, so that the next sign-in asks again: the row that ended the
 	// pod's connections can be finished by now, and no look would find this one.
 	EndUnread bool
+	// HoldUnread is whether the user is let in though the writer hold could not be read.
+	HoldUnread bool
+	// LabelsUnread is how the read of the labels' key ended, where the user is let in without labels for it.
+	LabelsUnread ReadResult
+	// Path is the stored path of a session, and "" for every other user.
+	Path sessionpath.Path
 }
 
 const (
@@ -244,6 +257,11 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSWakeAdvisories:
+		// The grant that the service issues enrolls the hub's wake readers (entryGrant); this one
+		// enrolls none.
+		grant, _ := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), nil)
+		return grant
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
 	case config.NATSCatchupStore:
@@ -339,11 +357,7 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 
 func longestLogin(kind config.NATSServiceKind) time.Duration {
 	switch kind {
-	case config.NATSRoleService:
-		return natsgrant.MailLoginLife
-	case config.NATSRoleStorage:
-		return natsgrant.MailLoginLife
-	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+	case config.NATSRoleService, config.NATSRoleStorage, config.NATSCatchupStore, config.NATSCatchupAnswer:
 		return natsgrant.MailLoginLife
 	case config.NATSFanout, config.NATSFanoutAnswer:
 		return natsgrant.MailLoginLife
@@ -429,7 +443,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	if longest := received.Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	decision.Expires = expiry
+	decision.Expires, decision.HoldUnread = expiry, holdErr != nil
 	return decision, nil
 }
 
@@ -450,7 +464,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
-// but those two makes or changes a stream, and only the operator's removes one, while what a kind
+// but those two makes or changes a stream, and only the operator's removes one, beside the topology
+// service's delete of topology.LeftoverStream, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
 // phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
@@ -671,6 +686,9 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		expires = longest
 	}
 	decision.Expires = expires
+	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
+		return Decision{}, refused
+	}
 	decision, err = outsideTheHold(ctx, deps, decision)
 	if err != nil {
 		return Decision{}, err
@@ -748,7 +766,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 	}
 	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
-		(entry.Kind.RequiresKubernetes() && !boot.IsPodKind(caller.Account.Kind)) {
+		entry.Kind.CheckAccount(caller.Account.Kind) != nil {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User
@@ -766,7 +784,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			return Decision{}, err
 		}
 		decision.EndUnread = unread != nil
-		decision.Labels, _ = deps.labelsWhereRead(records...)
+		decision.Labels, decision.LabelsUnread = deps.labelsWhereRead(records...)
 		return decision, nil
 	}
 	labels, err := deps.labels(records...)
@@ -801,6 +819,22 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 
 const endLimit = 200 * time.Millisecond
 
+func sessionEnded(ctx context.Context, deps Deps, records oauthwire.TokenRecords) *Refusal {
+	if records.Pod == "" && records.Account == "" {
+		return nil
+	}
+	ended, unread := serviceEnded(ctx, deps, identity.Caller{
+		Pod: records.Pod, Account: identity.Account{Address: records.Account}, IssuedAt: time.Unix(records.Issued, 0),
+	})
+	switch {
+	case unread != nil:
+		return refuse(labelLoginDatabase, "whether the operator has ended the pod or the account of this token cannot be read now, try again").because(unread)
+	case ended:
+		return refuse(labelServiceEnded, "service ended: the operator has ended the pod that this token comes from, or the tokens of its account up to the one that was traded for it")
+	}
+	return nil
+}
+
 func serviceEnded(ctx context.Context, deps Deps, caller identity.Caller) (ended bool, unread error) {
 	if deps.Ended == nil {
 		return false, nil
@@ -818,11 +852,12 @@ const connectionCutHeldReason = "connection_cut_held: the login that ends connec
 // decideConnectionCut admits the login also while the hold row or the ended pods cannot be read: it can
 // only list and end connections, and an ended session must not stay because a record is damaged.
 func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSService, caller identity.Caller, labels []string) (Decision, error) {
-	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
+	phase, holdErr := deps.Hold.phase(ctx)
+	if holdErr == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}
 	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
-	decision.Expires, decision.Labels = caller.Expiry, labels
+	decision.Expires, decision.Labels, decision.HoldUnread = caller.Expiry, labels, holdErr != nil
 	return decision, nil
 }
 
@@ -840,6 +875,13 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+	if entry.Kind == config.NATSWakeAdvisories {
+		grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), deps.wakeReaders)
+		if err != nil {
+			return natsgrant.Permissions{}, refuse(labelHeldToProjects, "the hub's wake readers cannot build the wake-advisories grant").because(err)
+		}
+		return scopeGrant(entry, grant)
+	}
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
 		return scopeGrant(entry, serviceGrant(entry))
 	}

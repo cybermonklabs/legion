@@ -399,7 +399,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 		{
 			name:  "neither owner nor agent target",
 			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}},
-			want:  "ownerless event requires session target",
+			want:  "ownerless comment event requires the session of a direct post",
 		},
 		{
 			name:  "priority type without the priority payload",
@@ -878,7 +878,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		backends <- store.BackendPID(tx)
+		backends <- storetest.ConnOf(tx).PgConn().PID()
 		if second, err = broker.Append(writeCtx, tx, issueUpdated("PP-2")); err != nil {
 			written <- err
 			return
@@ -941,7 +941,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the second write: %v", err)
 			}
-			secondPID := store.BackendPID(tx)
+			secondPID := storetest.ConnOf(tx).PgConn().PID()
 			written := make(chan error, 1)
 			var second model.Event
 			go func() {

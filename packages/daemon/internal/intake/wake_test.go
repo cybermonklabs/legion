@@ -111,6 +111,24 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
 		},
 		{
+			name:    "messages reach a session again",
+			source:  "envoy",
+			payload: `{"kind":"delivery_ready","path":"new","session":"01a267a4-8b26","missing_since":1,"at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeReady, Session: "01a267a4-8b26", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "messages reach a session again, with the time in another form of the number",
+			source:  "envoy",
+			payload: `{"kind":"delivery_ready","path":"old","session":"01a267a4-8b26","at":1e3}`,
+			want:    ListenerWake{Kind: ListenerWakeReady, Session: "01a267a4-8b26", At: time.UnixMilli(1000).UTC(), Report: "wake-1"},
+		},
+		{
+			name:    "messages reach a session again, without the session",
+			source:  "envoy",
+			payload: `{"kind":"delivery_ready","path":"new","at":` + strconv.FormatInt(millis, 10) + `}`,
+			wantErr: "delivery_ready report's session",
+		},
+		{
 			name:    "the listener's liveness report, which only an earlier release reads",
 			source:  "envoy",
 			payload: `{"kind":"listener_ready","at":` + strconv.FormatInt(millis, 10) + `}`,

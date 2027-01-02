@@ -1557,7 +1557,7 @@ func (r stallRig) unboundedWriter(ctx context.Context, t *testing.T) pgx.Tx {
 func (r stallRig) busyWriter(ctx context.Context, t *testing.T, statement, does string) uint32 {
 	t.Helper()
 	writer := r.unboundedWriter(ctx, t)
-	pid := store.BackendPID(writer)
+	pid := storetest.ConnOf(writer).PgConn().PID()
 	ended := make(chan error, 1)
 	go func() {
 		_, err := storetest.ConnOf(writer).Exec(context.Background(), statement)
@@ -1599,7 +1599,7 @@ func TestHorizonStallWarningNamesTheLockAndTheBackendThatBlocksTheHolder(t *test
 	if _, err := blocker.Exec(ctx, `lock table contended in access exclusive mode`); err != nil {
 		t.Fatalf("take the lock that blocks: %v", err)
 	}
-	holderPID, blockerPID := store.BackendPID(holder), store.BackendPID(blocker)
+	holderPID, blockerPID := storetest.ConnOf(holder).PgConn().PID(), storetest.ConnOf(blocker).PgConn().PID()
 	answered := make(chan error, 1)
 	go func() {
 		_, err := holder.Exec(context.Background(), `lock table contended in access share mode`)
@@ -1649,7 +1649,7 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 		holder, _ := openEventWriter(ctx, t, rig.database)
 		insertHorizonEvent(ctx, t, holder)
 		rig.wantWarning(ctx, t, map[string]any{
-			"pid": store.BackendPID(holder), "state": "idle in transaction",
+			"pid": storetest.ConnOf(holder).PgConn().PID(), "state": "idle in transaction",
 			"wait_event_type": "Client", "wait_event": "ClientRead", "waits_for": nil, "blocked_by": "no backend",
 		})
 	})
@@ -1696,11 +1696,11 @@ func TestHorizonStallWarningNamesTheWriterThatBeganFirst(t *testing.T) {
 			rig := newStallRig(ctx, t)
 			write := func(dated bool) uint32 {
 				if !dated {
-					return store.BackendPID(lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive"))
+					return storetest.ConnOf(lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive")).PgConn().PID()
 				}
 				writer, _ := openEventWriter(ctx, t, rig.database)
 				insertHorizonEvent(ctx, t, writer)
-				return store.BackendPID(writer)
+				return storetest.ConnOf(writer).PgConn().PID()
 			}
 			older := write(dated)
 			write(!dated)

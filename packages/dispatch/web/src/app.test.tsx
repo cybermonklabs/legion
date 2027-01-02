@@ -12,7 +12,8 @@ import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
-import { answerIssuePatches } from "./__tests__/send-answers";
+import { answerRegistry } from "./__tests__/registry-states";
+import { answerAgentStates, answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
@@ -38,9 +39,10 @@ import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
-import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
 import { SendStoppedError } from "./features/writes/keyed-write";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-kind";
+import { MD_VIEWPORT_QUERY } from "./hooks/useDialog";
 import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
@@ -679,7 +681,7 @@ test("project routes render the project page and a project document route", asyn
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listArtifactComments").mockResolvedValue([]),
     spyOn(api, "listArtifactAsks").mockResolvedValue([]),
-    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "artifact-1", kind: "artifact" }),
@@ -1103,7 +1105,7 @@ function loadOwnedCommentUnderAnotherKey() {
       people: [],
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: OWNER_ISSUE.key, tasks: [] }),
@@ -1572,5 +1574,95 @@ test("a live socket refused once the person is signed out takes the page to sign
   } finally {
     teardown();
     sockets.restore();
+  }
+});
+
+test("a live view stays mounted when the route changes", async () => {
+  const session = "01a0e090-4848-7473-acc5-fc96e6a646d3";
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const sockets = installFakeLiveSockets();
+  const { listAgentStates, listAgents } = answerRegistry([
+    {
+      capabilities: ["aside", "btw", "steer"],
+      dir: "/workspaces/legion",
+      host: "planner-host",
+      last_activity: null,
+      last_seen: Date.now(),
+      machine_id: "planner-host",
+      open_asks: 0,
+      roles: [],
+      session_id: session,
+      state: "running",
+      title: "Planner",
+    },
+  ]);
+  const reads = [
+    listAgents,
+    listAgentStates,
+    answerAgentStates(),
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
+    spyOn(api, "getMyAgentState").mockResolvedValue({}),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+        <RouterNavigate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const live = await screen.findByTestId("agent-live-view");
+    expect(live.getAttribute("data-session-id")).toBe(session);
+    await waitFor(() => expect(live.getAttribute("data-front")).toBe("true"));
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const watches = () =>
+      socket
+        .subscribes()
+        .filter((frame) => frame.view.kind === "agent" && frame.view.session_id === session);
+    await waitFor(() => expect(watches()).toHaveLength(1));
+    const watch = watches()[0]?.sub;
+
+    await act(async () => {
+      await router.navigate?.("/agents");
+    });
+    await waitFor(() => expect(routerAddress.pathname).toBe("/agents"));
+    await waitFor(() => expect(live.getAttribute("data-front")).toBe("false"));
+    expect(live.isConnected).toBe(true);
+
+    await act(async () => {
+      await router.navigate?.(-1);
+    });
+    await waitFor(() => expect(routerAddress.pathname).toBe(`/agents/${session}/live`));
+    await waitFor(() => expect(live.getAttribute("data-front")).toBe("true"));
+    expect(screen.getAllByTestId("agent-live-view")).toEqual([live]);
+    expect(sockets.sockets).toEqual([socket]);
+    expect(watches().map((frame) => frame.sub)).toEqual([watch]);
+    expect(socket.unsubscribes().filter((frame) => frame.sub === watch)).toEqual([]);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    for (const read of reads) read.mockRestore();
+    window.matchMedia = originalMatchMedia;
   }
 });

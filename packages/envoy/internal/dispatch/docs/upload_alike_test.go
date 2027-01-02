@@ -445,7 +445,7 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 
 	uploaded.Children = append(uploaded.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("a ", 1<<20)}}})
 	placing := uploadAnchors{live: live, target: uploaded, liveQuotes: pmdoc.NewQuoteFinder(live), uploaded: pmdoc.NewQuoteFinder(uploaded)}
-	at, err := pmdoc.FindQuote(live, "blue phrase", nil, nil)
+	at, err := pmdoc.FindQuote(live, "blue phrase", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -269,6 +269,23 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
+/** The commit a workspace stands on, and the revision that names it in a command: `@-`, the
+ * commit under the working copy, or `@` where the working copy is itself a merge, as a joiner's
+ * `jj new <inputs>` makes it. `@-` of a merge names each input, and jj prints their ids with no
+ * separator, which names no commit. */
+async function standingCommit(
+  jj: JjRunner,
+  workspace: string
+): Promise<{ readonly commit: string; readonly revision: "@" | "@-" }> {
+  const under = await jj(STANDING, workspace);
+  if (COMMIT_ID_PATTERN.test(under)) return { commit: under, revision: "@-" };
+  const merge = await jj(["log", "-r", "@ & merges()", "--no-graph", "-T", "commit_id"], workspace);
+  if (COMMIT_ID_PATTERN.test(merge)) return { commit: merge, revision: "@" };
+  throw new Error(
+    `jj log -r @- in ${workspace} printed ${JSON.stringify(under)}, which is not one commit id, and the working copy is no merge: check out the commit your work is on with \`jj new <commit>\`, then complete again`
+  );
+}
+
 /** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
  * for either object format (COMMIT_ID_PATTERN). */
 const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
@@ -306,7 +323,8 @@ function completionPhaseOf(input: HandoffReportInput): LegionPhase {
 }
 
 async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<HandoffReport> {
-  return { commit: await jj(STANDING, stepWorkspace(input.env, input.step, FOR_HANDOFF)) };
+  const { commit } = await standingCommit(jj, stepWorkspace(input.env, input.step, FOR_HANDOFF));
+  return { commit };
 }
 
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
@@ -321,6 +339,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       throw new Error("Set report.head to the commit you checked.");
     }
     return { commit: head };
+  }
+  if (of === "reviewing" && input.step?.phase === "reviewing" && role === "implementer") {
+    const head = report === undefined ? undefined : reportHead(report);
+    if (report === undefined || head === undefined) {
+      throw new Error("Set report.head to the commit you checked.");
+    }
+    return { commit: head, report };
   }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
@@ -346,7 +371,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (role !== "implementer" || !works) return { commit: head, report };
 
   const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
-  const stands = await jj(STANDING, workspace);
+  const { commit: stands, revision: standing } = await standingCommit(jj, workspace);
   const tip = await jj(
     ["log", "-r", `${pushedBranch(bookmark)} & ${stands}::`, "--no-graph", "-T", "commit_id"],
     workspace
@@ -394,7 +419,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     }
     if (origin !== "" || !input.deferMissingBookmark) {
       throw new Error(
-        `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
+        `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r ${standing} && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
       );
     }
   }

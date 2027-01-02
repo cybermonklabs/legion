@@ -8,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -23,6 +22,8 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	// own token.
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state",
 	"POST /api/v2/messages/{id}/replies",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v2/comments/{id}/direct-replies",
 })
 
 var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidator", map[string]bool{
@@ -37,9 +38,15 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/artifacts/{id}/comments":      {postCall: v1PostCall("POST /api/v1/artifacts/{id}/comments")},
 	"POST /api/v2/issues/{key}/messages":        {postCall: v1PostCall("POST /api/v1/issues/{key}/messages")},
 	"POST /api/v2/agents/{session_id}/messages": {postCall: v1PostCall("POST /api/v1/agents/{session_id}/messages")},
-	"POST /api/v2/broadcasts":                   {postCall: v1PostCall("POST /api/v1/broadcasts")},
+	"POST /api/v2/broadcasts":                   {postCall: postCall{succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}}},
 	"POST /api/v2/comments/{id}/replies":        {postCall: v1PostCall("POST /api/v1/comments/{id}/reply")},
 	"POST /api/v2/messages/{id}/replies":        {postCall: v1PostCall("POST /api/v1/messages/{id}/reply")},
+	"POST /api/v2/agents/{session_id}/comments": {postCall: postCall{succeeds: true, body: map[string]any{"body": "A direct post.", "delivery": "btw"}}},
+	"POST /api/v2/comments/{id}/direct-replies": {
+		postCall: postCall{succeeds: true, session: true, body: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Answered directly."}},
+		id: func(f everyKindFixture) string { return f.message },
+	},
 	"POST /api/v2/issues/{key}/notice-comments": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",
@@ -100,15 +107,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"POST /api/v2/issues/{key}/notice-comments": func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		made := tour.Issue(t)
-		return callerSend{target: "/api/v2/issues/" + made.Key + "/notice-comments", body: map[string]any{
-			"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(made.Key)},
-		}}
-	},
-})
-
 func refusalWithoutHeader(name string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		request.Header = request.Header.Clone()
@@ -137,24 +135,6 @@ func refusalCommentSavedSince(t *testing.T, tour *testserver.RouteTour, request 
 	return request
 }
 
-var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{
-	"POST /api/v1/broadcasts": callerBroadcastPlaced,
-	"POST /api/v2/broadcasts": callerBroadcastPlaced,
-})
-
-func callerBroadcastPlaced(build callerRequest) callerRequest {
-	return func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		made := build(t, w, m)
-		testcleanup.Add(t, w.sessionPlace(t, apitest.TourRecipient))
-		return func(t *testing.T) callerBuilt {
-			w.tour.Project(t)
-			built := made(t)
-			w.placeSession(t, apitest.TourRecipient, built.target.project)
-			return built
-		}
-	}
-}
-
 func heldPlanSuggestionAccept(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any) {
 	t.Helper()
 	suggestion := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{
@@ -169,9 +149,7 @@ func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue api
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
-	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
-	}, inserted)
+	apitest.WriteCraftedMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, apitest.BrowserSuggestion(mark, "user:alice", "insert"), inserted)
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	storeInOneUpdate(t, tour.Database, plan.ID)
 	tour.Set(t, sidebyside.State{Evicted: plan.ID})

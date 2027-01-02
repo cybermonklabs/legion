@@ -3,6 +3,7 @@ import type { GraphEdge } from "@legion/contracts";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
+import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   COUNT_KEY,
@@ -154,6 +155,17 @@ for (const form of FORMS) {
     await waitFor(() => expect(rows()).toHaveLength(20));
     expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(reads.offsets()).toEqual([0, 0]);
+  });
+}
+
+for (const form of FORMS) {
+  test(`${form.name}: a first page that Dispatch refuses draws the failure line with no Retry`, async () => {
+    const reads = stubReads();
+    reads.page.mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    openList(form, reads);
+
+    expect(await within(panel()).findByText("Referenced by unavailable.")).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 }
 
