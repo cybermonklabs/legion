@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a document, text from an input method, as for Chinese or Japanese, an emoji picker or dictation goes where you clicked, also where it comes right after the click, and so does the Enter of an input method. Before, such text could delete the whole document if all of it was selected before the click.
+time: 2027-01-02T06:01:00Z
+custom:
+  Issue: INFRA-10575

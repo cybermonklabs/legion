@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
@@ -164,7 +165,7 @@ func catchupSessionPublishes(grant natsgrant.Permissions) []string {
 // its own context, and no other.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
-	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour))
+	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour).saysMember(t, native.TokenMemberFull))
 	allowed := map[string][]string{
 		admittedOnNative: {
 			"envoy.catchup.v1.heartbeat.session.ses_a." + contextID,
