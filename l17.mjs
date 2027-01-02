@@ -1,0 +1,14 @@
+// Done's menu Created by, left open: does it go away by itself? LABEL, DIST, ENGINE, TOUCH, HOLD (s), SCROLL=1 scrolls the menu itself meanwhile.
+import { asked, end, open, origin, ROW } from "./rig2.mjs";
+const { context, errors, page } = await open(Number(process.env.WIDTH ?? 844)); if (process.env.WIDTH === undefined) await page.setViewportSize({ height: 390, width: 844 });
+await page.addInitScript(() => { window.seen = []; });
+const t0 = Date.now(); await page.goto(`${origin}/projects/INFRA/issues?view=${process.env.VIEW ?? "done"}`); await page.locator(ROW).first().waitFor({ timeout: 40_000 }); await page.waitForTimeout(3500);
+await page.evaluate(() => { window.mark = 1; }); page.on("framenavigated", (f) => console.log(`   NAVIGATED ${((Date.now() - t0) / 1000).toFixed(1)} s after the load: ${f.url().replace(origin, "").slice(0, 80)}`)); page.on("crash", () => console.log("   THE PAGE CRASHED"));
+const b = page.getByRole("button", { name: /^Filter Created by/ }).first(); await b.scrollIntoViewIfNeeded(); await (process.env.TOUCH === "1" ? b.tap() : b.click()); const t = Date.now(); const from = asked.length; let was = ""; let step = 0;
+while (Date.now() - t < Number(process.env.HOLD ?? 60) * 1000) {
+  const now = await page.evaluate((go) => { const o = [...document.querySelectorAll("[role=option]")]; let box = o[0]?.parentElement; while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement; if (go && box) box.scrollTop = go; return JSON.stringify({ options: o.length, trigger: [...document.querySelectorAll("button")].find((n) => /^Filter Created by/.test(n.getAttribute("aria-label") ?? ""))?.getAttribute("aria-expanded") ?? "no trigger", reading: [...document.querySelectorAll("*")].some((n) => n.children.length === 0 && /Reading the agents/.test(n.textContent)), rows: document.querySelectorAll("tr[data-issue-row]").length, focus: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName, page: Math.round(scrollY), same: window.mark === 1, says: [...document.querySelectorAll("[role=status],[role=alert]")].map((n) => n.innerText.trim().slice(0, 60)).filter(Boolean).join(" | ") }); }, process.env.SCROLL === "1" ? (step += 120) : 0);
+  if (now !== was) { console.log(`   ${((Date.now() - t) / 1000).toFixed(1)} s ${now}; last asked ${asked.slice(-2).map((a) => a.path.slice(0, 60)).join(" , ")}`); was = now; }
+  await page.waitForTimeout(150);
+}
+console.log("   other reads after the menu was open:", asked.slice(from).filter((a) => !/agents.states/.test(a.path)).map((a) => `${((a.at - t0) / 1000).toFixed(1)}s ${a.path.slice(0, 70)}`).join("\n      "));
+console.log(`@@ ${process.env.LABEL}: asked meanwhile ${asked.length - from}, errors ${errors.length} ${errors[0] ?? ""}`); await context.close(); await end();

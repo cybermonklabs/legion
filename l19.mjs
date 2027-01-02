@@ -1,0 +1,25 @@
+// Point 2: an issue that closed just after the start of the last 7 days stays in Done while the page is open. And the tabs of another project: no number of the last one. LABEL, DIST, ENGINE.
+import { asked, end, open, origin, ROW } from "./rig2.mjs";
+const DAY = 86_400_000; const OTHER = process.env.OTHER;
+for (const sort of process.env.ONLY === "tabs" ? [] : ["", "&sort=title"]) {
+  const { context, errors, page } = await open(1440); const sent = []; let edge;
+  const give = async (route, whole) => { const url = new URL(route.request().url()); const since = url.searchParams.get("closed_since"); sent.push(`${whole ? "whole" : "page"} ${since}`); edge ??= Date.parse(since) + 4000; const answer = await route.fetch(); const body = await answer.json(); const list = Array.isArray(body) ? body : body.items; list.slice(0, 3).forEach((issue, i) => { issue.closed_at = new Date(edge + i).toISOString(); }); const kept = list.slice(0, 20); return route.fulfill({ json: Array.isArray(body) ? kept : { ...body, items: kept, total: 20 } }); };
+  await page.route((url) => url.pathname === "/api/v2/issues" && url.searchParams.has("closed_since"), async (route) => { const url = new URL(route.request().url()); const plain = new URL(url); plain.searchParams.delete("closed_since"); const answer = await page.request.get(plain.href); const body = await answer.json(); sent.push(`page ${url.searchParams.get("closed_since")}`); edge ??= Date.parse(url.searchParams.get("closed_since")) + 4000; const items = (body.items ?? []).slice(0, 20).map((issue, i) => (i < 3 ? { ...issue, closed_at: new Date(edge + i).toISOString() } : { ...issue, closed_at: new Date(Date.now() - DAY).toISOString() })); return route.fulfill({ json: { ...body, items, total: items.length } }); });
+  await page.route((url) => url.pathname === "/api/v1/issues" && url.searchParams.has("closed_since"), async (route) => { const url = new URL(route.request().url()); sent.push(`whole ${url.searchParams.get("closed_since")}`); edge ??= Date.parse(url.searchParams.get("closed_since")) + 4000; const plain = new URL(url); plain.searchParams.delete("closed_since"); const body = await (await page.request.get(plain.href)).json(); return route.fulfill({ json: body.slice(0, 20).map((issue, i) => ({ ...issue, closed_at: new Date(i < 3 ? edge + i : Date.now() - DAY).toISOString() })) }); });
+  await page.goto(`${origin}/projects/INFRA/issues?view=done&f.closed=7d${sort}`); await page.locator(ROW).first().waitFor({ timeout: 40_000 }); await page.waitForTimeout(500);
+  const count = async () => `${await page.evaluate((row) => document.querySelectorAll(row).length, ROW)} rows drawn, ${await page.getByRole("tab", { name: /^Done/ }).innerText().then((t) => t.replace(/\s+/g, " "))}`;
+  const t = Date.now(); console.log(`@@ ${process.env.LABEL} last 7 days${sort}: at first ${await count()}`);
+  await page.waitForTimeout(6000); const q = page.getByPlaceholder("Search issues"); await q.fill("a"); await page.waitForTimeout(1200); await q.fill(""); await page.waitForTimeout(1500); console.log(`   after ${Math.round((Date.now() - t) / 1000)} s and a search that I cleared: ${await count()}`);
+  const b = page.getByRole("button", { name: /^Filter Assignee/ }).first(); if (await b.count()) { await b.scrollIntoViewIfNeeded(); await b.click(); await page.waitForTimeout(2500); console.log(`   the menu Assignee counts ${await page.evaluate(() => [...document.querySelectorAll("[role=option]")].map((o) => Number(/(\d+) issues?$/.exec(o.getAttribute("aria-label") ?? "")?.[1] ?? 0)).reduce((x, y) => x + y, 0))} issues; ${await count()}`); }
+  console.log(`   asked from: ${[...new Set(sent)].join(" , ")}; errors ${errors.length}`); await context.close();
+}
+for (const view of ["", "?view=done"]) {
+  const { context, errors, page } = await open(1440); const tabs = () => page.evaluate(() => `${location.pathname.split("/")[2]}: ${[...document.querySelectorAll("[role=tab]")].map((n) => n.innerText.replace(/\s+/g, " ").trim()).filter((s) => /^(Open|Done)/.test(s)).join(" | ")} (${document.querySelectorAll("tr[data-issue-row]").length} rows)`);
+  await page.goto(`${origin}/projects/${OTHER}/issues${view}`); await page.getByRole("tab", { name: /^Open/ }).waitFor({ timeout: 40_000 }).catch(() => {}); await page.waitForTimeout(4000); console.log(`@@ ${process.env.LABEL} tabs, ${view || "open"}: first ${await tabs()}`);
+  const go = async (key) => { await page.evaluate((to) => { history.pushState({}, "", to); dispatchEvent(new PopStateEvent("popstate", { state: {} })); }, `/projects/${key}/issues${view}`); };
+  await go("INFRA"); await page.waitForTimeout(6000); console.log(`   then ${await tabs()}`);
+  await page.route(/\/api\/v[12]\/issues\?/, async (route) => { await new Promise((d) => setTimeout(d, 2500)); return route.fallback(); });
+  await go(OTHER); let was = ""; const t = Date.now(); while (Date.now() - t < 7000) { const now = await tabs(); if (now !== was) console.log(`   ${((Date.now() - t) / 1000).toFixed(1)} s ${now}`); was = now; await page.waitForTimeout(40); }
+  console.log(`   errors ${errors.length}`); await context.close();
+}
+await end();

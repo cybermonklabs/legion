@@ -1,0 +1,48 @@
+# Looks at the Issues list, view Done
+
+Browser scripts that measure a build of Dispatch's web app, or the running one, in Chromium and WebKit.
+This branch holds scripts alone. It is not for a merge.
+The scripts hold no answers of a server and no pictures; each run reads what it needs again through `dispatch proxy`, read only.
+
+## Where the files go
+
+- `$TMPDIR/t2/`: `nexthead.sh` and `checks-next.sh`.
+- `$TMPDIR/t2/prod/`: every other file. `draw.sh` and `run.sh` expect them there.
+- `$TMPDIR/base`: a clone of this repository, which `build.sh` and `checks-next.sh` check out at the commit they are given.
+- `$TMPDIR/t2/prod/clock`: one RFC 3339 time. Most looks fix the page's clock to it. Write the time at which the answers were first read.
+
+## Browsers
+
+`PLAYWRIGHT_BROWSERS_PATH=<dir> bunx playwright install webkit` in `$TMPDIR/base/packages/dispatch`, and the same for `chromium`.
+`nexthead.sh` and `live.sh` name the two directories in their `CR` and `WK`, or in the line that runs the look.
+
+## A build
+
+1. `bash build.sh <full commit> $TMPDIR/t2/prod/dist-<label>`
+2. `SCRIPT=l12.mjs ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash draw.sh <label> $TMPDIR/t2/prod/dist-<label> 250`
+
+`rig2.mjs` serves the build, answers each read from `data/`, and reads an answer that is missing there once from the running server.
+`l12.mjs` and `l20.mjs` also open one recorded answer by its name, `0d68e8d51e80e63fa20f`: the done issues of the project, `/api/v1/issues?project=INFRA&status=done`. Any look that opens Done by Title records it, if the build still reads that address.
+`live.mjs` plays the live connection, with a heartbeat each 10 s. Without the heartbeat the page connects again and closes its menus.
+
+- `bash nexthead.sh <label> final`: the taps around a parent's key (`l20.mjs`), then the titles of the rows (`l12.mjs`), at 390 px.
+- `bash checks-next.sh $TMPDIR/t2/prod/dist-<label>`: the two checks with the control of the first.
+
+| Script | What it looks at |
+| --- | --- |
+| `l1.mjs`, `l21.mjs` | the facts when a read fails; where the focus goes when the Retry lines leave |
+| `l12.mjs` | a title that goes on says so; hidden counts; nothing drawn over anything; rows' heights |
+| `l13.mjs` | the columns that stay on a sideways scroll |
+| `l14.mjs`, `l14b.mjs`, `l17.mjs`, `creators.mjs` | the menus while names are read slowly or not at all |
+| `l15.mjs`, `l15p.mjs` | the room under the pager |
+| `l16.mjs`, `l18.mjs` | a phone held sideways |
+| `l19.mjs`, `l19b.mjs` | the last 7 days; the tabs of another project, `OTHER=<project key>` |
+| `l20.mjs` | taps above, on and below a parent's key |
+| `cells.mjs`, `cellsdiff.py`, `engines.sh` | each cell, one engine or build against another |
+
+## The running server
+
+`bash live.sh` prints the commit that serves and which merges it holds, then runs `plook.mjs` in both engines.
+`ENGINES=webkit bash live.sh` runs one engine.
+`rigp.mjs` passes each GET on and refuses everything else.
+Answers of 403 for a person's inbox, pins and agents come from the session's own rights.
