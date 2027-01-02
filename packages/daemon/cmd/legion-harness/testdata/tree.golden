@@ -6,3 +6,4 @@ legion-harness gateway	--agent string	--agents-dir string	--caller stringArray	-
 legion-harness migrate	--config string	--postgres-dsn-file string
 legion-harness quarantine	--by string	--list bool	--note string	--postgres-dsn-file string	--release bool
 legion-harness run	--agent string	--agents-dir string	--caller stringArray	--compact-at int	--config string	--cost-limit float64	--executor-call-timeout duration	--executor-id string	--lease duration	--listen string	--max-active-descendants int	--max-model-steps int	--memory-budget int	--models-file string	--operator stringArray	--output-dir string	--output-tokens int	--owner string	--postgres-dsn-file string	--record-dir string	--renew duration	--skills-dir stringArray	--stdio bool	--stdio-actor string	--stop duration	--tool-env stringArray	--tool-secret-env stringArray	--tool-user string	--toolwrap string	--workdir string
+legion-harness tap	--inject stringArray	--log string

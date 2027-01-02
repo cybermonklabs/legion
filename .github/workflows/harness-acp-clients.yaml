@@ -1,0 +1,84 @@
+name: Stock ACP client kit
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/harness-acp-clients.yaml
+      - packages/daemon/cmd/legion-harness/**
+      - packages/daemon/internal/agentsession/acptap/**
+      - packages/daemon/internal/agentsession/agentdef/testdata/agents/**
+      - packages/daemon/internal/agentsession/e2e/mockmodel/**
+      - packages/daemon/internal/agentsession/gateway/**
+      - packages/daemon/internal/agentsession/sessionlog/**
+      - scripts/e2e/harness-acp-clients.sh
+      - scripts/e2e/lib/acp-clients/**
+  workflow_dispatch:
+
+concurrency:
+  group: harness-acp-clients-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    name: ${{ matrix.client }} against legion and legion-split
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    cache-mode: read
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [nori, acp-tui]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: Install PostgreSQL 18 and tmux
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" |
+            sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-18 tmux
+      - name: Build legion-harness, legion-toolwrap and the mock model
+        run: |
+          set -euo pipefail
+          go -C packages/daemon build -o "$RUNNER_TEMP/bin/legion-harness" ./cmd/legion-harness
+          go -C packages/daemon build -o "$RUNNER_TEMP/bin/legion-toolwrap" ./cmd/legion-toolwrap
+          go -C packages/daemon build -o "$RUNNER_TEMP/bin/mockmodel" ./internal/agentsession/e2e/mockmodel
+      - name: Run the kit
+        env:
+          CLIENT: ${{ matrix.client }}
+          ACP_KIT_HARNESS_LEGION: ${{ runner.temp }}/bin/legion-harness
+          ACP_KIT_MOCKMODEL: ${{ runner.temp }}/bin/mockmodel
+          ACP_KIT_PG_BIN: /usr/lib/postgresql/18/bin
+        run: >-
+          bash scripts/e2e/harness-acp-clients.sh --client "$CLIENT" --agent legion,legion-split
+          --definitions packages/daemon/internal/agentsession/agentdef/testdata/agents
+          --expect "scripts/e2e/lib/acp-clients/expected/$CLIENT.json" --out "$RUNNER_TEMP/acp-kit"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acp-client-kit-${{ matrix.client }}
+          path: |
+            ${{ runner.temp }}/acp-kit
+            !${{ runner.temp }}/acp-kit/bin
+            !${{ runner.temp }}/acp-kit/legion/*/pg
+            !${{ runner.temp }}/acp-kit/legion/*/sock
+            !${{ runner.temp }}/acp-kit/*/agent-home
+            !${{ runner.temp }}/acp-kit/*/work
+            !${{ runner.temp }}/acp-kit/*/tmux.sock
+          if-no-files-found: warn

@@ -11,6 +11,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessMaxModelStepsConfig",
     "TestHarnessServesOnStdioOrALoopbackListenerWithCallers",
     "TestHarnessHelpCompletion",
+    "TestHarnessTapPassesSignalsToItsAgent",
     "TestHarnessToolSecretEnvRefusesAToolEnvName",
     "TestHarnessToolUserRefusesRoot",
     "TestHarnessToolUserRefusesRootGroup",
@@ -46,6 +47,7 @@ go_library(
         "harness_config.go",
         "harness_driver.go",
         "harness_quarantine.go",
+        "harness_tap.go",
         "harness_tracing.go",
         "heap.go",
         "main.go",
@@ -54,6 +56,7 @@ go_library(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/acptap",
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
@@ -98,6 +101,7 @@ go_test(
         "harness_dirs_test.go",
         "harness_interfaces_test.go",
         "harness_run_test.go",
+        "harness_tap_test.go",
         "harness_test.go",
         "harness_tracing_test.go",
         "heap_test.go",

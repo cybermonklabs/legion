@@ -1,0 +1,26 @@
+{
+  "rules": [
+    {
+      "name": "continue",
+      "match": "Continue this session and reply.",
+      "steps": [
+        {"text": "kit continuation confirmed"}
+      ]
+    },
+    {
+      "name": "sleep",
+      "match": "Run sleep 20 with your shell tool",
+      "steps": [
+        {"text": "Running sleep 20.", "calls": [{"name": "bash", "input": {"command": "sleep 20"}}]},
+        {"text": "done after sleep 20"}
+      ]
+    },
+    {
+      "name": "word",
+      "match": "Reply with the word",
+      "steps": [
+        {"text": "kit mock reply: the word is noted"}
+      ]
+    }
+  ]
+}

@@ -68,6 +68,8 @@ flowchart LR
 - [Walkthrough](/legion/legion/walkthrough/): an issue going through Legion, end to end.
 - [Guides for your repository](/legion/legion/repository-guides/): what to write for each kind of
   change and how Legion's agents use those guides.
+- [Run the harness in a terminal](/legion/legion/terminal-client/): chat with a Legion harness
+  session from Nori CLI or acp-tui, and reopen it after a restart.
 - Reference: the [CLI](/legion/legion/reference/cli/), the
   [configuration reference](/legion/legion/reference/config/) — every key of `legion.yaml`, its
   nested keys and the example files Legion ships — and the
