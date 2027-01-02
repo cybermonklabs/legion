@@ -453,7 +453,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	if err != nil || workflow == nil {
 		return nil, err
 	}
-	var delivered []TaskDependencyResult
+	var delivered, unchanged []TaskDependencyResult
 	if workflow.Plan.TaskForm() {
 		for _, task := range workflow.Plan.Tasks {
 			if !workflow.EffectiveSeparatelyMerges(task) {
@@ -470,6 +470,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 					return nil, err
 				}
 				if stands {
+					unchanged = append(unchanged, TaskDependencyResult{Issue: issue, TaskKey: attempt.TaskKey, Attempt: attempt.ID})
 					continue
 				}
 			}
@@ -482,6 +483,9 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	}
 	if len(delivered) != 0 {
 		return delivered, nil
+	}
+	if len(unchanged) != 0 {
+		return unchanged, nil
 	}
 	closed, err := r.verifiedClose(ctx, issue)
 	if err != nil || closed == nil {
