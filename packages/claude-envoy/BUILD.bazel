@@ -962,7 +962,10 @@ exports_files(
         "codex/.codex-plugin/plugin.json",
         "codex/hooks/hooks.json",
     ],
-    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/envoy/agenthost/hook:__pkg__",
+    ],
 )
 
 filegroup(

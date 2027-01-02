@@ -30,11 +30,13 @@ go_library(
         "codextakes.go",
         "codextool.go",
         "common.go",
+        "dispatchfirst.go",
         "hook.go",
         "io.go",
         "jj.go",
         "jsvalues.go",
         "log.go",
+        "nonativeask.go",
         "openasks.go",
         "openasks_summary.go",
         "openasks_summary_links.go",
@@ -81,7 +83,9 @@ go_test(
         "takes_test.go",
         "timing_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
+    ],
     embed = [":hook"],
     deps = [
         "//packages/envoy/agenthost/dispatchhttp",

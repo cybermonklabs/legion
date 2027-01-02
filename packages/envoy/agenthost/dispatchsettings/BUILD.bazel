@@ -4,6 +4,12 @@ go_library(
     name = "dispatchsettings",
     srcs = [
         "broker.go",
+        "broker_dpop.go",
+        "broker_errors.go",
+        "broker_keys.go",
+        "broker_pending.go",
+        "broker_refusal.go",
+        "broker_source.go",
         "codexrole.go",
         "codexrole_number.go",
         "command.go",
