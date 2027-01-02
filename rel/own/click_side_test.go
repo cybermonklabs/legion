@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -336,6 +337,9 @@ func startClickRig(t *testing.T, settings map[string]string) *clickRig {
 		databaseURL = databaseURLOf(t, database)
 	} else {
 		databaseURL = storetest.Empty(t)
+	}
+	if settings["_DOOR"] != "" {
+		_, databaseURL = openDoor(t, databaseURL)
 	}
 	broker, agent := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
 	says := func(session, person, project, scope string) {
@@ -4833,6 +4837,225 @@ func TestClickGoesOnFromTheReleaseBefore(t *testing.T) {
 			}
 		}
 		r.say("INFO", "upgrade", fmt.Sprintf("kinds of error lines that %s logged: %d", build.name, len(faults)), "the log", fmt.Sprintf("%v", faults))
+	}
+	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
+}
+
+// clickDoor stands between Dispatch and its database: open, shut (each connection ends and a new one is refused), or silent.
+type clickDoor struct {
+	mode  atomic.Int32
+	mu    sync.Mutex
+	conns map[net.Conn]bool
+}
+
+const (
+	doorOpen = iota
+	doorShut
+	doorSilent
+)
+
+var clickDoorOf sync.Map
+
+func openDoor(t *testing.T, databaseURL string) (*clickDoor, string) {
+	t.Helper()
+	address, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	door, target := &clickDoor{conns: map[net.Conn]bool{}}, address.Host
+	clickDoorOf.Store(t.Name(), door)
+	go func() {
+		for {
+			outer, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if door.mode.Load() == doorShut {
+				_ = outer.Close()
+				continue
+			}
+			inner, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = outer.Close()
+				continue
+			}
+			door.mu.Lock()
+			door.conns[outer], door.conns[inner] = true, true
+			door.mu.Unlock()
+			pass := func(from, to net.Conn) {
+				defer func() {
+					_, _ = from.Close(), to.Close()
+					door.mu.Lock()
+					delete(door.conns, from)
+					door.mu.Unlock()
+				}()
+				buffer := make([]byte, 64<<10)
+				for {
+					n, err := from.Read(buffer)
+					for door.mode.Load() == doorSilent {
+						time.Sleep(5 * time.Millisecond)
+					}
+					if n > 0 {
+						if _, wrong := to.Write(buffer[:n]); wrong != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}
+			go pass(outer, inner)
+			go pass(inner, outer)
+		}
+	}()
+	address.Host = listener.Addr().String()
+	return door, address.String()
+}
+
+func (d *clickDoor) turn(mode int32) {
+	d.mode.Store(mode)
+	if mode != doorShut {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for conn := range d.conns {
+		_ = conn.Close()
+	}
+}
+
+func TestClickWhileTheDatabaseFails(t *testing.T) {
+	r := startClickRig(t, anySettings(map[string]string{"_STORES": anyStore + "," + anyOther, anyNames: anyStore, "_DOOR": "yes"}))
+	kept, _ := clickDoorOf.Load(t.Name())
+	door := kept.(*clickDoor)
+	r.create(clickP, clickOwner)
+	private, public := anyChange{visibility: "private"}, anyChange{visibility: "public"}
+	r.signsIn("setup", clickP, clickToken(clickDaemon(clickP)))
+	r.addToList("setup", clickPersonP)
+	last := int64(0)
+	back := func(item string) {
+		t.Helper()
+		r.ends(item, "public again", r.presses(clickOwner, clickP, public), anySoon, http.StatusOK)
+		r.awaitEntry(false)
+	}
+
+	r.phase = "the database fails once the wait has read the newer switch"
+	shown := 0
+	for round, one := range []struct {
+		mode   int32
+		name   string
+		moment time.Duration
+		down   time.Duration
+	}{{doorShut, "shut", 150, 1500}, {doorShut, "shut", 250, 2500}, {doorShut, "shut", 200, 1000}, {doorShut, "shut", 300, 3500}, {doorSilent, "silent", 200, 23000}, {doorSilent, "silent", 250, 3000}} {
+		first := r.presses(clickOwner, clickP, private)
+		before := r.newSwitch("fails", clickP, last)
+		time.Sleep(time.Duration(1500+round*170) * time.Millisecond)
+		answer, call, _ := r.put(clickAdmin, clickP, "public")
+		time.Sleep(one.moment * time.Millisecond)
+		second := r.presses(clickOwner, clickP, private)
+		r.line("fails", answer.status == http.StatusOK, fmt.Sprintf("round %d: public for %d ms, and private again", round, one.moment), call, clickAnswer(answer))
+		last = r.newSwitch("fails", clickP, before)
+		again := time.Now()
+		_, early := first.within(1200 * time.Millisecond)
+		if early {
+			r.say("INFO", "fails", fmt.Sprintf("round %d: both waits met the public moment, so this round shows nothing", round), "the first press", clickAnswer(first.answer))
+		} else {
+			shown++
+		}
+		door.turn(one.mode)
+		time.Sleep(one.down * time.Millisecond)
+		door.turn(doorOpen)
+		_, ended := first.within(30 * time.Second)
+		late := first.at.Sub(again)
+		said := fmt.Sprintf("answered %v after the second switch, %v after the press: %s", late.Round(10*time.Millisecond), first.at.Sub(first.began).Round(10*time.Millisecond), clickAnswer(first.answer))
+		r.line("fails", ended && (early || first.answer.status != http.StatusOK), fmt.Sprintf("round %d, %s for %d ms: no 200 for a project that is private and not confirmed", round, one.name, one.down), "the first press", said)
+		r.line("fails", ended && first.at.Sub(first.began) <= 25*time.Second, fmt.Sprintf("round %d: the first press is answered by second 25", round), "the first press", said)
+		_, ended = second.within(30 * time.Second)
+		r.line("fails", ended && second.answer.status != http.StatusOK, fmt.Sprintf("round %d: nor is the second press told 200", round), "the second press", fmt.Sprintf("answered %v after the press: %s", second.at.Sub(second.began).Round(10*time.Millisecond), clickAnswer(second.answer)))
+		r.process.waitHealthy(t)
+		r.line("fails", r.accessOf(clickP).Visibility == "private", fmt.Sprintf("round %d: the project is private", round), "GET", r.accessOf(clickP).Visibility)
+		back("fails")
+	}
+	r.line("fails", shown > 0, "the case was there", "", strconv.Itoa(shown)+" of 6 rounds")
+
+	r.phase = "what was settled for the one wait"
+	hiccup := r.presses(clickOwner, clickP, private)
+	last = r.newSwitch("settled", clickP, last)
+	time.Sleep(4500 * time.Millisecond)
+	door.turn(doorShut)
+	time.Sleep(time.Second)
+	door.turn(doorOpen)
+	r.process.waitHealthy(t)
+	_, over := hiccup.within(time.Millisecond)
+	r.line("settled", !over, "a database that fails for a second does not end the wait", "the press", clickAnswer(hiccup.answer))
+	ack := r.confirms(r.process, anyStore, clickP, last, "held")
+	r.line("settled", ack.status == http.StatusOK, "then the store confirms", "", clickAnswer(ack))
+	r.ends("settled", "and the press is told private", hiccup, anySoon, http.StatusOK)
+	back("settled")
+
+	eighth := r.presses(clickOwner, clickP, private)
+	before := r.newSwitch("settled", clickP, last)
+	r.refuseTheListsWrites(true)
+	time.Sleep(time.Until(eighth.began.Add(8 * time.Second)))
+	_, over = eighth.within(time.Millisecond)
+	if over {
+		r.say("INFO", "settled", "the press was answered before second 8, so the switch at second 8 shows nothing", "the press", clickAnswer(eighth.answer))
+	}
+	r.put(clickAdmin, clickP, "public")
+	ninth := r.presses(clickOwner, clickP, private)
+	last = r.newSwitch("settled", clickP, before)
+	r.refuseTheListsWrites(false)
+	_ = r.confirms(r.process, anyStore, clickP, last, "held")
+	r.ends("settled", "a switch at second 8: the second press is told private", ninth, 16*time.Second, http.StatusOK)
+	_, ended := eighth.within(20 * time.Second)
+	r.say("INFO", "settled", fmt.Sprintf("a switch at second 8: the first press ends: %v, after %v", ended, eighth.at.Sub(eighth.began).Round(10*time.Millisecond)), "the press", clickAnswer(eighth.answer))
+	back("settled")
+
+	r.refuseTheListsWrites(true)
+	eleventh := r.presses(clickOwner, clickP, private)
+	last = r.newSwitch("settled", clickP, last)
+	time.Sleep(time.Until(eleventh.began.Add(11 * time.Second)))
+	r.refuseTheListsWrites(false)
+	r.awaitEntry(true)
+	named := r.ends("settled", "the list comes at second 11 and the store never", eleventh, 15*time.Second, http.StatusConflict)
+	r.line("settled", named.code() == "PRIVATE_STORE_BEHIND", "then the answer names the session database alone", "the press", clickAnswer(named))
+	back("settled")
+
+	r.phase = "somebody goes on switching the project"
+	for round, pace := range []time.Duration{2600, 1900} {
+		first := r.presses(clickOwner, clickP, private)
+		last = r.newSwitch("endless", clickP, last)
+		stop, done := make(chan struct{}), make(chan int)
+		go func() {
+			times := 0
+			for {
+				select {
+				case <-stop:
+					done <- times
+					return
+				case <-time.After(pace * time.Millisecond):
+				}
+				r.put(clickAdmin, clickP, "public")
+				time.Sleep(100 * time.Millisecond)
+				next := r.sends(clickOwner, http.MethodPut, "/api/v2/projects/"+clickP+"/access", private.body(), "")
+				go func() { <-next }()
+				times++
+			}
+		}()
+		_, ended := first.within(45 * time.Second)
+		close(stop)
+		times := <-done
+		took := first.at.Sub(first.began)
+		r.line("endless", ended && took <= 25*time.Second, fmt.Sprintf("round %d, a switch each %d ms: the first press is answered by second 25", round, pace), "the first press", fmt.Sprintf("after %v and %d switches: %s", took.Round(10*time.Millisecond), times, clickAnswer(first.answer)))
+		time.Sleep(time.Second)
+		last = r.newSwitch("endless", clickP, last)
+		back("endless")
 	}
 	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
 }
