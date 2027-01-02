@@ -14,16 +14,11 @@ const { dispatchEngine } = globalThis as unknown as {
 
 const call = (request: unknown) => JSON.parse(dispatchEngine.call(JSON.stringify(request)));
 
-async function waitFor(ready: () => boolean): Promise<void> {
-  for (let turn = 0; turn < 10_000 && !ready(); turn++) await Promise.resolve();
-  expect(ready()).toBe(true);
-}
-
 beforeEach(async () => {
   dispatchEngine.install(JSON.stringify(serverBlockSchema));
   const unready = { error: { message: "no block schema is installed" } };
   expect(call({ op: "read", markdown: "x" })).toMatchObject(unready);
-  await waitFor(() => dispatchEngine.ready());
+  while (!dispatchEngine.ready()) await new Promise(setImmediate);
 });
 
 describe("the bundle's entry", () => {
@@ -50,7 +45,8 @@ describe("the bundle's entry", () => {
 
   test("throws from ready what building the editor threw", async () => {
     dispatchEngine.install(JSON.stringify({}));
-    await expect(waitFor(() => dispatchEngine.ready())).rejects.toThrow();
+    await new Promise(setImmediate);
+    expect(() => dispatchEngine.ready()).toThrow();
     expect(call({ op: "read", markdown: "x" })).toMatchObject({
       error: { message: "no block schema is installed" },
     });
@@ -65,7 +61,7 @@ describe("the built file", () => {
     }
     runInContext(await buildEngineBundle(), engine);
     runInContext("dispatchEngine.install(schemaJSON)", engine);
-    await waitFor(() => runInContext("dispatchEngine.ready()", engine));
+    while (!runInContext("dispatchEngine.ready()", engine)) await new Promise(setImmediate);
     const block = { type: "paragraph", content: [{ type: "text", text: "One & two words" }] };
     const changes = [{ from: 7, to: 10, with: "**2**" }];
     const given = { block, markdown: "One \\& two words", changes };

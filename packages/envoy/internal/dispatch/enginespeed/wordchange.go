@@ -43,8 +43,21 @@ func words(text string) []string { return strings.SplitAfter(text, " ") }
 // placesIn gives the places where two texts differ, in bytes, each at its first and last letter that
 // differs, with those that stand near one another as one.
 func placesIn(old, next string, near int) []wordPlace {
-	a, b := words(old), words(next)
+	first, last, end := textChange(old, next)
+	first = strings.LastIndexByte(old[:first], ' ') + 1
+	if blank := strings.IndexByte(old[last:], ' '); blank >= 0 {
+		last, end = last+blank+1, end+blank+1
+	} else {
+		last, end = len(old), len(next)
+	}
+	a, b := words(old[first:last]), words(next[first:end])
 	startsA, startsB := startsOf(a), startsOf(b)
+	for index := range startsA {
+		startsA[index] += first
+	}
+	for index := range startsB {
+		startsB[index] += first
+	}
 	var out []wordPlace
 	for _, place := range differing(a, b) {
 		one := wordPlace{span{startsA[place.old.from], startsA[place.old.to]}, span{startsB[place.next.from], startsB[place.next.to]}}

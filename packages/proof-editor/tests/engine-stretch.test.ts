@@ -147,7 +147,7 @@ function stretchOf({ markdown, doc }: Stored, first: string, last: string): Stre
       nested: block.type.name !== "paragraph",
       cell: block.type.name === "table",
       markdown: "",
-      signs: [],
+      signs: {},
       marks: [],
     };
     const [inner, written] = [between(flat), between(markdown)];
@@ -236,10 +236,12 @@ const inside = (given: Partial<Inside>): Inside => ({
   cell: false,
   markdown: " one ",
   block: paragraphOf(" one "),
-  signs: [],
+  signs: {},
   marks: [],
   ...given,
 });
+
+type Counts = Inside["signs"];
 
 describe("a stretch of a paragraph", () => {
   test.each([
@@ -282,7 +284,7 @@ describe("a stretch of a paragraph", () => {
     [" a https://road b ", [" [a"], ["a] ", " *a"]],
     [" a https://road.example/a`b` c ", [" [a"], ["a] ", " *a"]],
     [" a (https://road.example/a_b). [c](https://d) <https://e> ", [" <a"], [" [a"]],
-    [" a word> ", [" <a", " <."], [" [a", " <0", " < "]],
+    [" a word> ", [" <a", " </"], [" [a", " <0", " < ", " <n"]],
     [" ~5 minutes ", ["a~ "], [" ~0", " ~ ", " *a"]],
     [" gone~ ", [" ~0"], ["a~ ", " ~ "]],
     [" *word ", ["a* "], [" *a", "a_ "]],
@@ -291,9 +293,42 @@ describe("a stretch of a paragraph", () => {
     [" (**`word`**) ", [" *a"], ["a* "]],
   ])("is taken unless a sign in it may pair with one outside it: %s", (markdown, pair, others) => {
     const same = (sign: string) =>
-      answer({ op: "upload", parts: [{ markdown, inside: inside({ signs: [sign] }) }] }).same;
+      answer({ op: "upload", parts: [{ markdown, inside: inside({ signs: { [sign]: 1 } }) }] })
+        .same;
     expect(pair.filter(same)).toEqual([]);
     expect(others.filter(same)).toEqual(others);
+  });
+
+  test.each([
+    [" a**word** ", { " *a": 2 }, { " *a": 2 }, {}, true],
+    [" a**word** ", { " *a": 2, "a*a": 1 }, { " *a": 2 }, {}, false],
+    [" a**word** ", { " *a": 2 }, { " *a": 2 }, { "*": 1 }, false],
+    [" a**word** ", { " *a": 2 }, { " *a": 1, ";*a": 1 }, {}, false],
+    [" a word> ", { " <a": 1, " < ": 4, "a<=": 2 }, { " <a": 1 }, {}, true],
+    [" a word> ", { " <a": 1, " <!": 1 }, { " <a": 1, " <=": 1 }, {}, false],
+    [" a word> ", { " <a": 1, " <i": 1 }, { " <a": 1, " <=": 1 }, {}, false],
+    [" a word> ", { " <a": 1, " <n": 1 }, { " <a": 2 }, { " <a": 1, " <=": 1 }, true],
+    [" a word> ", { " <a": 1 }, { " <a": 1 }, { " <a": 1 }, false],
+  ] as [string, Counts, Counts, Counts, boolean][])(
+    "is taken if each sign outside that may pair is escaped there: %s, %p, %p, %p",
+    (markdown, signs, slashed, elsewhere, is) => {
+      const taken = (given: Partial<Inside>) =>
+        answer({ op: "upload", parts: [{ markdown, inside: inside({ signs, ...given }) }] }).same;
+      expect(taken({ slashed, elsewhere })).toBe(is);
+      expect(taken({})).toBe(false);
+      expect(taken({ slashed, elsewhere, brought: Object.keys(signs) })).toBe(false);
+    }
+  );
+
+  test("may begin with a mark at the start of the paragraph", () => {
+    const own = inside({
+      starts: true,
+      markdown: "one ",
+      block: paragraphOf("one "),
+      signs: { " *a": 1 },
+    });
+    const part = { markdown: "**`word`** ", inside: own };
+    expect(answer({ op: "upload", parts: [part] }).same).toBe(true);
   });
 
   test.each([

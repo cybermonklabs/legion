@@ -2,7 +2,7 @@ package main
 
 import (
 	"slices"
-	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -144,10 +144,23 @@ func placeIn(block *pmdoc.Node, atoms []atom, index int) place {
 	return place{Run: last, Byte: len(block.Children[last].Text)}
 }
 
+// units counts the UTF-16 units of a text: one for each character, and one more for each of four bytes.
 func units(text string) int {
-	size := 0
-	for _, char := range text {
-		size += max(utf16.RuneLen(char), 1)
+	size := len(text)
+	for len(text) > 0 {
+		if len(text) >= 8 && (text[0]|text[1]|text[2]|text[3]|text[4]|text[5]|text[6]|text[7]) < utf8.RuneSelf {
+			text = text[8:]
+			continue
+		}
+		part := min(len(text), 8)
+		for at := range part {
+			if char := text[at]; char >= 0xF0 {
+				size++
+			} else if char >= utf8.RuneSelf && char < 0xC0 {
+				size--
+			}
+		}
+		text = text[part:]
 	}
 	return size
 }

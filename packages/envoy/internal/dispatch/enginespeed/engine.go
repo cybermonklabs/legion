@@ -41,6 +41,8 @@ type writtenPart struct {
 	Content  []json.RawMessage `json:"content"`
 	Open     bool              `json:"open"`
 	Same     bool              `json:"same"`
+	// Why says what keeps a stretch from standing for its part of the block.
+	Why string `json:"why"`
 }
 
 type answer struct {

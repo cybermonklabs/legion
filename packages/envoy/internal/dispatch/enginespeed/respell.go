@@ -307,15 +307,16 @@ func firstDifference(a, b *pmdoc.Node) string {
 	return "an attribute of a " + a.Type
 }
 
+func attributesOf(n *pmdoc.Node) map[string]any {
+	var out struct{ Attrs map[string]any }
+	bare := *n
+	bare.Children, bare.Marks = nil, nil
+	check(json.Unmarshal(blockJSON(&bare), &out))
+	return out.Attrs
+}
+
 func otherAttribute(a, b *pmdoc.Node) string {
-	attributes := func(n *pmdoc.Node) map[string]any {
-		var out struct{ Attrs map[string]any }
-		bare := *n
-		bare.Children, bare.Marks = nil, nil
-		check(json.Unmarshal(blockJSON(&bare), &out))
-		return out.Attrs
-	}
-	own, other := attributes(a), attributes(b)
+	own, other := attributesOf(a), attributesOf(b)
 	for _, name := range slices.Sorted(maps.Keys(own)) {
 		if name != pmdoc.BlockIDAttr && !reflect.DeepEqual(own[name], other[name]) {
 			return name

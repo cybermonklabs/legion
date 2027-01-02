@@ -262,8 +262,8 @@ type instance struct {
 	heapLimit                  uint64
 }
 
-var compileInTheCallingThread = sync.OnceFunc(func() {
-	v8.SetFlags("--no-concurrent-recompilation", "--no-concurrent-osr")
+var setFlags = sync.OnceFunc(func() {
+	v8.SetFlags("--no-turbofan")
 })
 
 func (e *Engine) newInstance() (*instance, error) {
@@ -271,7 +271,7 @@ func (e *Engine) newInstance() (*instance, error) {
 	cache, schema, version := e.cache, e.schema, e.version
 	e.mu.Unlock()
 
-	compileInTheCallingThread()
+	setFlags()
 	iso := v8.NewIsolate(v8.WithResourceConstraints(0, e.config.HeapLimit))
 	inst := &instance{iso: iso, ctx: v8.NewContext(iso), heapLimit: iso.GetHeapStatistics().HeapSizeLimit}
 	err := inst.setClock(e.config.Clock)

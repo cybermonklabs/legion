@@ -6,6 +6,8 @@ import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 
+type Counts = Readonly<Record<string, number>>;
+
 export interface Inside {
   readonly starts: boolean;
   readonly ends: boolean;
@@ -13,7 +15,10 @@ export interface Inside {
   readonly cell: boolean;
   readonly markdown: string;
   readonly block?: DocumentJSON;
-  readonly signs: readonly string[];
+  readonly signs: Counts;
+  readonly slashed?: Counts;
+  readonly elsewhere?: Counts;
+  readonly brought?: readonly string[];
   readonly marks: readonly string[];
 }
 
@@ -49,12 +54,23 @@ type EngineOperation =
   | { readonly op: "upload"; readonly parts: readonly UploadPart[] }
   | { readonly op: "edit blocks"; readonly blocks: readonly ChangedBlock[] };
 
+type Refusal =
+  | "border"
+  | "stored"
+  | "written"
+  | "closing sign"
+  | "angle"
+  | "address"
+  | "escape"
+  | "pair";
+
 export interface WrittenPart {
   readonly markdown: string;
   readonly lines: readonly number[];
   readonly content: readonly unknown[];
   readonly open: boolean;
   readonly same: boolean;
+  readonly why?: Refusal;
 }
 
 export type Steps = Record<string, number>;
@@ -161,6 +177,8 @@ export function sameTree(left: ProseMirrorNode, right: ProseMirrorNode): boolean
 }
 
 const NOTHING: WrittenPart = { markdown: "", lines: [], content: [], open: false, same: false };
+
+const refused = (why: Refusal): WrittenPart => ({ ...NOTHING, why });
 
 const LEAVES_SPACES = ["strong", "emphasis", "strike_through", "link"];
 
@@ -323,7 +341,7 @@ const sideOf = (char: string) => {
 
 const isWord = (side: string) => side === "a" || side === "0";
 
-const reaches = (near: string, far: string) => isWord(near) || (near === "." && !isWord(far));
+const reaches = (near: string, far: string) => isWord(near) || (near !== " " && !isWord(far));
 
 const inWord = ([before, sign, after]: readonly string[]) =>
   sign === "_" && isWord(before ?? "") && isWord(after ?? "");
@@ -341,11 +359,12 @@ const signsOf = (line: ProseMirrorNode) =>
         )
   );
 
-function closingMarks(line: ProseMirrorNode): string[] {
+function closingMarks(line: ProseMirrorNode, { starts }: Inside): string[] {
   const nodes = childrenOf(line);
   return nodes.flatMap((node, at) => {
     const last = nodes[at - 1];
-    const before = last && !isCode(last) ? sideOf((last.text ?? "").slice(-1)) : ".";
+    const first = starts ? " " : ".";
+    const before = last && !isCode(last) ? sideOf((last.text ?? "").slice(-1)) : at ? "." : first;
     const after = isCode(node) ? "." : sideOf((node.text ?? "").slice(0, 1));
     return node.marks
       .filter((mark) => !last || !mark.isInSet(last.marks))
@@ -365,28 +384,57 @@ const addressesArePlain = (text: string) =>
     (word) => PLAIN_ADDRESS.test(word) || /^(?:<[^<>]*>|[^<>@]*\]\([^()]*\))[.,;:]?$/.test(word)
   );
 
+const withBareSigns = (text: string) =>
+  text.replace(/\\[!-/:-@[-`{-~]/g, "").replace(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu, "");
+
+const mayPair = (sign: string) => (sign[1] === "<" ? /[ai!/?]$/.test(sign) : !inWord([...sign]));
+
+const isSlashed = (sign: string) => mayPair(sign) && !/^;|&$/.test(sign);
+
+function standingBare({ signs, slashed = {}, elsewhere = {} }: Inside): string[] {
+  const sum = (counts: Counts, sign: string, counted: (one: string) => boolean) =>
+    Object.keys(counts).reduce(
+      (all, one) => (one[1] === sign && counted(one) ? all + (counts[one] ?? 0) : all),
+      0
+    );
+  const bare = new Map<string, boolean>();
+  return Object.keys(signs).filter((one) => {
+    const sign = one[1] as string;
+    if (!bare.has(sign)) {
+      const inCode = sum(elsewhere, sign, isSlashed);
+      const escaped = sum(slashed, sign, isSlashed) - inCode - (elsewhere[sign] ?? 0);
+      bare.set(sign, escaped < sum(signs, sign, mayPair));
+    }
+    return mayPair(one) && bare.get(sign);
+  });
+}
+
 function pairsOutside(
   line: ProseMirrorNode,
   written: string,
   given: string | undefined,
-  { signs, marks }: Inside
-): boolean {
-  const stand = (sign: string) => signs.filter((one) => one[1] === sign);
-  if (closingMarks(line).some((sign) => stand(sign).some(opens))) return true;
-  if (written.includes(">") && stand("<").some((sign) => /[a.]$/.test(sign))) return true;
-  if (given === undefined) return false;
-  if (stand("[").length > 0 && !addressesArePlain(given)) return true;
+  inside: Inside
+): Refusal | undefined {
+  const outside = [...standingBare(inside), ...(inside.brought ?? [])];
+  const stand = (sign: string) => outside.filter((one) => one[1] === sign);
+  const own = withBareSigns(written);
+  const closing = closingMarks(line, inside).filter((sign) => own.includes(sign));
+  if (closing.some((sign) => stand(sign).some(opens))) return "closing sign";
+  if (written.includes(">") && stand("<").some(mayPair)) return "angle";
+  if (given === undefined) return undefined;
+  if (stand("[").length > 0 && !addressesArePlain(given)) return "address";
   const bare = (sign: string) => escapesOf(bareInWords(written), sign) > escapesOf(given, sign);
-  if (["`", "<", "("].some(bare)) return true;
-  return signsOf(line).some((own) => {
-    const sign = own[1] as string;
-    if (!bare(sign) || (!opens(own) && !closes(own))) return false;
+  if (["`", "<", "("].some(bare)) return "escape";
+  const pairs = signsOf(line).some((one) => {
+    const sign = one[1] as string;
+    if (!bare(sign) || (!opens(one) && !closes(one))) return false;
     return (
-      marks.some((mark) => SIGNS[mark]?.includes(sign)) ||
-      (opens(own) && stand(sign).some(closes)) ||
-      (closes(own) && stand(sign).some(opens))
+      inside.marks.some((mark) => SIGNS[mark]?.includes(sign)) ||
+      (opens(one) && stand(sign).some(closes)) ||
+      (closes(one) && stand(sign).some(opens))
     );
   });
+  return pairs ? "pair" : undefined;
 }
 
 function marksCovering(doc: ProseMirrorNode, from: number, to: number): readonly Mark[] {
@@ -519,13 +567,13 @@ export class EngineHost {
     return { ...first, same: false };
   }
 
-  #stood(part: Place, inside: Inside, block: DocumentJSON): boolean {
+  #refusal(part: Place, inside: Inside, block: DocumentJSON): Refusal | undefined {
     const text = held(inside.markdown, inside);
     if (!blankAtEnds(inside.markdown, inside) || (inside.nested && text.includes("\n")))
-      return false;
+      return "border";
     const line = this.#heldLine(documentFromJSON(this.#engine.schema, block), inside);
     const { blocks, open } = this.#readPart(part, text);
-    return !open && eachSame([line], blocks, sameButForSpaces);
+    return !open && eachSame([line], blocks, sameButForSpaces) ? undefined : "stored";
   }
 
   #heldLine(line: ProseMirrorNode, { starts, ends }: Inside): ProseMirrorNode {
@@ -550,14 +598,17 @@ export class EngineHost {
       return { markdown, lines, content, open: false, same };
     }
     const [line] = settled.blocks;
-    if (!same || settled.blocks.length > 1 || line?.type.name !== "paragraph") return NOTHING;
+    if (!same || settled.blocks.length > 1 || line?.type.name !== "paragraph")
+      return refused("written");
     const before = inside.starts ? 0 : LAST.length;
     const after = inside.ends ? 0 : LAST.length;
     const own = markdown.slice(before, markdown.length - after);
-    if ((inside.nested && own.includes("\n")) || (inside.cell && own.includes("|"))) return NOTHING;
+    if ((inside.nested && own.includes("\n")) || (inside.cell && own.includes("|")))
+      return refused("written");
     if (!(inside.starts || own.startsWith(" ")) || !(inside.ends || own.endsWith(" ")))
-      return NOTHING;
-    if (pairsOutside(line, markdown, given, inside)) return NOTHING;
+      return refused("border");
+    const pairs = pairsOutside(line, markdown, given, inside);
+    if (pairs !== undefined) return refused(pairs);
     const content = [line.cut(before, line.content.size - after).toJSON()];
     return { markdown: own, lines, content, open: false, same };
   }
@@ -565,8 +616,9 @@ export class EngineHost {
   upload(part: UploadPart, step: Step): WrittenPart {
     const { inside } = part;
     const text = inside === undefined ? part.markdown : held(part.markdown, inside);
-    if (inside?.nested && text.includes("\n")) return NOTHING;
-    if (inside && !(inside.block && this.#stood(part, inside, inside.block))) return NOTHING;
+    if (inside?.nested && text.includes("\n")) return refused("written");
+    const why = inside && (inside.block ? this.#refusal(part, inside, inside.block) : "stored");
+    if (why !== undefined) return refused(why);
     step("read the stored text");
     const { blocks, open } = this.#readPart(part, text);
     step("read");
@@ -606,7 +658,8 @@ export class EngineHost {
     const doc = this.#docOf([documentFromJSON(schema, given.block)]);
     step("take");
     if (inside !== undefined) {
-      if (!this.#stood({ footnotes, inside }, inside, given.block)) return NOTHING;
+      const why = this.#refusal({ footnotes, inside }, inside, given.block);
+      if (why !== undefined) return refused(why);
       step("read the stored text");
     }
     const inserted = this.#inserted(doc, given);

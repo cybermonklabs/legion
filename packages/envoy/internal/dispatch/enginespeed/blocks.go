@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
@@ -65,21 +64,24 @@ func blockJSON(block *pmdoc.Node) json.RawMessage {
 
 // bytesAt turns two places counted in UTF-16 units into places in bytes.
 func bytesAt(text string, from, to int) (int, int) {
-	first := -1
-	unit := 0
-	for at, char := range text {
-		if unit == from && first < 0 {
-			first = at
+	first := byteOf(text, from)
+	return first, first + byteOf(text[first:], to-from)
+}
+
+// byteOf is the byte of a text at which a UTF-16 unit begins.
+func byteOf(text string, unit int) int {
+	for at := range len(text) {
+		if char := text[at]; char < utf8.RuneSelf || char >= 0xC0 {
+			if unit <= 0 {
+				return at
+			}
+			unit--
+			if char >= 0xF0 {
+				unit--
+			}
 		}
-		if unit >= to && first >= 0 {
-			return first, at
-		}
-		unit += max(utf16.RuneLen(char), 1)
 	}
-	if first < 0 {
-		first = len(text)
-	}
-	return first, len(text)
+	return len(text)
 }
 
 func isASCII(text string) bool {
@@ -137,16 +139,7 @@ func placeAt(block *pmdoc.Node, unit int) place {
 	for run, child := range block.Children {
 		size := sizeOf(child)
 		if unit < size {
-			at := 0
-			for index, char := range child.Text {
-				at = index
-				if unit <= 0 {
-					break
-				}
-				unit -= max(utf16.RuneLen(char), 1)
-				at = index + utf8.RuneLen(char)
-			}
-			return place{Run: run, Byte: at}
+			return place{Run: run, Byte: byteOf(child.Text, unit)}
 		}
 		unit -= size
 	}
@@ -284,6 +277,9 @@ func callBlocks(engine *mdengine.Engine, op string, given []blockGiven, own []in
 	return nil
 }
 
+// noStretch begins the note that says why no stretch was taken.
+const noStretch = "no stretch: "
+
 // askBlocks asks for the changes of blocks in windows, and for the blocks whose windows do not give
 // them once more as a whole.
 func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock) ([]writtenBlock, []error, error) {
@@ -296,10 +292,14 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 	r, asked := request{}, 0
 	c.part("find the windows", func() {
 		for index, one := range given {
-			shares[index] = share{windowsOf(one, op), asked}
+			windows, why := windowsOf(one, op)
+			if why != "" {
+				c.count(noStretch + why)
+			}
+			shares[index] = share{windows, asked}
 			for _, w := range shares[index].windows {
 				paragraph, text := w.cut(one.text)
-				own := &inside{Starts: w.starts, Ends: w.ends, Nested: w.nested, Cell: w.p.inCell, Markdown: text, Signs: w.signs, Marks: w.marks}
+				own := &inside{Starts: w.starts, Ends: w.ends, Nested: w.nested, Cell: w.p.inCell, Markdown: text, outside: w.outside}
 				if op == "upload blocks" {
 					own.Block = blockJSON(paragraph)
 				}
@@ -322,7 +322,14 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 			answered := got[min(own.first, len(got)):min(own.first+len(own.windows), len(got))]
 			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) {
 				out[index] = one.withWindows(own.windows, answered)
-			} else if !one.change.piecesOnly {
+				continue
+			}
+			for _, part := range answered {
+				if !part.Same {
+					c.count(noStretch + "refused_for_" + part.Why)
+				}
+			}
+			if !one.change.piecesOnly {
 				again = append(again, index)
 			}
 		}
@@ -535,8 +542,18 @@ func (w *writer) changesIn(within span) []oneChange {
 	return out
 }
 
+// besideBorders are words that a border of a stretch may stand beside.
+var besideBorders = []string{"1.", "2)", "www.", "www.gate", "http://", "|", "<", ">", "&", "&amp;", "&#35;", `\`, `\\`, `gate\`, "#", "+", "=", ":", "é", "—", "日本語", "🙂", "é—🙂日", "gate🙂", "🙂gate"}
+
 // withLoneSigns puts a few lone signs between the words of a text.
 func (w *writer) withLoneSigns(text string) string {
+	for range w.random.IntN(12) {
+		at := w.random.IntN(len(text))
+		if blank := strings.IndexByte(text[at:], ' '); blank > 0 && !strings.Contains(text[max(at+blank-3, 0):at+blank], "\n") {
+			at += blank
+			text = text[:at] + " " + besideBorders[w.random.IntN(len(besideBorders))] + text[at:]
+		}
+	}
 	for range 1 + w.random.IntN(2) {
 		at := w.random.IntN(len(text))
 		if blank := strings.IndexByte(text[at:], ' '); blank > 0 && !strings.Contains(text[max(at+blank-3, 0):at+blank], "\n") {
