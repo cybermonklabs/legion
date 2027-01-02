@@ -1957,6 +1957,8 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   The host gives no word for a held message, asks Dispatch nothing about it and shows nothing of it, so Envoy and Dispatch keep it as one that no session has taken.
   A Stop, the loss of its role and the loss of its project reach it all the same.
   The minute for Dispatch's word on a person's message starts when the message goes on.
+  The host asks Dispatch every five seconds within it, and after it the message is a card.
+  Where that is a command, its person reads in Dispatch that it did not run.
   `unsettled` counts each message and each news that the host has without a word, and leaves out those that are held.
   The library says `mail-silent` once a message has waited two minutes for the host's word.
   The host keeps that back while a message that was held, or any message during a close, has no word yet, and tells it only where the silence still stands after the last of them.

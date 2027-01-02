@@ -1882,6 +1882,30 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
   })
 })
 
+test("a person's command that Dispatch does not take is a card after the wait, and its person hears that it did not run", async () => {
+  const { setTimer } = systemClock
+  const clock = spyOn(systemClock, "setTimer")
+  clock.mockImplementation((ms, run) => setTimer(ms / 100, run))
+  onTestFinished(() => clock.mockRestore())
+  const machine = await new Machine().create()
+  const { envoy } = await startNative({ machine })
+  const raw = personMail({ body: "!echo run" })
+  machine.dispatch.stores(raw)
+  machine.dispatch.refusesTakes = { status: 401, code: "UNAUTHENTICATED" }
+  const word = envoy.library.give("m-1", raw)
+  const behind = envoy.library.give("m-2", agentMail("card-2"))
+  expect([await word, await behind]).toEqual(["handled", "handled"])
+  await until("its person to be answered", () => machine.dispatch.replies.length > 0)
+  expect(machine.dispatch.replies.map(({ body }) => body.body)).toEqual([
+    expect.stringContaining("did not run"),
+  ])
+  expect(machine.dispatch.accepts.length).toBeGreaterThan(1)
+  expect(await machine.texts()).toEqual([
+    expect.stringContaining("!echo run"),
+    expect.stringContaining(wordsOf("card-2")),
+  ])
+})
+
 test("a message that the relay has open when the path moves goes back, and runs on the native path", async () => {
   const machine = await new Machine().create()
   const raw = personMail()

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While Dispatch does not answer, a person's message no longer holds up the mail of a session in
+  Claude Code and Codex that is on Envoy's native path. After one minute it shows as a card and the later
+  messages follow. A command in it does not run, and its person reads that in Dispatch.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-8612
