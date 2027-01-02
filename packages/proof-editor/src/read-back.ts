@@ -7,11 +7,15 @@ const WRITTEN_ALIGNMENTS: ReadonlySet<unknown> = new Set(["left", "center", "rig
 
 const RESYNC_WINDOW = 8;
 
-type Aside = Pick<ReadonlySet<string>, "has">;
+interface Aside extends Pick<ReadonlySet<string>, "has"> {
+  readonly text?: boolean;
+}
 
 const NOTHING: Aside = new Set();
 
 const EVERYTHING: Aside = { has: () => true };
+
+const ALL_BUT_SHAPE: Aside = { ...EVERYTHING, text: true };
 
 export function withoutUnwrittenMarks(node: ProseMirrorNode): ProseMirrorNode {
   const marks = node.marks.filter((mark) => WRITTEN_MARKS.has(mark.type.name));
@@ -159,7 +163,7 @@ function difference(
   const [attribute] = attributeReasons(want, got, pairing, aside);
   const list = isList(want);
   if (!list && attribute !== undefined) return attribute;
-  if (want.isTextblock) return textReason(want, got);
+  if (want.isTextblock) return aside?.text ? undefined : textReason(want, got);
   let written = writtenChildren(want);
   if (!pairing && written.length === 0 && got.childCount === 1 && isEmptyParagraph(got.child(0))) {
     written = [...got.children];
@@ -320,6 +324,10 @@ export function attributeDrift(want: ProseMirrorNode, got: ProseMirrorNode): Rea
   }
   drift.delete("checked");
   return drift;
+}
+
+export function reshaping(want: ProseMirrorNode, got: ProseMirrorNode): string | undefined {
+  return difference(want, got, true, ALL_BUT_SHAPE);
 }
 
 export function readsAlike(want: ProseMirrorNode, got: ProseMirrorNode, aside?: Aside): boolean {

@@ -3,8 +3,7 @@ import { indexedQuoteText } from "../quote-anchor.js";
 import type { HeldBlock } from "./run.js";
 
 const WORD = /[^\p{White_Space}]+/gu;
-const SPACE_AT_THE_START = /^\p{White_Space}+/u;
-const SPACE_AT_THE_END = /\p{White_Space}+$/u;
+const SPACE = /^\p{White_Space}$/u;
 const MARKUP: ReadonlySet<string> = new Set(["inlineCode", "strong", "emphasis", "link"]);
 const TEXTBLOCKS: ReadonlySet<string> = new Set(["paragraph", "heading", "code_block"]);
 
@@ -48,12 +47,25 @@ export function spacedAlike(text: string): string {
   return (text.match(WORD) ?? []).join(" ");
 }
 
+export function spaceAtTheStart(text: string): string {
+  let to = 0;
+  while (SPACE.test(text.charAt(to))) to++;
+  return text.slice(0, to);
+}
+
+export function spaceAtTheEnd(text: string): string {
+  let from = text.length;
+  while (SPACE.test(text.charAt(from - 1))) from--;
+  return text.slice(from);
+}
+
 export function endsInSpace(text: string): boolean {
-  return SPACE_AT_THE_END.test(text);
+  return SPACE.test(text.charAt(text.length - 1));
 }
 
 export function trimmed(text: string): string {
-  return text.replace(SPACE_AT_THE_START, "").replace(SPACE_AT_THE_END, "");
+  const behind = text.slice(spaceAtTheStart(text).length);
+  return behind.slice(0, behind.length - spaceAtTheEnd(behind).length);
 }
 
 function lastWhere<T>(items: readonly T[], holds: (item: T) => boolean): number {
@@ -142,9 +154,9 @@ export class FlatText {
     let end = block.content.size;
     for (const { text } of [...block.children].reverse()) {
       if (text === undefined) break;
-      const kept = text.replace(SPACE_AT_THE_END, "");
-      end -= text.length - kept.length;
-      if (kept !== "") break;
+      const space = spaceAtTheEnd(text).length;
+      end -= space;
+      if (space < text.length) break;
     }
     return $to.parentOffset >= end ? block.content.size - $to.parentOffset : 0;
   }

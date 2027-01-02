@@ -15,6 +15,7 @@ import { moveBlock } from "./move.js";
 import { quoted } from "./quoted.js";
 import { findBlocks } from "./quotes.js";
 import { refuseMisread } from "./read-back.js";
+import { replaceText } from "./replace.js";
 import { retypeBlock } from "./retype.js";
 import { EditRefused, invalidOp, Lacking, NoRuleYet, type Rule, Run } from "./run.js";
 import { readSentTexts } from "./sent-texts.js";
@@ -27,10 +28,9 @@ const RULES: Readonly<Record<string, Rule<AgentChange>>> = {
   delete_row: deleteRow,
   insert: insertBlocks,
   move: moveBlock,
+  replace: replaceText,
   retype: retypeBlock,
 };
-
-const WITHOUT_A_RULE = new Set(["accept", "reject", "replace"]);
 
 function refuseInto({ op, after, before, into }: AgentChange): void {
   if (!into) return;
@@ -58,7 +58,6 @@ function applied(run: Run, change: Change): Step {
   if (change.op === "accept" || change.op === "reject") throw new NoRuleYet(change.op);
   refuseInto(change);
   if (Object.hasOwn(RULES, change.op)) return RULES[change.op](run, change);
-  if (WITHOUT_A_RULE.has(change.op)) throw new NoRuleYet(change.op);
   throw invalidOp("op");
 }
 

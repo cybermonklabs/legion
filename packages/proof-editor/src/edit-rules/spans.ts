@@ -1,12 +1,11 @@
 import type { Mark, Node as ProseMirrorNode } from "@milkdown/prose/model";
-import type { Range } from "./matches.js";
+import { endsInSpace, type Range, type Spelling, spaceAtTheStart, spellsMark } from "./matches.js";
 import type { FoundQuote } from "./quotes.js";
 
 const WRITTEN_MARKS = ["link", "strong", "emphasis", "strike_through", "inlineCode"] as const;
 const WRITTEN: ReadonlySet<string> = new Set(WRITTEN_MARKS);
 const CELLS: ReadonlySet<string> = new Set(["table_cell", "table_header"]);
-const SPACE_AT_THE_START = /^\p{White_Space}/u;
-const SPACE_AT_THE_END = /\p{White_Space}$/u;
+const ANCHORS: ReadonlySet<string> = new Set(["proofComment", "proofSuggestion", "dispatchAsk"]);
 
 const ADDRESS = /^[A-Za-z][A-Za-z0-9+.-]{1,32}:[^\x00-\x20<>]*$/;
 const WEB_ADDRESS = /^www\..+$/is;
@@ -72,6 +71,31 @@ export function writtenAsItsText({ mark, runs }: MarkedSpan): boolean {
   return href === `mailto:${text}` && (MAIL_ADDRESS.test(text) || BARE_MAIL_ADDRESS.test(text));
 }
 
+export interface CoveringMarks {
+  readonly anchors: readonly Mark[];
+  readonly written: readonly Mark[];
+}
+
+export function marksKept(place: Textblock, match: Range, spelled: Spelling): CoveringMarks {
+  const [first, ...others] = inlineIn(place, match).filter((run) => run.isText);
+  const covering = (first?.marks ?? []).filter((mark) =>
+    others.every((run) => mark.isInSet(run.marks))
+  );
+  const isReplaced = (link: Mark) => {
+    const spans = spansOver(place, match).filter(({ mark }) => mark.eq(link));
+    return spans.every((span) => covers(match, span) && writtenAsItsText(span));
+  };
+  return {
+    anchors: covering.filter(({ type }) => ANCHORS.has(type.name)),
+    written: covering.filter(
+      (mark) =>
+        WRITTEN.has(mark.type.name) &&
+        !spellsMark(spelled, mark.type.name, match) &&
+        !(mark.type.name === "link" && isReplaced(mark))
+    ),
+  };
+}
+
 function marksWritten(node: ProseMirrorNode, inACell: boolean): readonly Mark[] {
   if (!node.isText) return [];
   const text = node.text ?? "";
@@ -121,13 +145,13 @@ export function keptOnSpace(
     const before = inlineIn(place, { from, to: over.from });
     const text = textOf(before);
     const beside = marksWritten(before[before.length - 1], place.inACell);
-    if (SPACE_AT_THE_END.test(text) && !joins(mark, written.first, beside)) kept.push(text);
+    if (endsInSpace(text) && !joins(mark, written.first, beside)) kept.push(text);
   }
   if (from < over.to && over.to < to) {
     const behind = inlineIn(place, { from: over.to, to });
     const text = textOf(behind);
     const beside = marksWritten(behind[0], place.inACell);
-    if (SPACE_AT_THE_START.test(text) && !joins(mark, written.last, beside)) kept.push(text);
+    if (spaceAtTheStart(text) !== "" && !joins(mark, written.last, beside)) kept.push(text);
   }
   return kept;
 }

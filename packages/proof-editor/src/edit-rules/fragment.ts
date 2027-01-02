@@ -21,6 +21,7 @@ import {
 import { eachBlock, footnotesOf } from "./writing.js";
 
 type Nodes = readonly ProseMirrorNode[];
+type SentPiece = Pick<TextPiece, "markdown" | "place" | "footnotes">;
 type Answered = Exclude<Reading, { kind: "refused" }>;
 
 interface Where {
@@ -30,7 +31,7 @@ interface Where {
 
 const NOT_A_DOCUMENT = "markdown is not a Proof document";
 
-function notADocument(field: string, { wraps, message }: Cause): EditRefused {
+export function notADocument(field: string, { wraps, message }: Cause): EditRefused {
   if (wraps === "document too large to store") {
     return new EditRefused({ kind: "error", wraps, message });
   }
@@ -42,17 +43,13 @@ export function repeatedId(id: string): string {
   return `block id ${quoted(id)} would name two blocks; give one of them another id, or omit {${typedBlockIdAttribute(id)}} to have one minted`;
 }
 
-function footnotesFor(run: Run): readonly string[] {
+export function footnotesFor(run: Run): readonly string[] {
   return [...footnotesOf(run, run.doc), ...run.labels];
 }
 
-export function readSent(
-  run: Run,
-  given: Pick<TextPiece, "markdown" | "place">,
-  refuse: (refusal: Cause, refused: Partial<TextRefusal>) => Error
-): Answered {
-  const piece = { ...given, footnotes: footnotesFor(run) };
-  const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
+type Refuse = (refusal: Cause, refused: Partial<TextRefusal>) => Error;
+
+export function spend(run: Run, piece: SentPiece, reading: Reading, refuse: Refuse): Answered {
   if (reading.refused !== undefined) {
     throw refuse(readerRefusal(run, piece, reading.refused), reading.refused);
   }
@@ -66,6 +63,16 @@ export function readSent(
   run.spent.elements += elements;
   run.spent.tables += reading.source.filter(({ type }) => type === "table").length;
   return reading as Answered;
+}
+
+export function readSent(
+  run: Run,
+  given: Pick<SentPiece, "markdown" | "place">,
+  refuse: Refuse
+): Answered {
+  const piece = { ...given, footnotes: footnotesFor(run) };
+  const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
+  return spend(run, piece, reading, refuse);
 }
 
 function wrongTimestamp(run: Run, source: readonly SourceBlock[]): Cause | undefined {
