@@ -303,7 +303,15 @@ type readbackEnvelope struct {
 	Source    string `json:"source"`
 	Topic     string `json:"topic"`
 	DedupeKey string `json:"dedupe_key"`
+	Summary   string `json:"payload_summary"`
 	Payload   string `json:"payload"`
+}
+
+func (e readbackEnvelope) text() string {
+	if e.Payload != "" {
+		return e.Payload
+	}
+	return e.Summary
 }
 
 func (w *readbackRoleWakeRig) offer(name string, keep bool) *readbackOffer {
@@ -365,7 +373,7 @@ func (w *readbackRoleWakeRig) requireKept(offer *readbackOffer) {
 	var envelopes []string
 	for _, stored := range w.roleCopies() {
 		var envelope readbackEnvelope
-		if json.Unmarshal(stored.data, &envelope) == nil && strings.Contains(envelope.Payload, offer.message) {
+		if json.Unmarshal(stored.data, &envelope) == nil && envelope.text() == offer.message {
 			envelopes = append(envelopes, envelope.EventID)
 		}
 	}

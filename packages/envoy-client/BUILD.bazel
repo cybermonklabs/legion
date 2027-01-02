@@ -898,8 +898,8 @@ bun_output(
 bun_output(
     name = "readback_publish_tree",
     srcs = [
-        ":srcs",
         "test/readback-publish-build.ts",
+        ":srcs",
     ],
     command = [
         "bun",
