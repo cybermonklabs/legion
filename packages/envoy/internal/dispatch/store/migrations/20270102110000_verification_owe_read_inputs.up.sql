@@ -184,7 +184,6 @@ begin
     select key from unnest(linking) key
   ) marked
   order by marked.issue_key;
-  perform verification_owe_linked_pull_requests(linking);
   return null;
 end
 $$;
