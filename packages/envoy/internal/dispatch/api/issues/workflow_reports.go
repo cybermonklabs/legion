@@ -120,32 +120,36 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 			return nil, nil, core.RefuseWrite(ctx, core.WriteCredentialOf(ctx), err)
 		}
 	}
-	tx, err := s.Begin(ctx)
+	var teamIssue string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		write.project, write.open = "", false
+		teamIssue = ""
+		if err := core.RefuseMissingIssue(ctx, tx, target.Issue); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = core.Errorf(apicode.IssueNotFound, "issue not found")
+			}
+			return err
+		}
+		teamProject, issue, err := core.TaskRunAuthority(ctx, tx, target.Issue, target.Run)
+		if err != nil {
+			return err
+		}
+		teamIssue = issue
+		if daemonOnly && teamProject != "" && !writer.ProvesProjectDaemon(teamProject) {
+			return legionkit.ErrReportDaemon
+		}
+		err = store.LockOwnersAndRead(ctx, tx, legionkit.TaskTakeOwners(target.Issue, teamIssue),
+			store.IssueProjectAndOpenSQL, []any{target.Issue}, &write.project, &write.open)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return core.Errorf(apicode.IssueNotFound, "issue not found")
+		}
+		return err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := core.RefuseMissingIssue(ctx, tx, target.Issue); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = core.Errorf(apicode.IssueNotFound, "issue not found")
-		}
-		return nil, nil, err
-	}
 	write.tx = tx
-	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, tx, target.Issue, target.Run)
-	if err != nil {
-		return nil, nil, err
-	}
-	if daemonOnly && teamProject != "" && !writer.ProvesProjectDaemon(teamProject) {
-		return nil, nil, legionkit.ErrReportDaemon
-	}
-	err = store.LockOwnersAndRead(ctx, tx, legionkit.TaskTakeOwners(target.Issue, teamIssue), store.IssueProjectAndOpenSQL, []any{target.Issue}, &write.project, &write.open)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = core.Errorf(apicode.IssueNotFound, "issue not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
 	write.teamProject, write.teamIssue, err = core.TaskRunAuthority(ctx, tx, target.Issue, target.Run)
 	if err == nil {
 		err = core.TaskSourceScope(ctx, tx, writer, target.Issue)
