@@ -219,3 +219,33 @@ func TestAFailedSharedReadEndsNoPage(t *testing.T) {
 		t.Errorf("the event took %d reads of the page's reader and %d shared ones, want the shared one that failed and one of its own", ofOneReader, shared)
 	}
 }
+
+// Fault: a shared read that no stop of the server waits for, which then runs on while the database closes.
+func TestAStopOfTheServerWaitsForTheReadThatPagesShare(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	rig := newPublicRig(t, gate, true)
+	page := rig.open(t, carol)
+	page.subscribe(t, nil)
+	reading, resume := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, letGo)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, access.Marker+"Restrictions")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		close(reading)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	})
+	event := rig.comment(t, rig.public)
+	testwait.Receive(t, "the read that pages share to start", reading)
+	if running := rig.Served.ReadWork.Running(); running != 1 {
+		t.Errorf("the server counts %d reads that its stop waits for while the shared read runs, want 1", running)
+	}
+	letGo()
+	if got := page.through(t, event); !slices.Equal(got, []int64{event}) || page.ends != 0 {
+		t.Errorf("the page got the events %v and %d ends, want %d and none", got, page.ends, event)
+	}
+}

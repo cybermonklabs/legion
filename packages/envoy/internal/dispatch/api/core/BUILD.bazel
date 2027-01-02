@@ -522,6 +522,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
