@@ -1,0 +1,106 @@
+func TestAnEditOfWhatItsRoomHasNotReadIsTakenWhenItIsSentAgain(t *testing.T) {
+	t.Parallel()
+	const first, second = "agents-plan", "agents-plan-2"
+	for _, c := range []struct {
+		name     string
+		replaces bool
+		stores   bool
+	}{
+		{name: "the first id of another process's heading, which the room's catch-up meets"},
+		{name: "the first id of another process's heading, which the room stores before it catches up", stores: true},
+		{name: "another id for another process's heading, which the room's catch-up meets", replaces: true},
+		{name: "another id for another process's heading, which the room stores before it catches up", replaces: true, stores: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			document := createDocument(t, database, "# First")
+			page := newTestServiceOn(t, database)
+			agent := newTestServiceOn(t, storetest.SecondProcess(t, database))
+			page.settle, agent.settle = time.Hour, time.Hour
+			seedServiceText(t, page, document, "## Plan\n\nFirst.")
+			settleCurrentGeneration(t, page, document)
+			page.addConnection(document, 1, model.Actor{Kind: "user", ID: "bob"})
+			room := page.srv.GetDoc(document)
+			storing, waiting := make(chan struct{}), make(chan struct{}, 1)
+			letStore := sync.OnceFunc(func() { close(storing) })
+			testcleanup.Add(t, letStore)
+			page.beforeParkedAppend = func(string) {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+				<-storing
+			}
+
+			if _, err := joinedApplyOps(agent, document, []model.EditOp{{Op: "insert", After: "end", Markdown: "## Agent's plan"}}, agentVersionActor, nil); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			settleCurrentGeneration(t, agent, document)
+			if err := agent.warmLiveDocument(ctx, document); err != nil {
+				t.Fatalf("open the agent's room: %v", err)
+			}
+			agentsRoom := agent.srv.GetDoc(document)
+			id := first
+			if c.replaces {
+				if err := crdt.ApplyUpdateV1(agentsRoom, transactedEdit(t, agentsRoom, setLastHeadingID(first)), "peer"); err != nil {
+					t.Fatalf("the first id of the agent's heading: %v", err)
+				}
+				waitForLandedAppends(t, agent, document)
+				id = second
+			}
+			update := transactedEdit(t, agentsRoom, setLastHeadingID(id))
+			send := func(room *crdt.Doc) {
+				t.Helper()
+				origin := &struct{ page bool }{true}
+				page.pageApplies.Store(origin, struct{}{})
+				if err := crdt.ApplyUpdateV1(room, update, origin); err != nil {
+					t.Fatalf("the page's edit: %v", err)
+				}
+			}
+
+			send(room)
+			if stats := room.PendingStats(); stats.Items+stats.Guarded == 0 {
+				t.Fatal("the page's edit does not wait for the agent's, so nothing here is tested")
+			}
+			page.handOffParked(document)
+			testwait.Receive(t, "the page's edit to be handed to the store", waiting)
+			if !c.stores {
+				if _, err := page.catchUpRoom(ctx, database.Pool, document, room); !errors.Is(err, ErrRoomBehindHead) {
+					t.Fatalf("the page's room takes in the agent's edit: %v, want %v", err, ErrRoomBehindHead)
+				}
+			}
+			letStore()
+			waitFor(t, roomWait(t), "the page's room to close", func() bool { return page.srv.GetDoc(document) != room })
+
+			if err := page.warmLiveDocument(ctx, document); err != nil {
+				t.Fatalf("open the page's room again: %v", err)
+			}
+			again := page.srv.GetDoc(document)
+			send(again)
+			waitForLandedAppends(t, page, document)
+			if stats := again.PendingStats(); stats.Items+stats.Guarded+stats.DeleteRanges > 0 {
+				t.Errorf("the edit that is sent again waits: %+v", stats)
+			}
+			for _, service := range []*Service{page, agent} {
+				if err := service.Evict(ctx, document); err != nil {
+					t.Fatalf("close a room: %v", err)
+				}
+			}
+			tree, _, err := agent.loadTree(ctx, document)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
+			last := tree.Children[len(tree.Children)-1]
+			if attrs, _ := last.Attrs.Core.(pmdoc.HeadingAttrs); last.Type != "heading" || attrs.ID != pmdoc.Some(id) {
+				t.Errorf("the document ends with a %s of id %v, want the agent's heading with the page's id %q", last.Type, attrs.ID, id)
+			}
+			if markers := guardedMarkerCount(t, database, document); markers != 0 {
+				t.Errorf("the document stores %d ranges that wait, want none", markers)
+			}
+			assertStoredOrder(t, page, document)
+		})
+	}
+}
+

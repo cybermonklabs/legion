@@ -1,0 +1,11 @@
+set -uo pipefail
+export GOWORK=off; status=0; work=$(mktemp -d "${TMPDIR:-/tmp}/fork.XXXXXX") || exit 1
+GOBIN=$work/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2 || exit 1
+mkdir "$work/src"; curl -fsSL --retry 5 --max-time 300 https://codeload.github.com/cybermonklabs/ygo/tar.gz/e71e335a7dba67b1a431d30551c63fa31280968d | tar -xz --strip-components=1 -C "$work/src" || exit 1
+cd "$work/src" || exit 1
+echo '===== gofmt'; test -z "$(gofmt -l crdt)" || status=1
+echo '===== vet'; go vet ./... || status=1
+echo '===== tests'; go test -v ./... >"$work/tests.txt" 2>&1 || status=1; grep -E '^(ok|FAIL|panic)|^ *--- (FAIL|SKIP)' "$work/tests.txt"; grep -c '^ *--- PASS' "$work/tests.txt"; grep -aE 'steps of|Error Trace|Error: |Messages: |PASS: TestPerf' "$work/tests.txt" | head -60
+echo '===== lint'; GOTOOLCHAIN=go1.23.12 "$work/bin/golangci-lint" run ./... ; rc=$?; echo "lint exit $rc"; ((rc == 0)) || status=1
+echo '===== lint control'; printf 'package crdt\n\nfunc plantedUnused() {}\n' > crdt/planted.go; GOTOOLCHAIN=go1.23.12 "$work/bin/golangci-lint" run ./crdt; echo "control exit $? (1 expected)"
+echo "FORK STATUS $status"; exit $status

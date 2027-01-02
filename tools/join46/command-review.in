@@ -1,0 +1,213 @@
+set -uo pipefail
+[[ -n ${DISPATCH_TEST_DATABASE_URL:-} ]] || { echo 'no database'; exit 1; }
+export BROKER_TEST_DATABASE_URL=$DISPATCH_TEST_DATABASE_URL GOFLAGS=-p=3
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+summary=() status=0
+stage() {
+	local name=$1 rc; shift
+	printf '\n===== %s\n' "$name"
+	"$@"; rc=$?
+	summary+=("STAGE $name EXIT $rc")
+	((rc == 0)) || status=1
+	return "$rc"
+}
+finish() { printf '\n===== summary\n'; printf '%s\n' "${summary[@]}"; echo "MERGED CHECK STATUS $status"; exit "$status"; }
+[[ $(git rev-parse HEAD) == @HEAD@ ]] || { echo "HEAD is $(git rev-parse HEAD)"; exit 1; }
+cd "$root/packages/envoy" || exit 1
+work=$(mktemp -d "${TMPDIR:-/tmp}/merged.XXXXXX") || exit 1
+export GOWORK=off GOTOOLCHAIN=go1.27.5
+formatted() { local names; names=$(gofmt -l internal/dispatch/docs internal/dispatch/pmdoc internal/dispatch/store cmd/dispatch internal/contracts) || return 1; [[ -z $names ]] || { echo "$names"; return 1; }; }
+stage gofmt formatted
+suite() {
+	local name=$1 rc log="$work/$1.txt"; shift
+	go test -tags testhooks -count=1 -v "$@" >"$log" 2>&1; rc=$?
+	grep -a -E '^ *--- (FAIL|SKIP)|^(ok|FAIL|panic|fatal error)' "$log"; echo "passed: $(grep -a -cE '^ *--- PASS' "$log")"
+	((rc == 0)) && return 0
+	awk '/^ *--- FAIL: / && NR == FNR { f[$3] = 1 } NR == FNR { next } /^ *(===|---) / { t = $3; next } (t in f) && /_test\.go:[0-9]+: / && !/storetest: / && n[t]++ < 25 { print t " | " $0 }' "$log" "$log" | cut -c1-700
+	grep -a -nE -m1 -A60 '^(panic|fatal error): ' "$log" | cut -c1-300
+	return "$rc"
+}
+stage build go build -gcflags=-e ./internal/dispatch/docs ./cmd/dispatch || finish
+stage vet go vet -tags testhooks ./internal/dispatch/docs || finish
+stage vet-plain go vet ./internal/dispatch/docs
+stage marks go test -tags testhooks -count=1 -skip 'Linear|HeavyBodies|NLogN|Quickly|BoundedTime|Counted' ./internal/dispatch/pmdoc
+stage review suite review -timeout 15m -run 'TestATextThatDoesNotRenderKeepsItsSizeLimit|TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect|TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestTheSizeCheckCountsAsText|TestAnEditThatSearchesPastTheBound|TestTheIDs|TestTheIDOf|TestOnlyCopies|TestSmallPageEdits|TestADocumentThatLoads|TestAnEditThatStops|TestHiddenContentOf|TestEachOfMany|TestAnEditThatMakesATextRender|Resync|Deletion' ./internal/dispatch/docs
+shipped() {
+	sed -i 's/service.recordsMessageFacts = true/service.recordsMessageFacts = false/' internal/dispatch/docs/service_test.go internal/dispatch/docs/settlement_credit_test.go
+	suite shipped -timeout 15m -run 'TestAPageEdit|TestSmallPageEdits|TestAPageThatSendsItsWhole|TestATextThatDoesNotRender|TestAnEditThatStops|TestADocumentThatLoads|TestTheSizeLimitHolds|TestARefusedEditLeaves|TestTextInsideAnAttribute|TestAPasteWhoseMarks|TestARefusalByAnotherProcess|TestTheSizeLimitIsExact|TestATypedEdit|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestAnEditThatSearches|TestAnEditThatMakesATextRender|TestEachOfMany|TestAPagesLongEdits' -skip 'TestAPageWithoutItsProject/a_block' ./internal/dispatch/docs; local rc=$?
+	git checkout -q -- internal/dispatch/docs; return "$rc"
+}
+stage shipped shipped
+loops() {
+	cat > "$work/zz_loops_test.go" <<'GO'
+//go:build testhooks
+
+package docs
+
+import (
+	"maps"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+func zzPart(from map[crdt.ClientID]uint64, repeats, waiting []guardedRange) bool {
+	return anyRefused(from, waiting) && len(withoutRanges(waiting, commonRanges(repeats, refusedRanges(from)))) > 0
+}
+
+func zzBeside(repeats []guardedRange, holds crdt.StateVector, waiting [][]guardedRange) []crdt.ID {
+	kept := make(crdt.StateVector, len(holds))
+	maps.Copy(kept, holds)
+	for {
+		items, split := firstClocks(rangesFrom(repeats, kept)), false
+		from := refusedClocks(items)
+		for _, ranges := range waiting {
+			if !zzPart(from, repeats, ranges) {
+				continue
+			}
+			for _, span := range ranges {
+				kept[span.client] = max(kept[span.client], span.clock+span.length)
+			}
+			split = true
+		}
+		if !split {
+			return items
+		}
+	}
+}
+
+func zzFallen(from map[crdt.ClientID]uint64, edits [][]guardedRange, stands func(int) bool) []int {
+	fallen := make(map[int]bool)
+	for more := true; more; {
+		more = false
+		for edit, ranges := range edits {
+			if fallen[edit] || !anyRefused(from, ranges) || stands(edit) {
+				continue
+			}
+			fallen[edit], more = true, true
+			lowerRefusedClocks(from, firstClocks(ranges))
+		}
+	}
+	return slices.Sorted(maps.Keys(fallen))
+}
+
+func TestZZLoops(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	some := func(most int) []guardedRange {
+		ids := crdt.NewIDSet()
+		for range 1 + random.IntN(most) {
+			ids.Add(crdt.ClientID(random.IntN(5)), uint64(random.IntN(12)), uint64(1+random.IntN(6)))
+		}
+		return guardedRangesOf(ids)
+	}
+	split, parts, fell, stood := 0, 0, 0, 0
+	for range 400_000 {
+		repeats, holds := some(6), crdt.StateVector{}
+		for client := range crdt.ClientID(5) {
+			if random.IntN(3) == 0 {
+				holds[client] = uint64(random.IntN(6))
+			}
+		}
+		edits := make([][]guardedRange, random.IntN(6))
+		for index := range edits {
+			edits[index] = some(3)
+			if random.IntN(2) == 0 {
+				if inside := commonRanges(edits[index], repeats); len(inside) > 0 {
+					edits[index] = inside
+				}
+			}
+			random.Shuffle(len(edits[index]), func(a, b int) { edits[index][a], edits[index][b] = edits[index][b], edits[index][a] })
+		}
+		want, got := zzBeside(repeats, holds, edits), itemsBesideWaiting(repeats, holds, edits)
+		if len(want)+len(got) > 0 && !reflect.DeepEqual(want, got) {
+			t.Fatalf("repeats %v holds %v waiting %v: %v, want %v", repeats, holds, edits, got, want)
+		}
+		if !reflect.DeepEqual(want, firstClocks(rangesFrom(repeats, holds))) {
+			split++
+		}
+		from := refusedClocks(firstClocks(some(2)))
+		for _, ranges := range edits {
+			if takesAPart(from, repeats, ranges) != zzPart(from, repeats, ranges) {
+				t.Fatalf("from %v repeats %v waiting %v: %t", from, repeats, ranges, takesAPart(from, repeats, ranges))
+			}
+			if zzPart(from, repeats, ranges) {
+				parts++
+			}
+		}
+		items := firstClocks(some(4))
+		random.Shuffle(len(items), func(a, b int) { items[a], items[b] = items[b], items[a] })
+		unfinished := random.Uint32()
+		stands := func(edit int) bool {
+			held := guardedRangesOf(idsForRanges(edits[edit]))
+			return unfinished>>edit&1 == 0 && slices.ContainsFunc(items, func(item crdt.ID) bool { return hasClock(held, item) })
+		}
+		quick := func(edit int) bool { return unfinished>>edit&1 == 0 && holdsAny(inOrder(items), edits[edit]) }
+		one, other := maps.Clone(from), maps.Clone(from)
+		wantFallen, gotFallen := zzFallen(one, edits, stands), fallenWith(other, edits, quick)
+		slices.Sort(gotFallen)
+		if !slices.Equal(wantFallen, gotFallen) || !maps.Equal(one, other) {
+			t.Fatalf("from %v edits %v items %v: %v %v, want %v %v", from, edits, items, gotFallen, other, wantFallen, one)
+		}
+		if len(wantFallen) > 1 {
+			fell++
+		}
+		for edit := range edits {
+			if stands(edit) {
+				stood++
+			}
+		}
+	}
+	t.Logf("measured: of 400,000 cases %d split, %d parts, %d falls of more than one, %d that stand", split, parts, fell, stood)
+}
+GO
+	cp "$work/zz_loops_test.go" internal/dispatch/docs/
+	go test -tags testhooks -count=1 -v -timeout 10m -run TestZZ ./internal/dispatch/docs 2>&1 | grep -a -E 'measured:|^ *--- |_test.go:|^(ok|FAIL|panic)' | cut -c1-600
+	local rc=${PIPESTATUS[0]}
+	rm internal/dispatch/docs/zz_loops_test.go; return "$rc"
+}
+stage loops loops
+stage guarded suite guarded -timeout 25m -run 'Refus|Guarded|Waiting|Waits|Parked|Cut' -skip 'TestAPageEditThatPasses|Resync|Deletion' ./internal/dispatch/docs
+control() {
+	local name=$1 tests=$2 want=$3 file=$4 from=$5 to=$6 log="$work/control-$1.txt" limit=${LIMIT:-10m} got
+	python3 -I - "internal/dispatch/docs/$file" "$from" "$to" <<'PY' || return 1
+import sys
+p,a,b=sys.argv[1:]; t=open(p).read()
+for x,y in zip(a.split('@@'),b.split('@@')):
+    assert t.count(x)==1,(x,t.count(x)); t=t.replace(x,y)
+open(p,'w').write(t)
+PY
+	go test -tags testhooks -count=1 -v -timeout "$limit" -run "$tests" ./internal/dispatch/docs >"$log" 2>&1
+	git checkout -q -- internal/dispatch/docs
+	grep -a -E '^ *--- FAIL|^(ok|panic)|\.go:[0-9]+:[0-9]+:' "$log" | cut -c1-200
+	got=$(grep -a -cE '^ *--- FAIL' "$log")
+	echo "control $name: $got failed, want $want"
+	[[ $got == "$want" ]]
+}
+stage control-compare control compare TestAnEditThatMakesATextRender 1 measured_text.go 'return before.size, after.size' 'return r.textBytes(), after.size'
+stage control-repair control repair TestATextThatDoesNotRenderKeepsItsSizeLimit 1 measured_text.go '(r.rendering != nil || after.rendering != nil)' 'r.rendering != nil'
+LIMIT=90s
+stage control-access control access TestAPageWithoutItsProject 2 page_update_check.go ', sender: socketAdmissionOf(info.Context)})' '})'
+stage control-parked control parked TestAPageWithoutItsProject 2 owed_parts.go ', sender: judge.instance.senderAdmission(origin)})' '})'
+cp "$work/zz_loops_test.go" internal/dispatch/docs/
+stage control-once control once TestEachOfMany 3 guarded_refusals.go 'waiting [][]guardedRange) []crdt.ID {@@stands func(edit int) bool) (fallen []int) {' 'waiting [][]guardedRange) []crdt.ID {
+	if len(waiting) > 0 {
+		return zzBeside(repeats, holds, waiting)
+	}@@stands func(edit int) bool) (fallen []int) {
+	if len(edits) > 0 {
+		return zzFallen(from, edits, stands)
+	}'
+rm internal/dispatch/docs/zz_loops_test.go
+LIMIT=10m
+stage control-bytes control bytes 'TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect' 5 inserted_content.go 'return len(kind.NodeName)@@return unmeasuredName@@	case *crdt.ContentDeleted:
+		return size@@!linked(view, node)' 'return 0 * len(kind.NodeName)@@return 0@@	case *crdt.ContentDeleted:
+		return 0@@false'
+stage control-copies control copies 'TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect|TestOnlyAMarkNamed' 3 repeated_marks.go 'switch pmdoc.MarkTypeOf(mark) {' 'switch mark[:min(len(mark), 13)] {'
+stage control-whole control whole 'TestAnEditPastTheBound' 3 page_update_check.go 'itemsBesideWaiting(ranges, holds, judge.waitingRanges())@@, repeats: ranges' 'firstClocks(rangesFrom(ranges, holds))@@'
+stage control-id control id TestTheIDsOfManyBlocks 2 repeated_marks.go '+len(`""`)' ''
+stage control-typed control typed TestTheIDOfATypedBlock 1 inserted_content.go 'if isBlockID(key, shown) {' 'if false {'
+stage control-unread control unread 'TestARefusalLeavesAWaitingEdit' 1 guarded_refusals.go 'if decision.repeats != nil {' 'if false {'
+finish

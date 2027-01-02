@@ -1,0 +1,16 @@
+"""body-last.py <head> <tested commit>: join47/body-last.md from body-next.md; runs from fixes-runs.txt (dead vetlinux static web) and other-runs.txt (gazelle norace previous shard)."""
+import re,sys
+S='/legion/scratch/tmp/edit-size.EMSQLO/join47/'; t=open(S+'body-next.md').read(); head,tested=sys.argv[1:3]
+def one(a,b,n=1):
+    global t
+    assert t.count(a)==n,(t.count(a),a[:90]); t=t.replace(a,b)
+ids=lambda f:re.findall(r'runs/(\d+)',open(S+f).read())
+for a,b in zip('53247309918 53247319323 53247325224 53247333043 53247342602 53247350328 53247358031 53247365212'.split(),ids('fixes-runs.txt')+ids('other-runs.txt'),strict=True): one('runs/'+a,'runs/'+b)
+one('the head differs from it in one line of one test.','the head differs from it in one sentence of `packages/envoy/ARCHITECTURE.md`.')
+t=t.replace('`32944415`','`%s`'%tested[:8]); assert '32944415' not in t
+one('22fdb3696a7a26d1d81387593abbfb2dacf44ac5',head,2)
+one('with the words of the dot and a link to the kept edits. Until now such an edit went away there without a word.','with the words of the dot and a link to the kept edits. Until now such an edit went away there without a word. They also tell an edit that Dispatch has not confirmed after 30 seconds.')
+one('- An edit counts as saved only once','- The page of kept edits says why an edit that a person applied again was refused. A tab no longer says that an edit could not be kept where another tab has kept it.\n- When a message needs too much work, an edit that waits in the document goes with it only where the message repeats all of that edit.\n- An edit counts as saved only once')
+one('The Verification tab shows no "not confirmed" mark for an edit made there; the document\'s own page does. The sentence','The sentence')
+one('- **A database from before the two migrations:**','- **The rules of the last commit:** each has a test that fails when the rule is taken out. Two of its functions replace loops, and gave the same answers as those loops in 400,000 random cases.\n- **A database from before the two migrations:**')
+open(S+'body-last.md','w').write(t); print(len(t))
