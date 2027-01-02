@@ -388,13 +388,16 @@ func (l *watchedLedger) Attempt(dedupeKey, sessionID string, intended ...dedupe.
 // reaches the takeover's copy. The hand-over forwards nothing while the send's forward is open, and nothing after it.
 func TestAHandOverWaitsForARoleSendThatIsForwardingTheSameMessage(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
 	key, message := "racing-"+id.New(), "a notice under its key "+id.New()
+	// The rig's lanes all ask the watched ledger: a drain that started before the next claim walks the takeover's
+	// copy with its own copy of the configuration, and the sweeps then leave the role to it.
+	watched := &watchedLedger{key: contracts.CallerKeyPrefix + key, sessionID: freedNext, verdict: dedupe.InFlight, seen: make(chan struct{})}
+	rig := newCrashRig(t, crashLedger(func(ledger dedupe.Ledger) dedupe.Ledger {
+		watched.Ledger = ledger
+		return watched
+	}))
 	unreadUnder(t, rig, key, message)
 	handOver := handOverHeld(t, rig)
-	watched := &watchedLedger{Ledger: rig.harness.config.ledger, key: contracts.CallerKeyPrefix + key, sessionID: freedNext,
-		verdict: dedupe.InFlight, seen: make(chan struct{})}
-	rig.harness.config.ledger = watched
 	next := rig.relayed(freedNext, answerDone)
 	rig.claim(rig.mux, freedNext, freedRole)
 	held, release := rig.holdForwardOf(func(item contracts.Envelope) bool { return item.KeptAt == nil && item.PayloadSummary == message })
