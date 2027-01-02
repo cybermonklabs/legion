@@ -21,8 +21,9 @@ type OpenAPIOperationForTest struct {
 	TestHook     bool           `json:"x-test-hook"`
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
 	Parameters   []struct {
-		Name string `json:"name"`
-		In   string `json:"in"`
+		Name        string `json:"name"`
+		In          string `json:"in"`
+		Description string `json:"description"`
 	} `json:"parameters"`
 }
 

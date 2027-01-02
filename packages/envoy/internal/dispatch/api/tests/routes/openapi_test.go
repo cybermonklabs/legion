@@ -97,6 +97,36 @@ func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
 	})
 }
 
+// TestTheSessionParameterNamesItsRefusalWhereTheOperationListsIt holds the description of each operation's
+// session parameter to the codes that the operation lists. An operation that lists no codes is left out.
+func TestTheSessionParameterNamesItsRefusalWhereTheOperationListsIt(t *testing.T) {
+	t.Parallel()
+	operations := map[bool]int{}
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, _ any, document apitest.OpenAPIDocumentForTest) {
+		for path, item := range document.Paths {
+			for method, operation := range item {
+				if operation.RefusalCodes == nil {
+					continue
+				}
+				_, lists := operation.RefusalCodes["ACTOR_SESSION_MISMATCH"]
+				for _, parameter := range operation.Parameters {
+					if parameter.In != "query" || parameter.Name != "session" {
+						continue
+					}
+					operations[lists]++
+					if names := strings.Contains(parameter.Description, "(403 ACTOR_SESSION_MISMATCH)"); names != lists {
+						t.Errorf("%s %s lists ACTOR_SESSION_MISMATCH: %t, and describes its session as %q",
+							strings.ToUpper(method), path, lists, parameter.Description)
+					}
+				}
+			}
+		}
+	})
+	if operations[true] == 0 || operations[false] == 0 {
+		t.Errorf("%d operations with a session parameter list the refusal and %d do not, want some of each", operations[true], operations[false])
+	}
+}
+
 // A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
 // body too, by the same handler: an issue PATCH answers 409 ISSUE_CHANGED and ISSUE_CLOSED beside
 // 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,

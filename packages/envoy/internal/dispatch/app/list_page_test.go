@@ -105,6 +105,69 @@ func TestAnOperationReadsThePageThatItsQueryNames(t *testing.T) {
 	}
 }
 
+type offsetListInput struct {
+	routing.Chain
+	resource.OffsetPage
+}
+
+// TestAListsOperationNamesTheRefusalsOfItsReader sends a limit and an offset that are no integers to a list
+// that the server's decoder reads and to one that Huma reads. The document that the same server serves lists
+// each answered code for the operation, and lists the decoder's two codes for the decoder's list alone.
+func TestAListsOperationNamesTheRefusalsOfItsReader(t *testing.T) {
+	t.Parallel()
+	lists := []struct {
+		path, limit, offset string
+		versions            routing.Versions
+	}{
+		{path: "/scratch/paged-by-decoder", limit: "INVALID_LIMIT", offset: "INVALID_OFFSET"},
+		{path: "/scratch/paged-by-huma", limit: "INVALID_INPUT", offset: "INVALID_INPUT", versions: routing.OnlyV2},
+	}
+	set := routing.NewSet("scratch", routing.Policy{})
+	var bindings []routing.Binding
+	for _, list := range lists {
+		operation := routing.Declare(set, routing.Operation[offsetListInput, listedOutput]{
+			Huma: huma.Operation{Method: http.MethodGet, Path: list.path, Description: "List the made-up colours."},
+			Policy: routing.Policy{
+				Versions: list.versions, List: resource.Bounds, Caller: routing.Caller{Kind: routing.CallerSignedIn},
+				Sight: routing.SightDeployment, Kind: routing.KindCollection, Key: "{name}",
+				Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+			},
+		})
+		bindings = append(bindings, routing.Bind(operation, func(context.Context, *offsetListInput) (*listedOutput, error) {
+			return &listedOutput{}, nil
+		}, scratchHooks))
+	}
+	server := apptest.New(t, apptest.WithModule(apptest.Serving("scratch", bindings...)), apptest.WithSet(set))
+	ask := func(address string) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, address, nil)
+		request.Header.Set(identity.UserHeader, "alice")
+		response := httptest.NewRecorder()
+		server.Mux.ServeHTTP(response, request)
+		return response
+	}
+	document := readDocument(t, ask("/api/v2/openapi").Body.Bytes())
+	for _, list := range lists {
+		path := "/api/v2" + list.path
+		var stated statedOperation
+		if err := json.Unmarshal(document.Paths[path]["get"], &stated); err != nil {
+			t.Fatalf("the document states GET %s as %s: %v", path, document.Paths[path]["get"], err)
+		}
+		for query, code := range map[string]string{"?limit=some": list.limit, "?offset=some": list.offset} {
+			if answer := ask(path + query); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"code":"`+code+`"`) {
+				t.Errorf("GET %s%s answered %d %s, want 400 %s", path, query, answer.Code, answer.Body, code)
+			}
+			if stated.RefusalCodes[code] == nil {
+				t.Errorf("GET %s answers %s, which its operation does not list", path, code)
+			}
+		}
+		for _, code := range []string{"INVALID_LIMIT", "INVALID_OFFSET"} {
+			if listed, answers := stated.RefusalCodes[code] != nil, code == list.limit || code == list.offset; listed != answers {
+				t.Errorf("the operation of GET %s lists %s: %t, want %t", path, code, listed, answers)
+			}
+		}
+	}
+}
+
 type kitListInput struct {
 	routing.Chain
 	resource.TokenPage

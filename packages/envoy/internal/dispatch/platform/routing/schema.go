@@ -328,10 +328,6 @@ func UnionBody(body RequestBody, pattern string, arms []UnionArm, mapping map[st
 	return UnionSchema(arms, mapping, key, PatternNames(pattern, key))
 }
 
-const SessionParameterDescription = "the session the caller's credential acts for, where that " +
-	"credential proved none; a credential that proved a session is refused a parameter naming " +
-	"another (403 ACTOR_SESSION_MISMATCH)"
-
 func MultipartSchema(writesContent bool) map[string]any {
 	properties := map[string]any{
 		"file": map[string]any{

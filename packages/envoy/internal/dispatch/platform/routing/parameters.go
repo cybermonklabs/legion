@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // PathParameters are the parameters the document states for pattern's path values, in its order.
@@ -59,11 +60,15 @@ func KeyedWriteParameters(required bool) []*huma.Param {
 }
 
 // SessionParameter is the parameter the document states last for each route that takes session.
-func SessionParameter() *huma.Param {
-	return &huma.Param{
-		Name: "session", In: "query", Schema: &huma.Schema{Type: huma.TypeString},
-		Description: SessionParameterDescription,
+// extensions are those of the route's operation: its description names the refusal of another session
+// unless the codes that the operation lists leave that refusal out.
+func SessionParameter(extensions map[string]any) *huma.Param {
+	description := "the session the caller's credential acts for, where that credential proved none"
+	codes, lists := extensions["x-refusal-codes"].(map[string]any)
+	if _, refuses := codes[apicode.ActorSessionMismatch.Name()]; refuses || !lists {
+		description += "; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)"
 	}
+	return &huma.Param{Name: "session", In: "query", Schema: &huma.Schema{Type: huma.TypeString}, Description: description}
 }
 
 // QueryParameters are the parameters the document states for the keys of query on a route with

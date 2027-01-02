@@ -819,7 +819,7 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 		operation.WithMapOfAnythingItem("x-programs", route.Internal.Programs)
 	}
 
-	parameters, err := e.parameters(route, shape)
+	parameters, err := e.parameters(route, shape, extensions)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -852,6 +852,7 @@ type RouteFacts struct {
 	Method            string
 	V2                bool
 	Decoded           bool
+	HumaReads         bool
 	ApproveStates     []string
 	List              *core.RouteIndexList
 	Offset            bool
@@ -996,10 +997,10 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
 	gated := len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0
-	if facts.List != nil {
+	if facts.List != nil && !facts.HumaReads {
 		codes = append(codes, apicode.InvalidLimit)
 	}
-	if facts.Offset {
+	if facts.Offset && !facts.HumaReads {
 		codes = append(codes, apicode.InvalidOffset)
 	}
 	if gated {
@@ -1095,7 +1096,7 @@ func mountedPolicy(route core.ApiRoute) routing.Policy {
 
 func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
-		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
+		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), HumaReads: route.HumaReads,
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: usecases.BodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
@@ -1139,6 +1140,7 @@ func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec, codes []apicode.Cod
 func (e *openAPIEmitter) parameters(
 	route core.ApiRoute,
 	shape core.RouteShape,
+	extensions map[string]any,
 ) ([]openapi31.ParameterOrReference, error) {
 	stated := routing.PathParameters(route.Pattern)
 	if route.Decoded() {
@@ -1169,7 +1171,7 @@ func (e *openAPIEmitter) parameters(
 	if route.NoSession {
 		return parameters, nil
 	}
-	session, err := openAPIParameters([]*huma.Param{routing.SessionParameter()})
+	session, err := openAPIParameters([]*huma.Param{routing.SessionParameter(extensions)})
 	return append(parameters, session...), err
 }
 

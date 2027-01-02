@@ -165,6 +165,26 @@ func TestTheHumaPartStatesEachOperationAsItsFactsSay(t *testing.T) {
 	}
 }
 
+func TestTheHumaPartNamesTheRefusalOfAnotherSessionWhereTheOperationListsIt(t *testing.T) {
+	inputs := testInputs(2)
+	inputs.Operations[0].Extensions = map[string]any{"x-refusal-codes": map[string]any{"ACTOR_SESSION_MISMATCH": 403, "NOT_FOUND": 404}}
+	inputs.Operations[1].Extensions = map[string]any{"x-refusal-codes": map[string]any{"NOT_FOUND": 404}}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ path, method, want string }{
+		{"/api/v2/notes/{id}", "get", sessionParameter},
+		{"/api/v2/notes", "post", `{"name":"session","in":"query","description":"the session the caller's credential acts for, where that credential proved none","schema":{"type":"string"}}`},
+	} {
+		var stated struct{ Parameters []json.RawMessage }
+		if err := json.Unmarshal(part.Paths[test.path][test.method], &stated); err != nil || len(stated.Parameters) == 0 {
+			t.Fatalf("%s %s states the parameters %s (%v), want its session last", test.method, test.path, stated.Parameters, err)
+		}
+		requireJSON(t, test.method+" "+test.path+"'s session", stated.Parameters[len(stated.Parameters)-1], test.want)
+	}
+}
+
 func TestTheHumaPartsSchemasKeepTheDocumentsRules(t *testing.T) {
 	part, err := Build(2, testInputs(2))
 	if err != nil {

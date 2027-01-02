@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's OpenAPI documents no longer name two refusals that an operation does not answer. The `session` parameter says that a parameter naming another session is refused with `ACTOR_SESSION_MISMATCH` only where the operation lists that code. A list that answers `INVALID_INPUT` for a wrong `limit` or `offset` no longer lists `INVALID_LIMIT` and `INVALID_OFFSET`. No answer of the server changes.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10470
