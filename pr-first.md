@@ -25,10 +25,10 @@
 
 **Not proven:** these live proofs did not run, because each needs a kind cluster, Docker, a model or a script that the repository does not have: `first-message-pod-kind`, `issue-create-production-kind`, `issue-create-scope`, `project-release-kind`, `broker-boot-recovery`, `approved-version-news`, `goal-check-live` with a model, and `TestV34LegacyHandoffWorksAgainstNewDispatchLive`. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
 
-Two live proofs fail on `main` too, without this change:
+Two live proofs fail for a cause that is not this change:
 
-- `check-states.sh` fails in one row, `named`: Dispatch names the checks `k6` and `k1` for a pull request, and the test expects `k6`. The run on `main` and the run with the change pass and fail in the same 39 rows.
-- `plan-task-size.sh` starts from the database of a build of 11 December. Today's Dispatch refuses to upgrade that database in one step since #20938, so the proof stops there on `main` too. Its steps on that build pass. The whole proof passes when the build of schema 18 takes the place of that build.
+- `check-states.sh` fails on `main` too, in one row, `named`: Dispatch names the checks `k6` and `k1` for a pull request, and the test expects `k6`. The run on `main` and the run with the change pass and fail in the same 39 rows.
+- `plan-task-size.sh` starts from the database of a build of 11 December. Today's Dispatch refuses to upgrade that database in one step since #20938, so the proof stops when that Dispatch starts. I did not run it on `main` without the change. Its steps on that build pass. The whole proof passes when the build of schema 18 takes the place of that build.
 
 ## Verification
 
