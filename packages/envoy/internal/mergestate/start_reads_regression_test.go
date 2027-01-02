@@ -17,12 +17,19 @@ import (
 // then serves with a possibly empty cache): it holds no session and no subscription yet.
 type coldSubscribers struct{}
 
+func (s coldSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (coldSubscribers) Whole() bool                            { return true }
 func (coldSubscribers) Sessions(PullRequest) []string          { return nil }
 func (coldSubscribers) Subscriptions() ([]Subscription, error) { return nil, nil }
 
 // exactSubscribers lists its subscriptions, and finds for a record the sessions of each
 // subscription whose topic spells the record exactly (Topic), as main's interest adapter does.
 type exactSubscribers []Subscription
+
+func (s exactSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (exactSubscribers) Whole() bool { return true }
 
 func (s exactSubscribers) Sessions(p PullRequest) []string {
 	var sessions []string
@@ -417,7 +424,7 @@ func TestAMergedRecordIsReadAndToldBeforeTheFirstScanRemovesIt(t *testing.T) {
 		}
 		holdRecords(t, r.bucket, Record{PullRequest: p, Base: "main", OwedSeq: 1, Observed: []string{"s1"}, InterestUntil: ms(r.now.Add(3 * ScanInterval))})
 		listener := rigListener(r, topicSubscribers{subject: topic, sessions: []string{"s1"}})
-		if err := listener.closePushed(p, "main", true); err != nil {
+		if err := listener.closePushed(t.Context(), p, "main", true); err != nil {
 			t.Fatal(err)
 		}
 		if err := listener.RefreshSubscribed(t.Context()); err != nil {
@@ -442,7 +449,7 @@ func TestAMergedRecordIsReadAndToldBeforeTheFirstScanRemovesIt(t *testing.T) {
 		event := &Event{Head: "h", Base: "main", ConfirmedAt: ms(now)}
 		holdRecords(t, bucket, Record{PullRequest: p, Base: "main", OwedSeq: 2, Observed: []string{"s1"}, InterestUntil: ms(now.Add(3 * ScanInterval)),
 			Standing: event, Pending: event, Told: []string{"h"}})
-		if err := listener.closePushed(p, "main", true); err != nil {
+		if err := listener.closePushed(t.Context(), p, "main", true); err != nil {
 			t.Fatal(err)
 		}
 		if err := listener.RefreshSubscribed(t.Context()); err != nil {

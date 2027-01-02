@@ -23,7 +23,17 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// Subscribers reads who follows pulls, or every pull request where it is given none.
 type Subscribers interface {
+	Read(ctx context.Context, pulls ...PullRequest) (Followers, error)
+}
+
+// Followers is what one Read of Subscribers found. Sessions reads the interest bucket anew at each call, and the
+// lists in the log as the Read found them, for the pull requests that the Read was given. Whole is false where
+// those lists could not be read, so a session that only the log knows is missing: a later scan then brings it the
+// conflict that stands.
+type Followers interface {
+	Whole() bool
 	Sessions(p PullRequest) []string
 	Subscriptions() ([]Subscription, error)
 }
@@ -116,15 +126,19 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 		return l.notePush(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
 	}
 	if trigger.closed {
-		return l.closePushed(trigger.pull, trigger.base, trigger.merged)
+		return l.closePushed(ctx, trigger.pull, trigger.base, trigger.merged)
 	}
-	return l.headPushed(trigger.pull, trigger.base)
+	return l.headPushed(ctx, trigger.pull, trigger.base)
 }
 
-func (l *Listener) headPushed(p PullRequest, base string) error {
-	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
+func (l *Listener) headPushed(ctx context.Context, p PullRequest, base string) error {
+	followers, err := l.Subscribers.Read(ctx, p)
+	if err != nil {
+		return err
+	}
+	_, _, err = update(l.Bucket, p, len(followers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
-		r.InterestUntil = l.leaseEnd(p)
+		r.InterestUntil = l.leaseEnd(followers, p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
@@ -132,15 +146,19 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 	return err
 }
 
-func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
-	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
+func (l *Listener) closePushed(ctx context.Context, p PullRequest, base string, merged bool) error {
+	followers, err := l.Subscribers.Read(ctx, p)
+	if err != nil {
+		return err
+	}
+	_, _, err = update(l.Bucket, p, len(followers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
 		if r.ClosedAt == 0 {
 			r.ClosedAt = ms(l.now())
 		}
-		r.InterestUntil = l.leaseEnd(p)
+		r.InterestUntil = l.leaseEnd(followers, p)
 		return nil
 	})
 	return err
@@ -169,29 +187,43 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo string, branches 
 			}
 		}
 	}
-	return l.oweEach(pulls)
+	if len(pulls) == 0 {
+		return nil
+	}
+	followers, err := l.Subscribers.Read(ctx, pulls...)
+	if err != nil {
+		return err
+	}
+	return l.oweEach(followers, pulls)
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
+	followers, err := l.Subscribers.Read(ctx)
+	if err != nil {
+		return err
+	}
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
 		return err
 	}
 	var pulls []PullRequest
 	for _, r := range recs {
-		if !r.TopicOnly && r.MovedTo == nil && len(l.Subscribers.Sessions(r.PullRequest)) != 0 {
+		if r.TopicOnly || r.MovedTo != nil {
+			continue
+		}
+		if len(followers.Sessions(r.PullRequest)) > 0 || !followers.Whole() && !r.Closed {
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return l.oweEach(pulls)
+	return l.oweEach(followers, pulls)
 }
 
-func (l *Listener) oweEach(pulls []PullRequest) error {
+func (l *Listener) oweEach(followers Followers, pulls []PullRequest) error {
 	return onEachKey(pulls, func(p PullRequest) error {
 		var marked Record
 		owe := func(r *Record) error {
 			r.Owe("")
-			r.InterestUntil = l.leaseEnd(p)
+			r.InterestUntil = l.leaseEnd(followers, p)
 			marked = *r
 			return nil
 		}
@@ -214,9 +246,9 @@ type leaderBucket struct{ Bucket }
 
 func (b leaderBucket) Get(key string) ([]byte, uint64, error) { return b.GetFromLeader(key) }
 
-func (l *Listener) leaseEnd(p PullRequest) int64 {
+func (l *Listener) leaseEnd(followers Followers, p PullRequest) int64 {
 	until := l.now()
-	if len(l.Subscribers.Sessions(p)) > 0 {
+	if len(followers.Sessions(p)) > 0 {
 		until = until.Add(3 * ScanInterval)
 	}
 	return ms(until)
@@ -244,7 +276,11 @@ func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {
 }
 
 func (l *Listener) Scan() error {
-	subscriptions, err := l.Subscribers.Subscriptions()
+	followers, err := l.Subscribers.Read(context.Background())
+	if err != nil {
+		return err
+	}
+	subscriptions, err := followers.Subscriptions()
 	if err != nil {
 		return err
 	}
@@ -252,26 +288,30 @@ func (l *Listener) Scan() error {
 	if err != nil {
 		return err
 	}
-	return l.scanSubscribed(subscriptions, recs, notes)
+	return l.scanSubscribed(followers, subscriptions, recs, notes)
 }
 
-func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record, notes []pushNote) error {
-	recs, err := l.prepareMoves(context.Background(), recs)
+func (l *Listener) scanSubscribed(followers Followers, subscriptions []Subscription, recs []Record, notes []pushNote) error {
+	recs, err := l.prepareMoves(context.Background(), func() (Followers, error) { return followers, nil }, recs)
 	if err != nil {
 		_, worked := l.workPushes(context.Background(), notes)
 		return errors.Join(err, worked)
 	}
 	byTopic := map[string][]PullRequest{}
+	known := func(p PullRequest) {
+		topic := strings.ToLower(Topic(p))
+		byTopic[topic] = append(byTopic[topic], p)
+	}
 	for _, r := range recs {
 		if !r.TopicOnly && r.MovedTo == nil {
-			byTopic[Topic(r.PullRequest)] = append(byTopic[Topic(r.PullRequest)], r.PullRequest)
+			known(r.PullRequest)
 		}
 	}
 	for p := range l.retired {
-		if len(l.Subscribers.Sessions(p)) == 0 {
+		if len(followers.Sessions(p)) > 0 {
+			known(p)
+		} else if followers.Whole() {
 			delete(l.retired, p)
-		} else {
-			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
 	var pulls []PullRequest
@@ -283,12 +323,16 @@ func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record, n
 	for _, s := range subscriptions {
 		add(s.PullRequest, s.Sessions)
 		if s.TopicOnly {
-			for _, p := range byTopic[Topic(s.PullRequest)] {
-				add(p, s.Sessions)
+			for _, p := range byTopic[strings.ToLower(Topic(s.PullRequest))] {
+				if Topic(p) == Topic(s.PullRequest) {
+					add(p, s.Sessions)
+				} else {
+					add(p, followers.Sessions(p))
+				}
 			}
 		}
 	}
-	renewed := onEachKey(pulls, l.scanOne)
+	renewed := onEachKey(pulls, func(p PullRequest) error { return l.scanOne(followers, p) })
 	// A push may have cleared a standing conflict, so its mark comes before the copies.
 	_, worked := l.workPushes(context.Background(), notes)
 	copied := onEachKey(pulls, func(p PullRequest) error {
@@ -297,6 +341,9 @@ func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record, n
 		}
 		return l.copyOne(p, sessions[Key(p)])
 	})
+	if !followers.Whole() {
+		recs = slices.DeleteFunc(recs, func(r Record) bool { return r.TopicOnly })
+	}
 	return errors.Join(renewed, worked, copied, l.pruneRecords(recs))
 }
 
@@ -379,12 +426,12 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
-func (l *Listener) scanOne(p PullRequest) error {
+func (l *Listener) scanOne(followers Followers, p PullRequest) error {
 	if l.retired[p] {
 		return nil
 	}
 	_, renewed, err := update(l.Bucket, p, true, func(r *Record) error {
-		sessions := l.Subscribers.Sessions(p)
+		sessions := followers.Sessions(p)
 		if len(sessions) == 0 {
 			return ErrUnchanged
 		}
@@ -420,7 +467,8 @@ func (l *Listener) PublishPending(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	recs, err = l.prepareMoves(ctx, recs)
+	followers := sync.OnceValues(func() (Followers, error) { return l.Subscribers.Read(ctx) })
+	recs, err = l.prepareMoves(ctx, followers, recs)
 	if err != nil {
 		return err
 	}
@@ -430,7 +478,7 @@ func (l *Listener) PublishPending(ctx context.Context) error {
 			continue
 		}
 		if r.Pending != nil {
-			errs = append(errs, l.publishOne(r))
+			errs = append(errs, l.publishOne(followers, r))
 		} else if len(r.Queued) != 0 {
 			errs = append(errs, l.publishQueued(r))
 		}
@@ -438,9 +486,13 @@ func (l *Listener) PublishPending(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (l *Listener) publishOne(r Record) error {
+func (l *Listener) publishOne(followers func() (Followers, error), r Record) error {
 	event := *r.Pending
-	r, err := l.queueCopies(r.PullRequest, event, l.Subscribers.Sessions(r.PullRequest))
+	read, err := followers()
+	if err != nil {
+		return err
+	}
+	r, err = l.queueCopies(r.PullRequest, event, read.Sessions(r.PullRequest))
 	if err != nil {
 		return err
 	}

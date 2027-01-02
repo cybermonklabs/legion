@@ -67,7 +67,7 @@ func TestReviewCrashThenNewSubscriberGetsOwnCopy(t *testing.T) {
 	b := &failMarkBucket{memBucket: w.bucket}
 	w.listener.Bucket = b
 	w.listener.Publisher = publishHook{Publisher: w.stream, after: func() { b.fail = true }}
-	if err := w.listener.publishOne(r); err == nil {
+	if err := w.listener.publishOne(everyFollower(w.listener), r); err == nil {
 		t.Fatal("control did not interrupt the publish mark")
 	}
 	if err := w.stream.receive("1", 1, "head0"); err != nil {
@@ -77,7 +77,7 @@ func TestReviewCrashThenNewSubscriberGetsOwnCopy(t *testing.T) {
 	w.listener.Publisher = w.stream
 	w.session["A"] = 2
 	r, _, _ = w.read("A")
-	if err := w.listener.publishOne(r); err != nil {
+	if err := w.listener.publishOne(everyFollower(w.listener), r); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.stream.receive("1", 2, "head0"); err != nil {
@@ -113,7 +113,7 @@ func TestReviewSubscribeDuringPublicationHasNoBroadcastRace(t *testing.T) {
 	followForReview(t, w, 2)
 	r := seedReviewPending(t, w)
 	w.listener.Publisher = publishHook{Publisher: w.stream, after: func() { w.session["A"] = 2 }}
-	if err := w.listener.publishOne(r); err != nil {
+	if err := w.listener.publishOne(everyFollower(w.listener), r); err != nil {
 		t.Fatal(err)
 	}
 	w.listener.Publisher = w.stream

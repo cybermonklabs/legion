@@ -643,8 +643,15 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	stamp.Advance(time.Minute)
 	replacement := connectWebhookBus(t, url)
 	bucket = &mergestate.Bound{Client: replacement}
+	registry, err := store.Open(ctx, replacement.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(registry.StopWatch)
+	subscribers := &mergeStateSubscribers{}
+	subscribers.set(registry, nil, logger.Slog())
 	merge := newMergeStateReadiness(true)
-	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: &mergeStateSubscribers{}}, func(ctx context.Context) error {
+	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: subscribers}, func(ctx context.Context) error {
 		return mergestate.Open(ctx, replacement, 1)
 	}, logger.Slog())
 	second := newStartingGate("webhook", logger)
@@ -848,12 +855,12 @@ func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
 		}
 		t.Cleanup(registry.StopWatch)
 		subscriptions := &mergeStateSubscribers{}
-		subscriptions.set(registry)
+		subscriptions.set(registry, nil, nil)
 		pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 		if _, err := registry.Upsert(store.Interest{SessionID: "ses_intake_merge", MachineID: "intake-merge"}, []string{"notifications.github.acme.widgets.pr.7.>"}); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Eventually(t, "merge subscriber to be visible", func() bool { return len(subscriptions.Sessions(pull)) == 1 })
+		testwait.Eventually(t, "merge subscriber to be visible", func() bool { return len(followersOf(t, subscriptions, pull).Sessions(pull)) == 1 })
 		if err := mergestate.Open(ctx, client, 1); err != nil {
 			t.Fatal(err)
 		}

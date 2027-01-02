@@ -69,7 +69,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				t.Fatal(err)
 			}
 			subs := &mergeStateSubscribers{}
-			subs.set(registry)
+			subs.set(registry, nil, slog.Default())
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
 			gate := newMergeStateReadiness(false)
 			open := func() {
@@ -228,7 +228,7 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 				return record
 			}
 			subs := &mergeStateSubscribers{}
-			subs.set(registry)
+			subs.set(registry, nil, slog.Default())
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
 			gate := newMergeStateReadiness(row.intake)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))

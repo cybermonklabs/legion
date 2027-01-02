@@ -2168,7 +2168,13 @@ The six share one module, which pins their dependency versions, and one image; t
   A count mismatch starts one key listing at a time, and the listener removes absent subjects only if the stream and watch stayed at the sampled revision.
   If writes interrupt reconciliation, the listener starts a fresh watch.
   The listener scans the repository's records whenever it cannot prove the index current, and rereads each selected record before marking it.
+  A session is subscribed by its row in the interest bucket or, on the new message path, by its newest list in the log, which the listener reads through `store.ListFollowers`; a session that has both gets one copy.
+  One reading of the index serves a whole scan, and one a whole pass that publishes conflicts, so the log's leader gets a few requests for each and not one for each pull request.
+  Where the index gives no answer within a second, the listener goes by the interest bucket alone and logs a WARN.
+  The first scan that the index answers then copies each standing conflict to the followers that it adds, and where the record owes a read, the first scan after that read does.
+  A scan without the index forgets no topic and no merged pull request, so neither is looked up at GitHub again.
   Each delivery lease holder refreshes subscribed records when its term starts.
+  A refresh that the index does not answer marks each other open record too, with a lease that has ended, so no read is spent on a pull request that nobody follows: the next scan that finds a follower renews the lease, whichever pod took the refresh.
   Any pod that accepted a delivery before its merge-state store opened also refreshes those records once after opening, whether active or standby.
   Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
   A copy's message id is that of the session's three-token agent subject whichever subject it is stored on, so `ENVOY_GITHUB_MERGE_STATE_FORM`, which moves the copies onto the merge-state form, tells no session twice of one head.

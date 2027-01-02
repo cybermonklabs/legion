@@ -1187,7 +1187,7 @@ func main() {
 		registry.GuardRoles(sides.serves, sides.namesHolder)
 		lists = &roleLists{registry: registry, sides: sides, dispatch: dispatchPrincipal}
 	}
-	mergeStateSubs.set(registry)
+	mergeStateSubs.set(registry, listFollowers, logger.Slog())
 
 	cacheReadyCtx, cacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := registry.WaitForCacheReady(cacheReadyCtx); err != nil {
