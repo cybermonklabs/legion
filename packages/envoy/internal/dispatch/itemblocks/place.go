@@ -10,15 +10,13 @@ import (
 
 type Span struct{ From, To int }
 
-// placeWork bounds what Place hashes for one body, in bytes, where a hash checked costs as much as
-// hashWork bytes: each line that the first block can start on is read to the end of the body.
 const placeWork, hashWork = 16 << 20, 512
 
 // Place is where the blocks stand that body was divided into when their hashes were stored, in
 // body order, also where Split divides body otherwise now. It reads no Markdown: a block starts on
 // the first line with words after the block before it, and ends where the hash of its text is its
-// own. ok is false where the hashes are not those of body's blocks, or finding them takes more than
-// placeWork.
+// own. The definition of a link is in no block, and can be all that stands before the first one. ok is
+// false where the hashes are not those of body's blocks, or finding them takes more work than placeWork.
 func Place(body string, hashes []string) (spans []Span, ok bool) {
 	if spans, ok := placeFrom(body, 0, hashes); ok {
 		return spans, true
@@ -47,8 +45,6 @@ func Place(body string, hashes []string) (spans []Span, ok bool) {
 	return nil, false
 }
 
-// startsUnderDefinitions is each line that the first block of body can start on below its first
-// line: the definition of a link is in no block, and can be all that stands before that block.
 func startsUnderDefinitions(body string) []int {
 	var starts []int
 	from, definition := 0, false

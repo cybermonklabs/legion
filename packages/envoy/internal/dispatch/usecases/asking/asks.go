@@ -29,7 +29,8 @@ type Asks struct {
 	Questions refs.QuestionSources
 	Events    *events.Broker
 	Origins   text.Origins
-	Server    Server
+	Texts  *doctext.Texts
+	Server Server
 }
 
 // Server is what the use cases take from the web server: the bound of its transactions, what
