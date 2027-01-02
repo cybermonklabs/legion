@@ -715,6 +715,19 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	if taken.Code != http.StatusAccepted {
 		t.Fatalf("request to remove named PR follows: %d %s, want 202", taken.Code, taken.Body.String())
 	}
+	rig.listener.Mu.Lock()
+	subjects := slices.Clone(rig.listener.InterestSubjects)
+	rig.listener.Mu.Unlock()
+	wantSubjects := []string{prefix + "pr.12", prefix + "pr.12.marker", prefix + "pr_workflow.12.marker.completed", prefix + "stream.12.events"}
+	if !slices.Equal(subjects, wantSubjects) {
+		t.Errorf("listener interest reads = %q, want %q", subjects, wantSubjects)
+	}
+	answer := apitest.DecodeBody[struct {
+		Topics []string `json:"topics"`
+	}](t, taken)
+	if !slices.Equal(answer.Topics, removed) {
+		t.Errorf("accepted topics = %v, want %v", answer.Topics, removed)
+	}
 	place.removal = testserver.TableRoute(t, "POST /api/v2/issues/{key}/subscribers/{session_id}/github-unsubscribe")
 	rig.requireUnsubscribeTaken(t, "remove named PR follows", place, session, taken)
 	stored := rig.Stored(t, place, session)
@@ -741,6 +754,11 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	repeated := remove(personToken, body)
 	if repeated.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", repeated) != request.ID || rig.attempts() != 2 {
 		t.Fatalf("replayed request = %d %s with %d listener writes, want 202 and two listener writes", repeated.Code, repeated.Body.String(), rig.attempts())
+	}
+	if topics := apitest.DecodeBody[struct {
+		Topics []string `json:"topics"`
+	}](t, repeated).Topics; !slices.Equal(topics, removed) {
+		t.Errorf("replayed topics = %v, want %v", topics, removed)
 	}
 	for _, invalid := range [][]string{
 		nil, {}, {prefix + "pr.*.checks"}, {prefix + "pr.0"}, {prefix + "pr.12.>.checks"},
@@ -798,6 +816,38 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	apitest.RequireSessionOfAnotherPersonRefused(t, "a repeated request after ownership changed", remove(personToken, body))
 	if got := rig.Stored(t, place, session); len(got) != 2 || rig.attempts() != 2 {
 		t.Fatalf("ownership refusals left %d events and %d listener writes, want two events and two listener writes", len(got), rig.attempts())
+	}
+}
+
+func TestGitHubUnsubscribeAsksDirectForConcreteSubjects(t *testing.T) {
+	t.Parallel()
+	const session = "ses_github_direct"
+	const prefix = "notifications.github.example.widgets."
+	exact := []string{prefix + "pr.12", prefix + "pr.12.*.>", prefix + "pr_workflow.12.*.completed"}
+	follows := append(slices.Clone(exact), prefix+"pr.>")
+	sessions := &apitest.EnvoySessions{
+		Following: func(subject string) []listenerwire.InterestRow {
+			return []listenerwire.InterestRow{{SessionID: session, Topics: apitest.ListenerTopicsMatching(follows, subject)}}
+		},
+	}
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{EnvoyDirectory: testserver.Direct(sessions, nil)})
+	place := rig.removals[0]
+	token := testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
+	path := place.removePath + "/" + session + "/github-unsubscribe"
+	response := apitest.TokenRequest(t, rig.handler, http.MethodPost, path,
+		map[string]any{"topics": append(slices.Clone(exact), prefix+"pr.12.checks")}, token, "github-direct")
+	apitest.WantStatus(t, "remove pull request follows through Direct", response, http.StatusAccepted)
+	asked := slices.DeleteFunc(sessions.Asked(), func(question string) bool { return !strings.HasPrefix(question, "follows") })
+	want := []string{"follows " + prefix + "pr.12", "follows " + prefix + "pr.12.marker.marker",
+		"follows " + prefix + "pr.12.checks", "follows " + prefix + "pr_workflow.12.marker.completed"}
+	if !slices.Equal(asked, want) {
+		t.Errorf("Direct interest reads = %q, want %q", asked, want)
+	}
+	answer := apitest.DecodeBody[struct {
+		Topics []string `json:"topics"`
+	}](t, response)
+	if !slices.Equal(answer.Topics, exact) {
+		t.Errorf("accepted topics = %v, want %v", answer.Topics, exact)
 	}
 }
 

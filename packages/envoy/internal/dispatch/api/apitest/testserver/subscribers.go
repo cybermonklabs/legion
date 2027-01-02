@@ -98,6 +98,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			core.WriteJSON(w, http.StatusOK, rows)
 			return
 		}
+		state.InterestSubjects = append(state.InterestSubjects, subject)
 		if state.RefuseInterest != nil {
 			state.RefuseInterest(w)
 			return
