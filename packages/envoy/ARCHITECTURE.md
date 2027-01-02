@@ -339,7 +339,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - Four duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
-  It goes by the time at which the log took the entry, which the copy holds as `logged_at`: a try that fails writes the copy too, so the time of the copy's own key makes an old list look new.
+  It goes by about the time at which the log took the entry, which the copy holds as `logged_at`: a try that fails writes the copy too, so the time of the copy's own key makes an old list look new.
+  That is the log's own time only where the writer has read the entry back, and else the writer's clock from before the write, so no reader may take it for the time that stands in the log.
   Each of its passes also finishes the entries that still stand in a copy as being written after 5 seconds, whatever the age of the list.
   A list that is due and that a pass could not write is the case `list_old` once the log took it more than 48 hours ago.
   A pass ends early, and does not count as a run, once the log has refused or not answered 64 tries since the last entry that it took: the rest would only wait at it, and the next pass begins with the oldest list again.

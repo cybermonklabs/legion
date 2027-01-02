@@ -1,11 +1,48 @@
 package slice
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+type countedFrom []route.ListEntry
+
+func (c countedFrom) At(context.Context, string, native.FanoutBehind) ([]route.ListEntry, error) {
+	return c, nil
+}
+
+// The first list of a session that left its old path at message 50 stands at 52, and message 51 is somebody else's.
+func TestAListIsNotLookedForAtTheNumberFromWhichItCounts(t *testing.T) {
+	log, write := look.Identity{Stream: "log"}, strings.Repeat("e", 32)
+	takeover := Takeover{History: countedFrom{{Session: "moved", Seq: 51, FirstSeq: 52, OwnSeq: 52, StoredAt: 52, WriteID: write}}}
+	for name, read := range map[string]func(*Start) error{
+		"the list that a row names": func(s *Start) error { return s.readEarlierLists(t.Context(), Config{}, takeover) },
+		"the list to which a handover leads": func(s *Start) error {
+			return s.followNamed(t.Context(), Config{}, takeover, route.ListEntry{Kind: route.EntryHandover, Session: "earlier", Seq: 50})
+		},
+	} {
+		start := Start{
+			Place: native.FanoutPlace{LogID: log.String(), LogSeq: 50}, Stores: Stores{Log: Store{Ancestry: look.Ancestry{Now: log}}},
+			Rows: map[string]Row{"moved": {Row: native.FanoutRow{List: &native.FanoutListEntry{LogID: log.String(), LogSeq: 52, StoredAt: 52, WriteID: write}}}},
+		}
+		if err := read(&start); err != nil || len(start.Lists) != 1 {
+			t.Fatalf("%s: the start reads %v (%v), want one list", name, start.Lists, err)
+		}
+		for _, m := range start.named() {
+			if m.Seq != 52 {
+				t.Errorf("%s: the start looks for a list at message %d, want it looked for at 52 alone, where it stands", name, m.Seq)
+			}
+		}
+		if named := new(core).accepted(start.Lists[0]); named.LogSeq != 52 {
+			t.Errorf("%s: the session's row names a list at message %d, want 52, or the next start looks for it there", name, named.LogSeq)
+		}
+	}
+}
 
 func TestThePlaceKeepsItsStartUntilItsSumIsConfirmed(t *testing.T) {
 	const ms = int64(1e6)
