@@ -198,7 +198,8 @@ Without that setting, or with `on`, it reads one kind after the other, issues fi
 One statement for each kind finds its rows that meet the condition and tests every filter on them, so it counts only rows that the reader may read, and a hidden row never moves the place where it stops.
 Its scan asks for the same worker processes as the first statement above, and the filters stand outside that scan.
 Its scan asks the indexes for the rows of the kind that hold the words of a phrase, and tests the phrase on those, so each kind opens the long texts of its own rows alone.
-The count of status comments is a statement of its own without worker processes. It counts only for a reader from whom a project is hidden, and it had no worker process before either, so no phrase loses one.
+The count of status comments is a statement of its own, so that the scans keep their worker processes.
+It runs only for a reader from whom a project is hidden.
 Issues, asks, messages and comments are each read up to 1,001 rows, and documents only until all kinds hold 1,001, which is all that the total needs.
 A kind before the documents does not stop at the sum, because its list would then have to be scanned for a phrase that few of its rows hold, which takes longer than the rest of its rows.
 A kind that it read to its end gives its rows to the list as before.
