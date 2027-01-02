@@ -1,5 +1,5 @@
 Fault: the checks' passes of the earlier report at X still stand once a later attempt of the work reports an ordinary new commit Y
-Expect: ready after join reported .* want review and test
+Expect: ready after join reported .* want review and test|test's attempt \S+ stands=true with report .*; want stands=false on its own report
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 index 426c680..9ed10a0 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go

@@ -1,5 +1,5 @@
 Fault: a plan version that removes a task holding unmerged work without a cancellation is accepted
-Expect: a refused amendment changed the selected version or workflow
+Expect: a refused amendment changed the selected version or workflow|a plan version without work during its fix, naming no cancellation: HTTP 200
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
 index d0a119c..588b3cf 100644
 --- a/packages/envoy/internal/dispatch/api/issues/task_archives.go

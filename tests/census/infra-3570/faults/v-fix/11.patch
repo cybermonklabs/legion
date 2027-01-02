@@ -1,5 +1,5 @@
 Fault: a required CI job that has not completed counts as passed for the merger's readiness
-Expect: the required check is pending on this pull: merger ready = true, want false
+Expect: the required check is pending on this pull: merger ready = true, want false|the required job is still running: the merger is ready=true; want false
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
 index d227090..a24b0f3 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go

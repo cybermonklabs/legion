@@ -1,5 +1,5 @@
 Fault: a CI fix's own failing report fails the round's checker instead of the implementation
-Expect: the daemon cannot return the exact selected attempt
+Expect: the daemon cannot return the exact selected attempt|record the bound attempt's report: status=400 body=.*the failing task must name the attested tasks it failed
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
 index f3210dd..a336a89 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go

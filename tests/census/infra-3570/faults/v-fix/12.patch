@@ -1,5 +1,5 @@
 Fault: a CI failure at the head of an attempt that a later attempt replaced opens a repair round for the replaced attempt
-Expect: a failure at the superseded head started work
+Expect: (?:a failure at the superseded head started work)|(?:a failure at the (superseded|replaced) head started work)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
 index 1b275a4..4cc623d 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go

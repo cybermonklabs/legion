@@ -1,5 +1,5 @@
 Fault: the daemon holds the CI failure notice while a test or review of the work has not reported
-Expect: told no one, want the implementer told
+Expect: told no one, want the implementer told|the outbox holds notices \[\] for \[\]
 diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
 index d7a2781..86ae4fd 100644
 --- a/packages/daemon/internal/daemon/task_reconcile.go

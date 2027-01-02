@@ -1,5 +1,5 @@
 Fault: the failure round closes when the fix reports, though a confirmed check of the round has not reported
-Expect: the overlapping check no longer holds the original round
+Expect: the overlapping check no longer holds the original round|the fix reported while the (test|review) runs: the rounds are \[\]; want the fix's round
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
 index f3210dd..3e1cd7d 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go

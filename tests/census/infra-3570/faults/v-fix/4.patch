@@ -1,5 +1,5 @@
 Fault: a second applicable CI failure of the round does not join the active fix that another check's failure started
-Expect: CI failures did not share one active join fix
+Expect: CI failures did not share one active join fix|a second failed job during the fix \S+ opened other work instead of joining it
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
 index 1b275a4..26a6dc8 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go

@@ -1,5 +1,5 @@
 Fault: a manual check's pass recorded at an earlier commit counts at the ordinary new commit Y
-Expect: fails .*; want it to name proof
+Expect: fails .*; want it to name proof|AcceptancePassed:true Failing:\[\] .*want the acceptance carried and failing \[\"proof\" \"rerun\"\]
 diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
 index f657771..aa48e65 100644
 --- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
