@@ -37,6 +37,9 @@ func (t *BuildTester) deleteEndedJobs(ctx context.Context, repo string) error {
 			errs = append(errs, fmt.Errorf("delete Job %s of push %d of staging %s: %w", e.Name, e.Push, e.Staging, err))
 		}
 	}
+	if err := t.Journal.MarkBuildJobsCleaned(ctx, repo); err != nil {
+		errs = append(errs, fmt.Errorf("mark the cleanup of the ended build stagings closed: %w", err))
+	}
 	return errors.Join(errs...)
 }
 

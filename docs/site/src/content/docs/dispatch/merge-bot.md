@@ -849,6 +849,17 @@ refusal and deletes nothing. A Job that no step deletes stops at its own deadlin
 (`activeDeadlineSeconds`) once it runs, and a suspended one can still run later, as Kubernetes
 counts the deadline only while the Job runs.
 
+The cleanup reads only the journal of the build stagings whose cleanup is open: those in flight, and
+those that ended before a bot found nothing left in them to delete. After its deletes, the step
+closes each build staging that ended and whose journal holds no Job that it would list
+([MarkBuildJobsCleaned](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/build_job_cleanup.go),
+`merge_bot_stagings.build_jobs_cleaned_at`), and later steps read its journal no more, so the cost
+of a step follows the stagings in flight and not every build the repository ran. Nothing that the
+cleanup would list can follow the close: the journal refuses the record of a Job of an ended run,
+and a create in flight keeps the staging open until its Job is deleted or refused. A staging that
+lands stays open until it ends, and its main build keeps none open. A staging tested on GitHub has
+no cleanup.
+
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, the last good read of its build, and the number
 of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
