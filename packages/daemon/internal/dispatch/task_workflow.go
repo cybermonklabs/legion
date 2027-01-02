@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -317,34 +316,6 @@ type WorkflowAttempt struct {
 	Findings          []string               `json:"findings"`
 
 	BoundPull *report.ResultPullRequest `json:"bound_pull,omitempty"`
-
-	// ReportReceivedAt is when Dispatch received Report (report.received_at in the workflow
-	// snapshot, workflow_run_reports.received_at), the clock of Dispatch's notice to the architect
-	// of a tester's report that waits 10 minutes for its decision
-	// (packages/envoy/internal/dispatch/api/task_tester_wait_notices.go). It is nil where Dispatch
-	// sends no time.
-	ReportReceivedAt *time.Time `json:"-"`
-}
-
-// UnmarshalJSON decodes an attempt and the time Dispatch received its report.
-func (a *WorkflowAttempt) UnmarshalJSON(data []byte) error {
-	type plain WorkflowAttempt
-	if err := json.Unmarshal(data, (*plain)(a)); err != nil {
-		return err
-	}
-	var received struct {
-		Report *struct {
-			ReceivedAt *time.Time `json:"received_at"`
-		} `json:"report"`
-	}
-	if err := json.Unmarshal(data, &received); err != nil {
-		return err
-	}
-	a.ReportReceivedAt = nil
-	if received.Report != nil {
-		a.ReportReceivedAt = received.Report.ReceivedAt
-	}
-	return nil
 }
 
 type WorkflowInput = report.AttemptInput

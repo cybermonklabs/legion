@@ -1139,8 +1139,8 @@ func inputWaitsForChecks(snapshot dispatch.WorkflowSnapshot, inputs []dispatch.W
 			continue
 		}
 		attempt := snapshot.Attempts[i]
-		if attempt.Decision == string(report.TaskWaiting) && attempt.Report != nil && attempt.ReportReceivedAt != nil &&
-			now.Sub(*attempt.ReportReceivedAt) < inputWaitNoticeAfter {
+		if attempt.Decision == string(report.TaskWaiting) && attempt.Report != nil && attempt.Report.ReceivedAt != nil &&
+			now.Sub(*attempt.Report.ReceivedAt) < inputWaitNoticeAfter {
 			return true
 		}
 	}
