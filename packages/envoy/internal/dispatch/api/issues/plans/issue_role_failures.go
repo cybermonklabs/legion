@@ -1,4 +1,4 @@
-package issues
+package plans
 
 import (
 	"context"
@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -130,7 +131,7 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	}
 	var issue string
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		return lockFoundIssueAndRead(ctx, tx, key, `select i.key from issues i where i.key = $1`, &issue)
+		return issuekit.LockFoundIssueAndRead(ctx, tx, key, `select i.key from issues i where i.key = $1`, &issue)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeRoleHoldersIssueNotFound(w, r, key)
