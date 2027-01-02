@@ -6,29 +6,27 @@
 | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
-- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the pull request and the effective rules in the first turn of your assignment and after a relaunch.**
+- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the effective rules on each wake, and the pull request as “Reads on a wake” says.**
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
   Read all pages of the rules with `gh api repos/cybermonklabs/legion/rules/branches/main`.
   If GitHub reports the pull request merged, follow “After GitHub confirms each merge” under “Working with Legion”.
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
-- **Read each object once, then again only when an event names it.**
-  In the first turn of your assignment and after a relaunch, make each read this file asks for once.
-  In that turn, subscribe to `github.cybermonklabs.legion.pr.<number>`, `github.cybermonklabs.legion.pr.<number>.checks` and `github.cybermonklabs.legion.pr.<number>.review`.
-  Unsubscribe from them when the pull request merges or closes.
-  After that turn, a wake makes a GitHub read only where its event names the object, or where a route below says so.
-  The pull request’s event (a push, a base change, a merge or a close) names the pull request.
-  A checks-settled event whose `sha` is the current head names that head’s checks.
-  A checks-settled event for another `sha` names the pull request: read it once, and if that `sha` is its head, read its checks.
-  A review event names the head’s reviews.
-  The deadline of a wait that no event ended names what the wait waits on.
-  A message, or a comment that mentions your role, names the objects it refers to.
-  Retry a GitHub read that failed at the next wake, whatever woke you.
-  Read the rules once before a decision that depends on them, at most once a wake: the route (in the first turn, after a relaunch, and before a `READY`, a repair message or a `hold #<number>` line), whether a failed check is required, or whether a review is required.
-  On a wake that makes a write or a verdict, such as a `READY`, a `hold #<number>` line, a pushed base merge, a return or a notice to the architect, first read the pull request’s live head once, unless that wake already read it.
+- **Reads on a wake.**
+  This item changes which GitHub reads a wake makes, not which topics you follow or which events wake you.
+  On each wake, read the rules, and on the merge bot’s route the current head’s checks.
+  Read the pull request in the first turn of your assignment, after a relaunch, and at the deadline of a wait that no event ended.
+  After that, read it on a wake only where the wake’s event shows that it may have changed.
+  A pull request event shows that when it closes, reopens or merges the pull request, or when its `head_sha`, `base_ref` or `draft` differs from your last read.
+  Any other event shows that when its `head_sha` or `sha` is not the head you last read.
+  A pull request event that changes none of these, such as a label, an assignee, a review request or a title edit, shows no change.
+  On the merge bot’s route, read the head’s reviews in the first turn, after a relaunch, at the deadline of a wait that no event ended, on a wake by a review event, and when the head moves.
+  The train route makes no check or review read on a wake; “Diagnosis” still reads a failed check.
+  Skip a pull request or review read only where you followed its topic (`github.cybermonklabs.legion.pr.<number>` for the pull request, `github.cybermonklabs.legion.pr.<number>.review` for reviews) before your last read of it, so that each later change reached you as an event.
+  Otherwise read it on each wake.
+  On a wake that makes a write or a verdict, such as a `READY`, a `hold #<number>` line, a pushed base merge, a return or a notice to the architect, read the pull request’s live head once first, unless that wake already read it.
   If the live head is not the head you judged, make no verdict on the old head.
-  Apart from those reads, read no GitHub object again that no event changed since you last read it, such as the reviews of a head that has had no review event.
   The issue’s comments are Dispatch’s, not GitHub’s: read them on each wake as the routes below say.
   The merge bot’s departure comment mentions no role, so it wakes no one.
 
@@ -67,7 +65,7 @@
   A repair that must wait sends its hold first, as below.
   The train lands a repair before other pull requests, a repair of `main` first.
   Send that message again for each new head, and record its first line in the issue’s comments as below.
-  When the pull request’s event reports it merged, follow “After GitHub confirms each merge”; otherwise wait again.
+  When the wait ends, read the pull request; wait again until it merges.
   Move the head only to resolve a conflict yourself, or for a failed check: follow “Diagnosis”, read the train’s comment on the pull request for its compile check, and rerun none of its checks.
   If the change did not cause the failure, tell the architect once with the evidence and wait as above.
 
@@ -86,10 +84,7 @@
   Leave every pull request on this route with the bot.
   Take no queue step and make no merge.
   Report on this route only a merge GitHub confirms, or return a failed required CI check as “Return” in the merger prompt describes.
-  On each wake, read the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
-  Until the current head’s checks-settled event comes, read its checks on each wake.
-  After that event, read them again only at the next checks-settled event for that head or at a new head.
-  Read its reviews once at each new head and at each review event.
+  On each wake, read the current head’s checks and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`), and its reviews as “Reads on a wake” says.
   For a failed required check other than `merge-bot` and the window’s check, follow “Diagnosis” and “Return”.
   Where `main` requires the window’s check, read it as “Route” in the merger prompt says: `Legion merge order` first, and `merge-window` only where the head has no `Legion merge order` run.
   A read of it that has not passed, such as a failed, pending or `action_required` run, or a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
