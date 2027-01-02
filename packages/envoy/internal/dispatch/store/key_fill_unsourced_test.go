@@ -86,19 +86,29 @@ func oldCatalogState(t *testing.T, q Queryer) map[string]string {
 		t.Fatalf("read the old catalog relation inventory: %d relations, %v", len(relations), err)
 	}
 	state := make(map[string]string, len(relations)+1)
+	sequences := 0
 	for _, item := range relations {
 		name := pgx.Identifier{item.Schema, item.Name}.Sanitize()
 		from := name
 		if item.Kind == "r" || item.Kind == "p" {
 			from = "only " + name
 		}
+		statement := `select coalesce(jsonb_agg(value order by value), '[]'::jsonb)::text
+			from (select to_jsonb(t) as value from ` + from + ` t) snapshot`
+		if item.Kind == "S" {
+			statement = `select jsonb_build_object('last_value', last_value, 'log_cnt', log_cnt, 'is_called', is_called)::text from ` + name
+			sequences++
+		}
 		var value string
-		if err := q.QueryRow(ctx, `select coalesce(jsonb_agg(value order by value), '[]'::jsonb)::text
-			from (select to_jsonb(t) as value from `+from+` t) snapshot`).Scan(&value); err != nil {
+		if err := q.QueryRow(ctx, statement).Scan(&value); err != nil {
 			t.Fatalf("snapshot %s: %v", name, err)
 		}
 		state[name] = value
 	}
+	if sequences == 0 {
+		t.Fatal("the old catalog snapshot found no sequences")
+	}
+	t.Logf("OLD_CATALOG_SEQUENCE_STATE count=%d", sequences)
 	var triggers string
 	if err := q.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_array(
 			c.relname, g.tgname, g.tgenabled, pg_get_triggerdef(g.oid)) order by c.relname, g.tgname), '[]'::jsonb)::text
