@@ -8,20 +8,29 @@ import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { mintBlockId, type TypedBlockIdGenerator, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
-import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+import type { RawHtml, SoftBreaks, TypedBlocks } from "./markdown-policies.js";
 import { markdownWriterSettings } from "./markdown-writer.js";
 import {
   createProofSchema,
   type MarkdownParsedSpec,
   type ProofSchemaOptions,
 } from "./proof-schema.js";
-import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
+import {
+  applyParseRemarkPlugins,
+  applySerializerRemarkPlugins,
+  type TypedBlocksPolicy,
+} from "./remark-plugins.js";
 
-export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+export type { RawHtml, SoftBreaks, TypedBlocks } from "./markdown-policies.js";
 
 export interface HeadlessProofEditor {
   schema: Schema;
-  parseMarkdown(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode;
+  parseMarkdown(
+    markdown: string,
+    softBreaks?: SoftBreaks,
+    rawHtml?: RawHtml,
+    typedBlocks?: TypedBlocks
+  ): ProseMirrorNode;
   serializeMarkdown(doc: ProseMirrorNode): string;
 }
 
@@ -32,7 +41,7 @@ export interface HeadlessProofOptions {
   readOnly?: boolean;
   writing?: (editor: RemarkStringifyOptions) => RemarkStringifyOptions;
   wrapSpec?: ProofSchemaOptions["wrapSpec"];
-  wrapRemark?: (own: RemarkParser) => RemarkParser;
+  wrapRemark?: (own: RemarkParser, typedBlocks: TypedBlocks) => RemarkParser;
   placedBlocksAtTop?: boolean;
 }
 
@@ -82,38 +91,46 @@ export async function createHeadlessProof(
     wrapSpec: (spec) => wrapSpec(withCountedRunner(spec)),
   });
 
+  const typedBlocksPolicy = (typedBlocks: TypedBlocks): TypedBlocksPolicy => {
+    const { blockSchema } = options;
+    const getSchema = () => schema;
+    if (typedBlocks !== "refuse") {
+      const keepsServerAttributes = typedBlocks === "draw with server attributes";
+      return { mode: "readOnly", blockSchema, getSchema, keepsServerAttributes };
+    }
+    return blockSchema ? { mode: "strict", blockSchema, getSchema } : { mode: "none" };
+  };
+
   const buildParser = (
     softBreaks: SoftBreaks,
-    rawHtml: RawHtml
+    rawHtml: RawHtml,
+    typedBlocks: TypedBlocks
   ): ((markdown: string) => ProseMirrorNode) => {
     const parseProcessor = applyParseRemarkPlugins(unified().use(remarkParse), {
       rawHtml,
       softBreaks,
-      typedBlocks: options.readOnly
-        ? { mode: "readOnly", blockSchema: options.blockSchema, getSchema: () => schema }
-        : options.blockSchema
-          ? { mode: "strict", blockSchema: options.blockSchema, getSchema: () => schema }
-          : { mode: "none" },
+      typedBlocks: typedBlocksPolicy(typedBlocks),
     });
-    const remark = wrapRemark(parseProcessor as never);
+    const remark = wrapRemark(parseProcessor as never, typedBlocks);
     return ParserState.create(schema as never, remark) as unknown as (
       markdown: string
     ) => ProseMirrorNode;
   };
 
-  const parsers = new Map<`${SoftBreaks} ${RawHtml}`, (markdown: string) => ProseMirrorNode>();
+  const parsers = new Map<string, (markdown: string) => ProseMirrorNode>();
   const { blockId = mintBlockId } = options;
   const identified = (doc: ProseMirrorNode) =>
     blockId === "as written" ? doc : withBlockIds(doc, blockId);
   const parseMarkdown = (
     markdown: string,
     softBreaks: SoftBreaks = "space",
-    rawHtml: RawHtml = "refuse"
+    rawHtml: RawHtml = "refuse",
+    typedBlocks: TypedBlocks = options.readOnly ? "draw" : "refuse"
   ): ProseMirrorNode => {
-    const policy = `${softBreaks} ${rawHtml}` as const;
+    const policy = `${softBreaks}, ${rawHtml}, ${typedBlocks}`;
     let parse = parsers.get(policy);
     if (parse === undefined) {
-      parse = buildParser(softBreaks, rawHtml);
+      parse = buildParser(softBreaks, rawHtml, typedBlocks);
       parsers.set(policy, parse);
     }
     try {
