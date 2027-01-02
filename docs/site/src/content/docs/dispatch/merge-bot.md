@@ -256,10 +256,10 @@ first merge of a landing step, and for each later unit before its merge.
 A head whose required gate does not read open stays out of the group as
 `design_gate_not_open`. An absent or unknown publication holds the head too. If the
 bot cannot read the gate, it leaves the issue's facts unread and holds the head.
-Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
-holds `legion-status` and proves the daemon's session). Any other publication, a shared token that
-names the daemon's session included, records one with `open` absent where the issue has none, and
-else replaces the stored gate list but keeps `open`, the daemon's closed verdict included.
+Dispatch takes a publication only from the Legion daemon of the issue's project, on the daemon's own
+broker token (it names the project, holds `legion-status` and proves the daemon's session). It refuses
+any other publication with `403` (`STEP_WRITER` where no other rule refuses it first), a shared token
+that names the daemon's session included, and the stored gate list and `open` stay as they are.
 
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)

@@ -249,7 +249,7 @@ go_test(
     embed = [":mergebot"],
     env = {"MERGE_BOT_CHECK_TEST_RUNFILE": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)"},  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tools = [
         "git",
         "jq",
