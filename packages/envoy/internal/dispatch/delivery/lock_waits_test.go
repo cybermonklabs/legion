@@ -117,8 +117,8 @@ func requireRepositoryBranchWriteWait(t *testing.T, pool *store.Pool, repo strin
 	}
 	write := func(readAt time.Time) error {
 		var timeout string
-		if err := writeRepositoryBranch(ctx, writer, nil, repo, "main", readAt, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return false, tx.QueryRow(ctx, `show statement_timeout`).Scan(&timeout)
+		if err := writeRepositoryBranch(ctx, writer, nil, repo, "main", readAt, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `show statement_timeout`).Scan(&timeout)
 		}); err != nil {
 			return err
 		}

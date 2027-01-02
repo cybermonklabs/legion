@@ -429,7 +429,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *t
 				t.Fatalf("the worker's answer for %s..%s: %+v, error %v; want %s listed as a conflict merge, not forward-merge-only", accepted, head, proof, err, head)
 			}
 			apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
+			h.RecordBase(base)
 			r.base = base
 			requireAcceptanceReadiness(t, r, head, true)
 		})
@@ -485,7 +485,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testi
 	testcleanup.Add(t, worker.Close)
 	(*delivery.GateReaderWorkerForTest(r.gate)) = conflicts.NewClient(worker.URL, worker.Client())
 	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, head, "open", r.issue)
-	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
+	h.RecordBase(base)
 	r.base = base
 	requireAcceptanceReadiness(t, r, head, true)
 	if got := calls.Load(); got != 1 {

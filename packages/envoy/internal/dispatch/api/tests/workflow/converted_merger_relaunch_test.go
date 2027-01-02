@@ -380,7 +380,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 				h.Origin.Push(t, clone, forward)
 				h.Push(pull, forward)
 				apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
-				h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, newer, repo)
+				h.RecordBase(newer)
 				if results, _ := read("at the merge of main", forward, newer); !results.Read || !results.AcceptancePassed || len(results.Failing) != 0 {
 					t.Fatalf("at the merge of main %s the gate answers %+v; want acceptance passed and no failure", forward, results)
 				}
