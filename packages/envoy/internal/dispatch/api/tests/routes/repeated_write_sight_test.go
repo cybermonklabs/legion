@@ -98,6 +98,7 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
 	"POST /api/v2/projects/{key}/spec-check-results",
+	"POST /api/v2/projects/{key}/test-reports",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"PUT /api/v2/going-runs/{id}/plan-review",

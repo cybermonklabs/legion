@@ -56,8 +56,9 @@ var issueKeyPathAnswers = map[string]issueKeyPathAnswer{}
 // intents; it compares dpop_proofs and session_owners by identity (jti and htu, session and login),
 // and a request may add only its own proof and its session's tie. A write that changes tables by
 // design names them, and leaves the key in no value there, but for the issue of the run context
-// that POST /api/v2/going-runs records, and the issue of a declared check that a test report
-// stores as the report sent it and refuses in its receipt. The window waits for the detached work of the servers that answered, and for the relay and the
+// that POST /api/v2/going-runs records, and the issue of a declared check that a test report of
+// POST /api/v2/projects/{key}/test-reports stores as the report sent it and refuses in its
+// receipt. The window waits for the detached work of the servers that answered, and for the relay and the
 // outbox; work they do not track is not judged. The path parts cover the wildcards of the routes'
 // paths, test hooks' included, and the body parts the fields of their bodies, each part a fixed
 // slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow checks that the parts together run

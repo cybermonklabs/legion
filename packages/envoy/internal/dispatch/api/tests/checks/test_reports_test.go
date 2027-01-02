@@ -55,12 +55,11 @@ type testReportRig struct {
 }
 
 // newTestReportRig is the spec results rig (project ACME, whose default repository is
-// apitest.SpecResultsRepository, with check run 97 recorded at apitest.SpecResultsCommit) on a
-// server that holds apitest.TestReportSettings and mounts testserver.TestReportRow: no route of
-// Dispatch serves a test report until the route is declared on Huma.
+// apitest.SpecResultsRepository, with check run 97 recorded at apitest.SpecResultsCommit) on the
+// server that a deployment mounts, holding apitest.TestReportSettings.
 func newTestReportRig(t *testing.T) *testReportRig {
 	t.Helper()
-	serving := testserver.TestServerOptions{Register: testserver.RegisterWithTestReports}
+	var serving testserver.TestServerOptions
 	serving.RepositorySettings = apitest.TestReportSettings()
 	return &testReportRig{SpecResultsRig: testserver.NewSpecResultsRigOn(t, serving)}
 }
@@ -349,10 +348,11 @@ func TestATestReportOfAnotherAttemptIsRefused(t *testing.T) {
 	rig.requireNothingStored(t, "a report of another attempt")
 }
 
-// A report with no declaration list, or one whose counts, tree or files do not hold, or one that
-// names a test longer than 1,024 bytes, is 400 REPORT_DECLARATIONS_INCOMPLETE and stores nothing:
-// Dispatch never reads it as an empty list, and its answer does not repeat the long name. A file
-// list of the wrong JSON type does not fit the schema, so it is 400 INVALID_JSON.
+// A report whose declaration list's counts or outcomes do not hold, or that names a test longer than
+// 1,024 bytes, is 400 REPORT_DECLARATIONS_INCOMPLETE and stores nothing, and its answer does not
+// repeat the long name. A report with no declaration list, no tree or no file list, or whose file
+// list is not a list, does not fit the schema, so it is 400 INVALID_INPUT naming the member, and
+// stores nothing either: Dispatch never reads a missing list as an empty one.
 func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
@@ -360,11 +360,8 @@ func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 	token := rig.token(apitest.SpecResultsCommit, nil)
 	inventory := func(body map[string]any) map[string]any { return body["inventory"].(map[string]any) }
 	for name, change := range map[string]func(map[string]any){
-		"no declaration list":         func(body map[string]any) { delete(body, "inventory") },
 		"a declaration count too low": func(body map[string]any) { inventory(body)["declaration_count"] = 0 },
 		"a file count too high":       func(body map[string]any) { inventory(body)["file_count"] = 2 },
-		"no tree":                     func(body map[string]any) { delete(inventory(body), "tree") },
-		"no file list":                func(body map[string]any) { delete(inventory(body), "files") },
 		"an outcome of no declared test": func(body map[string]any) {
 			body["outcomes"] = []map[string]string{{"test_id": "//pkg:undeclared_test", "outcome": "pass"}}
 		},
@@ -382,9 +379,19 @@ func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 	if strings.Contains(long.Body.String(), longName) {
 		t.Errorf("the refusal of a test id of %d bytes repeats it", len(longName))
 	}
-	body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
-	inventory(body)["files"] = "pkg/BUILD.bazel"
-	rig.RefusedWith(t, rig.send(t, token, body), http.StatusBadRequest, "INVALID_JSON")
+	for _, row := range []struct {
+		name, member string
+		change       func(map[string]any)
+	}{
+		{"no declaration list", "inventory", func(body map[string]any) { delete(body, "inventory") }},
+		{"no tree", "tree", func(body map[string]any) { delete(inventory(body), "tree") }},
+		{"no file list", "files", func(body map[string]any) { delete(inventory(body), "files") }},
+		{"a file list that is not a list", "files", func(body map[string]any) { inventory(body)["files"] = "pkg/BUILD.bazel" }},
+	} {
+		body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+		row.change(body)
+		requireRefusedNaming(t, row.name, rig.send(t, token, body), http.StatusBadRequest, "INVALID_INPUT", row.member)
+	}
 	rig.requireNothingStored(t, "an incomplete report")
 }
 

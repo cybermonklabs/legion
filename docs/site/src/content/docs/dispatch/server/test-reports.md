@@ -47,16 +47,15 @@ A pull request cannot change these settings: they are part of Dispatch's deploym
 
 ## Submit a report
 
-Dispatch serves no address for test reports yet, so a publisher job cannot send one.
-When it can, the publisher job sends one report for each run attempt, with its results token, and Dispatch holds each report to the rules below.
-A test report has no dry run: a body that names `dry_run` is `400 INVALID_INPUT`.
+The publisher job sends `POST /api/v2/projects/{key}/test-reports` with its results token, one report for each run attempt.
+A test report has no dry run: a body that names `dry_run` is `400 INVALID_INPUT`, and a `dry_run` query parameter is `400 QUERY_KEY_UNKNOWN`.
 Dispatch reads who sent the report from the token's GitHub claims and its own records only.
 It does not ask GitHub.
 Dispatch takes the report only when all of these are true:
 
 - The token is a results token (else `403 RESULTS_SCOPE_REQUIRED`).
 
-- The report is of the token's project (else `403 PROJECT_SCOPE`, whether or not the other project exists).
+- The path names the project of the token (else `403 PROJECT_SCOPE`, whether or not that project exists).
 
 - The token's repository is the project's default repository (else `403 REPOSITORY_NOT_THE_PROJECTS`).
 
@@ -104,8 +103,9 @@ The `inventory` holds every declaration in the tested tree, including targets th
 `outcomes` gives the outcome (`pass`, `fail` or `not_run`) of declared tests.
 A declared test without an outcome did not run.
 Send empty lists when there are no declarations.
-A body whose JSON does not fit the schema's types, such as a `files` value that is not a list of objects, is `400 INVALID_JSON`.
-A missing list, a count that does not match its list, an outcome of an undeclared test, or a `test_id`, `issue` or `block` longer than 1,024 bytes is `400 REPORT_DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one.
+A body that lacks `inventory`, its `tree` or its `files`, or whose JSON does not fit the schema's types, such as a `files` value that is not a list of objects, is `400 INVALID_INPUT` naming the member.
+A count that does not match its list, an outcome of an undeclared test, or a `test_id`, `issue` or `block` longer than 1,024 bytes is `400 REPORT_DECLARATIONS_INCOMPLETE`.
+Dispatch stores nothing for either, and never reads a missing or unreadable list as an empty one.
 The answer does not repeat a name that is too long.
 
 ## The receipt
@@ -114,7 +114,7 @@ The answer is `201` with the report's `report_id`.
 Dispatch keeps a valid binding even if it refuses another binding in the same report.
 The `refused` list names each declaration Dispatch did not bind.
 It does not say why: the check is missing, outside the repository's scope, proved by a named CI job, or in another project, or the declaration names a revision above the check's, which no text of the check has had.
-A report binds only checks of its project, which is the project of its results token.
+A report binds only checks of the project of its path, which is the project of its results token.
 A check of another project is refused even if that project is not private.
 The `stale` list names each declaration whose revision is older than the check's current one.
 Dispatch keeps it as a declaration.
