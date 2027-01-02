@@ -145,21 +145,26 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 				continue
 			}
 			statement := statements[len(statements)-1]
-			plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, statement.SQL, statement.Args...)
-			nodes := explaintest.Nodes(t, plan)
-			alone := 0.0
-			for at, node := range nodes {
-				if node.CTE != relation {
-					continue
-				}
-				for _, below := range explaintest.Subtree(nodes, at) {
-					if nodes[below].Alias == "party" {
-						alone += nodes[below].Loops
+			judgedAlone := func(sql string) (agents float64) {
+				plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, sql, statement.Args...)
+				nodes := explaintest.Nodes(t, plan)
+				for at, node := range nodes {
+					if node.CTE != relation {
+						continue
+					}
+					for _, below := range explaintest.Subtree(nodes, at) {
+						if nodes[below].Alias == "party" {
+							agents += nodes[below].Loops
+						}
 					}
 				}
+				return agents
 			}
-			if alone > 0 {
+			if alone := judgedAlone(statement.SQL); alone > 0 {
 				t.Errorf("for %s, %.0f agents of the first posts in %s were judged one by one, want all asked at once", who, alone, relation)
+			}
+			if judgedAlone(strings.Replace(statement.SQL, "where asked.id is not null", "where false", 1)) == 0 {
+				t.Errorf("for %s, no agent of the first posts in %s counts as judged alone where the statement asks about none at once", who, relation)
 			}
 		}
 	}

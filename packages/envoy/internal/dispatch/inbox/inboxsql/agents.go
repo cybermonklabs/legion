@@ -97,7 +97,9 @@ func ReplyFound(root, reply, viewer string) string {
 // of theirs that starts a direct conversation, excluding a command the session took as a turn,
 // whose receipt the live conversation already shows. Its first line is comments_direct_roots'
 // predicate, whose key the author test reads, so the Inbox's own states read the person's roots
-// through that index. row names the relation it reads the comment from, since the Dismissed view
+// through that index. agentRoot (api/inbox/agent_states.go) and agentCommentRootsCTE
+// (api/conversations/direct_posts.go) hold the same predicate for their own reads, and each has to match the
+// index. row names the relation it reads the comment from, since the Dismissed view
 // reads that comment by its primary key and the write recipients read the root of a session's
 // write.
 func MyAgentRootFilter(row string) string {
