@@ -2786,13 +2786,108 @@ Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its 
 - With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
   So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
 - It makes every write slower.
-- On a hub with more than one server, no nats-server build released so far may have it on: neither the official 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`).
-  With this setting, a server that was killed cuts each replicated stream back at its next start, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
-  Turn it on only with a later release of `sjawhar/nats-server` whose notes say that it repairs this.
+- **On a hub with more than one server, turn it on only with our build of 2.15.4 with commit `c9a39b0`, or a later one of these builds.**
+  Neither NATS's own 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`) may have it on.
+  With this setting, such a server cuts each replicated stream back at its next start after a kill, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
   All these builds report version `2.15.4`.
   The commit tells them apart: `git_commit` in the server's `/varz`, or `Git:` in its log at the start.
 
 A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+### A start that reads the whole store
+
+A server keeps an index of each stream in the file `index.db`.
+With it, a server opens even a large stream in less than a second.
+It can't use the file after a kill if the stream has newer messages than the file, or if another build wrote the file in a form that this build doesn't know.
+It then reads the whole stream from disk first and writes a new index, without any help.
+Don't delete or move an `index.db`: that only causes such a start.
+
+Measured with one stream of 40 million messages, 132 GB on each of three servers.
+Each server had its own disk and `sync_interval: always`, and all three started at once.
+Two runs with disks of the same kind took very different times:
+
+| Start | First run | Second run |
+|---|---|---|
+| With a usable index | Up to 0.4 seconds | Not read off |
+| Without one, after a normal stop | 10 minutes 19 seconds | 19 minutes 41 seconds |
+| After all three servers were killed: the first read | 10 minutes 21 seconds | 19 minutes 23 seconds |
+| After all three servers were killed: until the stream answered | 19 minutes 44 seconds | 36 minutes 27 seconds |
+
+The time grows with the number of messages.
+By these numbers, the first read takes about 15 to 30 seconds for each million messages.
+
+- **The log names the first read.**
+  It begins with `Starting restore for stream '<account> > <stream>'`.
+  After a kill, `Stream state outdated, last block has additional entries, will rebuild` follows.
+  It ends with `Restored <n> messages for stream`, and then comes `Server is ready`.
+- **After a kill, a second read can follow, and the log says nothing about it.**
+  A server that has to cut the end of its stream reads all of it again.
+  Meanwhile the stream gives no answer, not even to `nats stream info`.
+  Then the log has `WriteFullState took <time>`, and the stream gets a leader.
+- **Wait for it.**
+  A restart in the middle begins the read again.
+  Kubernetes gives a server of this hub 90 minutes for its start (`NATSStoreStartup` in `core/nats_startup.go`).
+
+### A change of the server's build
+
+**Change one server at a time, and stop the next only when the one before is whole again.**
+This holds on the way to a later build, and above all on the way back to an earlier one.
+Never do it with all three stopped.
+If all three are down, start them with the build that they ran last.
+
+A server is whole again when all of these are true:
+
+- `/healthz` on port 8222, without a parameter, gives 200 and `"status":"ok"`.
+- `git_commit` in `/varz` is that of the new build.
+  Builds of one release all report the same version.
+- `nats stream info <stream> --json` names a `leader` under `cluster` for each replicated stream, and each of its `replicas` has `"current": true`.
+
+**Why not all at once:** a build that doesn't know the form of an `index.db` deletes it, and that can be an earlier or a later build.
+The newest sequence of a stream can stand in that file alone, when its newest messages are deleted.
+One server at a time gets it back from the other two.
+If all three lose it, the stream can stay without a leader, or give a sequence twice.
+
+Tested with random histories of writes, deletes and stops, on three servers that went back to a build that doesn't know the newer form:
+
+| The way back | Streams without a leader |
+|---|---|
+| One server at a time, each healthy before the next one stopped | None in three series of 60, 40 and 59 histories |
+| All three killed, then started with the earlier build | 39 of 80 in one series, 25 of 25 in another |
+| All three killed, then started with the build that they ran last | None of 80 |
+
+On the way back one at a time, a server could start with a last sequence that was too low.
+It had the right one from the others within 10 seconds, and `/healthz` didn't say `ok` before that.
+
+#### From NATS's own 2.15.4 to a build with synced writes
+
+**On a hub with a layout step (`accountLayout`), one change is enough:** the new `natsImage` and `syncAlways: true` together.
+Each server gets both by its own restart, since `nats.conf` is part of its pod ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+A server that the roll hasn't reached yet keeps its build and its file, also after a crash.
+The way back is one change too.
+
+**On a hub without a layout step, make two changes, and never one:**
+
+1. Change `natsImage` alone, and leave `syncAlways` unset.
+   Wait until all three servers run the new build and are whole.
+2. Then set `syncAlways: true`.
+   That restarts the servers one at a time once more.
+
+There, `nats.conf` lies in one ConfigMap for all three servers, and the deploy writes it before it restarts the first one.
+With both changes in one, a server that still runs NATS's own build and crashes before its turn would start with `sync_interval: always`.
+That build may not have it on ([Synced writes](#synced-writes)).
+The way back has the other order: first `syncAlways`, then the build.
+
+Look at these besides the list above:
+
+- **The start is short.**
+  A later build reads the `index.db` of NATS's own 2.15.4, so after a normal stop a server doesn't read its whole store.
+  If `Stream state outdated` is in its log, it does, and that takes its time ([A start that reads the whole store](#a-start-that-reads-the-whole-store)).
+- **The setting is on.**
+  After its restart with `syncAlways`, `jetstream.config` in `/varz` has `"sync_always": true` on each server.
+- **Writes get slower with `syncAlways`.**
+  Compare the time of a write, and the use of the disks, with those before it.
+- **A quiet subject is slow once more.**
+  With a build that keeps each subject's newest sequence in its index, the first write with `Nats-Expected-Last-Subject-Sequence` still reads from disk if its subject had no write since the change.
 
 ### The account layout
 
