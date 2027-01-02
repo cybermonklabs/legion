@@ -158,6 +158,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	plan.listener = settled.listener
+	if o.dispatchTransport != nil && settled.dispatch != nil {
+		settled.dispatch = o.dispatchTransport(settled.dispatch)
+	}
 
 	if plan.clusterCheck != nil {
 		check, cancelCheck := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), cmp.Or(o.clusterCheckBound, programbound.Of(&bootTimeout)))
