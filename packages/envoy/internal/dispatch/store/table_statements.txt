@@ -217,7 +217,7 @@ issue_components judgement | that an issue has its own list of components, or th
 issue_continuation_keys link | the issues of each long list that a caller reads page by page, in order
 issue_continuations event | each long list of issues that a caller reads page by page, kept for 15 minutes
 issue_external_links link | the web addresses that somebody attached to an issue | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
-issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, delivery_pull_requests, issue_sessions, session_titles, workflow_nodes, workflow_tuples
+issue_facts view | the times, rounds and hours of an issue, for the statistics | from events, issues, handoffs, legion_observations, legion_current, issue_sessions, session_titles, workflow_nodes, workflow_tuples
 issue_facts_computed duty | when the statistics of a project's issues were last worked out as a whole, and by which build
 issue_facts_cursor duty | how far the statistics of issues have read each of their sources: the events, the daemon's observations and the delivery changes
 issue_filings view | each issue that a Legion session filed, with the role, the issue and the phase that it was filed from, for the statistics | from events, issues, session_titles, issue_sessions, handoffs, legion_observations, legion_current, workflow_nodes, workflow_tuples
