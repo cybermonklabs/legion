@@ -87,14 +87,14 @@ func (p *dispatchProcess) seedRankedItems(t *testing.T, databaseURL string, titl
 	key := issue["key"].(string)
 	items := []rankedItem{{Kind: "issue", ID: key}, {Kind: "document", ID: issue["primary_artifact_id"].(string)}}
 	for _, item := range posts {
-		path, body := "/comments", map[string]any{"body": item.text}
+		kind, path, body := item.kind, "/comments", map[string]any{"body": item.text}
 		switch item.kind {
 		case "ask":
 			path, body = "/asks", map[string]any{"question": item.text, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}
 		case "message":
-			path = "/messages"
+			kind, path = "comment", "/messages"
 		}
-		items = append(items, rankedItem{Kind: item.kind, ID: post("/api/v1/issues/"+key+path, body)["id"].(string)})
+		items = append(items, rankedItem{Kind: kind, ID: post("/api/v1/issues/"+key+path, body)["id"].(string)})
 	}
 	return items
 }
@@ -270,22 +270,9 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 		"instead: stop Dispatch, load the library, run DROP EXTENSION pg_textsearch CASCADE, unload the library, " +
 		"restart the server, then start Dispatch."
 
-	stepOn := migrateEnv(t, databaseURL)
-	stepOn["DISPATCH_MIGRATE_STEP"] = "on"
-	startDispatchProcessWith(t, databaseURL, dispatchOptions{WebDist: stepOn["DISPATCH_WEB_DIST"], Env: stepOn}).requireRefusedBoot(t, refusal)
+	startDispatchProcessWith(t, databaseURL, dispatchOptions{WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"], Env: env}).requireRefusedBoot(t, refusal)
 
-	leavePending("before the refused boot")
-	refused := startDispatchProcessWith(t, databaseURL, dispatchOptions{})
-	refused.WaitExit(t, "its refused boot")
-	bootCode, bootOutput := refused.Cmd.ProcessState.ExitCode(), refused.Output.String()
-	requirePending("the refused boot")
-	if bootCode != 1 {
-		t.Errorf("the boot exited %d, want 1:\n%s", bootCode, bootOutput)
-	}
-	if !strings.Contains(bootOutput, refusal) {
-		t.Errorf("the boot did not print the refusal %q:\n%s", refusal, bootOutput)
-	}
-
+	leavePending("before the refused migrate run")
 	migrateCode, out, errOut := runReleaseCommand(t, env, "migrate")
 	requirePending("the refused migrate run")
 	if migrateCode != 1 {

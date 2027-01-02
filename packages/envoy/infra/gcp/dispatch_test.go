@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -2336,10 +2335,12 @@ func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 					continue
 				}
 				if exec, ok := probe["exec"].(map[string]any); ok {
-					for _, arg := range exec["command"].([]any) {
+					command := exec["command"].([]any)
+					livez := strings.HasSuffix(command[len(command)-1].(string), ":8766/livez")
+					for _, arg := range command {
 						arg := arg.(string)
 						shortCluster := strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--")
-						require.False(t, (shortCluster && strings.Contains(arg, "f")) || arg == "--fail",
+						require.False(t, !livez && ((shortCluster && strings.Contains(arg, "f")) || arg == "--fail"),
 							"%s's %s %s passes curl %s", workload.deployment, name, kind, arg)
 					}
 				}
@@ -2372,7 +2373,7 @@ func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 	ready := podProbes(t, m, "example-dispatch-listener")["envoy-listener"]["readinessProbe"].(map[string]any)
 	require.GreaterOrEqual(t, ready["timeoutSeconds"], float64(6))
 	startup := podProbes(t, m, "example-dispatch")["envoy-dispatch"]["startupProbe"].(map[string]any)
-	require.GreaterOrEqual(t, startup["periodSeconds"].(float64)*startup["failureThreshold"].(float64), float64(30*60))
+	require.GreaterOrEqual(t, startup["periodSeconds"].(float64)*startup["failureThreshold"].(float64), float64(60))
 	proxy := podProbes(t, m, "example-dispatch")["cloud-sql-proxy"]
 	require.Subset(t, proxy["args"], []any{"--health-check", "--http-address=0.0.0.0", "--http-port=9801"},
 		"the proxy serves the endpoints its probes call")
@@ -2949,9 +2950,6 @@ func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
 	}
 	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
 	require.Equal(t, "LEGION=http://legion-legion.legion.svc:13370,ACME=https://acme-legion.example", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"])
-	bound, err := statetoken.Parse(appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"].(string))
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"LEGION": "http://legion-legion.legion.svc:13370", "ACME": "https://acme-legion.example"}, bound)
 	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
 	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
 

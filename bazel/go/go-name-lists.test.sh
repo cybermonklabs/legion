@@ -1139,7 +1139,7 @@ scoped=$(sed -n '2{/^set(/p}' "$work/pass.log" | grep -c "\"$pkg:daemon_group1_t
 check "asks the query of every rule, then one query, with each select() kept, of the targets giving a selector" \
   "$(is "$first:$(grep -c . "$work/pass.log"):$scoped" '//...:2:1')"
 
-echo "case: a test outside //packages and //tools and a non-Go test class are no targets"
+echo "case: a test outside //dispatch, //packages and //tools and a non-Go test class are no targets"
 defaults
 ghost=(go_test auto - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
 extra="$(rule //docs/research:ghost_test "${ghost[@]}")
@@ -1148,11 +1148,13 @@ $(rule "$pkg:daemon_py_test" py_test - - "$pkg:all_files" -test.run '^(TestGhost
 run_check outside
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-extra="$(rule //tools/lint:ghost_test "${ghost[@]}")
+for inside in //tools/lint //dispatch/internal/lint; do
+  extra="$(rule "$inside:ghost_test" "${ghost[@]}")
 "
-run_check inside
-check "a test under //tools is a target, which fails naming it" \
-  "$(contains "$out" "^//tools/lint:ghost_test: its -test.run names TestGhostTarget")"
+  run_check inside
+  check "a test under $inside is a target, which fails naming it" \
+    "$(contains "$out" "^$inside:ghost_test: its -test.run names TestGhostTarget")"
+done
 extra=
 
 echo "case: with --rules naming a file of the graph, the check asks Bazel only the query that keeps each select()"
@@ -1783,8 +1785,25 @@ extra=$(
 run_check telemetry_reserved
 check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
+
+echo "case: the telemetry container parts keep that rule in dispatch/internal"
+mkdir -p "$root/dispatch/internal"
+mv "$root/$telemetry_dir" "$root/dispatch/internal/"
+printf 'module example.com/dispatch\n\ngo 1.21\n' > "$root/dispatch/internal/go.mod"
+telemetry_dir=dispatch/internal/telemetry
+telemetry_pkg="//$telemetry_dir"
+extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
+run_check telemetry_moved_no_parts
+check "an empty set of parts exits 1, and the error names the new place" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
+extra=$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$')$'\n'
+run_check telemetry_moved_small_memory
+check "the error names the part with the smaller reservation" \
+  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
+extra=$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$')$'\n'
+run_check telemetry_moved_reserved
+check "the control says nothing" "$(is "$out" "")"
 extra=
-rm -r "$root/packages/envoy"
+rm -r "$root/packages/envoy" "$root/dispatch"
 
 fi
 

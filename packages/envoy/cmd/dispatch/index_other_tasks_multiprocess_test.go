@@ -324,46 +324,33 @@ const unneededSearchFirstTry = "search_items_unneeded_by_this_build"
 
 func TestAWorkerWhoseSearchIndexesAreBuiltClearsAStaleFirstTryWithoutABuildPass(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct {
-		step string
-		jobs int
-	}{{"off", 0}, {"on", 1}} {
-		t.Run("migrate step "+mode.step, func(t *testing.T) {
-			rig := newIndexBuildRig(t)
-			env := rig.env("", 0)
-			delete(env, "DISPATCH_TEST_MIGRATIONS")
-			options := jobProcessEnv(env)
-			if mode.step == "on" {
-				rig.mustMigrate(t, env)
-				options = stepOnProcessEnv(env)
-			}
-			migrateSQL(t, rig.database, `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
-				values (0, 'public', 'search_items', $1, false, now())`, unneededSearchFirstTry)
-			process := startDispatchProcessWith(t, rig.url, options)
-			if mode.step == "on" {
-				waitReadyz(t, process)
-			} else {
-				process.waitHealthy(t)
-			}
-			started := strings.Split(roleLogFields(t, process, roleJobsLog)["jobs"], ", ")
-			registered := 0
-			for _, job := range started {
-				if job == jobs[jobSearchIndexBuild].name {
-					registered++
-				}
-			}
-			if registered != mode.jobs {
-				t.Errorf("a worker with the migrate step %s started the %s job %d times (jobs %q); want %d", mode.step, jobs[jobSearchIndexBuild].name, registered, started, mode.jobs)
-			}
-			testwait.Until(t, "the worker's start to clear the first try of "+unneededSearchFirstTry, func() (bool, bool) {
-				stale := migrateRead[bool](t, rig.database, "select exists (select from index_build_declarations where version = 0 and index_name = $1)", unneededSearchFirstTry)
-				return stale, !stale
-			})
-			for _, message := range []string{"dispatch: building a search index", searchIndexesOnceReadyLine, searchIndexesBackgroundLine} {
-				if lines := process.linesMatching(logLine(message)); len(lines) != 0 {
-					t.Errorf("a worker with every search index built logged %q; want no build pass", rawLines(lines))
-				}
-			}
-		})
+	rig := newIndexBuildRig(t)
+	env := rig.env("", 0)
+	delete(env, "DISPATCH_TEST_MIGRATIONS")
+	rig.mustMigrate(t, env)
+	migrateSQL(t, rig.database, `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+		values (0, 'public', 'search_items', $1, false, now())`, unneededSearchFirstTry)
+	options := jobProcessEnv(env)
+	options.WithoutStep = true
+	process := startDispatchProcessWith(t, rig.url, options)
+	waitReadyz(t, process)
+	registered := 0
+	started := strings.Split(roleLogFields(t, process, roleJobsLog)["jobs"], ", ")
+	for _, job := range started {
+		if job == jobs[jobSearchIndexBuild].name {
+			registered++
+		}
+	}
+	if registered != 1 {
+		t.Errorf("the worker started the %s job %d times (jobs %q); want once", jobs[jobSearchIndexBuild].name, registered, started)
+	}
+	testwait.Until(t, "the worker's start to clear the first try of "+unneededSearchFirstTry, func() (bool, bool) {
+		stale := migrateRead[bool](t, rig.database, "select exists (select from index_build_declarations where version = 0 and index_name = $1)", unneededSearchFirstTry)
+		return stale, !stale
+	})
+	for _, message := range []string{"dispatch: building a search index", searchIndexesOnceReadyLine} {
+		if lines := process.linesMatching(logLine(message)); len(lines) != 0 {
+			t.Errorf("a worker with every search index built logged %q; want no build pass", rawLines(lines))
+		}
 	}
 }

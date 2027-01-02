@@ -117,6 +117,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("a leftover DISPATCH_APP_ID beside app.json: client %q from %q, %v; want app.json's App and no refusal", clientID, source, err)
 		}
 		_, url := testnats.Start(t)
+		_, js := streamCheckBus(t, url)
+		provisionRedeliveryBucket(t, js)
 		database := storetest.Open(t)
 		key, pemText := githubtest.Key(t)
 		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)

@@ -62,7 +62,14 @@ const RoleTokenWaitSeconds = 120
 // StartAfterRoleTokens is the entry point and the command that start program once each of files holds a token.
 // A program reads its NATS credential when it starts, and ends without it.
 func StartAfterRoleTokens(program string, files ...string) (entryPoint, command []string) {
-	script := fmt.Sprintf(`attempts=%d
+	script := AwaitRoleTokens(strings.TrimPrefix(path.Base(program), "envoy-")) + `
+exec "$0"`
+	return []string{"/bin/sh", "-ec"}, append([]string{script, program}, files...)
+}
+
+// AwaitRoleTokens is the shell text that waits until each positional parameter names a file that holds a token.
+func AwaitRoleTokens(service string) string {
+	return fmt.Sprintf(`attempts=%d
 for token_file do
     until [ -f "$token_file" ] && [ -r "$token_file" ] && [ -s "$token_file" ]; do
         if [ "$attempts" -eq 0 ]; then
@@ -72,7 +79,5 @@ for token_file do
         attempts=$((attempts - 1))
         sleep 2
     done
-done
-exec "$0"`, RoleTokenWaitSeconds/2, strings.TrimPrefix(path.Base(program), "envoy-"))
-	return []string{"/bin/sh", "-ec"}, append([]string{script, program}, files...)
+done`, RoleTokenWaitSeconds/2, service)
 }

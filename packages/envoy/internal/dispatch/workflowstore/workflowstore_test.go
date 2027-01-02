@@ -14,9 +14,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -182,6 +184,13 @@ func TestMilestoneFactsFollowIndividualWrites(t *testing.T) {
 	if got := read(&created.UpdatedAt); got.Name != "Evaluation" || got.Order != 0 || got.DueDate != nil {
 		t.Errorf("the initial milestone changed: %+v", got)
 	}
+	held, found, err := graphstore.ReadAnyNode(ctx, pool, KindMilestone, issue+"/"+id)
+	if err != nil || !found {
+		t.Fatalf("the milestone in the graph: %v, %v", found, err)
+	}
+	if got, want := held.Attributes, (graphstore.MilestoneAttributes{Issue: issue, Name: "Follow-up", Tasks: []string{}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the milestone in the graph holds %+v, want %+v", got, want)
+	}
 	write(nil, Milestone{ID: "second", Name: "Review", Order: -1, UpdatedAt: minute(5), UpdatedBy: daemon}, false)
 	write(nil, Milestone{ID: "ahead", Name: "Publish", UpdatedAt: minute(5), UpdatedBy: daemon}, false)
 	list, err := IssueMilestones(ctx, pool, issue, nil)
@@ -219,6 +228,32 @@ func TestMilestoneWritesRollBackTogether(t *testing.T) {
 	}
 	if log := wholeLog(t, pool); len(log) != 0 {
 		t.Fatalf("the refused transaction left %d tuples", len(log))
+	}
+}
+
+func TestMilestoneEstimateTuplesRefuseInvalidTimestamps(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	for _, field := range []string{"expected_at", "expected_first_at"} {
+		t.Run(field, func(t *testing.T) {
+			insert := func(value string) error {
+				_, err := pool.Exec(t.Context(), `insert into workflow_tuples
+					(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+					values ('milestone', 'LEG-1/first', $1, 'value', $2, $3, '{}', 0)`, field, value, t0)
+				return err
+			}
+			for _, value := range []string{`"not a time"`, `"2030-02-31T17:00:00Z"`} {
+				var refused *pgconn.PgError
+				if err := insert(value); !errors.As(err, &refused) || refused.Code != "23514" ||
+					refused.ConstraintName != "workflow_milestone_member_fact_shape" {
+					t.Errorf("insert %s returned %v, want the milestone tuple check to refuse it", value, err)
+				}
+			}
+			for _, value := range []string{`"2030-02-28T17:00:00.123456789Z"`, `"0000-02-29T00:00:00Z"`, `null`} {
+				if err := insert(value); err != nil {
+					t.Errorf("insert %s returned %v, want a valid milestone tuple", value, err)
+				}
+			}
+		})
 	}
 }
 

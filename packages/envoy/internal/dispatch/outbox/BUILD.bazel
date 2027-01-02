@@ -20,6 +20,7 @@ ALONE = [
     "TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle",
     "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop",
     "TestTheOutboxDoesNotScanWhileIdle",
+    "TestTheRowsOfAnEventWithManyRecipientsDoNotHoldUpItsBatch",
 ]
 
 # The one test of outbox_test that reads source files outside this package:
@@ -106,7 +107,6 @@ SMALL_PARTS = {
         "TestDeliveryStateControllerWakeMovesTheStateAlone",
         "TestDeliveryStateFailedSettlementRollsBackGraphAndQueue",
         "TestDeliveryStateInsertKeepsPreexistingPublishedStateAuthoritative",
-        "TestDeliveryStateInsertScheduleMigrationPassesAnOpenEventWriter",
         "TestDeliveryStateInsertSchedulesEachStateShape",
         "TestDeliveryStateInsertShortcutKeepsPayloadUpdatesScheduled",
         "TestDeliveryStateLeavesCommittedEventsUnchanged",
@@ -115,15 +115,8 @@ SMALL_PARTS = {
         "TestDeliveryStateOnlyAdditionalOutcomes",
         "TestDeliveryStateOverlappingRecordsLockIDsInOrder",
         "TestDeliveryStatePendingAndCompleteOnInsert",
-        "TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply",
-        "TestDeliveryStateRejectsLegacyChangesAfterStateOnlyActivation",
         "TestDeliveryStateRetryTimerUsesStateOnlySchedule",
-        "TestDeliveryStateRollbackLocksBeforeComparingInWriterOrder",
-        "TestDeliveryStateRollbackMetadataKeepsNewerCompletion",
-        "TestDeliveryStateRollbackRefusesUnreconciledValues",
-        "TestDeliveryStateSendsWhatTheReleaseBeforeAppended",
         "TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot",
-        "TestDeliveryStateTheReleaseBeforeWritesTheStateAlone",
         "TestDeliveryStateUnchangedOutcomeWritesNoRow",
         "TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe",
     ],
@@ -175,18 +168,18 @@ SMALL_PARTS = {
         "TestAFollowersCopySaysSoUnlessTheRouteOrTheClaimSendsIt",
         "TestAFollowersCopySaysSoWhereTheSpecCreditsTheSessionToo",
         "TestALateRecordLeavesAnEventSettledSinceItsReadOpen",
-        "TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut",
+        "TestALostHoldKeepsTheRowAndSubjectOfARoleItReached",
         "TestAMarkedEventWhosePayloadDoesNotDecodeGoesToItsRecordedRecipients",
         "TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOne",
         "TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOnce",
         "TestAMentionAnsweredBeforeItsReceiptIsPublishedIsDeliveredOnce",
+        "TestARetryRepeatsNoCopyToALongSubject",
         "TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery",
         "TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFails",
         "TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName",
         "TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached",
         "TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit",
         "TestLegacyRecipientEvidenceFollowsItsOwnDestination",
-        "TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut",
         "TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished",
         "TestTheLookupPathAddsTheRowOfACopyRecordedOnAnySubjectOfItsSession",
         "TestTheLookupPathNamesASessionItLeavesOutOnce",
@@ -214,11 +207,15 @@ SMALL_PARTS = {
 }
 
 # keep
-ROLE_ONCE = ["TestARoleMessageArrivesOnce"]
+ROLE_ONCE = {
+    "outbox_role_once_test": "TestARoleMessageArrivesOnce",
+    "outbox_role_once_looked_up_test": "TestALookedUpRoleMessageArrivesOnce",
+}
 
 # keep
 ROLE_ORDERS = {
     "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
+    "outbox_role_orders_carried_messages_test": "TestNoOrderLosesOrRepeatsARolesCarriedMessage",
     "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
     "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
@@ -227,6 +224,7 @@ ROLE_ORDERS = {
     "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
     "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_before_looked_up_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
     "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
     "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
@@ -362,7 +360,6 @@ go_test(
         "delivery_point_facts_test.go",
         "delivery_state_faults_test.go",
         "delivery_state_idle_test.go",
-        "delivery_state_release_before_test.go",
         "delivery_state_review_test.go",
         "delivery_state_snapshot_test.go",
         "delivery_state_test.go",
@@ -442,11 +439,7 @@ go_test(
         "recipients_forms_test.go",
         "record_batch_lock_order_test.go",
         "refused_test.go",
-        "release1_copies_test.go",
-        "release1_drivers_test.go",
-        "release1_race_test.go",
-        "release1_seed_test.go",
-        "release1_senders_test.go",
+        "release_one_sender_test.go",
         "replaced_sessions_test.go",
         "role_address_bound_test.go",
         "role_ends_owner_lock_hooks_test.go",
@@ -454,6 +447,7 @@ go_test(
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
         "role_expiry_hold_test.go",
+        "role_expiry_kept_end_test.go",
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
         "role_forward_late_test.go",
@@ -504,7 +498,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -605,7 +599,6 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -941,36 +934,40 @@ filegroup(
 )
 
 # keep
-go_test_part(
-    name = "outbox_role_once_test",
-    size = "small",
-    timeout = "short",
-    of = "outbox_test",
-    args = [
-        "-test.run",
-        anchored(ROLE_ONCE),
-    ],
-    data = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/role-service",
-    ],
-    deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode([
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath %s)" % label,
-            }],
-            "command": command,
-        }
-        for command, label in {
-            "broker": "//packages/envoy/cmd/cipherd",
-            "envoy-listener": "//packages/envoy/cmd/listener",
-            "envoy-role-service": "//packages/envoy/cmd/role-service",
-        }.items()
-    ])},
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        data = [
+            "//packages/envoy/cmd/cipherd",
+            "//packages/envoy/cmd/listener",
+            "//packages/envoy/cmd/role-service",
+        ],
+        deadline = 60,
+        env = {"ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath %s)" % label,
+                }],
+                "command": command,
+            }
+            for command, label in {
+                "broker": "//packages/envoy/cmd/cipherd",
+                "envoy-listener": "//packages/envoy/cmd/listener",
+                "envoy-role-service": "//packages/envoy/cmd/role-service",
+            }.items()
+        ])},
+        shared = True,
+    )
+    for name, test in ROLE_ONCE.items()
+]
 
 # keep
 [

@@ -83,7 +83,7 @@ type MovedPostWriters struct {
 // one that meets a time limit with a single row: the release goes on without it. The next release meets the limit there again
 // only if that row passes its keys on to more rows than fit into the limit.
 //
-// A later release drops the message tables, maybe while a server of this build runs the pass. Nothing is left to bring then,
+// A later release drops the message tables, maybe while the migrate step of this build runs the pass. Nothing is left to bring then,
 // because the transaction of that drop compares each message with its comment, and one difference stops it.
 func CopyMovedPostWriters(ctx context.Context, pool *Pool) (done MovedPostWriters, err error) {
 	stored, err := storesMessages(ctx, pool)

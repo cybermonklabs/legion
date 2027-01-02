@@ -686,6 +686,35 @@ func TestBuildWatchRestoresNoRunRetiredDuringTheRestore(t *testing.T) {
 	}
 }
 
+func TestBuildWatchRestoresNoEarlierPushForgottenDuringTheRestore(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	token, key := r.token(plan), buildRunKey(r.s.Repo, r.s.ID, r.push.N)
+	tracked := func() (bool, bool) {
+		r.tester.mu.Lock()
+		defer r.tester.mu.Unlock()
+		_, run := r.tester.watched.runs[key]
+		return r.tester.watched.tokens[token], run
+	}
+	ranAgain := Staging{Repo: r.s.Repo, ID: r.s.ID, Pushes: []StagingPush{r.push, {N: r.push.N + 1}}}
+	var forgot atomic.Bool
+	r.restart(func(tester *BuildTester) {
+		r.jr.mu.Lock()
+		r.jr.afterIntents = func() {
+			if !forgot.Swap(true) {
+				tester.forgetEarlierPushes(ranAgain)
+			}
+		}
+		r.jr.mu.Unlock()
+	})
+	if readsToken, readsRun := tracked(); !forgot.Load() || readsToken || readsRun {
+		t.Fatalf("an earlier push forgotten after the restore read the journal: forgotten %t, the watch reads the token %t and the run %t; want neither read",
+			forgot.Load(), readsToken, readsRun)
+	}
+}
+
 func TestBuildWatchLosesARunWhoseWorkerCopyIsMissingFromTheListAfterAnExpiredCursor(t *testing.T) {
 	t.Parallel()
 	for _, complete := range []bool{false, true} {

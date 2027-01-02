@@ -69,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -199,6 +200,11 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 		Env: map[string]string{"ENVOY_URL": listener.URL},
 	})
 	process.waitHealthy(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch's output:\n%s", process.Output.String())
+		}
+	})
 	type answer struct {
 		httpAnswer
 		err error
@@ -245,8 +251,9 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	rows, err := database.Pool.Query(context.Background(), `
 		select d.attempt, d.state,
 		       coalesce((select i.state from delivery_intents i
-		                 where i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt), 'none')
-		from message_deliveries d where d.message_id = $1 order by d.attempt
+		                 where i.post_kind = 'comment' and i.post_id = d.comment_id
+		                   and i.target = d.target and i.attempt = d.attempt), 'none')
+		from comment_deliveries d where d.comment_id = $1 order by d.attempt
 	`, message.ID)
 	if err != nil {
 		t.Fatalf("read the send's attempts: %v", err)
@@ -278,9 +285,9 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	var status *int
 	var recovered string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select status, coalesce(recovery ->> 'message_id', '') from request_keys where idempotency_key = 'press-1'`,
+		`select status, coalesce(recovery ->> 'comment_id', '') from request_keys where idempotency_key = 'press-1'`,
 	).Scan(&status, &recovered); err != nil || status == nil || *status != http.StatusCreated || recovered != message.ID {
-		t.Fatalf("the send's key after exit: status %v, recovery %q (%v), want 201 holding message %s", status, recovered, err, message.ID)
+		t.Fatalf("the send's key after exit: status %v, recovery %q (%v), want 201 holding post %s", status, recovered, err, message.ID)
 	}
 }
 
@@ -335,6 +342,11 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 		Env: map[string]string{"ENVOY_URL": listener.URL},
 	})
 	process.waitHealthy(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch's output:\n%s", process.Output.String())
+		}
+	})
 	if answer := process.send(t, http.MethodPost, "/api/v2/broadcasts",
 		`{"body":"Status before the deploy?","delivery":"btw","session_ids":["s1","s2","s3"]}`,
 		asKeyed(dispatchTestLogin, "press-1")); answer.status != http.StatusCreated {
@@ -356,12 +368,13 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 	}
 
 	rows, err := database.Pool.Query(context.Background(), `
-		select m.target, d.attempt, d.state,
+		select d.target, d.attempt, d.state,
 		       coalesce((select i.state from delivery_intents i
-		                 where i.post_kind = 'broadcast' and i.post_id = m.id and i.attempt = d.attempt), 'none')
-		from messages m join message_deliveries d on d.message_id = m.id
-		where m.broadcast_id is not null
-		order by m.target, d.attempt
+		                 where i.post_kind = 'comment' and i.post_id = d.comment_id
+		                   and i.target = d.target and i.attempt = d.attempt), 'none')
+		from comments c join comment_deliveries d on d.comment_id = c.id
+		where c.broadcast_id is not null
+		order by d.target, d.attempt
 	`)
 	if err != nil {
 		t.Fatalf("read the broadcast's attempts: %v", err)
@@ -1902,6 +1915,8 @@ type dispatchOptions struct {
 	HeldStderr      *os.File
 	Stderr          *os.File
 	BeforeStart     func(cmd *exec.Cmd, port int)
+	// WithoutStep starts the server alone, on whatever schema its database has.
+	WithoutStep bool
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -2113,6 +2128,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
+	}
+	if !options.WithoutStep {
+		if err := testdispatchstep.Run(testwait.Context(t), binary, cmd); err != nil {
+			t.Fatalf("the step before the server: %v", err)
+		}
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")

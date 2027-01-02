@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -207,21 +208,30 @@ func TestAServerThatExitsOneStillLeavesItsRateScopes(t *testing.T) {
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	_, js := githubRateHubAt(t, natsURL, 0)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
-		store.OwnerLockProtocol); err != nil {
-		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
-	}
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
 		NATSURL:    natsURL,
 		SigningKey: "a-key-the-peer-does-not-share",
-		Env:        map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickProcessHeartbeat.String()},
+		Env: map[string]string{
+			"DISPATCH_TEST_PROCESS_HEARTBEAT":          quickProcessHeartbeat.String(),
+			"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD": "1s",
+		},
 	})
-	process.waitForLoggedLine(t, 30*time.Second, registryRefusalLine)
-	process.WaitExit(t, "the registry's refusal")
-	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Fatalf("the refused process exited %d, want 1:\n%s", code, process.Output.String())
+	process.waitHealthy(t)
+	testwait.Eventually(t, "the none scope's first message", func() bool {
+		return slices.ContainsFunc(storedGitHubRates(t, js), func(item storedGitHubRate) bool {
+			return string(item.payload.ScopeKind)+"/"+item.payload.ScopeID == "none/dispatch"
+		})
+	})
+	if _, err := database.Pool.Exec(context.Background(), `
+		with gone as (delete from server_processes)
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
+		store.OwnerLockProtocol); err != nil {
+		t.Fatalf("replace the process's registration with a live peer that does not share its keys: %v", err)
+	}
+	process.WaitExit(t, "its heartbeat's refusal")
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: serve").at("ERROR")) {
+		t.Fatalf("the process that lost its registration exited %d, want 1 after an error that names why:\n%s", code, process.Output.String())
 	}
 	var last *storedGitHubRate
 	for _, item := range storedGitHubRates(t, js) {

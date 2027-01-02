@@ -1,8 +1,8 @@
 /** @stack real the real server's first Dismissed page over thousands of stored dismissals:
  *  draws a window of its rows, follows the cursor and restores a row */
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { MyRepliesResponse } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getInbox, listMyReplies } from "./api";
 import {

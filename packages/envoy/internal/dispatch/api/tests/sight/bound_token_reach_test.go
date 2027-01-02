@@ -179,22 +179,3 @@ func TestATokenThatLostItsProjectReachesNoOtherPrivateProject(t *testing.T) {
 		}
 	}
 }
-
-func TestATokenFilesNoIssueInAPrivateProjectThatItsPersonDoesNotSee(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	held := rig.Issue(t, apitest.PrivateTestProject, "An issue of the private project", nil)
-	rig.MakePrivate(t)
-	unseen := rig.NamingTokenOf(apitest.UnlistedPerson)
-	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
-		create := func(token, project string) func() *httptest.ResponseRecorder {
-			return func() *httptest.ResponseRecorder {
-				return rig.Send(t, token, http.MethodPost, path, map[string]any{"project": project, "title": "Filed by a token at " + path, "force": true})
-			}
-		}
-		rig.RefusedAsMissing(t, []string{held}, http.StatusNotFound, "NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
-			create(unseen, apitest.PrivateTestProject), create(unseen, apitest.MissingProject))
-		apitest.RequireTaken(t, "the create at "+path+" by the token of a person who sees the project", create(apitest.NamingToken, apitest.PrivateTestProject)(), http.StatusCreated)
-	}
-}

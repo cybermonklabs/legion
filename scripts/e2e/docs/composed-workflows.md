@@ -61,6 +61,8 @@ It checks that Dispatch stores the event's repository ID, pull request ID and he
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
 `nested-join` binds a parent task to a child issue whose two independent tasks start at once under the child's own team, and whose third task joins both on a protected pull request.
 The parent's waiting task must stay unready through the protected merge, then start after the child's verified close in a worktree placed at the protected head that holds the joined head and both inputs.
+A second child works on beside it, and the case fails if an architect of the tree is sent a notice that asks nothing of it.
+It writes the count of the messages to each architect, by kind, to `nested-join-architect-messages.json` in the evidence directory.
 `pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
 A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.
 Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.
@@ -119,7 +121,7 @@ The broader workflow verification also needs the protected delivery and real-age
 
 The previous Dispatch build creates the reader case's database.
 The last release that holds the covered migrations then serves on it until it has copied the delivery state of the older events, since the current build refuses a database that lacks a covered migration or that copy.
-The server built with `testhooks` migrates it forward before the case's first step.
+The `migrate` of the server built with `testhooks` moves it forward before the case's first step.
 The `issue` attribute is readable from schema 17, and this build can create it.
 The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
 The evidence records that writer beside the unchanged pinned producer's captures.

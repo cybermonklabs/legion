@@ -207,7 +207,7 @@ test("formatted agent prose localizes as one instant and keeps a split filename 
   const filename = "snapshot-2026-03-08T06:30:00Z.log";
   const markdown =
     "Set for 2026-03-08 **06:30:00 UTC**. See snapshot-**2026-03-08T06:30:00Z**.log.";
-  const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "session");
+  const source = textSourceOf("comment", COMMENT_ID, undefined, undefined, "session");
   const view = page(
     <>
       <div data-testid="heading">

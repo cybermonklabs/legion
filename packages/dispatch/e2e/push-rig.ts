@@ -182,7 +182,7 @@ export const pushTest = test.extend<{
               ...env,
               DISPATCH_E2E_SERVER_WEB_DIST: webDist,
             },
-            listeners: [cookieGate ? { ...listener, health: undefined } : listener],
+            listeners: [listener],
             logDir,
           });
         server = await start(webDistOf("a"));

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -92,6 +93,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			}
 		})
+	},
+	"DISPATCH_TEST_TABLE_COPY_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_TABLE_COPY_INTERVAL"
+		production := graphstore.StoreCopyWaits{First: 30 * time.Second, Busy: 2 * time.Second, Failed: time.Minute, Difference: time.Hour, Older: 5 * time.Second}
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{})); waits != production {
+			t.Errorf("%s unset: the copy into the graph waits %+v, want %+v", name, waits, production)
+		}
+		const short = 100 * time.Millisecond
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{name: "100ms"})); waits != (graphstore.StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short}) {
+			t.Errorf("%s=100ms: the copy into the graph waits %+v, want 100ms each time", name, waits)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
 	},
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL": func(t *testing.T) {
 		const name = "DISPATCH_TEST_VERSION_PASS_INTERVAL"
@@ -753,8 +769,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		requireBoundedTestDuration(t, name, store.SmallIndexBuildBudget, func(boot bootConfig) time.Duration { return boot.SmallIndexBuildBudget })
 		databaseURL := databaseURLOf(t, storetest.Open(t))
 		for raw, want := range map[string]time.Duration{"6s": 6 * time.Second, "": store.SmallIndexBuildBudget} {
-			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).IndexBuildBudget(); got != want {
-				t.Errorf("%s=%q: the server's store gives each migration run the budget %v, want %v", name, raw, got, want)
+			boot := resolveWith(t, map[string]string{"DATABASE_URL": databaseURL, name: raw})
+			step, err := openConfiguredStore(testwait.Context(t), boot, storeOpenOptions(boot)...)
+			if err != nil {
+				t.Fatalf("open the store of the migrate step with %s=%q: %v", name, raw, err)
+			}
+			t.Cleanup(step.Pool.Close)
+			if got := step.IndexBuildBudget(); got != want {
+				t.Errorf("%s=%q: the step's store gives its migration run the budget %v, want %v", name, raw, got, want)
 			}
 		}
 	},

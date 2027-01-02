@@ -95,8 +95,8 @@
 #                     its listener (its own Postgres stays unused), then envoy-dispatch started on
 #                     CONTINUATION_DATABASE_URL, the copy's database as its postgres user, which the
 #                     copy's instructions name and the manifest takes from the copy's Secret, with
-#                     the stack's listener as its ENVOY_URL, so route_status reads its roster, and
-#                     whose boot runs the head's migrations on the copy; no seed. Before that boot or any
+#                     the stack's listener as its ENVOY_URL, so route_status reads its roster, once
+#                     the head's migrate step has run on the copy; no seed. Before that step or any
 #                     write, in a read-only transaction (copy_preflight), the run refuses a session whose
 #                     role (current_user) is no superuser, by that name alone: the copy's login is its
 #                     Postgres pod's POSTGRES_USER, a superuser. For a superuser it names each need that
@@ -1219,8 +1219,9 @@ run_copy() {
     DISPATCH_PORT="$port" DISPATCH_WEB_DIST="$work/dispatch-home" DISPATCH_NATS_DISABLED=1 \
     ENVOY_URL="http://127.0.0.1:$listener" ENVOY_ACCOUNT_TOKEN_FILE="$LOADTEST_ROOT/run/dispatch-listener-token" \
     DISPATCH_SERVER_URL="http://127.0.0.1:$port" \
-    "$BASH" -c 'export DATABASE_URL=$(<"$1") DISPATCH_AGENT_TOKEN=$(<"$2") ENVOY_TOKEN=$(<"$3") && exec "$4"' run_copy \
-    "$pgfile" "$secrets/agent-token" "$secrets/listener-token" "$LOADTEST_ROOT/bin/envoy-dispatch" >"$log" 2>&1 &
+    "$BASH" -c 'export DATABASE_URL=$(<"$1") DISPATCH_AGENT_TOKEN=$(<"$2") ENVOY_TOKEN=$(<"$3") && exec "$4" "$5"' run_copy \
+    "$pgfile" "$secrets/agent-token" "$secrets/listener-token" \
+    "$src/packages/envoy/scripts/serve-dispatch.sh" "$LOADTEST_ROOT/bin/envoy-dispatch" >"$log" 2>&1 &
   own_dispatch=$!
   started=$SECONDS
   until curl -sf -o /dev/null "http://127.0.0.1:$port/healthz"; do

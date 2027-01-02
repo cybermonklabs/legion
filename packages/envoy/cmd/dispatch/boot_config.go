@@ -24,12 +24,10 @@ type bootConfig struct {
 	Roles                    dispatchroles.Set
 	PoolSizes                store.PoolSizes
 	ConnectionBudget         connectionBudget
-	MigrateStep              bool
 	EnvoyURL                 string
 	NATSDisabled             bool
 	NATSCredential           natscred.Credential
 	NATSSeedRead             bool
-	NATSReplicas             int
 	NativeNATSURLs           []string
 	MachineID                string
 	SettleDelay              time.Duration
@@ -95,6 +93,7 @@ type bootConfig struct {
 	deploysBootConfig
 	documentsBootConfig
 	versionsBootConfig
+	tableCopiesBootConfig
 	githubBootConfig
 	checksBootConfig
 	redeliverBootConfig
@@ -113,7 +112,7 @@ type bootConfig struct {
 	pushBootConfig
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
-	RecipientsAtCommit  bool
+	RecipientsByLookup  bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

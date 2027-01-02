@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-
+import { appKeymap, DIALOG_SCOPE } from "../../hooks/keymap";
 import {
   type AskCardActions,
   askCardLeadKeys,
   registerAskCard,
   useAskCardKeys,
 } from "../inbox/ask-card-keys";
-import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 
 export function useAskCardScope(
   root: HTMLElement | null,

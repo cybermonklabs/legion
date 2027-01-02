@@ -108,6 +108,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           data-testid="error-boundary"
           layer="failure"
           role="alert"
+          tabIndex={-1}
         >
           {words}
           <ReloadDispatch>

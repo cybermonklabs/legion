@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -69,14 +70,11 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-const insertRow = `
-	insert into near_copy_checks (id, kind, project_key, actor_kind, actor_id, issue_key, outcome, reason, force, build_commit, detail,
-		title, spec_sha256, refuse_score, nudge_score)
-	values ($1, 'ask', $2, $3, $4, $5, $6, nullif($7, ''), $6 = '` + outcomeForced + `', nullif($8, ''), $9, '', '', 0, 0)
-	on conflict (id) do nothing`
+const insertRow = issues.InsertNearCopyCheck + `nothing`
 
 func (c *Comparisons) insert(ctx context.Context, q execer, r row) (inserted bool, err error) {
-	tag, err := q.Exec(ctx, insertRow, r.id, r.project, r.who.Kind, r.who.ID, r.issue, r.outcome, r.reason, c.Build, r.detail)
+	tag, err := q.Exec(ctx, insertRow, r.id, "ask", r.project, r.who.Kind, r.who.ID, r.outcome, r.reason, r.outcome == outcomeForced, "", nil, "",
+		nil, r.issue, "[]", 0.0, 0.0, c.Build, nil, nil, r.detail)
 	if err != nil {
 		return false, fmt.Errorf("write the ask comparison %s: %w", r.id, err)
 	}

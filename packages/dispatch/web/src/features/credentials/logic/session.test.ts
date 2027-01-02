@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { CredentialSession } from "../../../api/types";
+import type { CredentialSession } from "@legion/contracts";
 import { runningAgent } from "../agent-fixture";
 import { credentialSessionLines } from "./session";
 

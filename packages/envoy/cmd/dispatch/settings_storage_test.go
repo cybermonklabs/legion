@@ -12,18 +12,11 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MIGRATE_STEP": func(t *testing.T) {
-		for _, row := range []struct {
-			env  map[string]string
-			want bool
-		}{
-			{nil, false},
-			{map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, false},
-			{map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, true},
-		} {
-			if got := resolveWith(t, row.env).MigrateStep; got != row.want {
-				t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
-			}
+		unset, on := resolveWith(t, nil), resolveWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "on"})
+		if !reflect.DeepEqual(unset, on) {
+			t.Errorf("DISPATCH_MIGRATE_STEP=on resolves to another configuration than the setting left unset: %+v, want %+v", on, unset)
 		}
+		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, "run `envoy-dispatch migrate`")
 	},
 	"DISPATCH_RECIPIENTS_AT_COMMIT": func(t *testing.T) {
 		for _, row := range []struct {
@@ -31,14 +24,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			want bool
 		}{
 			{nil, false},
-			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, false},
-			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, true},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, true},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, false},
 		} {
-			if got := resolveWith(t, row.env).RecipientsAtCommit; got != row.want {
-				t.Errorf("%v: RecipientsAtCommit = %t, want %t", row.env, got, row.want)
+			if got := resolveWith(t, row.env).RecipientsByLookup; got != row.want {
+				t.Errorf("%v: RecipientsByLookup = %t, want %t", row.env, got, row.want)
 			}
 		}
 		refusedWith(t, map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}, "DISPATCH_RECIPIENTS_AT_COMMIT")
+		var stdout, stderr bytes.Buffer
+		code := runSubcommand(t.Context(), []string{"project-owner", "WID", "olga@example.com"}, envGetter(map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}), &stdout, &stderr)
+		if printed := stdout.String() + stderr.String(); code == 0 || !strings.Contains(printed, `project-owner: DISPATCH_RECIPIENTS_AT_COMMIT="yes"`) {
+			t.Errorf("project-owner with the setting yes: exit %d and %q, want a refusal naming the setting", code, printed)
+		}
 	},
 	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
 		t.Parallel()

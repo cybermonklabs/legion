@@ -178,6 +178,13 @@ run() {
   cli "$@" >"$work/out" 2>&1 || fail "$section" "$what" "dispatch $1 exited $?: $(<"$work/out")"
 }
 
+# shellcheck disable=SC2034 # $doc_token is this function's answer, read by its caller
+read_token() {
+  run "$1" "read $2's $3" doc-read --issue "$2" --artifact "$3"
+  doc_token="$(sed -n 's/^Document token: //p' "$work/out" | tail -n 1)"
+  [[ -n "$doc_token" ]] || fail "$1" "read $2's $3" "no document token in: $(<"$work/out")"
+}
+
 
 seeded_kinds='["best-practice","boring-solution","botec","conway","first-principles","inversion","pre-mortem","reversibility","second-order","trade-off"]'
 

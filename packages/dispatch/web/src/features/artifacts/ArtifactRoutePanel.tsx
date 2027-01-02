@@ -1,7 +1,6 @@
+import type { Artifact } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { Artifact } from "../../api/types";
 import { KeptPanel } from "../../components/KeptPanel";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";

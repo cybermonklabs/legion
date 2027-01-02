@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionpath"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -61,12 +62,15 @@ func (m *sessionDelivery) readReturn(ctx context.Context, sessionID string, stay
 	return change, err
 }
 
-func accountedFor(known *session.KnownSessions, sessionID string, stay uint64) func() (bool, error) {
+func accountedFor(ctx context.Context, known *session.KnownSessions, sessionID string, stay uint64) func() (bool, error) {
 	return func() (bool, error) {
-		if known == nil {
+		if known == nil || known.BucketMissing() {
 			return false, nil
 		}
-		record, held, err := known.Lookup(sessionID)
+		record, held, err := known.Read(ctx, sessionID)
+		if errors.Is(err, session.ErrMalformedKnownSession) {
+			return false, nil
+		}
 		return held && record.Returned != nil && record.Returned.Stay == stay, err
 	}
 }
@@ -86,30 +90,36 @@ func (m *sessionDelivery) takeReturn(ctx context.Context, d *listenerDeps, sessi
 	if err != nil {
 		return err
 	}
-	_, err = d.registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, accountedFor(d.known, sessionID, stay), nil)
-	return err
+	return d.registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, accountedFor(ctx, d.known, sessionID, stay))
 }
 
-func (m *sessionDelivery) takeReturnAtRegistration(ctx context.Context, d *listenerDeps, sessionID string, asked sessionAsked) error {
+// takeReturnAtRegistration answers the stay whose topics the session's row has had, which can have no row since.
+func (m *sessionDelivery) takeReturnAtRegistration(ctx context.Context, d *listenerDeps, sessionID string, asked sessionAsked) (stay uint64, err error) {
 	if m == nil || m.paths == nil {
-		return nil
+		return 0, nil
 	}
 	if moved := asked.told.Moved; moved != nil && *moved > 0 || m.lastSide(sessionID, nil).Side == sessionpath.NotOld {
 		m.askSide(ctx, sessionID, &asked.told)
 	}
-	return m.takeReturn(ctx, d, sessionID, m.returnOf(sessionID).Stay)
+	stay = m.returnOf(sessionID).Stay
+	return stay, m.takeReturn(ctx, d, sessionID, stay)
 }
 
-func (m *sessionDelivery) takeReturnBeforeRemoval(ctx context.Context, d *listenerDeps, sessionID string) error {
+func (m *sessionDelivery) takeReturnBeforeRemoval(ctx context.Context, d *listenerDeps, sessionID string, topics []string) error {
 	if m == nil || m.paths == nil {
 		return nil
 	}
-	if last := m.lastSide(sessionID, nil); last.Side != sessionpath.Old || last.Unread {
-		if side := m.askSide(ctx, sessionID, nil); side.Side == sessionpath.NotOld && side.Lack == sessionpath.LacksRead {
-			return &sideNotKnownError{lack: side.Lack}
+	last := m.lastSide(sessionID, nil)
+	if last.Side != sessionpath.Old || last.Unread {
+		last = m.askSide(ctx, sessionID, nil)
+		if last.Side == sessionpath.NotOld && last.Lack == sessionpath.LacksRead {
+			return &sideNotKnownError{lack: last.Lack}
 		}
 	}
-	return m.takeReturn(ctx, d, sessionID, m.returnOf(sessionID).Stay)
+	if last.GoesBack && slices.ContainsFunc(topics, func(topic string) bool { return !store.TopicOfRole(topic) }) {
+		return errServedElsewhere
+	}
+	return m.takeReturn(ctx, d, sessionID, cmp.Or(last.Back.Stay, m.returnOf(sessionID).Stay))
 }
 
 func (m *sessionDelivery) settleReturn(sessionID string) {
@@ -156,7 +166,7 @@ func (m *sessionRelays) finishReturnOnce(ctx context.Context, sessionID string) 
 	if err != nil {
 		return false, err
 	}
-	if _, err := m.cfg.registry.TakeReturn(ctx, sessionID, back.Stay, change.Start.Topics, accountedFor(m.cfg.known, sessionID, back.Stay), nil); err != nil {
+	if err := m.cfg.registry.TakeReturn(ctx, sessionID, back.Stay, change.Start.Topics, accountedFor(ctx, m.cfg.known, sessionID, back.Stay)); err != nil {
 		return false, err
 	}
 	done, err := m.accountForReturn(ctx, sessionID, back, change)
@@ -280,7 +290,10 @@ func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID strin
 	stay := change.Stay()
 	if !tells {
 		err := m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) {
-			done.Told = done.Told || done.Letter == nil || owed != nil && *owed == *done.Letter
+			if !done.Told && owed != nil && done.Letter != nil && *owed == *done.Letter {
+				done.LostSince, done.WentToSince, done.Letter = time.Time{}, time.Time{}, nil
+			}
+			done.Told = done.Told || done.Letter == nil
 			waits = !done.Told
 		})
 		return waits, err
@@ -322,10 +335,18 @@ func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID strin
 	return false, m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) { done.Told = done.Letter != nil && *done.Letter == identity })
 }
 
-func letterOfReturn(sessionID string, change native.TransferChange, from, at time.Time) (letter contracts.Envelope, tells bool) {
-	lines := slices.Concat(linesOfLoss(change, from), linesOfLeft(change.Start.Back))
+func letterOfReturn(sessionID string, change native.TransferChange, mailFrom, at time.Time) (letter contracts.Envelope, tells bool) {
+	gone := linesOfTopics(sessionID, change.Start.Topics)
+	lines := slices.Concat(linesOfLoss(change, mailFrom), gone, linesOfLeft(change.Start.Back))
 	if len(lines) == 0 {
 		return contracts.Envelope{}, false
+	}
+	from, which := "", "new"
+	if len(gone) > 0 {
+		which = "all other new"
+	}
+	if namesATime(change, mailFrom) {
+		from = ", from some time before the earliest time above on"
 	}
 	return contracts.Envelope{
 		Source: "envoy", SourceEventID: id.New(), Topic: contracts.LegacyAgentSubject(sessionID), IssuedAt: at.UnixMilli(), TraceID: id.New(),
@@ -333,6 +354,6 @@ func letterOfReturn(sessionID string, change native.TransferChange, from, at tim
 		Payload: joinLines(
 			"Envoy changed how your session gets its messages back to the way it was before. On the way, some messages can have been lost or left behind:",
 			lines,
-			"Your session gets new messages as usual. To find what is missing, look at what your session follows, such as issues, pull requests and channels, from some time before the earliest time above on, and ask a sender to send again what you need."),
+			"Your session gets "+which+" messages as usual. To find what is missing, look at what your session follows, such as issues, pull requests and channels"+from+", and ask a sender to send again what you need."),
 	}, true
 }

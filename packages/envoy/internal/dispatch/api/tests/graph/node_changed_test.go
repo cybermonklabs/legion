@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,7 +104,7 @@ func TestANodeWriteBatchAppendsOneNodeChangedEvent(t *testing.T) {
 		t.Fatalf("the agent's batch appended %d node.changed events, want 1", len(logged))
 	}
 	first := logged[0]
-	under := "dispatch://" + rig.issue + "/message/" + messageID
+	under := "dispatch://" + rig.issue + "/comment/" + messageID
 	if got, want := describeAll(first.payload.Nodes), []string{
 		"proposed requirement none->proposed under " + under,
 		"proposed requirement none->proposed under " + under,
@@ -186,6 +186,7 @@ func TestANodeChangedNamesWhatTheWriteDidToEachNode(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	source := rig.source()
+	place := strings.Replace(source, "/message/", "/comment/", 1)
 	other := rig.comment("alice", map[string]any{"body": "And the retries?"})
 	last := func(name string) []string {
 		t.Helper()
@@ -203,12 +204,12 @@ func TestANodeChangedNamesWhatTheWriteDidToEachNode(t *testing.T) {
 	}
 
 	requirement := rig.requirement("alice", source)
-	want("alice writes a requirement", "accepted requirement none->settled under "+source)
+	want("alice writes a requirement", "accepted requirement none->settled under "+place)
 	check := rig.check("alice", requirement.Address)
 	want("alice writes a check", "accepted check none->settled under "+requirement.Address)
 
 	words := rig.write("alice edits the requirement's words", "alice", nodeOp("text", requirement, "text", "Writes keep the order they were sent in."))[0]
-	want("alice's edit", "edited requirement settled->settled under "+source)
+	want("alice's edit", "edited requirement settled->settled under "+place)
 	if node := nodeChangedEvents(t, rig.database, rig.issue); node[len(node)-1].payload.Nodes[0].Text != "Writes keep the order they were sent in." {
 		t.Fatalf("the edit carries %q, want the new words", node[len(node)-1].payload.Nodes[0].Text)
 	}
@@ -226,11 +227,11 @@ func TestANodeChangedNamesWhatTheWriteDidToEachNode(t *testing.T) {
 
 	agent := testserver.PersonalTokenOwnedBy(t, rig.database, "alice")
 	own := rig.requirement(agent, source)
-	want("an agent's proposal", "proposed requirement none->proposed under "+source)
+	want("an agent's proposal", "proposed requirement none->proposed under "+place)
 	edited := rig.write("the agent edits its proposal", agent, nodeOp("text", own, "text", "Writes keep their order, always."))[0]
-	want("the agent's edit", "edited requirement proposed->proposed under "+source)
+	want("the agent's edit", "edited requirement proposed->proposed under "+place)
 	rig.write("bob rejects the agent's proposal", "bob", nodeOp("delete", edited))
-	want("bob's delete of the agent's proposal", "rejected requirement proposed->gone under "+source)
+	want("bob's delete of the agent's proposal", "rejected requirement proposed->gone under "+place)
 }
 
 // The v1 settle and state routes on a requirement or a check queue their node.changed through the
@@ -283,7 +284,7 @@ func TestAStateWriteOfARequirementQueuesOneNodeChanged(t *testing.T) {
 	if len(logged) != 3 {
 		t.Fatalf("the issue holds %d node.changed events, want the agent's, the settle's and the delete's", len(logged))
 	}
-	if got, want := describeChanged(logged[1].payload.Nodes[0]), "accepted requirement proposed->settled under "+source; got != want {
+	if got, want := describeChanged(logged[1].payload.Nodes[0]), "accepted requirement proposed->settled under "+strings.Replace(source, "/message/", "/comment/", 1); got != want {
 		t.Fatalf("the settle names %q, want %q", got, want)
 	}
 	if got := logged[2].payload.Nodes[0]; got.Act != model.NodeActRejected || got.StateBefore == nil || *got.StateBefore != graphstore.StateSettled {
@@ -411,14 +412,14 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	alicesAgent := model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{Session: "ses_tree_writer02", SessionProven: true}}
 	alicesToken := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{TokenID: "tok_alice01"}}
 	alicesRun := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Agent: "pi", Run: "run_alice01"}}
-	proposal := issues.NodeSnapshotFieldsForTest{State: graphstore.StateProposed, Text: "Writes keep their order.", UnderKind: graphstore.KindMessage, UnderID: "m-1", Revision: "1", Author: agent}
+	proposal := nodes.NodeSnapshotFieldsForTest{State: graphstore.StateProposed, Text: "Writes keep their order.", UnderKind: graphstore.KindComment, UnderID: "m-1", Revision: "1", Author: agent}
 	agentsOfAlice := proposal
 	agentsOfAlice.Author = alicesAgent
 	alicesOwn := proposal
 	alicesOwn.State, alicesOwn.Author = graphstore.StateSettled, alice
 	settledProposal := proposal
 	settledProposal.State = graphstore.StateSettled
-	with := func(change func(*issues.NodeSnapshotFieldsForTest)) issues.NodeSnapshotFieldsForTest {
+	with := func(change func(*nodes.NodeSnapshotFieldsForTest)) nodes.NodeSnapshotFieldsForTest {
 		node := proposal
 		node.Revision = "2"
 		change(&node)
@@ -426,47 +427,47 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
-		was    *issues.NodeSnapshotFieldsForTest
-		now    issues.NodeSnapshotFieldsForTest
+		was    *nodes.NodeSnapshotFieldsForTest
+		now    nodes.NodeSnapshotFieldsForTest
 		writer model.Actor
 		want   string
 	}{
 		{"an agent's new node", nil, proposal, agent, model.NodeActProposed},
-		{"a person's new node", nil, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
-		{"a node created and deleted in one write", nil, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, ""},
+		{"a person's new node", nil, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
+		{"a node created and deleted in one write", nil, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, ""},
 		{"a write that left the node as it was", &proposal, proposal, alice, ""},
-		{"an agent's delete of its own proposal", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, model.NodeActWithdrawn},
-		{"a person's delete of an agent's proposal", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, model.NodeActRejected},
-		{"a person's delete at the browser of what an agent wrote with her token", &agentsOfAlice, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alice, model.NodeActRejected},
-		{"a person's delete at the browser of what she wrote at the browser", &alicesOwn, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alice, model.NodeActWithdrawn},
-		{"a person's delete with her token of what she wrote at the browser", &alicesOwn, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alicesToken, model.NodeActRejected},
-		{"a run of her command bar deleting what that run wrote", &alicesOwn, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesRun }), alicesRun, model.NodeActRejected},
-		{"that agent's delete of its own proposal", &agentsOfAlice, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alicesAgent, model.NodeActWithdrawn},
-		{"a person's accept", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
-		{"a new parent", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.UnderKind, n.UnderID = graphstore.KindComment, "c-1" }), agent, model.NodeActMoved},
-		{"a new place among its siblings alone", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Place = "a0" }), agent, model.NodeActMoved},
-		{"a settled node's new place alone", &settledProposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Place = graphstore.StateSettled, "a0" }), alice, model.NodeActMoved},
-		{"new words and a new parent", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Text, n.UnderID = "Reads see writes.", "m-2" }), agent, model.NodeActEdited},
-		{"a change of fields alone", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Fields = map[string]string{"when": "after_merge"} }), agent, model.NodeActEdited},
-		{"a change of serves alone", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.Serves = []string{"r-1"} }), agent, model.NodeActEdited},
-		{"a change of informed_by alone", &proposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.InformedBy = []string{"comment/c-1"} }), agent, model.NodeActEdited},
-		{"a delete and a restore in one write", &proposal, with(func(*issues.NodeSnapshotFieldsForTest) {}), alice, ""},
-		{"an undo of an accept and an accept in one write", &settledProposal, with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, ""},
-		{"a restore and a delete of a deleted node in one write", new(with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
-			with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, ""},
-		{"a restore, an edit and a delete of a deleted node in one write", new(with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
-			with(func(n *issues.NodeSnapshotFieldsForTest) { n.State, n.Text = graphstore.StateGone, "Reads see writes." }), alice, ""},
+		{"an agent's delete of its own proposal", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), agent, model.NodeActWithdrawn},
+		{"a person's delete of an agent's proposal", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, model.NodeActRejected},
+		{"a person's delete at the browser of what an agent wrote with her token", &agentsOfAlice, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alice, model.NodeActRejected},
+		{"a person's delete at the browser of what she wrote at the browser", &alicesOwn, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alice, model.NodeActWithdrawn},
+		{"a person's delete with her token of what she wrote at the browser", &alicesOwn, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alice }), alicesToken, model.NodeActRejected},
+		{"a run of her command bar deleting what that run wrote", &alicesOwn, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesRun }), alicesRun, model.NodeActRejected},
+		{"that agent's delete of its own proposal", &agentsOfAlice, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Author = graphstore.StateGone, alicesAgent }), alicesAgent, model.NodeActWithdrawn},
+		{"a person's accept", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, model.NodeActAccepted},
+		{"a new parent", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.UnderKind, n.UnderID = graphstore.KindComment, "c-1" }), agent, model.NodeActMoved},
+		{"a new place among its siblings alone", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.Place = "a0" }), agent, model.NodeActMoved},
+		{"a settled node's new place alone", &settledProposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Place = graphstore.StateSettled, "a0" }), alice, model.NodeActMoved},
+		{"new words and a new parent", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.Text, n.UnderID = "Reads see writes.", "m-2" }), agent, model.NodeActEdited},
+		{"a change of fields alone", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.Fields = map[string]string{"when": "after_merge"} }), agent, model.NodeActEdited},
+		{"a change of serves alone", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.Serves = []string{"r-1"} }), agent, model.NodeActEdited},
+		{"a change of informed_by alone", &proposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.InformedBy = []string{"comment/c-1"} }), agent, model.NodeActEdited},
+		{"a delete and a restore in one write", &proposal, with(func(*nodes.NodeSnapshotFieldsForTest) {}), alice, ""},
+		{"an undo of an accept and an accept in one write", &settledProposal, with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled }), alice, ""},
+		{"a restore and a delete of a deleted node in one write", new(with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
+			with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone }), alice, ""},
+		{"a restore, an edit and a delete of a deleted node in one write", new(with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Revision = graphstore.StateGone, "1" })),
+			with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State, n.Text = graphstore.StateGone, "Reads see writes." }), alice, ""},
 	} {
-		if got := issues.NodeActForTest(tc.was, tc.now, tc.writer); got != tc.want {
+		if got := nodes.NodeActForTest(tc.was, tc.now, tc.writer); got != tc.want {
 			t.Errorf("%s: act %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	settled := with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled })
-	gone := with(func(n *issues.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone })
-	if got := issues.NodeActForTest(&settled, with(func(*issues.NodeSnapshotFieldsForTest) {}), alice); got != model.NodeActProposed {
+	settled := with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateSettled })
+	gone := with(func(n *nodes.NodeSnapshotFieldsForTest) { n.State = graphstore.StateGone })
+	if got := nodes.NodeActForTest(&settled, with(func(*nodes.NodeSnapshotFieldsForTest) {}), alice); got != model.NodeActProposed {
 		t.Errorf("an undo of an accept: act %q, want proposed", got)
 	}
-	if got := issues.NodeActForTest(&gone, settled, alice); got != model.NodeActRestored {
+	if got := nodes.NodeActForTest(&gone, settled, alice); got != model.NodeActRestored {
 		t.Errorf("an undo of a delete: act %q, want restored", got)
 	}
 }
@@ -493,7 +494,7 @@ func TestAWriteThatLeavesANodeAsItWasNamesItInNoNodeChanged(t *testing.T) {
 	rig.write("alice deletes and restores a requirement and edits another in one write", "alice",
 		nodeOp("delete", live), nodeOp("restore", live), nodeOp("text", other, "text", "Every write keeps its order."))
 	logged := nodeChangedEvents(t, rig.database, rig.issue)
-	if got, want := describeAll(logged[len(logged)-1].payload.Nodes), []string{"edited requirement settled->settled under " + source}; !slices.Equal(got, want) {
+	if got, want := describeAll(logged[len(logged)-1].payload.Nodes), []string{"edited requirement settled->settled under " + strings.Replace(source, "/message/", "/comment/", 1)}; !slices.Equal(got, want) {
 		t.Errorf("control: the write that also edited another requirement names %q, want %q", got, want)
 	}
 }

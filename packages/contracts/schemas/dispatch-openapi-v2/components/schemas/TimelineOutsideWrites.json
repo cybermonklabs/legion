@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "description": "The span's first write.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "title": {
+      "description": "The session's title; null where Dispatch holds none or the reader may not see the session.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "to": {
+      "description": "The span's last write; equal to from for a single write.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "writes": {
+      "description": "The span's writes; the events that one request appends are one write.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session_id",
+    "title",
+    "from",
+    "to",
+    "writes"
+  ],
+  "type": "object"
+}

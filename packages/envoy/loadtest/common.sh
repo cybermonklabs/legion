@@ -109,16 +109,15 @@ sql_dispatch() {
 }
 
 
-PORT_KEYS=(postgres proxy proxy_stats nats nats_monitor listener dispatch pprof metrics envoy_proxy)
+PORT_KEYS=(postgres proxy proxy_stats nats nats_monitor listener dispatch pprof envoy_proxy)
 declare -A PORT_VAR=(
   [postgres]=LOADTEST_PG_PORT [proxy]=LOADTEST_PROXY_PORT [proxy_stats]=LOADTEST_PROXY_STATS_PORT
   [nats]=LOADTEST_NATS_PORT [nats_monitor]=LOADTEST_NATS_MONITOR_PORT
   [listener]=LOADTEST_LISTENER_PORT [dispatch]=LOADTEST_DISPATCH_PORT
-  [pprof]=LOADTEST_PPROF_PORT [metrics]=LOADTEST_METRICS_PORT
-  [envoy_proxy]=LOADTEST_ENVOY_PROXY_PORT
+  [pprof]=LOADTEST_PPROF_PORT [envoy_proxy]=LOADTEST_ENVOY_PROXY_PORT
 )
 declare -A PORT_OFFSET=(
-  [postgres]=0 [proxy]=1 [nats]=2 [nats_monitor]=3 [listener]=4 [dispatch]=5 [pprof]=6 [metrics]=7
+  [postgres]=0 [proxy]=1 [nats]=2 [nats_monitor]=3 [listener]=4 [dispatch]=5 [pprof]=6
   [proxy_stats]=8 [envoy_proxy]=9
 )
 PORT_BASE_DEFAULT=10000
@@ -804,7 +803,7 @@ seed_migration_check() {
     die "the seed holds $(wc -l <<<"$behind") migration(s) this build ($what) does not have, the highest $(sort -n <<<"$behind" | tail -n1), so a newer build made it (seed made by $(jq -r .build_commit "$meta")); $reseed or run a newer one"
   fi
   if [[ -n "$ahead" ]]; then
-    note "this build ($what) holds $(wc -l <<<"$ahead") migration(s) the seed lacks, the highest $(sort -n <<<"$ahead" | tail -n1). Dispatch migrates each step's copy forward at start, but does not run retired one-time fills; $reseed to measure it alone"
+    note "this build ($what) holds $(wc -l <<<"$ahead") migration(s) the seed lacks, the highest $(sort -n <<<"$ahead" | tail -n1). The migrate step before each start brings that start's copy forward, but does not run retired one-time fills; $reseed to measure it alone"
   fi
 }
 

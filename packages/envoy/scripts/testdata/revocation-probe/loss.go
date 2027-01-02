@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/lossdispatchtest"
+	"github.com/sjawhar/envoy/testdispatchstep"
 )
 
 const (
@@ -156,7 +157,7 @@ func (w *lossWorld) start(ctx context.Context, a, b *broker) error {
 		return fmt.Errorf("open Dispatch's database: %w", err)
 	}
 	standTB{}.Cleanup(w.pool.Close)
-	w.access = lossdispatchtest.On(w.pool)
+	w.access = lossdispatchtest.On(standTB{}, w.o.lossBinary, w.o.dispatchURL)
 	return nil
 }
 
@@ -209,6 +210,11 @@ func (w *lossWorld) serve(ctx context.Context, name, binary, ready string, setti
 	command := exec.Command(binary)
 	command.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, settings...)
 	command.ExtraFiles, command.Stdout, command.Stderr = []*os.File{socket}, log, log
+	if name == "dispatch" {
+		if err := testdispatchstep.Run(ctx, binary, command); err != nil {
+			return err
+		}
+	}
 	if err := command.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", name, err)
 	}

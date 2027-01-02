@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The reads that judge a check now read every result recorded for it under an owner rule that their
+  routes declare (`store.OwnerJudgesChecks`), so that on the request pool, whose statements see only
+  the rows that the caller may see, a result in a project hidden from the caller still decides. They
+  are the source of a carried result, whether a CI run replaced a result recorded while its CI job
+  had no run, whether a check is one that CI proves, the results and their retractions that a close
+  or a plan reads, the comparison of a close's checks under its lock, the failures that hold a
+  verified close or that a plan's task repairs, and the number of an attempt. A second explanation
+  of one result is refused also where the first one is hidden: the insert takes no second row. Every
+  route of these reads still runs on the system pool, where an owner rule changes no answer.
+
+  For a caller who does not see every project, the answers of these reads follow the same rule as
+  elsewhere, and how a check stands does not change. A repeat of
+  `PUT /api/v2/results/{id}/supersession` whose earlier result's row is gone is refused with 400
+  `RESULT_SUPERSESSION_INPUT`, as for a result that nobody has.
+time: 2027-01-02T01:05:00Z
+custom:
+    Issue: INFRA-10019

@@ -89,8 +89,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	}
 	boot.NativeNATSURLs, err = config.NativeNATSURLs(env.lookup)
 	problems.invalid(config.NativeNATSURLsVariable, err)
-	boot.NATSReplicas, err = natsReplicas(env)
-	problems.invalid(bus.ReplicasEnvVar, err)
 	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
 	if !boot.NATSDisabled && boot.MachineID != "" {
 		if refusal := natsgrant.DispatchMachineIDRefusal(boot.MachineID); refusal != "" {
@@ -108,6 +106,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
 	boot = collectBootVersionsCore(env, boot, problems)
+	boot = collectBootTableCopies(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
 	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)
@@ -189,19 +188,6 @@ func roleHolderWindows(env settingValues, problems *settingProblems) roleresolut
 	}
 	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
 	return roleresolution.Windows{Live: live, Horizon: horizon}
-}
-
-var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}
-
-func natsReplicas(env settingValues) (int, error) {
-	replicas, set, err := integerSetting(env, bus.ReplicasEnvVar)
-	switch {
-	case err != nil:
-		return 0, err
-	case !set:
-		return 1, nil
-	}
-	return int(replicas), nil
 }
 
 func resolveNATSCredential(env settingValues) (cred natscred.Credential, seedRead bool, err *settingFileError) {

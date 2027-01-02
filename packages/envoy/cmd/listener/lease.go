@@ -655,7 +655,13 @@ func (l *lease) Disconnect() <-chan struct{} {
 func (l *lease) releasedWithStaleBinding() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.releasedRev != 0 && l.released.StaleBinding
+	return l.releasedRev != 0 && l.released.StaleBinding && !l.drainedUnbound
+}
+
+func (l *lease) owesDrainedClear() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.drained && l.releasedRev != 0
 }
 
 func (l *lease) clearDrained(ctx context.Context) error {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -291,6 +293,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 type releasePassFixture struct{ name, change, table, verb, when, missing string }
 
 var releasePassFixtures = []releasePassFixture{
+	{"moved-posts-copy", `update moved_posts_copy set done = false`, "moved_posts_copy", "update", "", "pass moved-posts-copy"},
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
@@ -490,6 +493,210 @@ func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
 	}
 }
 
+func copiedPostsBase(t *testing.T) *store.Store {
+	t.Helper()
+	base := storetest.MovedPostsBaseMigration
+	db := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (copiedPostsBase)", base), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		defer database.Pool.Close()
+		return storetest.MigrateThrough(ctx, database, base)
+	})
+	migrateSQL(t, db, migrateProject)
+	return db
+}
+
+func indexBasePost(t *testing.T, db *store.Store, id string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the base's index of message %s: %v", id, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := storetest.IndexBaseMessage(ctx, tx, id, time.Now(), text.Origins{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the base's index of message %s: %v", id, err)
+	}
+}
+
+func copiedQueue(t *testing.T, db *store.Store, post string) []int32 {
+	t.Helper()
+	return migrateRead[[]int32](t, db, `
+		select coalesce(array_agg(revision order by revision), '{}') from comment_block_texts_owed where comment_id = $1`, post)
+}
+
+func copiedTexts(t *testing.T, db *store.Store, post string, revision int) int {
+	t.Helper()
+	return migrateRead[int](t, db, `
+		select count(*) from comment_block_texts where comment_id = $1 and revision = $2`, post, revision)
+}
+
+func copiedSecondSection(t *testing.T, db *store.Store, post string, revision int) *string {
+	t.Helper()
+	return migrateRead[*string](t, db, `
+		select (select t.text from comment_blocks b
+		        join comment_block_texts t on t.comment_id = b.comment_id and t.block_id = b.block_id
+		        where b.comment_id = $1 and b.position = 3 and t.revision = $2)`, post, revision)
+}
+
+// TestTheMigrateStepDrainsTheCopiedBlockTexts applies this release's migrations over a base
+// database holding moved posts the base indexed, so the copy's record starts not done, and runs
+// every step of the copy (store.CopyMovedPosts), which queues revision 1 of each post with no text
+// recorded and leaves the record not done. Drained: with a base edit of one post after the copy,
+// envoy-dispatch migrate exits 0, each post's revision 1 holds a text for each of its blocks, the
+// edited one's from the body its edit kept, and the copy is done. The drain failed: the copy's
+// release pass (copyMovedPosts) returns the error and leaves the copy not done, and its next run
+// drains the posts and marks it. Done with the queue dropped: migrate exits 0, and the test server's
+// Postgres log gains no line of a read of the dropped queue.
+//
+// Production change that fails it: no drain in the pass (no text at revision 1); a pass that marks
+// the copy done after a drain that failed (a post's texts are never recorded); or a pass that drains
+// when the copy is already done (the dropped queue's read is logged).
+func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
+	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
+	const kept, edited = "00000000-0000-4000-8000-000000000081", "00000000-0000-4000-8000-000000000082"
+	copyDone := func(t *testing.T, db *store.Store) bool {
+		t.Helper()
+		return migrateRead[bool](t, db, `select done from moved_posts_copy`)
+	}
+	copied := func(t *testing.T, posts ...string) *store.Store {
+		t.Helper()
+		db := copiedPostsBase(t)
+		for _, id := range posts {
+			migrateSQL(t, db, `
+				insert into messages (id, issue_key, author, body) values ($1, 'REL-1', '{"kind":"user","id":"alice"}', $2)`, id, body)
+			indexBasePost(t, db, id)
+		}
+		if err := db.Migrate(testwait.Context(t)); err != nil {
+			t.Fatalf("apply this release's migrations over the base's posts: %v", err)
+		}
+		if done, err := store.CopyMovedPosts(testwait.Context(t), db.Pool, store.MovedPostsCopy{}); err != nil || done {
+			t.Fatalf("run every step of the copy: done %t, %v; want the steps run over the base's posts", done, err)
+		}
+		if copyDone(t, db) {
+			t.Fatal("every step of the copy ran and the copy is done, want it left for the pass to mark after its drain")
+		}
+		for _, id := range posts {
+			if queued, recorded := copiedQueue(t, db, id), copiedTexts(t, db, id, 1); !slices.Equal(queued, []int32{1}) || recorded != 0 {
+				t.Fatalf("after the copy %s queues the revisions %v and records %d texts at revision 1, want revision 1 queued and no text", id, queued, recorded)
+			}
+		}
+		return db
+	}
+	t.Run("drained", func(t *testing.T) {
+		db := copied(t, kept, edited)
+		const edit = "The second section, edited by the base."
+		migrateSQL(t, db, `
+			insert into post_body_history (message_id, body, edited_by)
+			select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1`, edited)
+		migrateSQL(t, db, `update messages set body = $2, edited_at = now() where id = $1`,
+			edited, strings.Replace(body, "The second section.", edit, 1))
+		indexBasePost(t, db, edited)
+		if queued := copiedQueue(t, db, edited); !slices.Equal(queued, []int32{1}) {
+			t.Fatalf("the base edit after the copy left the revisions %v of its post queued, want 1 alone", queued)
+		}
+
+		releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
+		for _, id := range []string{kept, edited} {
+			live := migrateRead[int](t, db, `select count(*) from comment_blocks where comment_id = $1 and removed_at is null`, id)
+			if recorded := copiedTexts(t, db, id, 1); recorded != live {
+				t.Errorf("migrate recorded %d texts of %s at revision 1, want one for each of its %d blocks", recorded, id, live)
+			}
+			if got := copiedSecondSection(t, db, id, 1); got == nil || *got != "The second section." {
+				t.Errorf("the second section of %s reads %v at revision 1, want the copied body's text", id, got)
+			}
+		}
+		for _, id := range []string{kept, edited} {
+			if queued := copiedQueue(t, db, id); len(queued) != 0 {
+				t.Errorf("after migrate the revisions %v of %s stay queued, want none", queued, id)
+			}
+		}
+		if !copyDone(t, db) {
+			t.Error("after migrate the copy is not done")
+		}
+	})
+	t.Run("the drain failed", func(t *testing.T) {
+		db := copied(t, kept)
+		migrateSQL(t, db, `alter table comment_block_texts rename to comment_block_texts_away`)
+		if err := copyMovedPosts(testwait.Context(t), db); err == nil {
+			t.Error("the copy's release pass answered no error for a drain that failed")
+		}
+		migrateSQL(t, db, `alter table comment_block_texts_away rename to comment_block_texts`)
+		if queued := copiedQueue(t, db, kept); !slices.Equal(queued, []int32{1}) || copyDone(t, db) {
+			t.Errorf("after a drain that failed the post queues the revisions %v and the copy is done %t, want revision 1 queued and not done", queued, copyDone(t, db))
+		}
+		if err := copyMovedPosts(testwait.Context(t), db); err != nil {
+			t.Errorf("the pass's next run: %v", err)
+		}
+		if queued, recorded := copiedQueue(t, db, kept), copiedTexts(t, db, kept, 1); len(queued) != 0 || recorded == 0 || !copyDone(t, db) {
+			t.Errorf("after the next run the post queues %v and records %d texts, and the copy is done %t; want its texts recorded and the copy done", queued, recorded, copyDone(t, db))
+		}
+	})
+	t.Run("done with the queue dropped", func(t *testing.T) {
+		db := copied(t, kept)
+		if err := store.MarkMovedPostsCopyDone(testwait.Context(t), db.Pool); err != nil {
+			t.Fatal(err)
+		}
+		migrateSQL(t, db, `drop table comment_block_texts_owed`)
+		logPath, logFrom := droppedSchemaPostgresLog(t, db)
+		releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
+		lines := droppedSchemaLogLines(t, logPath)
+		if logFrom > len(lines) {
+			logFrom = 0
+		}
+		for _, line := range lines[logFrom:] {
+			if strings.Contains(line, `relation "comment_block_texts_owed" does not exist`) {
+				t.Errorf("migrate over a done copy read the dropped texts queue: %s", line)
+			}
+		}
+	})
+}
+
+// TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages runs the pass over posts
+// the base's worker had filed, with no worker running, so the queue holds each copied comment. A
+// trigger only the test installs fails the delete of a message's row whose comment has none.
+func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := copiedPostsBase(t)
+	const posts = 40
+	migrateSQL(t, db, `
+		insert into messages (issue_key, author, body)
+		select 'REL-1', '{"kind":"user","id":"alice"}', 'Fathom ' || n from generate_series(1, $1::int) n`, posts)
+	migrateSQL(t, db, `
+		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+		select 'message', id::text, 'REL', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
+	migrateSQL(t, db, `delete from search_items_queue`)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations over the base's posts: %v", err)
+	}
+	migrateSQL(t, db, `
+		create function found_by_its_words() returns trigger language plpgsql as $$
+		begin
+		  if not exists (select from search_items s where s.kind = 'comment' and s.id = old.id) then
+		    raise exception 'post % has no row of either kind', old.id;
+		  end if;
+		  return old;
+		end $$`)
+	migrateSQL(t, db, `
+		create trigger found_by_its_words before delete on search_items
+		for each row when (old.kind = 'message') execute function found_by_its_words()`)
+	if err := copyMovedPosts(ctx, db); err != nil {
+		t.Fatalf("the copy's release pass: %v", err)
+	}
+	if got, want := migrateRead[string](t, db, `
+		select string_agg(kind || ' ' || n, ', ' order by kind) from (
+			select kind, count(*) n from search_items where text like 'Fathom %' group by kind) k`), fmt.Sprintf("comment %d", posts); got != want {
+		t.Errorf("after the pass the posts' rows are %q, want %q", got, want)
+	}
+}
+
 func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {
 	t.Helper()
 	return cmdtest.Start(t, strings.Join(args, " "), releaseCommand(t, env, args...))
@@ -629,6 +836,7 @@ func TestAMigrateKilledWhileItCopiesWhatMessagesKnowGoesOnWhereItStopped(t *test
 	db := storetest.Open(t)
 	ctx := testwait.Context(t)
 	for _, statement := range []string{
+		`alter table messages disable trigger write_comment_of_message`,
 		`insert into messages (author, body, target, created_at) select '{"kind":"user","id":"carol"}', 'Words.', 'session:an-agent', now() - interval '1 hour' + n * interval '1 second'
 			from generate_series(1, ` + strconv.Itoa(posts) + `) n`,
 		`create table test_written (id uuid not null)`,
@@ -694,6 +902,7 @@ func TestAMigrateGoesOnPastAPostThatMeetsItsTimeLimit(t *testing.T) {
 	const posts, held = store.MovedPostWritersBatch + 10, 30
 	db := storetest.Open(t)
 	ctx := testwait.Context(t)
+	migrateSQL(t, db, `alter table messages disable trigger write_comment_of_message`)
 	migrateSQL(t, db, `insert into messages (author, body, target, created_at) select '{"kind":"user","id":"carol"}', 'Words.', 'session:an-agent', now() - interval '1 hour' + n * interval '1 second'
 		from generate_series(1, `+strconv.Itoa(posts)+`) n`)
 	if err := storetest.RunScript(ctx, db.Pool, `begin; set local session_replication_role = replica;

@@ -232,7 +232,7 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	var order, returnedAt atomic.Int64
 	front := &heldAnswer{order: &order, answering: make(chan struct{}), release: make(chan struct{})}
 	state := &startupState{boot: boot, met: metrics.New()}
-	handler := dispatchHandler(router, state.met, served, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil)
+	handler := dispatchHandler(router, state.met, served, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	server := state.httpServer(front.wrap(handler), nil)
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -506,7 +506,7 @@ func readHeldWriteSettings(ctx context.Context, conn *pgx.Conn, before []*pgx.Qu
 			}
 		}()
 		for _, queued := range before {
-			if queued.SQL != store.SaveStatementTimeout && queued.SQL != store.LiftDefaultStatementTimeout {
+			if !strings.HasPrefix(queued.SQL, "select pg_catalog.set_config(") {
 				return fmt.Errorf("the lock statement's batch sends %q before it, which this reading does not run again", queued.SQL)
 			}
 			if _, err := conn.Exec(ctx, queued.SQL, queued.Arguments...); err != nil {

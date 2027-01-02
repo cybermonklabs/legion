@@ -21,11 +21,12 @@ var searchRanksBM25Want = logLine(searchRanksBM25Line).where("pg_textsearch", fu
 	return ok
 })
 
-func (p *dispatchProcess) requireBM25BeforeListening(t *testing.T) {
+func (p *dispatchProcess) requireBM25BeforeServing(t *testing.T) {
 	t.Helper()
-	ranks, listens := p.logIndex(searchRanksBM25Want), p.logIndex(p.listeningWant())
-	if ranks < 0 || listens < 0 || ranks > listens {
-		t.Errorf("the line %q stands at %d of the boot's output and its listening line at %d; want BM25 before it listens:\n%s", searchRanksBM25Line, ranks, listens, p.Output)
+	p.awaitLoggedLine(t, gateOpenedLine)
+	ranks, serves := p.logIndex(searchRanksBM25Want), p.logIndex(gateOpenedLine)
+	if ranks < 0 || serves < 0 || ranks > serves {
+		t.Errorf("the line %q stands at %d of the boot's output and its readiness gate opens at %d; want BM25 before it serves:\n%s", searchRanksBM25Line, ranks, serves, p.Output)
 	}
 }
 
@@ -67,12 +68,12 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 		`insert into messages (id, issue_key, author, body) values ('`+message+`', 'RANK-1', '{"kind":"user","id":"alice"}', 'The lantern was lit at dusk.')`)
 	const noted = "saved-before-the-boot"
 	execForTest(t, session, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		values ('message', '`+noted+`', now(), 'message', '`+noted+`', 'a note', to_tsvector('english', 'a note'))`)
-	items := []rankedItem{{Kind: "issue", ID: "RANK-1"}, {Kind: "message", ID: message}}
+		values ('comment', '`+noted+`', now(), 'comment', '`+noted+`', 'a note', to_tsvector('english', 'a note'))`)
+	items := []rankedItem{{Kind: "issue", ID: "RANK-1"}, {Kind: "comment", ID: message}}
 
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})
 	process.waitHealthy(t)
-	process.requireBM25BeforeListening(t)
+	process.requireBM25BeforeServing(t)
 	requireReadPath(t, session, process.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "wide", "narrow")
 	process.requireNoBuiltinRanking(t)
 	process.stopped(t)
@@ -101,13 +102,12 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	holdKey(t, session, store.SearchIndexLockKey)
 	building := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, Env: backgroundBuild})
 	building.waitHealthy(t)
-	building.requireBM25BeforeListening(t)
+	building.requireBM25BeforeServing(t)
 	requireReadPath(t, session, building.awaitRankedItems(t, "/api/v1/search", rankedKeywords, contracts.SearchDegradedIndexesBuilding, items), "wide", "narrow")
 
 	execForTest(t, session, "drop index search_items_bm25")
 	answer := building.rankedSearch(t, "/api/v1/search", rankedKeywords)
-	found, want := answer.ids(), []string{message, "RANK-1"}
-	slices.Sort(found)
+	found, want := answer.ids(), []string{"RANK-1"}
 	if answer.status != http.StatusOK || answer.Degraded != contracts.SearchDegradedIndexesBuilding || !slices.Equal(found, want) {
 		t.Fatalf("with search_items_bm25 and the comments' index missing a search answers %+v, want 200 marked %q with %q alone", answer, contracts.SearchDegradedIndexesBuilding, want)
 	}

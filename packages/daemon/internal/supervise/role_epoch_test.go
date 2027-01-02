@@ -163,6 +163,23 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		r.wantKeptThrough(len(r.calls("Spawn")))
 	})
 
+	t.Run("a fresh session of an agent that runs, a newer holder seen between the question and the write", func(t *testing.T) {
+		r := newClearRig(t, 5)
+		r.store.epochRead = func() {
+			r.store.epochRead = func() { r.store.epochs[string(r.token)], r.store.epochRead = 6, nil }
+		}
+		err := r.handle(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) {
+			t.Fatalf("the fresh session = %v, want the refusal of a clear that waits for the role", err)
+		}
+		if c := r.claim(); c.State != StateQueued || c.Locator != nil {
+			t.Fatalf("UNKNOWN: the refused fresh session left the claim %s with the process %+v, so its agent was not ended before the clear", c.State, c.Locator)
+		}
+		r.wantSuperseded(5, 6)
+		r.wantKeptThrough(len(r.calls("Spawn")))
+	})
+
 	t.Run("a retry in a new session, on an answer below the epoch seen", func(t *testing.T) {
 		r := newClearRig(t, 5)
 		r.must(RequestEnd{Claim: r.token})

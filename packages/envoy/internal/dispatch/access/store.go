@@ -91,8 +91,8 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), and never a row lock on projects. It
-// answers the project's owner as tx reads it in the statement after that lock, nil for a project
+// (store.LockOwner), then the project's row, in which the write's events are numbered. It
+// answers the project's owner as tx reads it in the statement after these locks, nil for a project
 // with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
 // group are sound only after it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
@@ -115,6 +115,9 @@ func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed stri
 		}
 	}
 	if err := lockProject(ctx, tx, key); err != nil {
+		return nil, err
+	}
+	if err := events.LockProjectRows(ctx, tx, key); err != nil {
 		return nil, err
 	}
 	return ReadOwner(ctx, tx, key)
@@ -265,7 +268,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 
 // GiveOwnerless gives project key to owner, as SetOwner does, when the project still has no owner
 // under its owner lock, and writes nothing where it has one by then, or no longer exists. It is the
-// boot's fill (projectowners.EnsureProjectOwners): a project the access migration left with no owner goes to
+// owner pass of envoy-dispatch migrate (projectowners.EnsureProjectOwners): a project the access migration left with no owner goes to
 // DISPATCH_PROJECT_OWNER_FALLBACK's full member, with the same project.access_changed event and
 // project_access_changes record an operator's `envoy-dispatch project-owner` writes. It answers
 // that event, the zero event where it wrote nothing, for the caller to record once tx commits.

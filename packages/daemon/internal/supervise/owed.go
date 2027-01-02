@@ -46,6 +46,8 @@ func (m *Machine) WriteOwedTaskStartRefusal(ctx context.Context, generation uint
 type owedReport struct {
 	state ClaimState
 	claim Claim
+	// ifOver makes the report only where the write that lands leaves the claim over (overWrite), with that mark.
+	ifOver bool
 }
 
 const owedWriteLine = "supervise: a claim write the database did not take"
@@ -222,6 +224,12 @@ func (m *Machine) makeOwedReports(reports []owedReport) {
 				"state", r.state, "generation", r.claim.Generation)
 			continue
 		}
+		if r.ifOver {
+			if !ClaimOver(&m.claim) {
+				continue
+			}
+			r.claim.Over = true
+		}
 		m.report(r.claim, r.state)
 	}
 }
@@ -265,6 +273,7 @@ const (
 	RuleWorkRevision  = "work-revision"
 	RulePauseStop     = "pause-stop"
 	RuleOtherDelivery = "other-delivery"
+	RuleStaleWriter   = "stale-writer"
 )
 
 var errWritesWait = errors.New("supervise: the claim's writes wait out the probe interval after a refused write")

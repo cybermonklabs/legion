@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -63,8 +66,10 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	if cfg.Dispatch != nil {
 		serverURL = cfg.Dispatch.ServerURL
 	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if err := migrateRelease(ctx, boot, serverURL, stdout); err != nil {
-		printCommandOutput(stderr, "migrate: %v\n", err)
+		printCommandOutput(stderr, "migrate: %s\n", withPostgresHint(err))
 		return 1
 	}
 	return 0
@@ -97,12 +102,12 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
-	broker := newBroker(boot)
+	broker := newBroker(boot.RecipientsByLookup)
 	env := releasePassEnv{
 		Database: database, Build: build,
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		Events:               broker,
-		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
+		DashboardTimeout:     dashboardPublishTimeout,
 	}
 	rule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
@@ -146,10 +151,27 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("stopped before the release build %s was complete: %w", build, err)
+	}
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {
 		return fmt.Errorf("write the release completion message: %w", err)
 	}
 	return nil
+}
+
+func copyMovedPosts(ctx context.Context, database *store.Store) error {
+	done, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+	if err != nil || done {
+		return err
+	}
+	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
+		return err
+	}
+	if _, err := database.FileMovedPosts(ctx); err != nil {
+		return err
+	}
+	return store.MarkMovedPostsCopyDone(ctx, database.Pool)
 }
 
 func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -425,7 +426,7 @@ func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
 func dispatchPublicReads(t *testing.T, store *telemetrytest.Store) {
 	// read counts the rows of project in view as login, those filter keeps; a project view is read
 	// over the fixture's window.
-	read := func(login telemetry.Login, view, project, filter string) int {
+	read := func(login eventstoreaccess.Login, view, project, filter string) int {
 		t.Helper()
 		query := "SELECT count() FROM events." + view + " WHERE project = '" + project + "'" + filter
 		if strings.HasPrefix(view, "project_") {

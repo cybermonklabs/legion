@@ -1,7 +1,8 @@
 /** @stack real Issues, the board and Inbox draw each list part's mark from the issues, asks and
  *  claims this file seeds through Dispatch */
+
+import type { Ask, Comment, Issue } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
-import type { Ask, Comment, Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -391,7 +392,14 @@ async function expectRecordHeadNamesNoUrgency(
     true
   );
   const head = card.locator("[data-ask-card-head]");
-  await expect(head.locator("[data-ask-state]"), "the head names the ask's state").toBeVisible();
+  if (seeded.state === "answered") {
+    await expect(
+      head.locator("[data-ask-state]"),
+      "the head names no end word while the card shows the answer"
+    ).toHaveCount(0);
+  } else {
+    await expect(head.locator("[data-ask-state]"), "the head names the ask's state").toBeVisible();
+  }
   await expect(
     listForm(head, "urgency", "head"),
     "a completed ask's head names no urgency"

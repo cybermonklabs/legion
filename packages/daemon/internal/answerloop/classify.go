@@ -344,6 +344,9 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 	switch {
 	case event.Type == "message.created" && event.Delivery != nil:
 		o.Kind, o.MessageID, o.Attempt, o.Ref = KindMessage, p.ID, event.Delivery.Attempt, itemRef(issue, "message", p.ID)
+		if p.Target != nil {
+			o.Target = *p.Target
+		}
 		if issue == "" {
 			o.Where = "a message on the agent's Dispatch conversation page"
 		} else {

@@ -29,8 +29,8 @@
 #   message-direct-during-registration
 #                              a message left pending, the server restarted while a live peer it
 #                              does not share keys with holds it at admission, and a second
-#                              message sent while it waits: no publisher hold and no send before
-#                              admission, then one copy of each
+#                              message sent while it waits and on each 503 until it is ready: no
+#                              publisher hold and no send before admission, then one copy of each
 #   message-direct-killed      the same as message-direct with the server SIGKILLed on its answer:
 #                              still one copy
 #   broadcast                  a broadcast to both sessions: one copy each
@@ -404,8 +404,8 @@ if [ -n "$timing" ]; then begin timing; else begin cases; fi
 # The server's port is one keeper's for the whole run (lib/rig.sh's keep_port): the driver kills
 # the server and starts it again about nine times, and each start serves on a copy of that one
 # listening socket (held-port.py exec --from, DISPATCH_LISTEN_FD), so nothing else can take the
-# port between two servers. Between them the port still listens and nothing answers, so every poll
-# of it carries a timeout.
+# port between two servers. Between them the keeper resets each connection, so a poll of a stopped
+# server fails at once.
 keep_port dispatch_keeper dispatch_port
 # The server's whole environment, which the driver starts it with and nothing else: no envoy.json,
 # data directory or AWS profile of the caller's is read, and the person every write names is the
@@ -483,6 +483,7 @@ status=0
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=$work/logs/role-service.log \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=$work/role-service.pid \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=$work/role-service-nats-token \
+    DELIVERY_INTENTS_E2E_SERVE_DISPATCH=$root/packages/envoy/scripts/serve-dispatch.sh \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
     bun --no-env-file "$driver" "$dispatch_url" "$nats_url" "$listener_url"
 ) || status=$?

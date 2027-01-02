@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A search of the present no longer looks up in the graph's store whether each issue, document,
+  question, comment or message it reads, or a block of a question, comment or message, is reserved
+  for its author, because Dispatch stores none of these kinds that way. What a search answers stays
+  the same. It still makes the test for a document's block, now on the small index of the nodes that
+  are not visible to their whole project. A search at a past time keeps every test. If someone wrote
+  a row of one of these kinds into `graph_nodes` by hand with the visibility `author`, a search of the
+  present would show that item to everybody who may read its project.
+time: 2027-01-01T18:20:00Z
+custom:
+    Issue: INFRA-7302

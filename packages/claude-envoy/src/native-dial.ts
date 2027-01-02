@@ -40,7 +40,7 @@ export function nativeDial(
           broker: brokerNatsCredential(process.env, served, undefined, undefined, tokens),
         },
       }
-      const relay = await dialChannelNats(dialledFor, name, warn, connect, signal)
+      const relay = await dialChannelNats(dialledFor, () => served, name, warn, connect, signal)
       let stop = relay.stop
       return {
         connection: relay.connection,

@@ -135,18 +135,15 @@ func appliedTextRefusal(m pgmigrate.Migration, applied string) string {
 	return "version " + version + " is recorded as " + m.RecordedIdentity().String() + ", which this build's file of version " + version + ", " + m.Identity().String() + declared + ", accepts, but the text applied under it has sha256 " + applied
 }
 
-func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
+func refusedMigrate(t *testing.T, url string, binary twoBuildExecutable, which string, wants ...string) {
 	t.Helper()
-	options := b.options(nil)
-	options.Binary = binary
-	refused := startDispatchProcessWith(t, url, options)
-	refused.WaitExit(t, which)
-	output := refused.Output.String()
-	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Errorf("%s exited %d; want 1, a refusal", which, code)
-	}
-	if !strings.Contains(output, want) {
-		t.Errorf("%s: the output does not say %q:\n%s", which, want, output)
+	step := startLaneMigrate(t, binary, url, lanePage(t), nil)
+	finishLaneMigrate(t, step, 1)
+	output := step.Output.String()
+	for _, want := range wants {
+		if !strings.Contains(output, want) {
+			t.Errorf("%s: the migrate step does not say %q:\n%s", which, want, output)
+		}
 	}
 }
 
@@ -194,7 +191,7 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	if _, err := b.database.Pool.Exec(ctx, "update schema_migrations set checksum = $1 where version = $2", pgmigrate.Checksum(edited), release.Version); err != nil {
 		t.Fatalf("control: move the row to N+1's identity: %v", err)
 	}
-	refusedBoot(t, b, b.databaseURL(t), b.executable.path, "control: release N over the moved row",
+	refusedMigrate(t, b.databaseURL(t), b.executable, "control: release N over the moved row",
 		"migrations refused, none applied: version "+strconv.Itoa(release.Version)+" is recorded as "+first.Name+" sha256:"+pgmigrate.Checksum(edited))
 }
 
@@ -274,18 +271,11 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Fatalf("control: record the edit's own text of %s: %v", file.release.Name, err)
 		}
 	}
-	options.Binary = current.path
-	refused := startDispatchProcessWith(t, fresh, options)
-	refused.WaitExit(t, "control: release N over rows that record N+1's own texts")
-	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Errorf("control: release N exited %d over rows that record N+1's own texts; want 1, a refusal", code)
-	}
-	output := refused.Output.String()
+	refusals := make([]string, 0, len(files))
 	for _, file := range files {
-		if want := appliedTextRefusal(file.release, pgmigrate.Checksum(file.edited)); !strings.Contains(output, want) {
-			t.Errorf("control: release N's refusal does not say %q:\n%s", want, output)
-		}
+		refusals = append(refusals, appliedTextRefusal(file.release, pgmigrate.Checksum(file.edited)))
 	}
+	refusedMigrate(t, fresh, current, "control: release N over rows that record N+1's own texts", refusals...)
 }
 
 func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {

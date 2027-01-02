@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -278,7 +279,7 @@ func TestEachKindOfSessionHasTheOwnerThatItsTokensTradeFixed(t *testing.T) {
 			{"registered by a listed account that is no daemon", otherAccount, "worker-2", ""},
 		} {
 			key, uid := newKey(t), "pod-uid-of-"+row.session
-			if _, err := f.provider.RegisterPodSession(t.Context(), row.registrar, oauthstore.PodEvidence{Account: account, Issuer: f.cluster.URL()}, uid, row.session, "", 0); err != nil {
+			if _, err := f.provider.RegisterPodSession(t.Context(), row.registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account, Issuer: f.cluster.URL()}, uid, row.session, "", 0); err != nil {
 				t.Fatalf("%s: %v", row.name, err)
 			}
 			trade := narrowingTrade{form: exchangeForm(f.podTokenOf(t, account, uid), oauthwire.SubjectTokenTypeKubernetes, row.session), key: key}
@@ -307,7 +308,7 @@ func TestEachKindOfSessionHasTheOwnerThatItsTokensTradeFixed(t *testing.T) {
 			{otherAccount, "pane-2", `["` + otherProject + `"]`, "", "person:" + otherPerson, "named:" + otherProject + ":" + otherPerson},
 		} {
 			key, machine := newKey(t), kubernetes.Principal(row.machine)
-			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, row.session, thumbprint(t, key), 1); err != nil {
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, row.session, thumbprint(t, key), 1); err != nil {
 				t.Fatal(err)
 			}
 			trade := narrowingTrade{form: exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, row.session), key: key}
@@ -326,7 +327,7 @@ func TestATokenKeepsTheAuthorityOfItsTrade(t *testing.T) {
 	t.Parallel()
 	f, key := newExchangeFixture(t, func(*oauth.Config) {}), newKey(t)
 	const session, uid = "legion-acme-acme-1-planner", "pod-uid-planner"
-	if _, err := f.provider.RegisterPodSession(t.Context(), daemonAccount, oauthstore.PodEvidence{Account: account}, uid, session, "", 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(t.Context(), daemonAccount, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, uid, session, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	trade := narrowingTrade{form: exchangeForm(f.podTokenOf(t, account, uid), oauthwire.SubjectTokenTypeKubernetes, session), key: key}

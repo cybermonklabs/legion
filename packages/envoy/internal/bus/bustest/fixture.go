@@ -45,15 +45,23 @@ func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
 }
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
+	return provisionDeclaredBucket(js, topology.PrivateProjectsBucket, replicas)
+}
+
+func ProvisionWebhookRedelivery(js natsgo.JetStreamContext, replicas int) error {
+	return provisionDeclaredBucket(js, topology.WebhookRedeliveryBucket, replicas)
+}
+
+func provisionDeclaredBucket(js natsgo.JetStreamContext, bucket string, replicas int) error {
 	for _, row := range topology.Declared() {
-		if row.Name() == "KV_"+topology.PrivateProjectsBucket {
+		if row.Name() == "KV_"+bucket {
 			config := row.Config()
 			config.Replicas = replicas
 			_, err := js.AddStream(&config)
 			return err
 		}
 	}
-	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
+	return fmt.Errorf("topology does not declare %s", bucket)
 }
 
 func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -119,12 +120,12 @@ func (world sightWorld) readers() []string {
 	return []string{sightMember, sightHiddenAgentReader, sightLimitedReader, sightLimitedAgentReader, sightLimitedNoListReader, sightLimitedTokenReader, sightLimitedUnseeingReader}
 }
 
-func (world sightWorld) fixture(t *testing.T, rig *testserver.BrokerTokenRig, seed func(*testserver.SightFixture)) *testserver.SightFixture {
+func (world sightWorld) fixture(t *testing.T, rig *testserver.BrokerTokenRig, seed func(*routedrives.SightFixture)) *routedrives.SightFixture {
 	t.Helper()
 	if world == sightWhilePrivate {
-		return testserver.SightFixtureOn(t, rig, seed)
+		return routedrives.SightFixtureOn(t, rig, seed)
 	}
-	return testserver.SightFixtureWhilePublicOn(t, rig, seed)
+	return routedrives.SightFixtureWhilePublicOn(t, rig, seed)
 }
 
 func (world sightWorld) agentsPerson() string {
@@ -183,6 +184,7 @@ func (w *sightWalk) admitLimited() {
 	w.member = sightCaller{who: sightMember, login: apitest.SightControl}
 	w.hiddenAgent = sightCaller{who: sightHiddenAgentReader, agent: &w.f.HiddenAgent}
 	w.outsider = sightCaller{who: sightLimitedReader, login: person, limited: true}
+	apitest.SeedSession(w.t, w.tour.Database, "session-of-"+sightLimitedReader, apitest.SightSeen)
 	w.agent = sightCaller{who: sightLimitedAgentReader, agent: w.agentOf("session-of-limited-1", person, apitest.SightSeen), limited: true}
 	w.noList = sightCaller{who: sightLimitedNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}, limited: true}
 	w.unseeing = sightCaller{who: sightLimitedUnseeingReader, agent: w.agentOf("session-of-limited-2", person, apitest.SightHidden),

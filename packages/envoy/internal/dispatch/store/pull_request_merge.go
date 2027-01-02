@@ -70,6 +70,15 @@ func mergeTargetsOf(source, expected, crossed string) string {
 // a walk that starts at h: under h's name, expecting h's id, and not crossing names.
 var pullRequestMergeTargets = mergeTargetsOf("h.repo", "h.pull_repository_id", "false")
 
+var identifiedMergeTargets = mergeTargetsOf("h.repo", "h.pull_repository_id", "true") + `
+		and other.pull_request_id > 0 and other.pull_request_id <> h.pull_request_id`
+
+// PullRequestMergedThroughByIdentity also treats an older name-only observation
+// as a possible intermediate until its identity is known.
+var PullRequestMergedThroughByIdentity = `(exists (select 1 ` + identifiedMergeTargets + `)
+	or exists (select 1 ` + pullRequestMergeTargets + `
+		and (coalesce(other.pull_repository_id, 0) = 0 or coalesce(other.pull_request_id, 0) = 0)))`
+
 var PullRequestMergedThrough = `exists (select 1 ` + pullRequestMergeTargets + `)`
 
 // walkedMergeTargets is mergeTargetsOf for a row h of merge_targets, for the walk at h.
@@ -131,20 +140,26 @@ var PullRequestMergeTargetJoin = PullRequestMergeTargetJoinFrom("h.repo", "h.pul
 // AttributedPullRequestMergeTargetJoin joins an attributed source pull h to the terminal pull
 // landed, following only observations of the same GitHub repository: each joiner carries h's
 // repository id and a pull request id of its own, so the walk never takes a row without an id.
-var AttributedPullRequestMergeTargetJoin = `join lateral ` + mergeTargetsStartFrom("h.repo", "h.pull_repository_id", "false") + `,
+var AttributedPullRequestMergeTargetJoin = attributedPullRequestMergeTargetJoin("false", walkedMergeTargets+`
+				and other.pull_repository_id = h.pull_repository_id and other.pull_request_id > 0
+				and other.pull_request_id <> h.pull_request_id`, walkedMergedThrough)
+
+var AttributedPullRequestMergeTargetJoinByIdentity = attributedPullRequestMergeTargetJoin("true", identifiedMergeTargets, PullRequestMergedThroughByIdentity)
+
+func attributedPullRequestMergeTargetJoin(crossed, targets, mergedThrough string) string {
+	return `join lateral ` + mergeTargetsStartFrom("h.repo", "h.pull_repository_id", crossed) + `,
 			h.pull_request_id, h.attribution_complete` + mergeTargetsStep + `,
 				other.pull_request_id, other.attribution_complete
-			` + walkedMergeTargets + `
-				and other.pull_repository_id = h.pull_repository_id and other.pull_request_id > 0
-				and other.pull_request_id <> h.pull_request_id` + mergeTargetsBound + `
+			` + targets + mergeTargetsBound + `
 	select h.repo, h.number, h.issue_key, h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id, h.attribution_complete,
-		case when h.state = 'merged' and h.merge_commit_sha <> '' and not ` + walkedMergedThrough + `
+		case when h.state = 'merged' and h.merge_commit_sha <> '' and not ` + mergedThrough + `
 			then h.merge_commit_sha else '' end as merge_commit_sha
 	from merge_targets h
 	where h.depth > 0
 	order by h.depth desc limit 1
 ) landed on h.state = 'merged' and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0
 	and landed.merge_commit_sha <> '' and landed.attribution_complete and landed.issue_key is not null`
+}
 
 // AttributedPullRequestMergeSourcesJoin joins h, each merged pull request whose walk by
 // AttributedPullRequestMergeTargetJoin can end at the pull request that the SQL expressions repository

@@ -4,9 +4,10 @@ title: A large test database
 ## A large test database
 
 Use an empty, disposable database for the seed: it writes fixed keys, so it refuses a database that already holds a project or an issue.
-Do not start a server to migrate the measurement database: its text tree fill can end on the empty database and pass over the seeded rows.
+Start no server on the measurement database before the seed: its text tree fill can end on the empty database and pass over the seeded rows.
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs the schema of `legion-envoy-v88.0.0` or a later release and refuses an older one.
 Keep the profile, the scale and the seed's build the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
+A post of an issue thread is an issue comment, a root or a reply in its root's thread, so the seed writes no message.
 The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
 
 ```sh
@@ -30,7 +31,7 @@ The name option leaves the DSN and opaque `options` unchanged; later intentional
 Omit the flag to preserve the supplied root name; `--application-name=` explicitly clears it.
 An explicitly supplied flag, including an empty one, cannot be used with `--stored-questions`.
 
-After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server.
+After the seed, run `envoy-dispatch migrate` before timing requests through a server.
 The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.
 A serving process with the `worker` role still runs passes over the seeded rows, among them the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index, the recount of the coverage counts and the activation of the search upkeep (it has ended once `select activated_at from search_upkeep_state` answers a time), so let them finish before timing too, and run it without a working embedder, which would drop the seeded vectors.
 A server may run with an embedder on a database seeded with `--embedder-identity`, if that identity is the embedder's own: it then keeps the vectors and finds none to make.
@@ -87,6 +88,8 @@ Check the response bodies of the same requests, except the four Inbox reads and 
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
+
+To refresh the baseline after a change that moves an answer on purpose, run the check from `packages/envoy/internal/dispatch/api` with `-args -expert-press-update <head>`: it rewrites in `testdata/expert_press_baseline.json` only the cases whose bytes differ, recording `<head>` for each, and its diff is what to read before keeping it.
 
 For the negative control, add `-args -expert-press-drop-claimant`.
 The browser ask read must fail the byte comparison because the control removes its `claimant` field.

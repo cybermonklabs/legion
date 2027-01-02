@@ -151,7 +151,8 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and the start of such an agent waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
-	if err := r.takeClaimSlots(ctx, l); err != nil {
+	used, err := r.takeClaimSlots(ctx, l)
+	if err != nil {
 		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims, or the App of a role some of them hold; its pod keeps the slots of its plan's agents and gets no slot of a claim it could not resolve, whose start waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
@@ -164,15 +165,29 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
+	r.addFreePlaces(l, used)
 }
 
-func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
+func (r *Runtime) addFreePlaces(l *launch, used map[claim.Agent]bool) {
+	for n, free := 1, 0; free < r.freePlaces; n++ {
+		place := claim.PodPlace(n)
+		if used[place] || slices.Contains(l.roles, launcherOf(place)) {
+			continue
+		}
+		l.agentRoles[place] = claim.RoleImplementer
+		l.roles = append(l.roles, launcherOf(place))
+		free++
+	}
+}
+
+func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) (used map[claim.Agent]bool, err error) {
 	reading, cancel := call(ctx)
 	defer cancel()
 	claims, err := r.store.IssueClaims(reading, r.project, l.spec.Issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	used = make(map[claim.Agent]bool, len(claims))
 	var failed []error
 	var retros []claim.Token
 	if slices.ContainsFunc(claims, func(c supervise.Claim) bool { return supervise.ClaimOver(&c) }) {
@@ -183,6 +198,7 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
+		used[slot] = true
 		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) && !slices.Contains(retros, c.Token) {
 			continue
 		}
@@ -196,7 +212,7 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 			failed = append(failed, err)
 		}
 	}
-	return errors.Join(failed...)
+	return used, errors.Join(failed...)
 }
 
 func (r *Runtime) takeAgentSlots(ctx context.Context, l *launch, agents map[claim.Agent]claim.Role) error {

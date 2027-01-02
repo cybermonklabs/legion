@@ -126,6 +126,10 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return bustest.ProvisionPrivateProjects(js, replicas)
 }
 
+func ProvisionWebhookRedelivery(js natsgo.JetStreamContext, replicas int) error {
+	return bustest.ProvisionWebhookRedelivery(js, replicas)
+}
+
 type TopologyChange = reconcile.Change
 
 // ApplyTopology makes the server's streams and consumers as stores declares them, as the topology Job does, and returns what it changed.

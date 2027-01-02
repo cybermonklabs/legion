@@ -110,6 +110,15 @@ func TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse(t *testing.T
 	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
 }
 
+func TestDispatchClusterOnlyTakesMigrateStepFalse(t *testing.T) {
+	t.Parallel()
+	args := dispatchClusterOnlyArgs()
+	args.MigrateStep = pulumi.BoolRef(false)
+	m, err := runDispatchClusterOnly(t, args)
+	require.NoError(t, err)
+	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
+}
+
 type dispatchInput struct {
 	input string
 	set   func(*gcp.DispatchArgs)
@@ -118,7 +127,7 @@ type dispatchInput struct {
 func dispatchClusterOnlyRefusals() []dispatchInput {
 	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, dispatchCancelAppGroup, []dispatchInput{
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
-		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = true }},
+		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = pulumi.BoolRef(true) }},
 		{"migrateDeadlineSeconds", func(a *gcp.DispatchArgs) { a.MigrateDeadlineSeconds = pulumi.IntRef(300) }},
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
