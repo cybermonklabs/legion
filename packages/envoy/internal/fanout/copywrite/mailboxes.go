@@ -63,7 +63,7 @@ func (m Mailboxes) read(ctx context.Context, what string, get func(context.Conte
 	leader := m.leader
 	leader.Requests = limited{ctx: ctx, limit: m.limit, to: m.leader.Requests}
 	for again := false; ; again = true {
-		found, err := unanswered.Ask(ctx, m.limit, get)
+		found, err := unanswered.Read(ctx, m.limit, get)
 		if err == nil && !asked(found) {
 			return nil, fmt.Errorf("%w: the read of %s was answered with entry %d on %s", bus.ErrOtherAnswer, what, found.Sequence, found.Subject)
 		}
@@ -89,7 +89,7 @@ type limited struct {
 }
 
 func (l limited) RequestWithContext(_ context.Context, subject string, data []byte) (*nats.Msg, error) {
-	return unanswered.Ask(l.ctx, l.limit, func(ctx context.Context) (*nats.Msg, error) { return l.to.RequestWithContext(ctx, subject, data) })
+	return unanswered.Read(l.ctx, l.limit, func(ctx context.Context) (*nats.Msg, error) { return l.to.RequestWithContext(ctx, subject, data) })
 }
 
 func mailbox(session string) string { return native.SessionMailboxPrefix + session + "." }

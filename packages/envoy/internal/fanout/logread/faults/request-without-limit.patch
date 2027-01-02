@@ -3,9 +3,9 @@ diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/inte
 +++ b/packages/envoy/internal/fanout/logread/log.go
 @@ -369,7 +369,7 @@
  
- func ask[T any](ctx context.Context, r *Reader, subject string, request func(context.Context) (T, error)) (T, error) {
+ func ask[T any](ctx context.Context, r *Reader, subject string, by func(context.Context, time.Duration, func(context.Context) (T, error)) (T, error), request func(context.Context) (T, error)) (T, error) {
  	before := r.js.Conn().LastError()
--	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
+-	answer, err := by(ctx, r.js.Options().DefaultTimeout, request)
 +	answer, err := request(ctx)
  	if unanswered.Is(err) {
  		if refused := r.missingRight(before, subject); refused != nil {

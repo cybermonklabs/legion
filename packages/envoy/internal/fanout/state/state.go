@@ -160,7 +160,7 @@ func (s *State) settle(ctx context.Context, w write) (Answer, error) {
 	if !unsettled {
 		return Answer{Outcome: Unknown}, nil
 	}
-	entry, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (bus.LeaderEntry, error) { return s.kv.ReadFromLeader(ctx, w.key) })
+	entry, err := unanswered.Read(ctx, s.limit(), func(ctx context.Context) (bus.LeaderEntry, error) { return s.kv.ReadFromLeader(ctx, w.key) })
 	if err != nil {
 		return Answer{Outcome: Unknown}, err
 	}
@@ -247,12 +247,12 @@ func sameHeader(got, want nats.Header) bool {
 func (s *State) limit() time.Duration { return s.js.Options().DefaultTimeout }
 
 func (s *State) entry(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })
+	return unanswered.Read(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })
 }
 
 // listed is entry where a value that the leader lists and does not return is bus.ErrUnreadableSubject, and no absent one.
 func (s *State) listed(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetListedFromLeader(ctx, key) })
+	return unanswered.Read(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetListedFromLeader(ctx, key) })
 }
 
 func readKey[T any](ctx context.Context, read func(context.Context, string) (nats.KeyValueEntry, error), key string, keyErr error, decode func([]byte) (T, error)) (value T, revision uint64, err error) {

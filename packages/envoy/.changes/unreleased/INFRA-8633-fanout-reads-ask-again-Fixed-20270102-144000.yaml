@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  After a message server dies, fan-out no longer waits ten seconds for the answer to a question that
+  nobody can answer. A question that comes just before a store has its new leader is never answered,
+  and fan-out asked only once in several places: for a session's row, its slice's owner and place, the
+  notes of a loss, the state of the log and the mailboxes, and a session's newest copy. Now every
+  question that only reads is asked again each second within its limit.
+time: 2027-01-02T14:40:00Z
+custom:
+  Issue: INFRA-8633

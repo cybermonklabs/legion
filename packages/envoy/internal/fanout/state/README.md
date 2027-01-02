@@ -26,6 +26,7 @@ A stored place whose `began` is absent or malformed gets number 0 of the current
 ## Answers
 
 No request waits longer than the bucket client's own limit, five seconds by default, whatever deadline its caller has.
+Within that limit a read is asked again each second, since a bucket that gets its leader only after a question came never answers it.
 Each write returns `Stored`, `Refused` with the revision NATS names (zero when none is named), or `Unknown` with its error.
 An answer that names another stream, or a number that the sender knew before, belongs to another request: that write is unknown.
 The sender knows its condition's number, and `WritePlace` also that of the place that stood.

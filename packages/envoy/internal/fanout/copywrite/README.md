@@ -19,6 +19,7 @@ An ordinary success's `Result.At` is the writer's publish-start time, a conserva
 When settlement finds an already stored copy, `At` is that copy's server metadata time.
 
 A write or a read that no server answers, or that a server cannot take for now (`unanswered.Is`), ends no copy: the writer asks again, after a pause that grows from 10 to 250 ms, for as long as it takes.
+A read that is still without an answer after a second is asked again beside the one that waits.
 The answer to another request counts as none too: it names another stream, session or number, or holds nothing of what was asked for.
 The answer to a write counts only where it names the mailbox stream and a number above the newest one that the writer knows of the session.
 The answer to a write into another session's mailbox can pass that test, and nothing in it shows that; the writer does not read each copy back for it, since that would double the requests of every copy.

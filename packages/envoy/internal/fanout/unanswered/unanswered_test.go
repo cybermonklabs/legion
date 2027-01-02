@@ -50,7 +50,9 @@ func TestAReadIsAskedAgainEachSecondUntilItsAnswer(t *testing.T) {
 		"an answer of a server that leads not": {leads: 2500 * time.Millisecond, within: 3 * time.Second, before: bus.ErrNotFromLeader, answers: true},
 		"an answer at once":                    {answers: true},
 		"another error at once":                {leads: time.Hour, before: jetstream.ErrStreamNotFound, want: jetstream.ErrStreamNotFound},
+		"a server that leads after 0.3 s":      {leads: 300 * time.Millisecond, within: 600 * time.Millisecond, before: bus.ErrNotFromLeader, answers: true},
 		"no answer at all":                     {leads: time.Hour, within: 5 * time.Second, want: ErrLimit},
+		"no answer of a server that leads":     {leads: time.Hour, within: 5 * time.Second, before: bus.ErrNotFromLeader, want: bus.ErrNotFromLeader},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

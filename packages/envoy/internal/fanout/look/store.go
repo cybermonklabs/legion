@@ -23,11 +23,6 @@ func (s *StreamLeader) Info(ctx context.Context) (logread.Info, error) {
 	return logread.ReadInfo(ctx, s.js, s.stream)
 }
 
-// AwaitInfo is Info for a slice's start, as logread's is.
-func (s *StreamLeader) AwaitInfo(ctx context.Context) (logread.Info, error) {
-	return logread.AwaitInfo(ctx, s.js, s.stream)
-}
-
 // Get reads a message by its exact number at the leader, without a consumer. The message names no log. It
 // gives nats.ErrMsgNotFound only where the leader's state holds none at seq.
 func (s *StreamLeader) Get(ctx context.Context, seq uint64) (route.Message, error) {
@@ -73,7 +68,7 @@ func (s *StreamLeader) Since(ctx context.Context, at time.Time) (route.Message, 
 // which message is the first of all, since every number below that one can have ended by age.
 func (s *StreamLeader) before(ctx context.Context, seq uint64) (route.Message, error) {
 	read := func(request any) (route.Message, error) {
-		return unanswered.Ask(ctx, s.js.Options().DefaultTimeout, func(ctx context.Context) (route.Message, error) {
+		return unanswered.Read(ctx, s.js.Options().DefaultTimeout, func(ctx context.Context) (route.Message, error) {
 			return s.stored(ctx, request)
 		})
 	}

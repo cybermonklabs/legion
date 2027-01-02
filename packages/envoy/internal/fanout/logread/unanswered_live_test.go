@@ -5,6 +5,8 @@ package logread
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -164,6 +166,49 @@ func TestLiveNextGoesOnWhereNobodyAnswersARequest(t *testing.T) {
 				t.Fatalf("the reader's notes: %v, want a wait, %d limits and one new start", notes, limits)
 			}
 		})
+	}
+}
+
+func TestLiveAReadWhoseFirstQuestionHasNoAnswerIsAskedAgain(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 1)
+	infos := testnats.StartUnansweredRelayOn(t, rig.conn.ConnectedUrl(), "$JS.API.STREAM.INFO.LOG")
+	gets := testnats.StartUnansweredRelayOn(t, infos.URL(), "$JS.API.STREAM.MSG.GET.LOG")
+	conn := testnats.Connect(t, gets.URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := openReader(t, liveRig{js: js, conn: conn}, 1)
+	infos.Arm(2)
+	gets.Arm(2)
+	ctx := testwait.Context(t)
+	reads := map[string]func() error{
+		"the log's state":                     func() error { _, err := ReadInfo(ctx, js, "LOG"); return err },
+		"the log's state, read by a reader":   func() error { _, err := r.Info(ctx); return err },
+		"the time of a message":               func() error { _, err := StoredAt(ctx, js, "LOG", 1); return err },
+		"a message that a reader reads again": func() error { _, err := r.Get(ctx, 1); return err },
+	}
+	type back struct {
+		name string
+		err  error
+	}
+	ended := make(chan back, len(reads))
+	for name, read := range reads {
+		go func() { ended <- back{name, read()} }()
+	}
+	late := time.After(goesOnWithin)
+	for range len(reads) {
+		select {
+		case got := <-ended:
+			if got.err != nil {
+				t.Errorf("%s: %v", got.name, got.err)
+			}
+			delete(reads, got.name)
+		case <-late:
+			t.Fatalf("after %s these wait for the answer to their first question: %v", goesOnWithin, slices.Collect(maps.Keys(reads)))
+		}
 	}
 }
 

@@ -5,6 +5,9 @@ package copywrite
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 type checkedReads struct {
@@ -33,6 +37,72 @@ func (r checkedReads) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*na
 		return nil, err
 	}
 	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+}
+
+func TestAReadWhoseFirstQuestionHasNoAnswerIsAskedAgain(t *testing.T) {
+	js, _ := clusterWriter(t)
+	w := New(js, Config{MailboxID: "mailbox"})
+	c, m := copyFor("session", strings.Repeat("a", 64), 1)
+	stored := send(t, w, c, m).Answer.Seq
+	closeWriter(t, w)
+	infos := testnats.StartUnansweredRelayOn(t, js.Conn().ConnectedUrl(), "$JS.API.STREAM.INFO.ENVOY_MAILBOXES")
+	gets := testnats.StartUnansweredRelayOn(t, infos.URL(), "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES")
+	conn := testnats.Connect(t, gets.URL())
+	t.Cleanup(conn.Close)
+	relayed, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail, err := NewMailboxes(relayed, "ENVOY_MAILBOXES", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type back struct {
+		name      string
+		seq, want uint64
+		err       error
+	}
+	reads := map[string]func() back{
+		"the newest entry of a session": func() back {
+			got, err := mail.Newest(t.Context(), "session")
+			if err != nil {
+				return back{err: err}
+			}
+			return back{seq: got.Sequence, want: stored}
+		},
+		"an entry by its number": func() back {
+			got, err := mail.At(t.Context(), stored)
+			if err != nil {
+				return back{err: err}
+			}
+			return back{seq: got.Sequence, want: stored}
+		},
+		"the newest entry of a session without one": func() back {
+			if _, err := mail.Newest(t.Context(), "another"); !errors.Is(err, nats.ErrMsgNotFound) {
+				return back{err: fmt.Errorf("%v, want %w", err, nats.ErrMsgNotFound)}
+			}
+			return back{}
+		},
+	}
+	infos.Arm(1)
+	gets.Arm(len(reads))
+	ended := make(chan back, len(reads))
+	for name, read := range reads {
+		go func() { got := read(); got.name = name; ended <- got }()
+	}
+	const within = 10 * time.Second
+	late := time.After(within)
+	for range len(reads) {
+		select {
+		case got := <-ended:
+			if got.err != nil || got.seq != got.want {
+				t.Errorf("%s: entry %d, %v; want entry %d", got.name, got.seq, got.err, got.want)
+			}
+			delete(reads, got.name)
+		case <-late:
+			t.Fatalf("after %s these reads wait for the answer to their first question: %v", within, slices.Collect(maps.Keys(reads)))
+		}
+	}
 }
 
 func TestACopyWaitsForAsLongAsNoServerAnswers(t *testing.T) {

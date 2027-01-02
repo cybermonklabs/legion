@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -88,6 +91,50 @@ func TestAReadWithoutAnAnswerEndsAtTheClientsOwnLimit(t *testing.T) {
 	} {
 		if err := read(); !errors.Is(err, unanswered.ErrLimit) {
 			t.Errorf("a read %s that nobody answers gave %v, want %v", name, err, unanswered.ErrLimit)
+		}
+	}
+}
+
+func TestAReadWhoseFirstQuestionHasNoAnswerIsAskedAgain(t *testing.T) {
+	s := newRig(t).store(t, "READS", "reads", 0, 2)
+	infos := testnats.StartUnansweredRelayOn(t, s.rig.js.Conn().ConnectedUrl(), "$JS.API.STREAM.INFO."+s.name)
+	gets := testnats.StartUnansweredRelayOn(t, infos.URL(), "$JS.API.STREAM.MSG.GET."+s.name)
+	conn := testnats.Connect(t, gets.URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader, ctx := NewStreamLeader(js, s.name), testwait.Context(t)
+	reads := map[string]func() error{
+		"of the state":                 func() error { _, err := leader.Info(ctx); return err },
+		"by number":                    func() error { _, err := leader.Get(ctx, 1); return err },
+		"by number, where none stands": func() error { _, err := leader.Get(ctx, 3); return err },
+		"by time":                      func() error { _, err := leader.Since(ctx, time.Unix(0, 0)); return err },
+		"of the newest":                func() error { _, err := leader.Newest(ctx, "reads.>"); return err },
+		"of the next":                  func() error { _, err := leader.Next(ctx, "reads.>", 1); return err },
+	}
+	infos.Arm(2)
+	gets.Arm(len(reads) - 1)
+	type back struct {
+		name string
+		err  error
+	}
+	ended := make(chan back, len(reads))
+	for name, read := range reads {
+		go func() { ended <- back{name, read()} }()
+	}
+	const within = 10 * time.Second
+	late := time.After(within)
+	for range len(reads) {
+		select {
+		case got := <-ended:
+			if got.err != nil && !errors.Is(got.err, nats.ErrMsgNotFound) {
+				t.Errorf("a read %s: %v", got.name, got.err)
+			}
+			delete(reads, got.name)
+		case <-late:
+			t.Fatalf("after %s these reads wait for the answer to their first question: %v", within, slices.Collect(maps.Keys(reads)))
 		}
 	}
 }

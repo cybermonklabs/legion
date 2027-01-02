@@ -63,7 +63,7 @@ func asked[T any](ctx context.Context, s *StreamLeader, what string, get func(co
 	var none T
 	limit := s.js.Options().DefaultTimeout
 	for again := false; ; again = true {
-		found, err := unanswered.Ask(ctx, limit, get)
+		found, err := unanswered.Read(ctx, limit, get)
 		switch {
 		case err == nil && fits(found):
 			return found, nil
@@ -72,7 +72,7 @@ func asked[T any](ctx context.Context, s *StreamLeader, what string, get func(co
 		case !bus.LeaderReturnedNoMessage(err):
 			return none, err
 		}
-		held, err := unanswered.Ask(ctx, limit, holds)
+		held, err := unanswered.Read(ctx, limit, holds)
 		switch {
 		case err != nil:
 			return none, err

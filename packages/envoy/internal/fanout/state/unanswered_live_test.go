@@ -5,6 +5,7 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -37,29 +38,65 @@ func oneServerState(t *testing.T, url string, limit time.Duration) (*State, nats
 	return New(kv), js
 }
 
-func TestARequestWithoutAnAnswerEndsAtTheClientsLimit(t *testing.T) {
-	const limit, within = 300 * time.Millisecond, 10 * time.Second
+type request struct {
+	name, subject string
+	ask           func(context.Context, *State) error
+}
+
+func singleReads() []request {
 	const get = "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"
-	for _, c := range []struct {
-		name, subject string
-		ask           func(context.Context, *State) error
-	}{
-		{"a write", "$KV.envoy_fanout.newest.0.session", func(ctx context.Context, s *State) error {
-			answer, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
-			if answer.Outcome != Unknown {
-				t.Errorf("a write that no server answers is %+v, want it unknown", answer)
-			}
-			return err
-		}},
+	return []request{
 		{"a row's read", get, func(ctx context.Context, s *State) error { _, _, err := s.ReadRow(ctx, 0, "session"); return err }},
 		{"a place's read", get, func(ctx context.Context, s *State) error { _, _, err := s.ReadPlace(ctx, 0); return err }},
+		{"a sign's read", get, func(ctx context.Context, s *State) error { _, _, err := s.ReadSign(ctx, 0); return err }},
 		{"an owner's read", get, func(ctx context.Context, s *State) error { _, err := s.ReadOwner(ctx, 0); return err }},
 		{"the read that settles a write", get, func(ctx context.Context, s *State) error {
+			s.mu.Lock()
 			s.pending["newest.0.session"] = true
+			s.mu.Unlock()
 			_, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
 			return err
 		}},
-	} {
+	}
+}
+
+func TestAReadWhoseFirstQuestionHasNoAnswerIsAskedAgain(t *testing.T) {
+	_, url := testnats.Start(t)
+	reads := singleReads()
+	relay := testnats.StartUnansweredRelayOn(t, url, reads[0].subject)
+	s, _ := oneServerState(t, relay.URL(), time.Hour)
+	relay.Arm(len(reads))
+	errs := make(chan error, len(reads))
+	for _, read := range reads {
+		go func() {
+			if err := read.ask(testnats.Context(t), s); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+				errs <- fmt.Errorf("%s: %w", read.name, err)
+				return
+			}
+			errs <- nil
+		}()
+	}
+	for n, late := 0, time.After(10*time.Second); n < len(reads); n++ {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-late:
+			t.Fatalf("%d of %d reads are back after 10 s, and %d questions were asked", n, len(reads), relay.Sent())
+		}
+	}
+}
+
+func TestARequestWithoutAnAnswerEndsAtTheClientsLimit(t *testing.T) {
+	const limit, within = 300 * time.Millisecond, 10 * time.Second
+	for _, c := range append(singleReads(), request{"a write", "$KV.envoy_fanout.newest.0.session", func(ctx context.Context, s *State) error {
+		answer, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
+		if answer.Outcome != Unknown {
+			t.Errorf("a write that no server answers is %+v, want it unknown", answer)
+		}
+		return err
+	}}) {
 		t.Run(c.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			relay := testnats.StartUnansweredRelayOn(t, url, c.subject)

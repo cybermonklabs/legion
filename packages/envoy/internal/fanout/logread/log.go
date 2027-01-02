@@ -79,12 +79,6 @@ type Lead struct {
 
 // ReadInfo reads a stream's Info without a reader.
 func ReadInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info, error) {
-	return named(stream)(unanswered.Ask(ctx, js.Options().DefaultTimeout, stateOf(js, stream)))
-}
-
-// AwaitInfo is ReadInfo for a slice's start, which can come before the store has its new leader: it asks again each
-// second within the time of one request.
-func AwaitInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info, error) {
 	return named(stream)(unanswered.Read(ctx, js.Options().DefaultTimeout, stateOf(js, stream)))
 }
 
@@ -341,7 +335,7 @@ func (r *Reader) Close() error {
 
 // Info reads the log's identity, bounds and settings at its leader.
 func (r *Reader) Info(ctx context.Context) (Info, error) {
-	stream, err := ask(ctx, r, r.api("STREAM.INFO."+r.stream), func(ctx context.Context) (jetstream.Stream, error) { return r.js.Stream(ctx, r.stream) })
+	stream, err := ask(ctx, r, r.api("STREAM.INFO."+r.stream), unanswered.Read, func(ctx context.Context) (jetstream.Stream, error) { return r.js.Stream(ctx, r.stream) })
 	if err != nil {
 		return Info{}, err
 	}
@@ -388,9 +382,9 @@ func oneOf(err error, of []error) bool {
 	return slices.ContainsFunc(of, func(one error) bool { return errors.Is(err, one) })
 }
 
-func ask[T any](ctx context.Context, r *Reader, subject string, request func(context.Context) (T, error)) (T, error) {
+func ask[T any](ctx context.Context, r *Reader, subject string, by func(context.Context, time.Duration, func(context.Context) (T, error)) (T, error), request func(context.Context) (T, error)) (T, error) {
 	before := r.js.Conn().LastError()
-	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
+	answer, err := by(ctx, r.js.Options().DefaultTimeout, request)
 	if unanswered.Is(err) {
 		if refused := r.missingRight(before, subject); refused != nil {
 			err = refused
@@ -429,7 +423,7 @@ func (r *Reader) api(request string) string {
 
 func (r *Reader) place(ctx context.Context) error {
 	if r.durable {
-		reset, err := ask(ctx, r, r.api("CONSUMER.RESET."+r.stream+"."+r.consumer), func(ctx context.Context) (*jetstream.ConsumerResetResponse, error) {
+		reset, err := ask(ctx, r, r.api("CONSUMER.RESET."+r.stream+"."+r.consumer), unanswered.Ask, func(ctx context.Context) (*jetstream.ConsumerResetResponse, error) {
 			return r.js.ResetConsumerToSequence(ctx, r.stream, r.consumer, r.next)
 		})
 		if err == nil && (reset.Stream != r.stream || reset.Name != r.consumer || reset.ResetSeq != r.next) {
@@ -442,7 +436,7 @@ func (r *Reader) place(ctx context.Context) error {
 		return nil
 	}
 	name := nuid.Next()
-	handle, err := ask(ctx, r, r.api("CONSUMER.CREATE."+r.stream+"."), func(ctx context.Context) (jetstream.Consumer, error) {
+	handle, err := ask(ctx, r, r.api("CONSUMER.CREATE."+r.stream+"."), unanswered.Ask, func(ctx context.Context) (jetstream.Consumer, error) {
 		return r.js.CreateConsumer(ctx, r.stream, jetstream.ConsumerConfig{
 			Name:          name,
 			DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: r.next,
@@ -495,7 +489,7 @@ func StoredAt(ctx context.Context, js jetstream.JetStream, stream string, seq ui
 func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 	body := append(strconv.AppendUint([]byte(`{"seq":`), seq, 10), '}')
 	subject := r.api("STREAM.MSG.GET." + r.stream)
-	reply, err := ask(ctx, r, subject, func(ctx context.Context) (*nats.Msg, error) {
+	reply, err := ask(ctx, r, subject, unanswered.Read, func(ctx context.Context) (*nats.Msg, error) {
 		return r.js.Conn().RequestWithContext(ctx, subject, body)
 	})
 	if err != nil {

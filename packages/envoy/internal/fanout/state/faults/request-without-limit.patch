@@ -9,4 +9,4 @@ diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/inte
 +func (s *State) limit() time.Duration { return 24 * time.Hour }
  
  func (s *State) entry(ctx context.Context, key string) (nats.KeyValueEntry, error) {
- 	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })
+ 	return unanswered.Read(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })

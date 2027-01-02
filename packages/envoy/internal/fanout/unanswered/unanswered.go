@@ -68,20 +68,26 @@ func Ask[T any](ctx context.Context, limit time.Duration, request func(context.C
 const askAgain = time.Second
 
 // Read is Ask for a request that changes nothing. It sends it again each second within limit until one gets its
-// answer, and gives that: a server that began to lead only after a request came never answers that request.
+// answer, and gives that: a server that began to lead only after a request came never answers that request. Where
+// each request has ended with a missing answer, the next one goes after the pauses of a Wait.
 func Read[T any](ctx context.Context, limit time.Duration, request func(context.Context) (T, error)) (T, error) {
-	return Ask(ctx, limit, func(ctx context.Context) (T, error) {
+	var last error
+	answer, err := Ask(ctx, limit, func(ctx context.Context) (T, error) {
 		type result struct {
 			answer T
 			err    error
 		}
-		results := make(chan result, limit/askAgain+2)
+		results := make(chan result)
 		ask := func() {
 			answer, err := request(ctx)
-			results <- result{answer, err}
+			select {
+			case results <- result{answer, err}:
+			case <-ctx.Done():
+			}
 		}
-		again := time.NewTicker(askAgain)
+		again := time.NewTimer(askAgain)
 		defer again.Stop()
+		open, pause := 1, time.Duration(0)
 		go ask()
 		for {
 			select {
@@ -89,7 +95,14 @@ func Read[T any](ctx context.Context, limit time.Duration, request func(context.
 				if !Is(got.err) {
 					return got.answer, got.err
 				}
+				last = got.err
+				if open--; open == 0 {
+					pause = longer(pause)
+					again.Reset(pause)
+				}
 			case <-again.C:
+				open++
+				again.Reset(askAgain)
 				go ask()
 			case <-ctx.Done():
 				var none T
@@ -97,6 +110,10 @@ func Read[T any](ctx context.Context, limit time.Duration, request func(context.
 			}
 		}
 	})
+	if last != nil && errors.Is(err, ErrLimit) {
+		err = fmt.Errorf("%w, after %w", err, last)
+	}
+	return answer, err
 }
 
 // Publisher sends a message to a stream and gives the stream's answer; jetstream.JetStream is one.
@@ -147,6 +164,8 @@ const (
 	longestPause = 250 * time.Millisecond
 )
 
+func longer(pause time.Duration) time.Duration { return min(max(2*pause, firstPause), longestPause) }
+
 // Wait is a stretch in which What gets no answer. It tells Note, where there is one, of each request that
 // ended at its limit and of the whole stretch.
 type Wait struct {
@@ -181,7 +200,7 @@ func (w *Wait) Missed(sent time.Time, err error) {
 // Pause returns when the next request may go: after 10 ms at first and twice as long each time, up to
 // 250 ms, so that a sender goes on soon after a leader is there. It returns early with ctx's error.
 func (w *Wait) Pause(ctx context.Context) error {
-	w.pause = min(max(2*w.pause, firstPause), longestPause)
+	w.pause = longer(w.pause)
 	select {
 	case <-ctx.Done():
 		return ctx.Err()

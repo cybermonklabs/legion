@@ -679,14 +679,5 @@ type storeInfo struct {
 
 func storeOf(ctx context.Context, js jetstream.JetStream, stream string) (storeInfo, error) {
 	info, err := logread.ReadInfo(ctx, js, stream)
-	return storeBy(info), err
-}
-
-func awaitStore(ctx context.Context, js jetstream.JetStream, stream string) (storeInfo, error) {
-	info, err := logread.AwaitInfo(ctx, js, stream)
-	return storeBy(info), err
-}
-
-func storeBy(info logread.Info) storeInfo {
-	return storeInfo{id: info.LogID, first: info.First, last: info.Last, at: info.At, config: info.Config}
+	return storeInfo{id: info.LogID, first: info.First, last: info.Last, at: info.At, config: info.Config}, err
 }

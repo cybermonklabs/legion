@@ -35,7 +35,7 @@ func (s *State) ReadOwner(ctx context.Context, slice int) (Owner, error) {
 	if err != nil {
 		return Owner{}, err
 	}
-	latest, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (bus.LatestEntry, error) { return s.kv.GetLatestFromLeader(ctx, key) })
+	latest, err := unanswered.Read(ctx, s.limit(), func(ctx context.Context) (bus.LatestEntry, error) { return s.kv.GetLatestFromLeader(ctx, key) })
 	owner := Owner{Revision: latest.Revision}
 	if err != nil {
 		return owner, err

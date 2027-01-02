@@ -38,7 +38,7 @@ Memory is bounded by the look-ahead: the slice reads at most `Config.Window` log
 
 `Take` claims first, and only then reads the place, the rows and the marks.
 After a server's sudden end a store can get its new leader only once the slice has asked for the store's state, and nobody answers that question then.
-So a start asks again each second within the time of one request (`logread.AwaitInfo`), and a start that gets no answer names the store in its error.
+So each question of fan-out that only reads is asked again each second within its limit (`unanswered.Read`), at a start and later, and a start that gets no answer names the store in its error.
 While the log's settings allow a removal other than by age, it waits, and the place says `settings`.
 What a former owner stores between a reading and the claim would stay hidden from the new one.
 A place, a mark or a mark's end of the former owner that lands after the claim is refused by the server.

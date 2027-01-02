@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -160,7 +161,7 @@ func TestLiveTheLogsStateIsTakenFromItsLeaderAlone(t *testing.T) {
 	member := testnats.StartStartingMember(t, rig.conn.ConnectedUrl(), "LOG")
 	conn := testnats.Connect(t, member.URL())
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

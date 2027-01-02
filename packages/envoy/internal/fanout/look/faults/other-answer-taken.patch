@@ -3,7 +3,7 @@ diff --git a/packages/envoy/internal/fanout/look/read.go b/packages/envoy/intern
 +++ b/packages/envoy/internal/fanout/look/read.go
 @@ -65,7 +65,7 @@
  	for again := false; ; again = true {
- 		found, err := unanswered.Ask(ctx, limit, get)
+ 		found, err := unanswered.Read(ctx, limit, get)
  		switch {
 -		case err == nil && fits(found):
 +		case err == nil:
