@@ -51,13 +51,14 @@ const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
-// change whether the evaluator takes the pull request's rank as read. Run's other wake is the
-// commit of any event (events.EventsChannel, on which the process's own read of the log wakes it;
-// cmd/dispatch passes both): every write that can move an issue's delivery rank, a move of its board
+// change whether the evaluator takes the pull request's rank as read. The commit of any event wakes the
+// evaluator too (events.EventsChannel, on which the process's own read of the log wakes it; cmd/dispatch
+// passes one wake for both): every write that can move an issue's delivery rank, a move of its board
 // rank, a status change to or from done, or a blocked_by link added or removed, appends its event in its
 // own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
-// fingerprint (fingerprintOf). So a row of merge_window_dispatch_changes that records an event notifies
-// this channel not at all: pg_notify holds one lock of the whole instance until its commit is flushed.
+// fingerprint (fingerprintOf). So a row of merge_window_dispatch_changes that is written in the commit of
+// its event does not notify this channel: pg_notify holds one lock of the whole instance until its commit
+// is flushed.
 const MergeWindowChannel = "dispatch_merge_window"
 
 // Fact keys used in stored window facts and in unread readiness answers.

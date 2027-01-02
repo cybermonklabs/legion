@@ -108,6 +108,7 @@ func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (strin
 	if err := q.QueryRow(ctx, `select `+keptCountStorage+`, (`+keptCountManifestSQL+`)`).Scan(&storage, &manifest); err != nil {
 		return "", fmt.Errorf("read the kept backlink counts' storage identity: %w", err)
 	}
+	// kept for one release: event-woken-notices
 	trusted := []string{keptCountManifest, keptCountQuietManifest}
 	if w.manifest != "" {
 		trusted = []string{w.manifest}

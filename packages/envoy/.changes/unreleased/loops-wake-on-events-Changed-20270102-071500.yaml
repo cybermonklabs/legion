@@ -1,11 +1,13 @@
 kind: Changed
 body: |-
   Dispatch's loops for the check states, the edit notices and the kept backlink counts now also wake when
-  the server reads a new event from the log. A change of an issue's title, a result's entry in the merge
-  window's journal and the delivery of a new post no longer send a PostgreSQL notification of their
-  own. A commit that sends one holds a lock of the whole database server, so a burst of title changes no
-  longer waits in line for it. Comments, messages, questions, document versions and check results still
-  send one. Search finds a new title by meaning after at most one second more than before.
+  the server reads a new event from the log. A result's entry in the merge window's journal and the
+  delivery of a new post no longer send a PostgreSQL notification of their own. Nor does a change of an
+  issue's title on a database that has made the switch to search upkeep; before that switch it still sends
+  one. A commit that sends one holds a lock of the whole database server, so a burst of title changes no
+  longer waits in line for it. Comments, messages, questions, answers, document versions and check results
+  still send one. Search finds a new title by meaning usually at most one second later than before, and
+  later still while another write holds the issue.
 time: 2027-01-02T07:15:00Z
 custom:
   Issue: INFRA-7159

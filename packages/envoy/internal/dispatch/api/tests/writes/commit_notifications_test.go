@@ -25,9 +25,15 @@ var keepTheirNotification = []string{
 	"dispatch_session_access_changed", "dispatch_workflow_runs",
 }
 
-// notifyUntilEachServerWakesOnEvents are the channels whose loop waits for nothing else in legion-envoy-v102.6. That
-// release serves beside this one during a deploy.
-var notifyUntilEachServerWakesOnEvents = []string{"dispatch_backlink_marks", "dispatch_check_states_owed", "dispatch_edit_notices"}
+// The channels whose loop waits for nothing else in legion-envoy-v102.6. That release serves beside this one during a
+// deploy, so the writes that name one of them in TestAnOrdinaryWriteNotifiesNoLoopThatItsEventWakes still notify it.
+//
+// kept for one release: event-woken-notices
+const (
+	backlinkMarks   = "dispatch_backlink_marks"
+	checkStatesOwed = "dispatch_check_states_owed"
+	editNotices     = "dispatch_edit_notices"
+)
 
 const noticesEnd = "commit_notifications_end"
 
@@ -83,11 +89,15 @@ func (n commitNotices) heard(t *testing.T) []string {
 	}
 }
 
-// Each write leaves its work in the tables that its loops read, and its commit notifies none of these loops: a commit
-// that notifies holds one lock of the whole PostgreSQL instance until its WAL is flushed.
+// Each write leaves its work in the tables that its loops read. Its event wakes those loops, or the search upkeep's next
+// read finds its marks, so they need no notification, and a commit that notifies holds one lock of the whole PostgreSQL
+// instance until its WAL is flushed. Each write names the channels that it notifies all the same, because
+// legion-envoy-v102.6 waits for them alone. A title and a status notify none.
 //
-// Fault: a trigger of the write notifies the channel of such a loop. In the tree before 20270102071500 the title
-// notifies dispatch_upkeep, the comment dispatch_delivery_intents, and the result dispatch_merge_window.
+// Fault: a trigger of the write notifies a channel that the write does not name. In the tree before 20270102071500 the title
+// notifies dispatch_upkeep, the comment dispatch_delivery_intents, and the result dispatch_merge_window. Fault: a trigger
+// leaves out a notification that the write names, so legion-envoy-v102.6 beside this build leaves that work until something
+// else notifies it.
 func TestAnOrdinaryWriteNotifiesNoLoopThatItsEventWakes(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
@@ -119,34 +129,37 @@ func TestAnOrdinaryWriteNotifiesNoLoopThatItsEventWakes(t *testing.T) {
 	notices := listenToTheDatabase(t, database)
 
 	for _, write := range []struct {
-		name  string
-		owes  []string
-		write func(what string)
+		name     string
+		notifies []string // kept for one release: event-woken-notices
+		owes     []string
+		write    func(what string)
 	}{
-		{"a comment that mentions a session and links a question", []string{"delivery_intents", "backlink_pending", "backlink_marks"}, func(string) {
+		{"a comment that mentions a session and links a question", []string{backlinkMarks}, []string{"delivery_intents", "backlink_pending", "backlink_marks"}, func(string) {
 			apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "See [the question](dispatch://" + issue.Key + "/ask/" + ask + ").", "mentions": []map[string]any{{"target": "session:s1"}},
 			}))
 		}},
-		{"a message", []string{"backlink_pending"}, func(string) {
+		{"a message", []string{backlinkMarks}, []string{"backlink_pending"}, func(string) {
 			apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Who owns this?"}, "alice")
 		}},
-		{"a question", []string{"backlink_marks", "backlink_pending"}, func(string) { apitest.CreateIssueAsk(t, handler, issue.Key, "Which other way?") }},
-		{"its answer", nil, func(what string) {
+		{"a question", []string{backlinkMarks}, []string{"backlink_marks", "backlink_pending"}, func(string) {
+			apitest.CreateIssueAsk(t, handler, issue.Key, "Which other way?")
+		}},
+		{"its answer", []string{backlinkMarks}, []string{"backlink_marks", "backlink_pending"}, func(what string) {
 			took(what, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice"), http.StatusOK)
 		}},
-		{"a title", []string{"search_upkeep_marks"}, func(what string) { patch(what, map[string]any{"title": "Quieter writes"}) }},
-		{"a status", nil, func(what string) { patch(what, map[string]any{"status": "in_progress"}) }},
-		{"a version that a person names", []string{"document_edit_notices", "search_upkeep_marks"}, func(what string) {
+		{"a title", nil, []string{"search_upkeep_marks"}, func(what string) { patch(what, map[string]any{"title": "Quieter writes"}) }},
+		{"a status", nil, nil, func(what string) { patch(what, map[string]any{"status": "in_progress"}) }},
+		{"a version that a person names", []string{backlinkMarks, editNotices}, []string{"backlink_pending", "document_edit_notices", "search_upkeep_marks"}, func(what string) {
 			if _, err := apitest.ReplaceDocumentText(database, deps.Docs, issue.PrimaryArtifactID, "A revised spec.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("%s: revise the document: %v", what, err)
 			}
 			took(what, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]string{"summary": "revised"}, "alice"), http.StatusCreated)
 		}},
-		{"a version of the Verification document", []string{"search_upkeep_marks"}, func(string) {
+		{"a version of the Verification document", []string{backlinkMarks, checkStatesOwed}, []string{"backlink_pending", "check_states_owed", "search_upkeep_marks"}, func(string) {
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", check+"\nA note.\n")
 		}},
-		{"a check's result", []string{"check_states_owed", "merge_window_dispatch_changes", "search_upkeep_marks"}, func(what string) {
+		{"a check's result", []string{checkStatesOwed}, []string{"check_states_owed", "merge_window_dispatch_changes", "search_upkeep_marks"}, func(what string) {
 			took(what, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
 				apitest.ResultBody("dispatch://"+issue.Key+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil), "alice"), http.StatusCreated)
 		}},
@@ -157,16 +170,16 @@ func TestAnOrdinaryWriteNotifiesNoLoopThatItsEventWakes(t *testing.T) {
 		}
 		notices.heard(t)
 		write.write(write.name)
-		heard := notices.heard(t)
+		heard := slices.DeleteFunc(notices.heard(t), func(channel string) bool { return slices.Contains(keepTheirNotification, channel) })
+		slices.Sort(heard)
+		heard = slices.Compact(heard)
 		for _, table := range write.owes {
 			if queued(table) <= before[table] {
 				t.Errorf("%s left no row in %s, so this test does not show that the row goes without a notification", write.name, table)
 			}
 		}
-		for _, channel := range heard {
-			if !slices.Contains(keepTheirNotification, channel) && !slices.Contains(notifyUntilEachServerWakesOnEvents, channel) {
-				t.Errorf("%s notified %s, and its commit took the notification lock of the whole instance", write.name, channel)
-			}
+		if !slices.Equal(heard, write.notifies) {
+			t.Errorf("%s notified the loops %q, want %q: a commit that notifies takes the notification lock of the whole instance", write.name, heard, write.notifies)
 		}
 	}
 }
@@ -174,8 +187,10 @@ func TestAnOrdinaryWriteNotifiesNoLoopThatItsEventWakes(t *testing.T) {
 // A row with no event of its own commit has nothing else that wakes its loop, so its write still notifies: an event of an
 // earlier commit wakes nobody again. An older server writes such rows too.
 //
-// Fault: a trigger of 20270102071501 or 20270102071502 that notifies for no row. An answer is stored with no attempt, so its
-// first Retry is attempt 1 under an old event: a trigger that is silent for each attempt 1 leaves it unannounced.
+// Fault: a trigger of 20270102071501 or 20270102071502 that notifies for no row. Fault: the one of 20270102071501 takes each
+// number in source_id for the id of an event of its commit, and leaves a row with no such event unannounced. An answer is
+// stored with no attempt, so its first Retry is attempt 1 under an old event: a trigger that is silent for each attempt 1
+// leaves it unannounced.
 func TestAWriteWithNoEventStillNotifiesItsLoop(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -185,7 +200,13 @@ func TestAWriteWithNoEventStillNotifiesItsLoop(t *testing.T) {
 	}))
 	notices := listenToTheDatabase(t, database)
 	const (
-		change = `insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at) values ($1, `
+		rows   = `insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at) `
+		change = rows + `values ($1, `
+		event  = `with event as (
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select issue_key, max(seq) + 1, 'decision.kept', '{"kind":"system","id":"test"}'::jsonb, '{}'::jsonb, false from events
+				where issue_key = $1 group by issue_key
+				returning id, issue_key, created_at) `
 		intent = `insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id)
 			select post_kind, post_id, target, `
 	)
@@ -193,10 +214,16 @@ func TestAWriteWithNoEventStillNotifiesItsLoop(t *testing.T) {
 		name, statement, argument, channel string
 		notifies                           bool
 	}{
-		{"a result's change", change + `'result', '17', now())`, issue.Key, "dispatch_merge_window", false},
+		{"a result's change in the commit of its event", event + rows + `select issue_key, 'result', id::text, created_at from event`,
+			issue.Key, "dispatch_merge_window", false},
+		{"a result's change whose number is no event's", change + `'result', '999999999999', now())`, issue.Key, "dispatch_merge_window", true},
+		{"a result's change whose number is too large for an event", change + `'result', '99999999999999999999', now())`, issue.Key, "dispatch_merge_window", true},
+		{"a result's change under the event of an earlier commit", rows + `select issue_key, 'result', id::text, now() from events where issue_key = $1 limit 1`,
+			issue.Key, "dispatch_merge_window", true},
 		{"a design gate's change", change + `'design_gate', '17', now())`, issue.Key, "dispatch_merge_window", true},
 		{"a change of an issue's role holders", change + `'result', 'issue-role-holders', now())`, issue.Key, "dispatch_merge_window", true},
-		{"a result's change beside a design gate's", change + `'result', '18', now()), ($1, 'design_gate', '18', now())`, issue.Key, "dispatch_merge_window", true},
+		{"a result's change in the commit of its event, beside a design gate's", event + rows + `select issue_key, 'result', id::text, created_at from event
+			union all select issue_key, 'design_gate', '0', created_at from event`, issue.Key, "dispatch_merge_window", true},
 		{"a first try in the commit of its event", `with event as (
 				insert into events (issue_key, seq, type, actor, payload, notify)
 				select issue_key, max(seq) + 1, 'decision.kept', '{"kind":"system","id":"test"}'::jsonb, '{}'::jsonb, false from events

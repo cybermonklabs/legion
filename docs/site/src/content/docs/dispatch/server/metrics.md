@@ -145,7 +145,7 @@ When it owed only heads with no event time, the age is absent and `envoy_dispatc
 When no sufficiently recent pass read the heads, both gauges are absent; that does not mean the backlog is empty.
 `envoy_dispatch_ci_oldest_unread_head_seconds` also needs a successful read of the CI receipts from the last 3 minutes, in both modes, because that read tells the sampler whether the legacy readers answer.
 
-`envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, when the gauge last read it, and `0` when it owed none.
+`envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, when the gauge's last read was answered, and `0` when it owed none.
 The gauge reads every 5 seconds, and its value does not advance between two reads.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.
 The delivery of a message deleted while in back-off counts until its next try.

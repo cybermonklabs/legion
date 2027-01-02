@@ -1031,8 +1031,11 @@ export const restoreNotices: readonly RestoreNotice[] = [
     payload: "''",
     tables: [
       "artifact_reviews",
+      // kept for one release: event-woken-notices
       "artifact_versions",
+      // kept for one release: event-woken-notices
       "check_result_retractions",
+      // kept for one release: event-woken-notices
       "check_results",
       "check_state_serials",
       "check_states_owed",
@@ -1054,6 +1057,7 @@ export const restoreNotices: readonly RestoreNotice[] = [
   },
   { channel: "dispatch_delivery_intents", payload: "''", tables: ["delivery_intents"] },
   { channel: "dispatch_delivery_settings", payload: "''", tables: ["delivery_settings"] },
+  // kept for one release: event-woken-notices
   { channel: "dispatch_edit_notices", payload: "''", tables: ["document_edit_notices"] },
   { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
   { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },

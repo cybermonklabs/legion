@@ -44,7 +44,7 @@ var entries = map[string]entry{
 	"dispatch_delivery_intents":       {},
 	"dispatch_delivery_settings":      {},
 	"dispatch_deploy_fan_out":         {},
-	"dispatch_edit_notices":           {},
+	"dispatch_edit_notices":           {}, // kept for one release: event-woken-notices
 	"dispatch_embeddings":             {},
 	"dispatch_excerpts_owed":          {},
 	"dispatch_github_authority":       {},

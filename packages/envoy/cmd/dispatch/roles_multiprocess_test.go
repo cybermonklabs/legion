@@ -120,7 +120,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
 	{name: embedqueue.ReportLease},
-	{name: "edit-notices", wake: docs.EditNoticesChannel,
+	{name: "edit-notices", wake: docs.EditNoticesChannel, // kept for one release: event-woken-notices
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
 	{name: docs.MovedPostsLease},

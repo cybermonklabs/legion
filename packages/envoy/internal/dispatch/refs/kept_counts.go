@@ -64,6 +64,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
+// kept for one release: event-woken-notices
 const keptCountManifest = "ee715ccdb17ddfa9b3d95ca6b1071105"
 
 // keptCountQuietManifest is the manifest of the same triggers and functions where backlink_mark_links and

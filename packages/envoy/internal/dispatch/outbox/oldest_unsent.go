@@ -13,8 +13,9 @@ import (
 // OldestUnsentMetric is the gauge of the age, in whole seconds, of the oldest thing the outbox
 // still owes: a committed event it has not published, a pending delivery intent, or a role's
 // expired copy it has yet to keep again. The last two can outlast their event, so each counts from
-// its own row. It is the age when the gauge last read it, which it does every 5 seconds: between two
-// reads the value stands still, since what was owed at a read can be sent right after it.
+// its own row. It is the age when the gauge's last read was answered, and the gauge reads every 5
+// seconds: between two reads the value stands still, since what was owed at a read can be sent right
+// after it.
 // Each process that runs the outbox with NATS serves it, whether or not it holds the publisher hold:
 // while NATS is down no process holds it.
 const OldestUnsentMetric = "envoy_dispatch_outbox_oldest_unsent_seconds"
@@ -32,11 +33,13 @@ const readOldestUnsentSQL = `
 `
 
 type oldestUnsent struct {
-	clock  clock.Clock
-	mu     sync.Mutex
-	read   time.Time
-	failed bool
-	oldest *time.Time
+	clock clock.Clock
+	mu    sync.Mutex
+	// A read can wait for a connection or a lock, and then finds an event that committed after it began. So the age
+	// counts to answered, and a sample ends oldestUnsentStale after began, since its answer can be as old as that.
+	began, answered time.Time
+	failed          bool
+	oldest          *time.Time
 }
 
 func newOldestUnsent(c clock.Clock) *oldestUnsent {
@@ -48,10 +51,11 @@ func (u *oldestUnsent) readAt(ctx context.Context, pool *store.Pool, at time.Tim
 	reading, done := u.clock.WithTimeout(ctx, oldestUnsentStale)
 	defer done()
 	err := pool.QueryRow(reading, readOldestUnsentSQL).Scan(&oldest)
+	answered := u.clock.Now()
 	u.mu.Lock()
 	u.failed = err != nil
 	if err == nil {
-		u.read, u.oldest = at, oldest
+		u.began, u.answered, u.oldest = at, answered, oldest
 	}
 	u.mu.Unlock()
 	if err != nil && ctx.Err() == nil {
@@ -65,7 +69,7 @@ func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
 	defer func() {
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		u.read = time.Time{}
+		u.began = time.Time{}
 	}()
 	for {
 		select {
@@ -84,11 +88,11 @@ func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
 func (u *oldestUnsent) value() (int64, bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.failed || u.read.IsZero() || u.clock.Now().Sub(u.read) > oldestUnsentStale {
+	if u.failed || u.began.IsZero() || u.clock.Now().Sub(u.began) > oldestUnsentStale {
 		return 0, false
 	}
 	if u.oldest == nil {
 		return 0, true
 	}
-	return int64(max(u.read.Sub(*u.oldest), 0) / time.Second), true
+	return int64(max(u.answered.Sub(*u.oldest), 0) / time.Second), true
 }

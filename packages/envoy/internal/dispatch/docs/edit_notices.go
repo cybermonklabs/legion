@@ -74,6 +74,8 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 // EditNoticesChannel wakes the sender of the edit notices when a notice is opened or its due time moves.
 // The sender wakes on each event too (events.EventsChannel; cmd/dispatch passes one wake for both), since
 // a notice is written with the event of its version.
+//
+// kept for one release: event-woken-notices
 const EditNoticesChannel = "dispatch_edit_notices"
 
 const EditNoticesLease = "edit-notices"

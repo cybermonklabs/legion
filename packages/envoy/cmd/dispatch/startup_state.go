@@ -181,7 +181,7 @@ type startupWakes struct {
 	blockIndexTest                                    blockIndexTestWake
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
-	mergeWindow                                       []<-chan struct{}
+	mergeWindow                                       <-chan struct{}
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}

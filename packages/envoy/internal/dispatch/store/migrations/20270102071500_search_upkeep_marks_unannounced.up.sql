@@ -3,8 +3,10 @@
 --
 -- A commit that notifies holds one lock of the whole PostgreSQL instance until its WAL is flushed, so under load each such
 -- write waits for the flushes of the writes before it. The two functions write the same marks as before. The worker
--- (upkeep.Run) reads the marks each second, so a mark waits at most one second. The embedder's own writes still notify it
--- (search_upkeep_embedding_rows).
+-- (upkeep.Run) reads the marks each second, so a mark usually waits one second at most. It waits for a later read while
+-- another transaction holds its issue. The embedder's own writes still notify the worker (search_upkeep_embedding_rows).
+--
+-- Before the switch to search upkeep the triggers of the release before queue a title themselves, which still notifies.
 --
 -- The release before reads the marks each second too, so it serves beside this file, and an image rollback needs nothing.
 -- Both functions keep their rights, and run as their caller. Only functions change, which locks no table.

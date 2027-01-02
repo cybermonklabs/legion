@@ -33,7 +33,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	leases, wakes, runner := startup.leases, startup.wakes, &startup.runner
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
-	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
+	mergeWindowWake, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
 	var mergeGroupCancel *githubapp.CancelClient
 	if runner.allows(jobMergeGroupCancel) {
 		client, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls, startup.gitHubConditional)
@@ -156,7 +156,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: merge window on with broker-backed reads", "repository", boot.ResultsGitHubRepository,
 			"worker", redact.URL(boot.MergeWindowWorkerURL))
 		runner.startJob(jobMergeWindow, func() {
-			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
+			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWake)
 		})
 	case len(mergeWindow) > 0:
 		worker := appCtx.ConflictWorker()
@@ -199,7 +199,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		startup.startMergeBot(ctx, bot, mergeWindow)
 		runner.startJob(jobMergeWindow, func() {
-			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
+			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWake)
 		})
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)

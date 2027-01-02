@@ -115,26 +115,7 @@ func (e *Evaluator) log() *slog.Logger {
 	return e.Log
 }
 
-func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan struct{}) {
-	wake := make(chan struct{}, 1)
-	for _, w := range wakes {
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case _, ok := <-w:
-					if !ok {
-						return
-					}
-					select {
-					case wake <- struct{}{}:
-					default:
-					}
-				}
-			}
-		}()
-	}
+func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wake <-chan struct{}) {
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
 			return e.PassUnder(ctx, leases, duty.Jittered(2*time.Second))

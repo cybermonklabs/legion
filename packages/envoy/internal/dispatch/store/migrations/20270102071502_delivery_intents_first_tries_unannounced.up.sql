@@ -12,7 +12,8 @@
 -- one whose row is not there yet (name_recipient_of_older_reply), so such an intent notifies where it need not.
 --
 -- In the release before, the batch sends and wakes as here. Without NATS no batch runs, and that release then finds an intent
--- that notified nobody at the next pass, at most one minute later (outbox.adoptEvery).
+-- that notified nobody at the next pass, at most one minute later (outbox.adoptEvery). So while it serves, a direct message
+-- can wait that minute too, and not a mention alone.
 --
 -- CREATE OR REPLACE TRIGGER takes SHARE ROW EXCLUSIVE on delivery_intents, which holds back its writers and no reader. The
 -- timeout bounds the wait for that lock. The lock comes first, so no insert runs the new function under the old trigger.

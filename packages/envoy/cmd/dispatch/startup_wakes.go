@@ -49,7 +49,7 @@ func (state *startupState) configureWakes() {
 		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
-	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel, events.EventsChannel)
+	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel, events.EventsChannel) // kept for one release: event-woken-notices
 	var leftBlockIndexes *docs.LeftBlockIndexes
 	if runner.allows(jobBlockIndexReconciliation) {
 		leftBlockIndexes = docs.NewLeftBlockIndexes()
@@ -80,13 +80,10 @@ func (state *startupState) configureWakes() {
 		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
 		listenerHub.OnConnected(goingRunEvents.Wake)
 	}
-	var windowRefreshWake <-chan struct{}
-	var mergeWindowWakes []<-chan struct{}
+	var windowRefreshWake, mergeWindowWake <-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
-		if runner.allows(jobMergeWindow) {
-			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(events.EventsChannel)}
-		}
+		mergeWindowWake = wakeFor(jobMergeWindow, mergewindow.MergeWindowChannel, events.EventsChannel)
 	}
 	var mergeGroupCancelWake <-chan struct{}
 	if len(state.boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
@@ -139,7 +136,7 @@ func (state *startupState) configureWakes() {
 		checkStates:            checkStatesWake,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
-		mergeWindow:            mergeWindowWakes,
+		mergeWindow:            mergeWindowWake,
 		mergeGroupCancel:       mergeGroupCancelWake,
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,

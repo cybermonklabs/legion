@@ -113,6 +113,7 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	<-waited
 }
 
+// kept for one release: event-woken-notices
 func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -171,6 +172,8 @@ func (w *keptWorld) requireIdleWorkerCounts(wake <-chan struct{}, link string) {
 
 // A migration of a later release takes the notification out of the two functions that leave the marks. The worker then
 // still counts the ask that a write marks, and its marks are the same.
+//
+// kept for one release: event-woken-notices
 func TestTheWorkerCountsOnceTheMarksNotifyNothing(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)

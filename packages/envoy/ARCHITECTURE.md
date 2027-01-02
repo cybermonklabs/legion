@@ -2627,10 +2627,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A loop that works off a table which a write fills beside its event is a reader of the event log in this sense too: `cmd/dispatch` registers its wake for `events.EventsChannel` as well as for the table's own channel.
   The evaluator of the merge window, the settler of the check states, the sender of the edit notices and the worker of the kept backlink counts are such loops.
   The outbox is another: the batch that publishes an event wakes the intent pass for that event's delivery intents, and where no batch runs the event wakes the pass itself.
-  So a row of `merge_window_dispatch_changes` that records an event, and a delivery intent written in the commit of its event, notify nothing.
+  So a row of `merge_window_dispatch_changes` and a delivery intent, each written in the commit of its event, notify nothing.
+  The search upkeep is the exception: no event wakes it, and it finds the marks of a title, a document's version and a check's result when it reads its marks each second.
   A row with no event of its own commit still notifies: a Retry's intent, and a change of a design gate, of an issue's role holders or of a workflow's step.
   The owed check states, the edit notices and the marks of the kept backlink counts notify at each write, because `legion-envoy-v102.6`, which can serve beside this build during a deploy, waits for that alone.
-  So the commit of a comment, a message, a question, a document's version or a check's result still takes the lock of the instance.
+  So the commit of a comment, a message, a question, its answer, a document's version or a check's result still takes the lock of the instance.
   The process looks at the search queue in a statement of its own, after it has woken the readers of the log, so that a slow or locked queue keeps none of them asleep.
   The read of the event log proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
   A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the keyword fill (`rereadFirst`) and the suggestion outcome sweep.

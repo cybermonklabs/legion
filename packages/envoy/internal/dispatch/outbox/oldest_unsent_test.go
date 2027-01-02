@@ -476,6 +476,54 @@ func TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample(t *testing.T) {
 	release()
 }
 
+// A read that waits finds an event that committed while it waited, and that event is as old as it is when the read is
+// answered. Here the read begins 10 s before the event is written, and its answer comes 7 s after that. The sample still
+// ends 30 s after the read began.
+//
+// Fault: value counts the age to began, so the gauge reads 0. Fault: the sample ends 30 s after the answer, so the gauge
+// still has one at the last check.
+func TestAnEventCommittedWhileTheReadWaitsHasItsAgeAtTheAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the event's writer: %v", err)
+	}
+	var reader sync.WaitGroup
+	defer reader.Wait()
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err := writer.Exec(ctx, `lock table event_delivery_queue in access exclusive mode`); err != nil {
+		t.Fatalf("lock the queue: %v", err)
+	}
+	var created time.Time
+	if err := writer.QueryRow(ctx, `insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('T-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', true) returning created_at`).Scan(&created); err != nil {
+		t.Fatalf("write the event: %v", err)
+	}
+
+	began := created.Add(-10 * time.Second)
+	fake := clocktest.New(began)
+	unsent := newOldestUnsent(fake)
+	reader.Go(func() { unsent.readAt(ctx, database.Pool, began) })
+	testwait.Until(t, "the read to wait for the queue", func() (int, bool) {
+		waiting, err := storetest.CountLockWaits(ctx, database, "%from event_delivery_outstanding%")
+		if err != nil {
+			t.Fatalf("count the lock waits: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+	fake.Set(created.Add(7 * time.Second))
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the event: %v", err)
+	}
+	reader.Wait()
+	requireOldestUnsent(t, unsent, 7, true, "an event written 10 s after the read began and 7 s before its answer")
+	fake.Set(began.Add(oldestUnsentStale + time.Second))
+	requireOldestUnsent(t, unsent, 0, false, "31 s after the read began and 14 s after its answer")
+}
+
 type blockedWarning struct {
 	message string
 	once    sync.Once
