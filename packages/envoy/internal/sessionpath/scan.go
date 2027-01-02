@@ -324,18 +324,23 @@ func (r *Records) logScan(complete bool, err error) {
 // change that took a move to the new side back, of those that this process has read, also after a later move of
 // that session. A session that an operator sends to the old side by a move of its own does not count. Complete
 // is the time of the last complete look, and zero without one. NoBucket says that the last look heard that the
-// hub has no bucket for the records.
+// hub has no bucket for the records. AskLate is the number of sessions of which a program asked for the old path
+// within the last five minutes, and more than LateAfter after the session's move to the new path had ended.
 type Measurements struct {
 	Started, Complete, Oldest, WentBack time.Time
 	NoBucket                            bool
+	AskLate                             int
 }
 
-// Measure reads the measurements as the last look left them.
 func (r *Records) Measure() Measurements {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	m := Measurements{Started: r.started, Complete: r.complete, WentBack: r.wentBack, NoBucket: r.noBucket}
+	now := r.clock.Now()
 	for _, held := range r.sessions {
+		if held.asksLate(now) {
+			m.AskLate++
+		}
 		if !held.since.IsZero() && (m.Oldest.IsZero() || held.since.Before(m.Oldest)) {
 			m.Oldest = held.since
 		}

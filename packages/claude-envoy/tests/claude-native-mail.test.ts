@@ -13,6 +13,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
+import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import { systemClock } from "@legion/envoy-client/native/clock"
@@ -2873,3 +2874,47 @@ test("a killed process ends though a call of its store waits for the lock of the
   const next = await startNative({ machine })
   expect(await next.envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
 })
+
+test.each([{ end: "stops" }, { end: "is left" }])(
+  "a session that $end while a person's side questions wait for their records leaves Dispatch's count",
+  async ({ end }) => {
+    onTestFinished(() => setSystemTime())
+    const counts: number[] = []
+    const { fetch: passOn } = globalThis
+    const answer = async (...[input, init]: Parameters<typeof fetch>): Promise<Response> => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input)
+      if (init?.method !== "PATCH" || pathname !== `/api/v2/agents/${SESSION}`) {
+        return await passOn(input, init)
+      }
+      counts.push(JSON.parse(String(init.body)).held_messages.count)
+      const key = new Headers(init.headers).get("Idempotency-Key") ?? ""
+      return Response.json({ outcome: "changed" }, { headers: { "Idempotency-Key": key } })
+    }
+    const reports = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(answer, { preconnect: passOn.preconnect }),
+    )
+    onTestFinished(() => reports.mockRestore())
+    const machine = await new Machine().create()
+    const first = personMail({ mode: "btw" })
+    const second = personMail({ mode: "btw", id: QUESTION })
+    machine.dispatch.stores(first)
+    machine.dispatch.stores(second)
+    const { envoy, process } = await startNative({ machine })
+    await until("the start's report", () => counts.length > 0)
+    const save = process.holdHandOverSave()
+    void envoy.library.give("m-1", first).catch(() => undefined)
+    await save.reached
+    setSystemTime(new Date(Date.now() + HELD_REPORT_AFTER_MS))
+    void envoy.library.give("m-2", second).catch(() => undefined)
+    await until("the report of the held questions", () => (counts.at(-1) ?? 0) > 0)
+    await settled()
+    const reported = [...counts]
+    setSystemTime(new Date(Date.now() + HELD_REPORT_GAP_MS))
+
+    if (end === "stops") await process.session.shutdown()
+    else await process.change(ELSEWHERE, "resume")
+    await settled()
+    expect(counts).toEqual(reported)
+    save.letIn()
+  },
+)

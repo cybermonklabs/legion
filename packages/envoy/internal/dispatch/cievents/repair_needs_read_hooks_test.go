@@ -702,4 +702,5 @@ func TestAReadOfTheNeedsThatFailsCountsNoLimit(t *testing.T) {
 	}
 	rig.wantTimeouts(readOfAllCommits, false)
 	rig.wantTimeouts(readOfComparison, false)
+	rig.exec(`alter view ci_repair_needs_away rename to ci_repair_needs`)
 }
