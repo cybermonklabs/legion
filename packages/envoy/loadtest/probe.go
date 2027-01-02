@@ -38,6 +38,8 @@ const probeDocSentinel = "__PROBEADOC__"
 
 const probeSessionSentinel = "__PROBESESSION__"
 
+const probeControlPrefix = "probea"
+
 type probeRead struct {
 	Family  routeFamily
 	Method  string

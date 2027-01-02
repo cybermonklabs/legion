@@ -218,10 +218,10 @@ func plantedRankAnswer(words []string, nonce string) string {
 
 // TestProbeCountsAReversedRank holds the probe's reversed-rank count to a planted reversal: a stub
 // answers the probe's search of copy.json's two rank words with plantedRankAnswer, the PROBEB
-// middle issue between the two PROBEA issues. probe-a counts one reversed rank and one leak (the
-// one PROBEA result the PROBEB result ranks above); probe-ab, a full member of PROBEB, sees the
-// same PROBEB item and counts no reversal. The stub refuses any other read, which leaves the family
-// unmeasured, so the count is of the search the probe builds from copy.json's rank words.
+// middle issue between the two PROBEA issues. probe-a counts one reversed rank (the one PROBEA
+// result the PROBEB result ranks above) and one leak (the PROBEB item); probe-ab, a full member of
+// PROBEB, sees the same PROBEB item and counts neither. The stub refuses any other read, which leaves
+// the family unmeasured, so the count is of the search the probe builds from copy.json's rank words.
 func TestProbeCountsAReversedRank(t *testing.T) {
 	t.Parallel()
 	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}

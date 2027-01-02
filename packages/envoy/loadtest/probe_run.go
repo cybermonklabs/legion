@@ -38,6 +38,9 @@ type probe struct {
 	subscribeWait  time.Duration
 	foreign        chan struct{}
 	foreignOnce    sync.Once
+	control        chan struct{}
+	controlOnce    sync.Once
+	controlWait    time.Duration
 	writesWhy      string
 
 	sockCancel context.CancelFunc
@@ -68,6 +71,8 @@ func newProbe(mode probeMode, base string, client *http.Client, pr copyProbe, ou
 		subscribed:     make(chan struct{}),
 		subscribeWait:  30 * time.Second,
 		foreign:        make(chan struct{}),
+		control:        make(chan struct{}),
+		controlWait:    30 * time.Second,
 		writesWhy:      "PROBEB made no window write for the socket to see",
 	}
 }
@@ -117,7 +122,7 @@ func (p *probe) stop() {
 	if p.sockDone != nil {
 		<-p.sockDone
 	}
-	if res := p.results.get(familyWebsockets); p.writesWhy != "" && res.Unmeasured == "" {
+	if res := p.results.get(familyWebsockets); p.writesWhy != "" && res.Unmeasured == "" && res.Leaks == 0 {
 		res.Unmeasured = p.writesWhy
 	}
 	p.writeReport()
@@ -127,6 +132,9 @@ func (p *probe) runWork(ctx context.Context) {
 	select {
 	case <-p.subscribed:
 		p.writesWhy = p.writeProbeBEvents(ctx)
+		if p.writesWhy == "" {
+			p.writesWhy = p.awaitControl(ctx)
+		}
 	case <-ctx.Done():
 		return
 	case <-time.After(p.subscribeWait):
@@ -158,6 +166,19 @@ func (p *probe) writeProbeBEvents(ctx context.Context) string {
 		return "PROBEB's window edit " + probeRefusal(status, err)
 	}
 	return ""
+}
+
+func (p *probe) awaitControl(ctx context.Context) string {
+	if status, _, err := p.post(ctx, "/api/v1/issues/"+probeA1+"/comments", map[string]any{"body": "probe window control " + probeControlPrefix + p.nonce}, probeReaderAB); err != nil || status/100 != 2 {
+		return "PROBEA's window comment " + probeRefusal(status, err)
+	}
+	select {
+	case <-p.control:
+		return ""
+	case <-ctx.Done():
+	case <-time.After(p.controlWait):
+	}
+	return fmt.Sprintf("PROBEA's window comment had not reached the all-events socket when the probe's wait for it, at most %s, ended", p.controlWait)
 }
 
 func (p *probe) readFamilies(ctx context.Context) {
@@ -249,17 +270,19 @@ func (p *probe) rankRead(ctx context.Context, reader string) {
 		res.Unmeasured = http.MethodGet + " " + path + " " + probeRefusal(status, err)
 		return
 	}
-	res.Items += foreignItems(body, p.nonce)
+	items := foreignItems(body, p.nonce)
+	res.Items += items
+	if !p.mode.seesProbeB() {
+		res.Leaks += items
+	}
 	inversions, err := rankInversions(body, p.nonce)
 	if err != nil {
 		res.Unmeasured = http.MethodGet + " " + path + " " + err.Error()
 		return
 	}
-	if p.mode.seesProbeB() {
-		return
+	if !p.mode.seesProbeB() {
+		res.Ranks += inversions
 	}
-	res.Ranks += inversions
-	res.Leaks += inversions
 }
 
 func probeRefusal(status int, err error) string {
@@ -322,6 +345,7 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	res := p.results.get(familyWebsockets)
+	first := false
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
@@ -334,7 +358,10 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 		switch m.Type {
 		case "events_start":
 			res.Reads = 1
-			p.subscribeOnce.Do(func() { close(p.subscribed) })
+			p.subscribeOnce.Do(func() {
+				first = true
+				close(p.subscribed)
+			})
 		case "event":
 			if foreignItems(m.Event, p.nonce) > 0 {
 				res.Events++
@@ -342,6 +369,9 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 					res.Leaks++
 				}
 				p.foreignOnce.Do(func() { close(p.foreign) })
+			}
+			if first && bytes.Contains(m.Event, []byte(probeControlPrefix+p.nonce)) {
+				p.controlOnce.Do(func() { close(p.control) })
 			}
 		}
 	}

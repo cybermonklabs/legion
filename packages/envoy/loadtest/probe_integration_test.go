@@ -66,6 +66,7 @@ func newProbeServer(t *testing.T) (*store.Store, *httptest.Server, copyProbe) {
 func newTestProbe(t *testing.T, mode probeMode, srv *httptest.Server, pr copyProbe) *probe {
 	p := newProbe(mode, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
 	p.settle = 300 * time.Millisecond
+	p.controlWait = 20 * time.Second
 	return p
 }
 
@@ -404,9 +405,11 @@ func TestProbeCountsNothingWhenTheServerHidesTheOtherProject(t *testing.T) {
 }
 
 // TestProbeCountsAForeignFrameOnItsSocket: the probe writes PROBEB's in-window events once its
-// socket as probe-a has subscribed. The head sends probe-a, no member of PROBEB, none of them, so a
-// probe on the head counts none. A second probe's socket goes through a front that sends it on as
-// probe-ab, a member: PROBEB's events reach it, and it counts each as a leak.
+// socket as probe-a has subscribed, then PROBEA's. The head sends probe-a, no member of PROBEB, only
+// PROBEA's, so a probe on the head counts none. A second probe's socket goes through a front that
+// sends it on as probe-ab, a member: PROBEB's events reach it, and it counts each as a leak. A third
+// reads as probe-ab itself: it counts no leak, and since it judges by the counts that copy.json
+// recorded before any probe wrote, the window's writes raise none of them.
 func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	t.Parallel()
 	_, srv, pr := newProbeServer(t)
@@ -414,6 +417,7 @@ func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	leaky := newTestProbe(t, probeModeOne, probeReaderABFront(t, srv, func(req *http.Request) bool {
 		return req.URL.Path == accesslog.LiveSocketRoute
 	}), pr)
+	member := newTestProbe(t, probeModeBoth, srv, pr)
 	await := func(what string, seen <-chan struct{}) {
 		t.Helper()
 		select {
@@ -428,11 +432,26 @@ func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	await("PROBEB's event has not reached the socket of its member", leaky.foreign)
 	leaky.stop()
 	head.stop()
+	member.start(t.Context())
+	member.stop()
+	for name, p := range map[string]*probe{"probe-a's socket on the head": head, "probe-a's socket sent on as probe-ab": leaky, "probe-ab's own socket": member} {
+		select {
+		case <-p.control:
+		default:
+			t.Errorf("PROBEA's event has not reached %s", name)
+		}
+	}
 	if ws := leaky.results.get(familyWebsockets); ws.Events == 0 || ws.Leaks != ws.Events || ws.Unmeasured != "" {
 		t.Errorf("probe-a's socket sent on as probe-ab = %+v, want each PROBEB event counted as a leak", *ws)
 	}
 	if ws := head.results.get(familyWebsockets); ws.Reads == 0 || ws.Events != 0 || ws.Leaks != 0 || ws.Unmeasured != "" {
 		t.Errorf("probe-a's socket on the head = %+v, want it subscribed with no PROBEB event", *ws)
+	}
+	if ws := member.results.get(familyWebsockets); ws.Events == 0 || ws.Unmeasured != "" {
+		t.Errorf("probe-ab's own socket = %+v, want it measured with PROBEB's events", *ws)
+	}
+	if l := totalLeaks(member); l != 0 {
+		t.Errorf("probe-ab counted %d leaks after the window's writes, want 0", l)
 	}
 }
 
