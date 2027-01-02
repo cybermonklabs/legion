@@ -88,7 +88,7 @@ func (p *probe) takeCounts(ctx context.Context) {
 	if err != nil {
 		p.lg.Printf("access probe: what each reader may count was not read before its reads, so no count is judged: %v", err)
 	}
-	p.expect = expectedCounts(counts)
+	_ = expectedCounts(counts)
 }
 
 func (p *probe) start(ctx context.Context) {
