@@ -6,9 +6,8 @@ go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
 groups), or a plain part runs what the race build cannot run (the `!race` rows, the source
 guards). The lists are written by hand, so a test that is
-renamed, moved or added later would leave a list naming nothing, or would run in no target, and
-stay green. This program holds the targets' lists, read from Bazel, to these rules, none of which
-refuses a test that two targets run:
+renamed, moved or added later would leave a list naming nothing, would run in no target, or would
+run in two, and stay green. This program holds the targets' lists, read from Bazel, to these rules:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
@@ -64,6 +63,21 @@ refuses a test that two targets run:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
+6. No test of a package runs whole in two Go test targets of the package that one CI selection runs
+   and that run it alike (run_alike): a part's `-test.run` names it whole, or a target with no
+   `-test.run` does not skip it, in each of them; a race target runs none of the tests that only a
+   plain run covers (rule 3). So a part's test that its package's own target does not skip, or that
+   two parts name, fails. CI runs a target that is not opt_in and not tagged manual, the required
+   ci job with the small tests and Full CI with the larger ones, so a small part may keep a test
+   that a larger target of its package runs too (CONTRIBUTING.md, the issue key census). Two
+   targets run a test alike when their binaries build the same sources with the same race setting,
+   wrapper tag and gotags, their args other than -test.run and -test.skip are the same, and so is
+   the env their rules set for the test (a wrapper's --declare included) apart from the case cap,
+   arg count, runner and tool variables of the Bazel macros (PLUMBING_ENV). So parts that run one
+   test against another database, build or case (an env variable) pass. The shards of one target
+   (`<name>_shard_<n>`) count as that one target. A tagged wrapper with no `-test.run` runs only
+   its tag's tests, which this check does not list by tag, and a model's Go test is no target, so
+   neither counts.
 
 The targets are every go_test, sh_test, service_test and timed_service_test, standalone
 go_test_binary and by-hand sh_binary of //dispatch/..., //packages/... and //tools/...
@@ -1224,6 +1238,59 @@ PLAIN_NAME = re.compile(r"\w+")
 
 
 NO_TESTS = "^$"
+SHARD_SUFFIX = re.compile(r"_shard_\d+$")
+# The env that bazel/go/test_pipeline.bzl and bazel/tools/defs.bzl write to set a run up: the case caps, the count
+# of a target's own args, the service runner and the tools' paths. So is each tool's own variable, which
+# LEGION_TOOL_FILES or LEGION_TOOL_DIRS names.
+PLUMBING_ENV = frozenset({"LEGION_CASE_CAPS", "LEGION_CASE_CAP_CHECK", "LEGION_CASE_CAP_TARGET",
+                          "LEGION_GO_TARGET_ARG_COUNT", "SERVICE_TEST_INNER", "SERVICE_TEST_TOOLS", "LEGION_TOOL_PATH",
+                          "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"})
+SELECTOR_FLAGS = frozenset({"test.run", "test.skip"})
+BUILD_ATTRIBUTES = ("srcs", "embed", "embedsrcs", "x_defs", "gc_goopts")
+
+
+def held_value(attributes: dict, name: str) -> tuple:
+    """The value of a rule's attribute `name` as the graph prints it: a string dict's sorted items, else
+    bazel_patterns.values."""
+    attribute = attributes.get(name)
+    if attribute and "stringDictValue" in attribute:
+        return tuple(sorted((entry.get("key"), entry.get("value", "")) for entry in attribute["stringDictValue"]))
+    return bazel_patterns.values(attribute)
+
+
+def unselected_args(args) -> tuple:
+    """`args` without their -test.run and -test.skip flags and the flags' values (rule 6)."""
+    kept, at = [], 0
+    while at < len(args):
+        word = args[at]
+        flag, equals, _ = word.lstrip("-").partition("=")
+        if word.startswith("-") and flag in SELECTOR_FLAGS:
+            at += 1 if equals else 2
+            continue
+        kept.append(word)
+        at += 1
+    return tuple(kept)
+
+
+def run_alike(graph, label: str, test: GoTest) -> tuple:
+    """What decides how the target `label`, the entry point of `test` with its args as the graph gives them,
+    runs a test that it runs whole, besides its name lists (rule 6): its package, whether CI runs it with the
+    small tests or the larger ones, the build of its binary, its args other than -test.run and -test.skip, and
+    the env that the rules on its route set for the test, a wrapper's --declare included, apart from
+    PLUMBING_ENV and its tools' own variables. Two targets that give one answer run such a test the same way."""
+    public = graph.rules[label].attrs
+    inner = graph.rules[test.binary].attrs if test.binary in graph.rules else {}
+    build = (test.race, test.tag, tuple(test.gotags), *(held_value(inner, name) for name in BUILD_ATTRIBUTES))
+    env = {}
+    for owner in dict.fromkeys([test.binary, *(owner for owner, name in test.route if name == "env")]):
+        if owner in graph.rules:
+            env.update(env_of(graph.rules[owner].attrs))
+    words = strings(public, "args")
+    env.update(word.partition("=")[::2] for flag, word in zip(words, words[1:]) if flag == "--declare")
+    tools = set(" ".join(env.get(name, "") for name in ("LEGION_TOOL_FILES", "LEGION_TOOL_DIRS")).split())
+    set_for_test = tuple(sorted((name, value) for name, value in env.items() if name not in PLUMBING_ENV | tools))
+    small = (held_value(public, "size") or ("medium",)) == ("small",)
+    return test.package, small, build, unselected_args(test.args), set_for_test
 
 
 @cache
@@ -2046,6 +2113,36 @@ def main() -> str | None:
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
                             f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
                             "runs it: name it in a plain part of the package (its _norace_test)")
+
+    runners: dict = {}
+    unskipped: dict = {}
+    counted = set()
+    for label, test in sorted(rules.items()):
+        if test.opt_in or "manual" in strings(graph.rules[label].attrs, "tags") or test.package not in declared:
+            continue
+        run, skip = flag_value(test.args, "-test.run"), flag_value(test.args, "-test.skip")
+        if run is None and test.tag is not None:
+            continue
+        base, way = re.sub(SHARD_SUFFIX, "", label), run_alike(graph, label, tests[label])
+        if (base, way, run, skip) in counted:
+            continue
+        counted.add((base, way, run, skip))
+        if run is not None:
+            names = whole_of.get(label, set())
+        else:
+            if (test.package, skip) not in unskipped:
+                unskipped[test.package, skip] = select_go_names(declared[test.package], None, skip)
+            names = unskipped[test.package, skip]
+        if test.race:
+            names = names - plain_only.get(test.package, set())
+        for name in names:
+            runners.setdefault((way, name), set()).add(base)
+    for ((package, small, *_), name), labels in sorted(runners.items(), key=lambda item: (item[0][0][0], item[0][1])):
+        if len(labels) > 1:
+            problems.append(f"//{package}: {name} runs whole in {len(labels)} Go test targets that CI runs with its "
+                            f"{'small' if small else 'larger'} tests and that run it alike, {', '.join(sorted(labels))}, "
+                            f"so that selection runs it {len(labels)} times: leave it in one target's -test.run and "
+                            "skip it in the others (a part's list in its package's -test.skip)")
 
     return given.get("--findings")
 
