@@ -82,6 +82,20 @@ test("the section lists each action of the catalogue under its scope, with its k
   }
 });
 
+test("the issue page's and the tree's keys are not offered, and the filter finds none of them", async () => {
+  const user = userEvent.setup();
+  const { view } = shown();
+  try {
+    expect(fold("Global")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^(Issue|Tree) \(\d+\)$/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Issue" })).toBeNull();
+    await user.type(screen.getByRole("searchbox", { name: "Filter actions" }), "Edit the title");
+    expect(screen.getByText("No actions match")).toBeVisible();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the global actions come first, a limit names only its place, and each fixed key of an action stands on its own", async () => {
   const user = userEvent.setup();
   const { view } = shown();

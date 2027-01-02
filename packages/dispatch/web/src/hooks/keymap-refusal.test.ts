@@ -1,8 +1,17 @@
 import { describe, expect, test } from "bun:test";
 
 import { catalogueEntry, KEYMAP_ACTIONS, NO_PERSON_KEYS } from "./keymap-catalogue";
-import type { CatalogueEntry } from "./keymap-entry";
-import { BROWSER_KEYS, noticeLines, type RefusalCatalogue, refusalOf } from "./keymap-refusal";
+import type { CatalogueEntry, KeySurface } from "./keymap-entry";
+import {
+  BROWSER_KEYS,
+  LIVE_TOGETHER,
+  noticeLines,
+  type RefusalCatalogue,
+  refusalOf,
+  SHARED_BY_FOCUS,
+  sharedByFocus,
+} from "./keymap-refusal";
+import { PAGE_KEYS } from "./keymap-table-keys";
 
 const PC = false;
 const MAC = true;
@@ -94,6 +103,79 @@ describe("the real catalogue", () => {
       kind: "refused",
       other: "issue.labels",
     });
+  });
+
+  test("the ask card's keys and the Inbox's act at the same moment, so a key of the one is refused for the other", () => {
+    expect(refusalOf("ask.rewrite", ["j"], NO_PERSON_KEYS)).toEqual({
+      kind: "refused",
+      message: `j is already the key of ${catalogueEntry("inbox.next").label}.`,
+      other: "inbox.next",
+    });
+    expect(refusalOf("inbox.next", ["b"], NO_PERSON_KEYS)).toMatchObject({
+      kind: "refused",
+      other: "ask.ask-back",
+    });
+    expect(refusalOf("threads.next", ["w"], NO_PERSON_KEYS)).toMatchObject({
+      kind: "refused",
+      other: "ask.original",
+    });
+  });
+
+  test("a key the List's table holds is refused for the project's own actions, with no action to change first", () => {
+    expect(refusalOf("project.toggle-view", ["x"], NO_PERSON_KEYS)).toEqual({
+      kind: "refused",
+      message: "x is already the key of Select or deselect the focused issue.",
+      other: undefined,
+    });
+    expect(refusalOf("global.create", ["x"], NO_PERSON_KEYS)).toMatchObject({
+      kind: "accepted",
+      notices: expect.arrayContaining([{ action: "global.create", place: "in a project's lists" }]),
+    });
+  });
+
+  test("in each pair of places whose keys act at the same moment, a key of the one is refused for the other, and the named default pairs are the only exceptions", () => {
+    const together = (one: KeySurface, two: KeySurface) =>
+      one === two ||
+      LIVE_TOGETHER.some(
+        ([first, second]) => (first === one && second === two) || (first === two && second === one)
+      );
+    const holders = [
+      ...KEYMAP_ACTIONS.map((action) => {
+        const held = catalogueEntry(action);
+        return {
+          action: action as string,
+          keys: [...held.keys, ...(held.fixedKeys ?? [])],
+          surface: held.surface,
+        };
+      }),
+      ...PAGE_KEYS.map(({ id, keys, surface }) => ({ action: id, keys, surface })),
+    ];
+    const accepted: string[] = [];
+    let compared = 0;
+    for (const action of KEYMAP_ACTIONS) {
+      const entry = catalogueEntry(action);
+      if (entry.keys.length === 0 && (entry.fixedKeys?.length ?? 0) > 0) continue;
+      for (const holder of holders) {
+        if (holder.action === action || !together(entry.surface, holder.surface)) continue;
+        if (sharedByFocus(action, holder.action)) continue;
+        for (const key of holder.keys) {
+          const apart = entry.surface !== holder.surface && /^(Shift\+)?[a-z]$/i.test(key);
+          if (apart && (entry.surface === "tree" || holder.surface === "tree")) continue;
+          compared += 1;
+          if (refusalOf(action, [key], NO_PERSON_KEYS).kind === "accepted") {
+            accepted.push(`${action} takes ${key} from ${holder.action}`);
+          }
+        }
+      }
+    }
+    expect(compared, "the test compared no key").toBeGreaterThan(0);
+    expect(accepted).toEqual([]);
+    for (const [one, two] of SHARED_BY_FOCUS) {
+      const shared = catalogueEntry(one as never).keys.filter((key) =>
+        catalogueEntry(two as never).keys.includes(key)
+      );
+      expect(shared, `${one} and ${two} share a default key`).not.toEqual([]);
+    }
   });
 
   test("the digits, the arrows, Enter, Escape, Tab, Space, Alt+Enter and the browser's keys are refused", () => {
@@ -192,7 +274,7 @@ describe("the pages that draw their keys together", () => {
     });
   });
 
-  test("the tree stands above the issue page: a shared key that is no letter gets a notice", () => {
+  test("the tree keeps every letter, so a letter the issue page shares with it is free, and a key that is no letter is refused", () => {
     expect(refusalOf("tree.next", ["Shift+K"], NO_PERSON_KEYS, PAGES)).toEqual({
       kind: "accepted",
       notices: [],
@@ -202,10 +284,9 @@ describe("the pages that draw their keys together", () => {
       notices: [],
     });
     expect(refusalOf("issue.queue", ["Alt+j"], { "tree.next": ["Alt+j"] }, PAGES)).toEqual({
-      kind: "accepted",
-      notices: [
-        { action: "issue.queue", place: "in the Conversation tab's tree", when: "Next turn" },
-      ],
+      kind: "refused",
+      message: "Alt+j is already the key of Next turn.",
+      other: "tree.next",
     });
   });
 
@@ -214,12 +295,10 @@ describe("the pages that draw their keys together", () => {
       { action: "global.search-only", place: "in a document" },
       { action: "global.search-only", place: "on the ask card" },
       { action: "agents.filter", place: "on the Agents page" },
-      { action: "global.search-only", place: "in the Conversation tab's tree", when: "Next turn" },
     ];
     expect(noticeLines("global.search-only", notices, PAGES)).toEqual([
       "Not in a document or on the ask card.",
       "Filter agents does not work on the Agents page.",
-      "Not in the Conversation tab's tree when Next turn applies.",
     ]);
   });
 

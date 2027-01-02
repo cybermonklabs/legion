@@ -882,6 +882,65 @@ test("x selects the focused issue and the bar is told, in the order the table li
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 
+const FILTER_KEY = "{Shift>}F{/Shift}";
+const VIEW_KEY = "{Shift>}V{/Shift}";
+
+function firstFilter(): HTMLElement {
+  return within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+    name: "Filter by needs you",
+  });
+}
+
+function firstGrouping(): HTMLElement {
+  return within(screen.getByRole("dialog", { name: "View" })).getByRole("button", {
+    name: "Group by",
+  });
+}
+
+test("with no field focused, Shift+F opens the List's Filter panel and Shift+V its View menu on their first control, and Escape hands the focus back to the page", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1")]);
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  await user.keyboard(FILTER_KEY);
+  expect(firstFilter()).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+  expect(document.body).toHaveFocus();
+
+  await user.keyboard(VIEW_KEY);
+  expect(firstGrouping()).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+  expect(document.body).toHaveFocus();
+});
+
+test("from a row j focused, Shift+F and Shift+V open the List's panels, Escape hands the focus back to that row, and x, j and k act from there", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2")]);
+  const first = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  const second = screen.getByRole("row", { name: "CORE-2 Work CORE-2" });
+  await user.keyboard("j");
+  expect(first).toHaveFocus();
+  await user.keyboard(FILTER_KEY);
+  expect(firstFilter()).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+  expect(first).toHaveFocus();
+  await user.keyboard("x");
+  expect(readSelectedIssues()).toEqual(["CORE-1"]);
+
+  await user.keyboard("j");
+  expect(second).toHaveFocus();
+  await user.keyboard(VIEW_KEY);
+  expect(firstGrouping()).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+  expect(second).toHaveFocus();
+  await user.keyboard("k");
+  expect(first).toHaveFocus();
+});
+
 test("a click that moves no focus, as Safari makes it, on the one marked row's checkbox takes the focus from the bar it closes", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2")]);

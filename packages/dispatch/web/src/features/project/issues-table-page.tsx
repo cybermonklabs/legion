@@ -370,6 +370,7 @@ export function IssueTableToolbar({
           onOpenChange: (open) => setOpenPanel(open ? "filter" : undefined),
           open: openPanel === "filter",
         }}
+        keyScope="project"
         size="toolbar"
       />
       <UnclaimedUnchecked reason={unclaimedUnchecked} />

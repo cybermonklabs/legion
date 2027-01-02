@@ -730,6 +730,7 @@ export function IssueBoard({
           onOpenChange: openFilterPanel,
           open: filtersExpanded,
         }}
+        keyScope="board"
       />
       <UnclaimedUnchecked reason={projection.claimWarning} />
     </>

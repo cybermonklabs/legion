@@ -1,11 +1,11 @@
 import { IS_MAC, isStrictPrefix, type KeyCombo, keyTokens, parseChord, sameCombo } from "./keymap";
 import { KEYMAP_CATALOGUE, LINK_COPY_KEY, LINK_COPY_LABEL } from "./keymap-catalogue";
 import type { CatalogueEntry, KeySurface } from "./keymap-entry";
+import { PAGE_KEYS, type PageKey } from "./keymap-table-keys";
 
 export interface KeyNotice {
   readonly action: string;
   readonly place: string;
-  readonly when?: string;
 }
 
 export type KeyVerdict =
@@ -35,9 +35,15 @@ const PAGE_PLACES: Record<KeySurface, string> = {
   tree: "in the Conversation tab's tree",
 };
 
-const DRAWN_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
+export const LIVE_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
   ["issue", "document"],
   ["issue", "threads"],
+  ["issue", "ask"],
+  ["issue", "tree"],
+  ["threads", "ask"],
+  ["inbox", "ask"],
+  ["inbox", "document"],
+  ["ask", "document"],
   ["project-page", "project-list"],
   ["project-page", "board"],
   ["project-page", "architecture"],
@@ -48,14 +54,17 @@ const ON_EVERY_PAGE_BUT: Partial<Record<KeySurface, readonly KeySurface[]>> = {
   margin: ["details"],
 };
 
-const ABOVE_WHILE_FOCUSED: Partial<Record<KeySurface, readonly KeySurface[]>> = {
-  ask: ["inbox"],
-  tree: ["issue"],
-};
+const KEEPS_EVERY_LETTER: readonly KeySurface[] = ["tree"];
 
 export const SHARED_BY_FOCUS: readonly (readonly [string, string])[] = [
   ["inbox.reply", "inbox.change-answer"],
   ["threads.read-pane", "issue.labels"],
+  ["inbox.reply", "ask.rewrite"],
+  ["inbox.change-answer", "ask.rewrite"],
+  ["inbox.agree", "ask.hand-on"],
+  ["inbox.compose", "ask.decline"],
+  ["threads.reply", "ask.rewrite"],
+  ["document.define-selection", "ask.define"],
 ];
 
 export function sharedByFocus(one: string, two: string): boolean {
@@ -261,10 +270,10 @@ function startsWithLetter(chord: readonly KeyCombo[]): boolean {
   return first !== undefined && /^[a-z]$/i.test(first.key) && !first.alt && !holdsCommand(first);
 }
 
-function drawnTogether(one: KeySurface, two: KeySurface): boolean {
+function liveTogether(one: KeySurface, two: KeySurface): boolean {
   return (
     one === two ||
-    DRAWN_TOGETHER.some(
+    LIVE_TOGETHER.some(
       ([first, second]) => (first === one && second === two) || (first === two && second === one)
     )
   );
@@ -358,7 +367,8 @@ export function refusalOf(
   keys: readonly string[],
   personKeys: HeldKeys,
   catalogue: RefusalCatalogue = KEYMAP_CATALOGUE,
-  isMac: boolean = IS_MAC
+  isMac: boolean = IS_MAC,
+  pageKeys: readonly PageKey[] = PAGE_KEYS
 ): KeyVerdict {
   const entry = catalogue[action];
   if (entry === undefined) return refused(`${action} is not an action.`);
@@ -370,59 +380,81 @@ export function refusalOf(
 
   const notices = new Map<string, KeyNotice>();
   const notice = (found: KeyNotice) => notices.set(JSON.stringify(found), found);
-  for (const [other, otherEntry] of Object.entries(catalogue)) {
-    if (other === action) continue;
-    const otherKeys = [...(personKeys[other] ?? otherEntry.keys), ...(otherEntry.fixedKeys ?? [])];
-    for (const otherKey of otherKeys) {
+  const holders: readonly KeyHolder[] = [
+    ...Object.entries(catalogue)
+      .filter(([other]) => other !== action)
+      .map(([other, otherEntry]) => ({
+        action: other,
+        keys: [...(personKeys[other] ?? otherEntry.keys), ...(otherEntry.fixedKeys ?? [])],
+        label: otherEntry.label,
+        shell: otherEntry.scope === "global",
+        surface: otherEntry.surface,
+      })),
+    ...pageKeys.map(({ keys: held, label, surface }) => ({
+      keys: held,
+      label,
+      shell: false,
+      surface,
+    })),
+  ];
+  for (const holder of holders) {
+    for (const otherKey of holder.keys) {
       const otherChord = chordOf(otherKey);
       if (otherChord === null) continue;
       for (const { chord, key } of taken) {
         if (isStrictPrefix(chord, otherChord, isMac)) {
           return refused(
-            `${keyText(key)} is the first press of ${keyText(otherKey)}, ${otherEntry.label}.`,
-            other
+            `${keyText(key)} is the first press of ${keyText(otherKey)}, ${holder.label}.`,
+            holder.action
           );
         }
         if (isStrictPrefix(otherChord, chord, isMac)) {
           return refused(
-            `${keyText(otherKey)}, ${otherEntry.label}, is the first press of ${keyText(key)}.`,
-            other
+            `${keyText(otherKey)}, ${holder.label}, is the first press of ${keyText(key)}.`,
+            holder.action
           );
         }
-        if (!sameChord(chord, otherChord, isMac) || sharedByFocus(action, other)) continue;
-        if (drawnTogether(entry.surface, otherEntry.surface)) {
-          return refused(`${keyText(key)} is already the key of ${otherEntry.label}.`, other);
-        }
-        const [upper, lower, lowerAction] = ABOVE_WHILE_FOCUSED[entry.surface]?.includes(
-          otherEntry.surface
-        )
-          ? [entry, otherEntry, other]
-          : [otherEntry, entry, action];
-        if (ABOVE_WHILE_FOCUSED[upper.surface]?.includes(lower.surface) === true) {
-          if (!startsWithLetter(chord)) {
-            notice({ action: lowerAction, place: PAGE_PLACES[upper.surface], when: upper.label });
-          }
-          continue;
+        if (!sameChord(chord, otherChord, isMac)) continue;
+        if (holder.action !== undefined && sharedByFocus(action, holder.action)) continue;
+        if (liveTogether(entry.surface, holder.surface)) {
+          if (lettersKeptApart(entry.surface, holder.surface, chord)) continue;
+          return refused(`${keyText(key)} is already the key of ${holder.label}.`, holder.action);
         }
         if (
-          !drawnOnPageOf(entry.surface, otherEntry.surface) &&
-          !drawnOnPageOf(otherEntry.surface, entry.surface)
+          !drawnOnPageOf(entry.surface, holder.surface) &&
+          !drawnOnPageOf(holder.surface, entry.surface)
         ) {
           continue;
         }
         const shell = entry.scope === "global";
-        if (shell === (otherEntry.scope === "global")) {
-          return refused(`${keyText(key)} is already the key of ${otherEntry.label}.`, other);
+        if (shell === holder.shell) {
+          return refused(`${keyText(key)} is already the key of ${holder.label}.`, holder.action);
         }
-        notice(
-          shell
-            ? { action, place: PAGE_PLACES[otherEntry.surface] }
-            : { action: other, place: PAGE_PLACES[entry.surface] }
-        );
+        if (shell) notice({ action, place: PAGE_PLACES[holder.surface] });
+        else if (holder.action !== undefined) {
+          notice({ action: holder.action, place: PAGE_PLACES[entry.surface] });
+        }
       }
     }
   }
   return { kind: "accepted", notices: [...notices.values()] };
+}
+
+interface KeyHolder {
+  readonly action?: string;
+  readonly keys: readonly string[];
+  readonly label: string;
+  readonly shell: boolean;
+  readonly surface: KeySurface;
+}
+
+function lettersKeptApart(one: KeySurface, two: KeySurface, chord: readonly KeyCombo[]): boolean {
+  return (
+    one !== two &&
+    chord.length === 1 &&
+    startsWithLetter(chord) &&
+    (KEEPS_EVERY_LETTER.includes(one) || KEEPS_EVERY_LETTER.includes(two))
+  );
 }
 
 export function noticeLines(
@@ -430,7 +462,7 @@ export function noticeLines(
   notices: readonly KeyNotice[],
   catalogue: RefusalCatalogue = KEYMAP_CATALOGUE
 ): string[] {
-  const own = notices.filter((found) => found.action === action && found.when === undefined);
+  const own = notices.filter((found) => found.action === action);
   const lines =
     own.length === 0
       ? []
@@ -442,13 +474,7 @@ export function noticeLines(
         ];
   for (const found of notices) {
     if (own.includes(found)) continue;
-    const subject =
-      found.action === action
-        ? "Not"
-        : `${catalogue[found.action]?.label ?? found.action} does not work`;
-    lines.push(
-      `${subject} ${found.place}${found.when === undefined ? "" : ` when ${found.when} applies`}.`
-    );
+    lines.push(`${catalogue[found.action]?.label ?? found.action} does not work ${found.place}.`);
   }
   return lines;
 }

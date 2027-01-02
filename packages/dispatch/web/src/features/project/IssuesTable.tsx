@@ -38,6 +38,7 @@ import { QueryError } from "../../components/QueryError";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
+import { ISSUE_LIST_KEYS } from "../../hooks/keymap-table-keys";
 import { stopUnlessPressed, useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
 import {
   addressPath,
@@ -132,14 +133,7 @@ const ROW_CHECKBOX = '[role="checkbox"]';
  *  and labels the palette and the shortcut help have always shown. */
 const ISSUE_TABLE_NAMES: DataTableNames = {
   groupAttribute: ISSUE_GROUP_ATTRIBUTE,
-  keymap: {
-    next: { id: "list-next", keys: "j", label: "Next issue" },
-    open: { id: "list-open", keys: "o", label: "Open issue" },
-    openOnEnter: { id: "list-open-enter", keys: "Enter", label: "Open the focused issue" },
-    previous: { id: "list-previous", keys: "k", label: "Previous issue" },
-    scope: "project",
-    select: { id: "list-select", keys: "x", label: "Select or deselect the focused issue" },
-  },
+  keymap: { ...ISSUE_LIST_KEYS, scope: "project" },
   linkAttribute: ISSUE_LINK_ATTRIBUTE,
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
 };
