@@ -490,6 +490,14 @@ func busyReleaseMemory(t *testing.T, m mode) {
 	h.stillHeld(t)
 	h.end(t)
 	s.end()
+	t.Logf("DIAGB phase_began_us=%d ended_us=%d", busyBegan.UnixMicro(), time.Now().UnixMicro())
+	if data, err := os.ReadFile(driver.log); err == nil {
+		for line := range bytes.Lines(data) {
+			if bytes.Contains(line, []byte(`msg="legion-harness: released"`)) || bytes.Contains(line, []byte(`msg="legion-harness: idle"`)) {
+				t.Logf("DIAGB %s", bytes.TrimSpace(line))
+			}
+		}
+	}
 	t.Logf("%s: the driver idle at 50 sessions: %s; with eight turns held throughout %d more, after a release while busy: %s", m, mib(at50), busyChurn, mib(busy))
 	if growth := busy - at50; growth > 16<<20 {
 		t.Errorf("busy memory grew beyond 16 MiB: %s over %d completed sessions while eight turns stayed held", mib(growth), busyChurn)
