@@ -12,11 +12,13 @@ import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hoo
 import type {
   AnswerAskStateInput,
   AskRewriteAnswer,
+  NodeList as NodePage,
   ResolveAskStateInput,
 } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
+import { decisionsOf, type IssueDecisions, issueDecisionsOf } from "../web/src/api/node-list";
 import {
   type Answer,
   type Body,
@@ -463,8 +465,17 @@ export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {
   return get("/api/v1/issues/{key}", { params: { key }, query: { as_of: asOf } }, options);
 }
 
-export function getIssueDecisions(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
+export async function getIssueDecisions(
+  key: string,
+  options: ApiOptions = {}
+): Promise<IssueDecisions> {
+  let page: NodePage = await get("/api/v2/nodes", { query: decisionsOf(key, undefined) }, options);
+  const pages = [page];
+  while (page.next !== null) {
+    page = await request<NodePage>(page.next, "GET", undefined, options);
+    pages.push(page);
+  }
+  return issueDecisionsOf(pages);
 }
 
 export async function getIssueLegion(key: string, options: ApiOptions = {}) {

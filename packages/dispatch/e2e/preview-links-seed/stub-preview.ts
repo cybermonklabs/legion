@@ -71,7 +71,7 @@ function start(): void {
       if (request.method === "GET" && read !== undefined) {
         return Response.json({ markdown: "", token: `sha256:${read}` });
       }
-      if (request.method === "POST" && url.pathname === "/api/v1/issues") {
+      if (request.method === "POST" && url.pathname === "/api/v2/issues") {
         return Response.json(
           {
             key: `${String(body?.project)}-${made}`,
