@@ -1,0 +1,408 @@
+{
+  "check": "v-stopped-helper-bound",
+  "runs": {
+    "parent": {
+      "pid_namespace": "pid:[4026533163]",
+      "visible_processes": 30069,
+      "load_at_release": "16.53 23.78 47.97 18/33175 80864",
+      "load_at_end": null,
+      "test_share_after_release": 0.0052,
+      "burners_s": [
+        1.544,
+        45.056
+      ],
+      "end_share": 0.0339,
+      "visible_processes_at_end": null,
+      "revision": "6542982f932a1624564c9db234c0322a5019610d",
+      "events_s": {
+        "binary_timer_started": 0.0,
+        "namespace": 0.002165,
+        "test_executable": 0.002193,
+        "held": 0.002209,
+        "released": 1.294019,
+        "first_act_host_started": 1.402561,
+        "store_lock_taken 1": 1.415385,
+        "stopped_helper_watched": 1.41557,
+        "stopped_helper_stopped": 1.415697,
+        "second_act_host_started": 1.415752,
+        "first_operation_ended": 2.40549,
+        "end_process_started": 3.126372,
+        "end_started": 6.208148,
+        "cutoff": 45.0,
+        "stopped_helper_exited": 45.030604,
+        "end_returned": 45.120529,
+        "binary_deadline": 60.0
+      },
+      "stopped_helper_reaped_after_s": null,
+      "expiry_to_acquisition_s": null,
+      "missed_at_cutoff": {
+        "helper_exited": false,
+        "helper_reaped": false,
+        "releases": 0,
+        "run_ns": 167846049,
+        "store_lock_held": true,
+        "takes": 1,
+        "wait_ns": 10221592404
+      },
+      "end_s": 38.912381,
+      "proc_pass_ns": {
+        "list": [],
+        "getsid": [],
+        "stat": []
+      },
+      "proc_pass_entries": null,
+      "timer_start_mono_ns": 7063723629419,
+      "late": [
+        "the second act took the store lock",
+        "the second act let go of it",
+        "the stopped helper exited",
+        "the stopped helper was reaped"
+      ],
+      "result": "FAIL",
+      "worktree": "parent",
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          17.23,
+          24.16,
+          48.35
+        ],
+        "mono_ns": 7054297401949,
+        "wall": "2027-01-02T13:09:01.539+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30069,
+        "load": [
+          30.16,
+          26.4,
+          47.71
+        ],
+        "mono_ns": 7108850209820,
+        "wall": "2027-01-02T13:09:56.092+00:00"
+      },
+      "elapsed_s": 55.727,
+      "timer_start_wall": "2027-01-02T13:09:10.965+00:00",
+      "cutoff_wall": "2027-01-02T13:09:55.965+00:00",
+      "deadline_wall": "2027-01-02T13:10:10.965+00:00"
+    },
+    "candidate-1": {
+      "pid_namespace": "pid:[4026533163]",
+      "visible_processes": 30070,
+      "load_at_release": "27.16 25.92 47.21 7/33101 111212",
+      "load_at_end": "28.11 26.14 47.16 42/32926 111267",
+      "test_share_after_release": 0.0312,
+      "burners_s": [
+        1.437,
+        6.845
+      ],
+      "end_share": 0.0883,
+      "visible_processes_at_end": 30102,
+      "revision": "7e44b68764461e6859fd2175b0095186149a1c75",
+      "events_s": {
+        "binary_timer_started": 0.0,
+        "namespace": 0.002317,
+        "test_executable": 0.002339,
+        "held": 0.002356,
+        "released": 1.287999,
+        "first_act_host_started": 1.288389,
+        "store_lock_taken 1": 1.29052,
+        "stopped_helper_watched": 1.290662,
+        "stopped_helper_stopped": 1.29071,
+        "second_act_host_started": 1.290842,
+        "first_operation_ended": 2.290086,
+        "end_process_started": 2.983982,
+        "end_started": 4.902354,
+        "stopped_helper_exited": 6.722324,
+        "end_returned": 6.786077,
+        "end_answered": 6.786691,
+        "first_act_host_returned": 6.793188,
+        "store_lock_released 1": 6.79323,
+        "stopped_helper_reaped": 6.79326,
+        "first_act_answered": 6.793298,
+        "store_lock_taken 2": 6.793357,
+        "store_lock_released 2": 6.793473,
+        "second_act_answered": 6.793768,
+        "namespace_at_end": 6.815802,
+        "cutoff": 45.0,
+        "binary_deadline": 60.0
+      },
+      "stopped_helper_reaped_after_s": 6.793052,
+      "expiry_to_acquisition_s": 4.50327,
+      "missed_at_cutoff": null,
+      "end_s": 1.883723,
+      "proc_pass_ns": {
+        "list": [
+          20595145,
+          24538403,
+          24860524
+        ],
+        "getsid": [
+          42598570,
+          45411788,
+          49628717
+        ],
+        "stat": [
+          535661906,
+          539699235,
+          548297553
+        ]
+      },
+      "proc_pass_entries": 30069,
+      "timer_start_mono_ns": 7120856019299,
+      "late": [],
+      "result": "PASS",
+      "worktree": "candidate",
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          30.16,
+          26.4,
+          47.71
+        ],
+        "mono_ns": 7110025077405,
+        "wall": "2027-01-02T13:09:57.267+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30068,
+        "load": [
+          28.11,
+          26.14,
+          47.16
+        ],
+        "mono_ns": 7129635725876,
+        "wall": "2027-01-02T13:10:16.877+00:00"
+      },
+      "elapsed_s": 20.81,
+      "timer_start_wall": "2027-01-02T13:10:08.097+00:00",
+      "cutoff_wall": "2027-01-02T13:10:53.097+00:00",
+      "deadline_wall": "2027-01-02T13:11:08.097+00:00"
+    },
+    "candidate-2": {
+      "pid_namespace": "pid:[4026533163]",
+      "visible_processes": 30070,
+      "load_at_release": "25.43 25.63 46.77 14/32911 141481",
+      "load_at_end": "27.75 26.12 46.70 37/32938 141537",
+      "test_share_after_release": 0.0135,
+      "burners_s": [
+        1.438,
+        7.992
+      ],
+      "end_share": 0.0599,
+      "visible_processes_at_end": 30102,
+      "revision": "7e44b68764461e6859fd2175b0095186149a1c75",
+      "events_s": {
+        "binary_timer_started": 0.0,
+        "namespace": 0.002383,
+        "test_executable": 0.002409,
+        "held": 0.002427,
+        "released": 1.294158,
+        "first_act_host_started": 1.294503,
+        "store_lock_taken 1": 1.296673,
+        "stopped_helper_watched": 1.296797,
+        "stopped_helper_stopped": 1.296845,
+        "second_act_host_started": 1.296951,
+        "first_operation_ended": 2.299016,
+        "end_process_started": 2.993925,
+        "end_started": 4.510185,
+        "stopped_helper_exited": 5.816182,
+        "end_returned": 5.867038,
+        "end_answered": 5.867695,
+        "first_act_host_returned": 6.083226,
+        "store_lock_released 1": 6.083294,
+        "first_act_answered": 6.083312,
+        "store_lock_taken 2": 6.083405,
+        "stopped_helper_reaped": 6.083467,
+        "store_lock_released 2": 6.113981,
+        "second_act_answered": 6.127002,
+        "namespace_at_end": 7.946451,
+        "cutoff": 45.0,
+        "binary_deadline": 60.0
+      },
+      "stopped_helper_reaped_after_s": 6.082967,
+      "expiry_to_acquisition_s": 3.784389,
+      "missed_at_cutoff": null,
+      "end_s": 1.356853,
+      "proc_pass_ns": {
+        "list": [
+          24486034,
+          24498064,
+          29746932
+        ],
+        "getsid": [
+          45640899,
+          45806699,
+          46606549
+        ],
+        "stat": [
+          535688885,
+          536529965,
+          539848054
+        ]
+      },
+      "proc_pass_entries": 30069,
+      "timer_start_mono_ns": 7140226076510,
+      "late": [],
+      "result": "PASS",
+      "worktree": "candidate",
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          28.11,
+          26.14,
+          47.16
+        ],
+        "mono_ns": 7130835095836,
+        "wall": "2027-01-02T13:10:18.077+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30068,
+        "load": [
+          27.75,
+          26.12,
+          46.7
+        ],
+        "mono_ns": 7150140612263,
+        "wall": "2027-01-02T13:10:37.382+00:00"
+      },
+      "elapsed_s": 20.507,
+      "timer_start_wall": "2027-01-02T13:10:27.467+00:00",
+      "cutoff_wall": "2027-01-02T13:11:12.467+00:00",
+      "deadline_wall": "2027-01-02T13:11:27.467+00:00"
+    },
+    "candidate-3": {
+      "pid_namespace": "pid:[4026533163]",
+      "visible_processes": 30070,
+      "load_at_release": "24.57 25.49 46.17 11/32933 171746",
+      "load_at_end": "26.05 25.78 46.15 51/32951 171802",
+      "test_share_after_release": 0.0243,
+      "burners_s": [
+        1.419,
+        6.53
+      ],
+      "end_share": 0.0618,
+      "visible_processes_at_end": 30102,
+      "revision": "7e44b68764461e6859fd2175b0095186149a1c75",
+      "events_s": {
+        "binary_timer_started": 0.0,
+        "namespace": 0.002263,
+        "test_executable": 0.002286,
+        "held": 0.002304,
+        "released": 1.287708,
+        "first_act_host_started": 1.288044,
+        "store_lock_taken 1": 1.290713,
+        "stopped_helper_watched": 1.290842,
+        "stopped_helper_stopped": 1.290939,
+        "second_act_host_started": 1.291033,
+        "first_operation_ended": 2.303532,
+        "end_process_started": 2.998393,
+        "end_started": 5.470254,
+        "stopped_helper_exited": 6.408458,
+        "end_returned": 6.46569,
+        "end_answered": 6.466351,
+        "first_act_host_returned": 6.47385,
+        "store_lock_released 1": 6.473897,
+        "stopped_helper_reaped": 6.473924,
+        "first_act_answered": 6.473962,
+        "store_lock_taken 2": 6.474018,
+        "store_lock_released 2": 6.474131,
+        "second_act_answered": 6.474405,
+        "namespace_at_end": 6.504436,
+        "cutoff": 45.0,
+        "binary_deadline": 60.0
+      },
+      "stopped_helper_reaped_after_s": 6.47376,
+      "expiry_to_acquisition_s": 4.170486,
+      "missed_at_cutoff": null,
+      "end_s": 0.995436,
+      "proc_pass_ns": {
+        "list": [
+          20489015,
+          24796374,
+          24897334
+        ],
+        "getsid": [
+          44649898,
+          47895528,
+          48809938
+        ],
+        "stat": [
+          536383335,
+          537447035,
+          554354281
+        ]
+      },
+      "proc_pass_entries": 30069,
+      "timer_start_mono_ns": 7160841607919,
+      "late": [],
+      "result": "PASS",
+      "worktree": "candidate",
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          27.75,
+          26.12,
+          46.7
+        ],
+        "mono_ns": 7151343057802,
+        "wall": "2027-01-02T13:10:38.585+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30068,
+        "load": [
+          26.05,
+          25.78,
+          46.15
+        ],
+        "mono_ns": 7169326314851,
+        "wall": "2027-01-02T13:10:56.568+00:00"
+      },
+      "elapsed_s": 19.161,
+      "timer_start_wall": "2027-01-02T13:10:48.083+00:00",
+      "cutoff_wall": "2027-01-02T13:11:33.083+00:00",
+      "deadline_wall": "2027-01-02T13:11:48.083+00:00"
+    }
+  },
+  "accompanying": {
+    "accompanying-daemon": {
+      "TestEveryActAsThePaneUserEndsAtItsBound": "pass",
+      "TestAWaitForTheStoreLockEndsAtTheActsContext": "pass"
+    },
+    "accompanying-paneuser": {
+      "TestHostEndsAHelperAtItsOpsBound": "pass",
+      "TestHostReapsWhatItStartedWhereTheEndOfAHelperFails": "pass",
+      "TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound": "pass"
+    },
+    "accompanying-legion": {
+      "TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession": "pass",
+      "TestTheRealSwitchEndsAHelperThatWillNotStop": "pass"
+    }
+  },
+  "parent_control": "shown: the parent missed the cutoff",
+  "heads": {
+    "parent": "6542982f932a1624564c9db234c0322a5019610d",
+    "candidate": "7e44b68764461e6859fd2175b0095186149a1c75"
+  },
+  "installed_command": {
+    "version": "legion (devel) commit 7e44b68764461e6859fd2175b0095186149a1c75",
+    "revision": "7e44b68764461e6859fd2175b0095186149a1c75",
+    "sha256": "a229ff81dc6cb2bfcbc4832e69bc575773ed80fa3d8044ea2396936e39101216"
+  },
+  "idle_processes": null,
+  "load": {
+    "hold": true,
+    "idle_processes": 30000,
+    "cpus": 16,
+    "burners_per_cpu": 2.0,
+    "burners": 32,
+    "burner_nice": 0,
+    "test_nice": 19
+  }
+}

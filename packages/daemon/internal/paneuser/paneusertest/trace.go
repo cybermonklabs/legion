@@ -101,6 +101,9 @@ func recordEnd(event string, with map[string]any) {
 	if trace == "" {
 		return
 	}
+	if run, wait, err := SchedStat(); err == nil && with != nil {
+		with["run_ns"], with["wait_ns"] = run, wait
+	}
 	if err := Record(trace, event, Monotonic(), with); err != nil {
 		fmt.Fprintf(os.Stderr, "the stand-in end could not record %s: %v\n", event, err)
 	}

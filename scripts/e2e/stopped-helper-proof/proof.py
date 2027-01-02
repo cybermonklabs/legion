@@ -112,7 +112,7 @@ class IdleProcesses:
             return self
         per = 500
         groups = -(-self.count // per)
-        fifo = Path(self.scratch) / 'idle.fifo'
+        fifo = Path(tempfile.mkdtemp(dir=self.scratch)) / 'idle.fifo'
         os.mkfifo(fifo)
         baseline = visible()
         self.process = subprocess.Popen(['sh', '-c', IDLE, 'idle', str(groups), str(per), str(fifo)],
@@ -123,8 +123,8 @@ class IdleProcesses:
         self.watchdog.start()
         want = groups * per + groups + 1
         while members_of(self.process.pid) < want:
-            if time.monotonic() - self.started > 120:
-                raise Refusal(f'the idle processes did not all start within 120 s: {members_of(self.process.pid)} of {want}')
+            if time.monotonic() - self.started > 300:
+                raise Refusal(f'the idle processes did not all start within 300 s: {members_of(self.process.pid)} of {want}')
             time.sleep(0.5)
         self.full = {'pgid': self.process.pid, 'members': want, 'visible_before': baseline, 'visible_full': visible()}
         return self
@@ -150,6 +150,89 @@ class IdleProcesses:
         self.full['left_after_kill'] = members_of(self.process.pid)
         self.full['lived_s'] = round(time.monotonic() - self.started, 1)
         return False
+
+
+BURN = 'while :; do :; done'
+
+
+class Burners:
+    def __init__(self, count, nice):
+        self.count, self.nice, self.processes = count, nice, []
+
+    def __enter__(self):
+        for _ in range(self.count):
+            self.processes.append(subprocess.Popen(['nice', '-n', str(self.nice), 'sh', '-c', BURN], stdin=subprocess.DEVNULL,
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
+        return self
+
+    def __exit__(self, *exc):
+        for process in self.processes:
+            process.kill()
+        for process in self.processes:
+            process.wait()
+        return False
+
+
+def events_of(trace):
+    try:
+        return [json.loads(line)['event'] for line in Path(trace).read_text().splitlines() if line.strip()]
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+OUTCOMES = ('namespace_at_end', 'missed_at_cutoff')
+
+
+def wait_for(trace, names, process, limit):
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if set(names) & set(events_of(trace)):
+            return True
+        if process.poll() is not None:
+            return False
+        time.sleep(0.02)
+    return False
+
+
+def load_settings(args):
+    if not args.hold:
+        return None
+    cpus = len(os.sched_getaffinity(0))
+    return {'hold': True, 'idle_processes': args.idle_processes, 'cpus': cpus, 'burners_per_cpu': args.burners_per_cpu,
+            'burners': round(args.burners_per_cpu * cpus), 'burner_nice': args.burner_nice, 'test_nice': args.test_nice}
+
+
+def run_loaded(worktree, label, env, out, scratch, load, limit):
+    trace, release = out / f'{label}.trace.jsonl', out / f'{label}.release'
+    env = dict(env, LEGION_TEST_STOPPED_HELPER_TRACE=str(trace), LEGION_TEST_STOPPED_HELPER_HOLD=str(release))
+    marks = {'before': sample()}
+    started = time.monotonic()
+    with open(out / f'{label}.json', 'w') as log, open(out / f'{label}.stderr', 'w') as stderr:
+        process = subprocess.Popen(['nice', '-n', str(load['test_nice']), *EXACT], cwd=Path(worktree) / 'packages' / 'daemon', env=env,
+                                   stdout=log, stderr=stderr, start_new_session=True)
+        try:
+            if not wait_for(trace, ('held',), process, 600):
+                raise Refusal(f'{label}: the test did not reach its hold')
+            with IdleProcesses(load['idle_processes'], scratch, limit) as idle:
+                marks['idle'] = getattr(idle, 'full', None)
+                release.touch()
+                marks['released'] = sample()
+                if wait_for(trace, ('stopped_helper_stopped',), process, 60):
+                    with Burners(load['burners'], load['burner_nice']):
+                        marks['burners'] = sample()
+                        wait_for(trace, OUTCOMES, process, 120)
+                    marks['burners_stopped'] = sample()
+                process.wait()
+                marks['after'] = sample()
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+    return {'label': label, 'argv': EXACT, 'exit': process.returncode, 'elapsed_s': round(time.monotonic() - started, 3),
+            'before': marks['before'], 'after': marks.get('after', sample()), 'marks': marks, 'load': load,
+            'log': f'{label}.json', 'stderr': f'{label}.stderr', 'trace': trace.name}
 
 
 def run_go(worktree, label, argv, env, out):
@@ -188,9 +271,21 @@ def run(args):
         env = stamped(base, package, candidate) if package in STAMPS else base
         subprocess.run(['go', 'test', '-count=1', '-run', '^$', package], cwd=trees['candidate'] / 'packages' / 'daemon', env=env,
                        check=True, stdout=subprocess.DEVNULL)
-    with tempfile.TemporaryDirectory() as scratch, IdleProcesses(args.idle_processes, scratch, args.busy_limit) as idle:
+    load = load_settings(args)
+    manifest['load'] = load
+    if load:
+        with tempfile.TemporaryDirectory() as scratch:
+            for role, count in RUNS.items():
+                head = manifest['worktrees'][role]['head']
+                for index in range(1, count + 1):
+                    label = role if count == 1 else f'{role}-{index}'
+                    record = run_loaded(trees[role], label, stamped(base, PACKAGE, head), out, scratch, load, args.busy_limit)
+                    record.update(worktree=role, kind='stopped_helper', tests=[TEST])
+                    manifest['runs'].append(record)
+                    (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    with tempfile.TemporaryDirectory() as scratch, IdleProcesses(0 if load else args.idle_processes, scratch, args.busy_limit) as idle:
         manifest['idle_processes'] = getattr(idle, 'full', None)
-        for role, count in RUNS.items():
+        for role, count in RUNS.items() if not load else {}.items():
             head = manifest['worktrees'][role]['head']
             for index in range(1, count + 1):
                 label = role if count == 1 else f'{role}-{index}'
@@ -264,15 +359,25 @@ def lock(trace, name, n):
     return next((event for event in trace if event['event'] == name and event.get('with', {}).get('n') == n), None)
 
 
-def check_trace(label, trace, head):
-    found = {name: first(trace, name) for name in REQUIRED}
+def share(run, since=None):
+    if run is None or 'run_ns' not in run.get('with', {}):
+        return None
+    ran, waited = run['with']['run_ns'], run['with']['wait_ns']
+    if since is not None and 'run_ns' in since.get('with', {}):
+        ran, waited = ran - since['with']['run_ns'], waited - since['with']['wait_ns']
+    return None if ran + waited <= 0 else round(ran / (ran + waited), 4)
+
+
+def check_trace(label, trace, head, load=None, marks=None):
+    required = REQUIRED + (['held', 'released'] if load else [])
+    found = {name: first(trace, name) for name in required}
     locks = {f'{name} {n}': lock(trace, name, n) for name, n in LOCKS}
     passes = [event for event in trace if event['event'] == 'proc_pass']
     missed = first(trace, 'missed_at_cutoff')
     gaps = [name for name, event in {**found, **locks}.items() if event is None]
     want_passes = 3 * len(PASS_STYLES)
     if missed is not None:
-        gaps = [name for name in gaps if name in BEFORE_EXPIRY + ['second_act_host_started', 'store_lock_taken 1']]
+        gaps = [name for name in gaps if name in BEFORE_EXPIRY + ['second_act_host_started', 'store_lock_taken 1', 'held', 'released']]
         want_passes = len(passes)
     if gaps or len(passes) != want_passes:
         raise Refusal(f'{label}: the observer\'s events are incomplete: missing {gaps}, {len(passes)} /proc passes of {want_passes}')
@@ -288,9 +393,26 @@ def check_trace(label, trace, head):
         raise Refusal(f'{label}: the stopped helper did not hold the store lock, stopped, when its bound passed')
     at = lambda event: None if event is None else event['mono_ns'] - start
     taken = locks['store_lock_taken 2']
+    counted = found['released'] if load else found['namespace']
+    if load and counted['with']['visible_processes'] < load['idle_processes']:
+        raise Refusal(f'{label}: the test was released with {counted["with"]["visible_processes"]} visible processes, '
+                      f'fewer than the {load["idle_processes"]} idle processes the run names')
+    ended = found['namespace_at_end'] or missed
+    if load:
+        burners, stopped = (marks or {}).get('burners'), (marks or {}).get('burners_stopped')
+        span = 'never' if burners is None or stopped is None else f'from +{at(burners) / 1e9:.3f}s to +{at(stopped) / 1e9:.3f}s'
+        if burners is None or stopped is None or ended is None or burners['mono_ns'] > expired['mono_ns'] or stopped['mono_ns'] < ended['mono_ns']:
+            outcome = 'no outcome' if ended is None else f'the outcome at +{at(ended) / 1e9:.3f}s'
+            raise Refusal(f'{label}: the burners ran {span}, not from before the stopped helper\'s bound ended at '
+                          f'+{at(expired) / 1e9:.3f}s to {outcome}')
     summary = {
         'pid_namespace': found['namespace']['with']['pid_namespace'],
-        'visible_processes': found['namespace']['with']['visible_processes'],
+        'visible_processes': counted['with']['visible_processes'],
+        'load_at_release': counted['with'].get('loadavg'),
+        'load_at_end': None if ended is None else ended['with'].get('loadavg'),
+        'test_share_after_release': share(ended, counted) if load else None,
+        'burners_s': None if not load else [round(at(marks['burners']) / 1e9, 3), round(at(marks['burners_stopped']) / 1e9, 3)],
+        'end_share': share(found['end_returned']),
         'visible_processes_at_end': found['namespace_at_end'] and found['namespace_at_end']['with']['visible_processes'],
         'revision': head,
         'events_s': {name: round(at(event) / 1e9, 6) for name, event in sorted({**found, **locks}.items(), key=lambda item: at(item[1]) if item[1] else 0) if event},
@@ -323,6 +445,9 @@ def check(directory):
     if manifest.get('check') != CHECK:
         raise Refusal(f'the manifest is for {manifest.get("check")!r}, not {CHECK}')
     stopped = [record for record in manifest['runs'] if record['kind'] == 'stopped_helper']
+    settings = {json.dumps(record.get('load'), sort_keys=True) for record in stopped}
+    if len(settings) > 1:
+        raise Refusal(f'the runs did not share one load setting: {sorted(settings)}')
     counts = {role: sum(1 for record in stopped if record['worktree'] == role) for role in RUNS}
     if counts != RUNS:
         raise Refusal(f'the wrong number of runs: {counts}, want {RUNS}')
@@ -338,7 +463,7 @@ def check(directory):
         results, _ = check_log(label, read_log(directory / record['log']), [TEST], want_pass=not parent)
         if not (directory / record['trace']).is_file():
             raise Refusal(f'{label}: the test wrote no trace to {record["trace"]}')
-        summary = check_trace(label, read_trace(directory / record['trace']), heads[record['worktree']])
+        summary = check_trace(label, read_trace(directory / record['trace']), heads[record['worktree']], record.get('load'), record.get('marks'))
         summary.update(result=results[TEST].upper(), worktree=record['worktree'], before=record['before'], after=record['after'], elapsed_s=record['elapsed_s'])
         offset = datetime.fromisoformat(record['before']['wall']).timestamp() * 1e9 - record['before']['mono_ns']
         for name, at in (('timer_start', 0), ('cutoff', CUTOFF_NS), ('deadline', TIMEOUT_NS)):
@@ -372,6 +497,7 @@ def check(directory):
     report['heads'] = heads
     report['installed_command'] = manifest.get('installed_command')
     report['idle_processes'] = manifest.get('idle_processes')
+    report['load'] = stopped[0].get('load')
     return report
 
 
@@ -410,6 +536,10 @@ def main(argv=None):
     running.add_argument('--out', required=True)
     running.add_argument('--idle-processes', type=int, default=0)
     running.add_argument('--busy-limit', type=int, default=900)
+    running.add_argument('--hold', action='store_true')
+    running.add_argument('--burners-per-cpu', type=float, default=0)
+    running.add_argument('--burner-nice', type=int, default=0)
+    running.add_argument('--test-nice', type=int, default=0)
     checking = commands.add_parser('check')
     checking.add_argument('directory')
     args = parser.parse_args(argv)

@@ -1,0 +1,670 @@
+{
+  "check": "v-stopped-helper-bound",
+  "driver": 1,
+  "exact": [
+    "go",
+    "test",
+    "-p",
+    "2",
+    "-count=1",
+    "-timeout=1m",
+    "-json",
+    "-run",
+    "^TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound$",
+    "./internal/daemon"
+  ],
+  "go": "go version go1.27.5 linux/amd64",
+  "worktrees": {
+    "parent": {
+      "head": "6542982f932a1624564c9db234c0322a5019610d",
+      "changed": []
+    },
+    "candidate": {
+      "head": "7e44b68764461e6859fd2175b0095186149a1c75",
+      "changed": []
+    }
+  },
+  "runs": [
+    {
+      "label": "parent",
+      "argv": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-count=1",
+        "-timeout=1m",
+        "-json",
+        "-run",
+        "^TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound$",
+        "./internal/daemon"
+      ],
+      "exit": 1,
+      "elapsed_s": 55.727,
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          17.23,
+          24.16,
+          48.35
+        ],
+        "mono_ns": 7054297401949,
+        "wall": "2027-01-02T13:09:01.539+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30069,
+        "load": [
+          30.16,
+          26.4,
+          47.71
+        ],
+        "mono_ns": 7108850209820,
+        "wall": "2027-01-02T13:09:56.092+00:00"
+      },
+      "marks": {
+        "before": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 7,
+          "load": [
+            17.23,
+            24.16,
+            48.35
+          ],
+          "mono_ns": 7054297401949,
+          "wall": "2027-01-02T13:09:01.539+00:00"
+        },
+        "idle": {
+          "pgid": 50793,
+          "members": 30061,
+          "visible_before": 9,
+          "visible_full": 30069,
+          "left_after_kill": 0,
+          "lived_s": 46.3
+        },
+        "released": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30069,
+          "load": [
+            16.53,
+            23.78,
+            47.97
+          ],
+          "mono_ns": 7065005850587,
+          "wall": "2027-01-02T13:09:12.248+00:00"
+        },
+        "burners": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30104,
+          "load": [
+            16.53,
+            23.78,
+            47.97
+          ],
+          "mono_ns": 7065267341092,
+          "wall": "2027-01-02T13:09:12.509+00:00"
+        },
+        "burners_stopped": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30071,
+          "load": [
+            30.16,
+            26.4,
+            47.71
+          ],
+          "mono_ns": 7108779802418,
+          "wall": "2027-01-02T13:09:56.022+00:00"
+        },
+        "after": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30069,
+          "load": [
+            30.16,
+            26.4,
+            47.71
+          ],
+          "mono_ns": 7108850209820,
+          "wall": "2027-01-02T13:09:56.092+00:00"
+        }
+      },
+      "load": {
+        "hold": true,
+        "idle_processes": 30000,
+        "cpus": 16,
+        "burners_per_cpu": 2.0,
+        "burners": 32,
+        "burner_nice": 0,
+        "test_nice": 19
+      },
+      "log": "parent.json",
+      "stderr": "parent.stderr",
+      "trace": "parent.trace.jsonl",
+      "worktree": "parent",
+      "kind": "stopped_helper",
+      "tests": [
+        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
+      ]
+    },
+    {
+      "label": "candidate-1",
+      "argv": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-count=1",
+        "-timeout=1m",
+        "-json",
+        "-run",
+        "^TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound$",
+        "./internal/daemon"
+      ],
+      "exit": 0,
+      "elapsed_s": 20.81,
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          30.16,
+          26.4,
+          47.71
+        ],
+        "mono_ns": 7110025077405,
+        "wall": "2027-01-02T13:09:57.267+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30068,
+        "load": [
+          28.11,
+          26.14,
+          47.16
+        ],
+        "mono_ns": 7129635725876,
+        "wall": "2027-01-02T13:10:16.877+00:00"
+      },
+      "marks": {
+        "before": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 7,
+          "load": [
+            30.16,
+            26.4,
+            47.71
+          ],
+          "mono_ns": 7110025077405,
+          "wall": "2027-01-02T13:09:57.267+00:00"
+        },
+        "idle": {
+          "pgid": 81151,
+          "members": 30061,
+          "visible_before": 9,
+          "visible_full": 30070,
+          "left_after_kill": 0,
+          "lived_s": 10.0
+        },
+        "released": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30070,
+          "load": [
+            27.16,
+            25.92,
+            47.21
+          ],
+          "mono_ns": 7122130862099,
+          "wall": "2027-01-02T13:10:09.373+00:00"
+        },
+        "burners": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30104,
+          "load": [
+            27.16,
+            25.92,
+            47.21
+          ],
+          "mono_ns": 7122292676338,
+          "wall": "2027-01-02T13:10:09.534+00:00"
+        },
+        "burners_stopped": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30070,
+          "load": [
+            28.11,
+            26.14,
+            47.16
+          ],
+          "mono_ns": 7127701058172,
+          "wall": "2027-01-02T13:10:14.943+00:00"
+        },
+        "after": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30068,
+          "load": [
+            28.11,
+            26.14,
+            47.16
+          ],
+          "mono_ns": 7129635725876,
+          "wall": "2027-01-02T13:10:16.877+00:00"
+        }
+      },
+      "load": {
+        "hold": true,
+        "idle_processes": 30000,
+        "cpus": 16,
+        "burners_per_cpu": 2.0,
+        "burners": 32,
+        "burner_nice": 0,
+        "test_nice": 19
+      },
+      "log": "candidate-1.json",
+      "stderr": "candidate-1.stderr",
+      "trace": "candidate-1.trace.jsonl",
+      "worktree": "candidate",
+      "kind": "stopped_helper",
+      "tests": [
+        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
+      ]
+    },
+    {
+      "label": "candidate-2",
+      "argv": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-count=1",
+        "-timeout=1m",
+        "-json",
+        "-run",
+        "^TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound$",
+        "./internal/daemon"
+      ],
+      "exit": 0,
+      "elapsed_s": 20.507,
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          28.11,
+          26.14,
+          47.16
+        ],
+        "mono_ns": 7130835095836,
+        "wall": "2027-01-02T13:10:18.077+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30068,
+        "load": [
+          27.75,
+          26.12,
+          46.7
+        ],
+        "mono_ns": 7150140612263,
+        "wall": "2027-01-02T13:10:37.382+00:00"
+      },
+      "marks": {
+        "before": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 7,
+          "load": [
+            28.11,
+            26.14,
+            47.16
+          ],
+          "mono_ns": 7130835095836,
+          "wall": "2027-01-02T13:10:18.077+00:00"
+        },
+        "idle": {
+          "pgid": 111409,
+          "members": 30061,
+          "visible_before": 9,
+          "visible_full": 30070,
+          "left_after_kill": 0,
+          "lived_s": 11.1
+        },
+        "released": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30070,
+          "load": [
+            25.43,
+            25.63,
+            46.77
+          ],
+          "mono_ns": 7141520043985,
+          "wall": "2027-01-02T13:10:28.762+00:00"
+        },
+        "burners": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30104,
+          "load": [
+            25.43,
+            25.63,
+            46.77
+          ],
+          "mono_ns": 7141664541589,
+          "wall": "2027-01-02T13:10:28.906+00:00"
+        },
+        "burners_stopped": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30070,
+          "load": [
+            27.75,
+            26.12,
+            46.7
+          ],
+          "mono_ns": 7148218353405,
+          "wall": "2027-01-02T13:10:35.460+00:00"
+        },
+        "after": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30068,
+          "load": [
+            27.75,
+            26.12,
+            46.7
+          ],
+          "mono_ns": 7150140612263,
+          "wall": "2027-01-02T13:10:37.382+00:00"
+        }
+      },
+      "load": {
+        "hold": true,
+        "idle_processes": 30000,
+        "cpus": 16,
+        "burners_per_cpu": 2.0,
+        "burners": 32,
+        "burner_nice": 0,
+        "test_nice": 19
+      },
+      "log": "candidate-2.json",
+      "stderr": "candidate-2.stderr",
+      "trace": "candidate-2.trace.jsonl",
+      "worktree": "candidate",
+      "kind": "stopped_helper",
+      "tests": [
+        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
+      ]
+    },
+    {
+      "label": "candidate-3",
+      "argv": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-count=1",
+        "-timeout=1m",
+        "-json",
+        "-run",
+        "^TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound$",
+        "./internal/daemon"
+      ],
+      "exit": 0,
+      "elapsed_s": 19.161,
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          27.75,
+          26.12,
+          46.7
+        ],
+        "mono_ns": 7151343057802,
+        "wall": "2027-01-02T13:10:38.585+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 30068,
+        "load": [
+          26.05,
+          25.78,
+          46.15
+        ],
+        "mono_ns": 7169326314851,
+        "wall": "2027-01-02T13:10:56.568+00:00"
+      },
+      "marks": {
+        "before": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 7,
+          "load": [
+            27.75,
+            26.12,
+            46.7
+          ],
+          "mono_ns": 7151343057802,
+          "wall": "2027-01-02T13:10:38.585+00:00"
+        },
+        "idle": {
+          "pgid": 141685,
+          "members": 30061,
+          "visible_before": 9,
+          "visible_full": 30070,
+          "left_after_kill": 0,
+          "lived_s": 9.7
+        },
+        "released": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30070,
+          "load": [
+            24.57,
+            25.49,
+            46.17
+          ],
+          "mono_ns": 7162129170026,
+          "wall": "2027-01-02T13:10:49.371+00:00"
+        },
+        "burners": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30104,
+          "load": [
+            24.57,
+            25.49,
+            46.17
+          ],
+          "mono_ns": 7162260419503,
+          "wall": "2027-01-02T13:10:49.502+00:00"
+        },
+        "burners_stopped": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30070,
+          "load": [
+            26.05,
+            25.78,
+            46.15
+          ],
+          "mono_ns": 7167371643411,
+          "wall": "2027-01-02T13:10:54.613+00:00"
+        },
+        "after": {
+          "pid_namespace": "pid:[4026533163]",
+          "visible_processes": 30068,
+          "load": [
+            26.05,
+            25.78,
+            46.15
+          ],
+          "mono_ns": 7169326314851,
+          "wall": "2027-01-02T13:10:56.568+00:00"
+        }
+      },
+      "load": {
+        "hold": true,
+        "idle_processes": 30000,
+        "cpus": 16,
+        "burners_per_cpu": 2.0,
+        "burners": 32,
+        "burner_nice": 0,
+        "test_nice": 19
+      },
+      "log": "candidate-3.json",
+      "stderr": "candidate-3.stderr",
+      "trace": "candidate-3.trace.jsonl",
+      "worktree": "candidate",
+      "kind": "stopped_helper",
+      "tests": [
+        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
+      ]
+    },
+    {
+      "label": "accompanying-daemon",
+      "argv": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-count=1",
+        "-timeout=3m",
+        "-json",
+        "-run",
+        "^(TestEveryActAsThePaneUserEndsAtItsBound|TestAWaitForTheStoreLockEndsAtTheActsContext)$",
+        "./internal/daemon"
+      ],
+      "exit": 0,
+      "elapsed_s": 21.882,
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          26.05,
+          25.78,
+          46.15
+        ],
+        "mono_ns": 7170505225095,
+        "wall": "2027-01-02T13:10:57.747+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          24.64,
+          25.46,
+          45.5
+        ],
+        "mono_ns": 7192387122267,
+        "wall": "2027-01-02T13:11:19.629+00:00"
+      },
+      "log": "accompanying-daemon.json",
+      "stderr": "accompanying-daemon.stderr",
+      "worktree": "candidate",
+      "kind": "accompanying",
+      "tests": [
+        "TestEveryActAsThePaneUserEndsAtItsBound",
+        "TestAWaitForTheStoreLockEndsAtTheActsContext"
+      ]
+    },
+    {
+      "label": "accompanying-paneuser",
+      "argv": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-count=1",
+        "-timeout=3m",
+        "-json",
+        "-run",
+        "^(TestHostEndsAHelperAtItsOpsBound|TestHostReapsWhatItStartedWhereTheEndOfAHelperFails|TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound)$",
+        "./internal/paneuser"
+      ],
+      "exit": 0,
+      "elapsed_s": 19.039,
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          24.64,
+          25.46,
+          45.5
+        ],
+        "mono_ns": 7192387214097,
+        "wall": "2027-01-02T13:11:19.629+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          20.51,
+          24.51,
+          44.87
+        ],
+        "mono_ns": 7211426132921,
+        "wall": "2027-01-02T13:11:38.668+00:00"
+      },
+      "log": "accompanying-paneuser.json",
+      "stderr": "accompanying-paneuser.stderr",
+      "worktree": "candidate",
+      "kind": "accompanying",
+      "tests": [
+        "TestHostEndsAHelperAtItsOpsBound",
+        "TestHostReapsWhatItStartedWhereTheEndOfAHelperFails",
+        "TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound"
+      ]
+    },
+    {
+      "label": "accompanying-legion",
+      "argv": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-count=1",
+        "-timeout=3m",
+        "-json",
+        "-run",
+        "^(TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession|TestTheRealSwitchEndsAHelperThatWillNotStop)$",
+        "./cmd/legion"
+      ],
+      "exit": 0,
+      "elapsed_s": 14.426,
+      "before": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          20.51,
+          24.51,
+          44.87
+        ],
+        "mono_ns": 7211426228291,
+        "wall": "2027-01-02T13:11:38.668+00:00"
+      },
+      "after": {
+        "pid_namespace": "pid:[4026533163]",
+        "visible_processes": 7,
+        "load": [
+          17.28,
+          23.6,
+          44.25
+        ],
+        "mono_ns": 7225852099730,
+        "wall": "2027-01-02T13:11:53.094+00:00"
+      },
+      "log": "accompanying-legion.json",
+      "stderr": "accompanying-legion.stderr",
+      "worktree": "candidate",
+      "kind": "accompanying",
+      "tests": [
+        "TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession",
+        "TestTheRealSwitchEndsAHelperThatWillNotStop"
+      ]
+    }
+  ],
+  "installed_command": {
+    "version": "legion (devel) commit 7e44b68764461e6859fd2175b0095186149a1c75",
+    "revision": "7e44b68764461e6859fd2175b0095186149a1c75",
+    "sha256": "a229ff81dc6cb2bfcbc4832e69bc575773ed80fa3d8044ea2396936e39101216"
+  },
+  "load": {
+    "hold": true,
+    "idle_processes": 30000,
+    "cpus": 16,
+    "burners_per_cpu": 2.0,
+    "burners": 32,
+    "burner_nice": 0,
+    "test_nice": 19
+  },
+  "idle_processes": null
+}

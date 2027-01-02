@@ -164,10 +164,14 @@ func (s *heldStore) missedAtCutoff(helper *stoppedHelperChild) {
 	if acquired >= 2 {
 		return
 	}
-	stoppedHelperRecord(s.trace, "missed_at_cutoff", paneusertest.Monotonic(), map[string]any{
+	with := map[string]any{
 		"store_lock_held": acquired > released, "takes": acquired, "releases": released,
 		"helper_exited": helper.exited.Load(), "helper_reaped": helper.reaped.Load(),
-	})
+	}
+	if run, wait, err := paneusertest.SchedStat(); err == nil {
+		with["run_ns"], with["wait_ns"] = run, wait
+	}
+	stoppedHelperRecord(s.trace, "missed_at_cutoff", paneusertest.Monotonic(), with)
 }
 
 func (s *heldStore) free() bool {
@@ -189,6 +193,7 @@ printf '%s\n' '{"kind":"done"}'
 //nolint:paralleltest // the stopped act's op has a bound of its own (paneusertest.Bound), and the second act, started once the first holds the lock, has the product's.
 func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	clock := startStoppedHelperClock(t)
+	clock.hold(t)
 	product := *paneuser.Bounds[paneuser.OpWorkspace]
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)

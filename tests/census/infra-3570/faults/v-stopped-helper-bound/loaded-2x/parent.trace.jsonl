@@ -1,0 +1,18 @@
+{"event":"binary_timer_started","mono_ns":7063723629419,"pid":50769,"with":{"timeout":"1m0s"}}
+{"event":"binary_deadline","mono_ns":7123723629419,"pid":50769}
+{"event":"cutoff","mono_ns":7108723629419,"pid":50769,"with":{"as":"testwait.Margin","before_deadline":"15s"}}
+{"event":"namespace","mono_ns":7063725794548,"pid":50769,"with":{"loadavg":"16.53 23.78 47.97 25/3151 50792","pid_namespace":"pid:[4026533163]","run_ns":76655786,"visible_processes":9,"wait_ns":24060}}
+{"event":"test_executable","mono_ns":7063725822568,"pid":50769,"with":{"go":"go1.27.5","revision":"6542982f932a1624564c9db234c0322a5019610d"}}
+{"event":"held","mono_ns":7063725838448,"pid":50769,"with":{"until":"parent.release"}}
+{"event":"released","mono_ns":7065017648244,"pid":50769,"with":{"loadavg":"16.53 23.78 47.97 18/33175 80864","pid_namespace":"pid:[4026533163]","run_ns":117768339,"visible_processes":30069,"wait_ns":590395463}}
+{"event":"first_act_host_started","mono_ns":7065126190847,"pid":50769,"with":{"bound_deadline_mono_ns":7066126178277,"op":"workspace"}}
+{"event":"store_lock_taken","mono_ns":7065139013994,"pid":50769,"with":{"n":1}}
+{"event":"stopped_helper_watched","mono_ns":7065139199564,"pid":50769,"with":{"pid":80865}}
+{"event":"stopped_helper_stopped","mono_ns":7065139325924,"pid":50769,"with":{"seen_by":"waitid WSTOPPED on its pidfd"}}
+{"event":"second_act_host_started","mono_ns":7065139381774,"pid":50769,"with":{"bound_deadline_mono_ns":21465139378054,"op":"workspace"}}
+{"event":"first_operation_ended","mono_ns":7066129119855,"pid":50769,"with":{"bound":"1s","bound_op":"workspace","cause":"the workspace helper had not finished when its bound of 1s passed"}}
+{"event":"end_process_started","mono_ns":7066850001430,"pid":80900,"with":{"read_at_mono_ns":7069730507002,"resolution_ns":10000000}}
+{"event":"end_started","mono_ns":7069931777102,"pid":80900,"with":{"deadline":"2027-01-02T13:10:14.094417979Z","run_ns":61877321,"session":80865,"wait_ns":6207797374}}
+{"event":"missed_at_cutoff","mono_ns":7108749139115,"pid":50769,"with":{"helper_exited":false,"helper_reaped":false,"releases":0,"run_ns":167846049,"store_lock_held":true,"takes":1,"wait_ns":10221592404}}
+{"event":"stopped_helper_exited","mono_ns":7108754233734,"pid":50769,"with":{"seen_by":"poll on its pidfd","state":"killed"}}
+{"event":"end_returned","mono_ns":7108844158292,"pid":80900,"with":{"error":"","run_ns":2469973522,"session":80865,"wait_ns":70480668993}}
