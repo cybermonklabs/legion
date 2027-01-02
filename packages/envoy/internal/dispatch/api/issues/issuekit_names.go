@@ -12,8 +12,9 @@ type (
 )
 
 const (
-	assigneeQuery = issuekit.AssigneeQuery
-	issueKeyQuery = issuekit.IssueKeyQuery
+	CheckResultsReadBound = issuekit.CheckResultsReadBound
+	assigneeQuery         = issuekit.AssigneeQuery
+	issueKeyQuery         = issuekit.IssueKeyQuery
 )
 
 func TextsForViewer[T any](ctx context.Context, everyRow T, limited T) (T, []any) {
