@@ -3,7 +3,7 @@ set -euo pipefail
 
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
-base="" base_given=0 head="" out="" rendering_reported=0 no_base=0
+base="" base_given=0 head="" out="" no_base=0
 base_build="" base_build_given=0 head_test="" head_test_given=0 built=0
 corpora=()
 while [ $# -gt 0 ]; do
@@ -14,7 +14,6 @@ while [ $# -gt 0 ]; do
     --head-test) head_test=$2; head_test_given=1; shift 2 ;;
     --corpus) corpora+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
-    --rendering-reported) rendering_reported=1; shift ;;
     *) echo "differential.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -95,7 +94,7 @@ build() {
     git -C "$repo" archive "$2" packages/envoy | tar -x -C "$root"
     tree=$root/packages/envoy/internal/dispatch/pmdoc
     cp "$pmdoc/differential_test.go" "$tree/"
-    if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
+    rm -f "$tree/differential_gate_test.go"
   fi
   (cd "$tree" && GOWORK=off go test -tags testhooks -c -o "$out/$1.test" .)
 }
@@ -103,7 +102,7 @@ if [ "$built" = 1 ]; then
   if [ "$no_base" = 0 ]; then cp "$base_build/pmdoc.test" "$out/base.test"; fi
   cp "$head_test" "$out/head.test"
 else
-  if [ "$no_base" = 0 ]; then build base "$base" drop-judgment; fi
+  if [ "$no_base" = 0 ]; then build base "$base"; fi
   build head "$head"
 fi
 
@@ -128,37 +127,19 @@ engineRead() {
   rm -f "$result".in.* "$result".out.*
 }
 
-engineRead "$corpus" "$out/engine.jsonl" md
-engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
+rm -rf "$out/head" "$out/base" "$out/report.jsonl"
+for side in "${sides[@]}"; do mkdir -p "$out/$side"; done
+engineRead "$corpus" "$out/head/editor.jsonl" md
+engineRead "$corpus" "$out/head/shown.jsonl" md --read-only
 pids=() logs=()
 for side in "${sides[@]}"; do
-  PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_OUT=$out/$side.jsonl \
-    "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$out/$side.log" 2>&1 &
+  PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/head/editor.jsonl PMDOC_DIFF_OUT=$out/$side/server.jsonl \
+    "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$out/$side/server.log" 2>&1 &
   pids+=($!)
-  logs+=("$out/$side.log")
+  logs+=("$out/$side/server.log")
 done
 waitAll "${pids[@]}" || { tail -n 20 "${logs[@]}" >&2; exit 1; }
-pids=()
-for side in "${sides[@]}"; do
-  engineRead "$out/$side.jsonl" "$out/$side-engine.jsonl" render engine_render &
-  pids+=($!)
-done
-waitAll "${pids[@]}"
-compare=0
-if [ "$no_base" = 1 ]; then
-  comparison=(-u PMDOC_DIFF_BASE -u PMDOC_DIFF_BASE_ENGINE PMDOC_DIFF_NO_BASE=1)
-else
-  comparison=(-u PMDOC_DIFF_NO_BASE PMDOC_DIFF_BASE="$out/base.jsonl" PMDOC_DIFF_BASE_ENGINE="$out/base-engine.jsonl")
-fi
-env "${comparison[@]}" PMDOC_DIFF_CORPUS="$corpus" PMDOC_DIFF_ENGINE="$out/engine.jsonl" PMDOC_DIFF_HEAD="$out/head.jsonl" \
-  PMDOC_DIFF_HEAD_ENGINE="$out/head-engine.jsonl" \
-  PMDOC_DIFF_ENGINE_READONLY="$out/engine-readonly.jsonl" \
-  PMDOC_DIFF_RENDERING_REPORTED="$rendering_reported" \
-  PMDOC_DIFF_REPORT="$out/report.jsonl" \
-  "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 \
-  2>&1 | tee "$out/compare.log" || compare=$?
-if ! grep -q '^GATE ' "$out/compare.log"; then
-  echo "differential.sh: the comparison judged nothing (no GATE line in $out/compare.log): the head binary holds no TestDifferentialCompare" >&2
-  exit 1
-fi
-exit "$compare"
+engineRead "$out/head/server.jsonl" "$out/head/back.jsonl" render
+judge=(bun "$gen/judge.ts")
+if [ "$no_base" = 1 ]; then judge+=(--no-base); fi
+"${judge[@]}" "$out"

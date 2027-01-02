@@ -2792,7 +2792,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					break
 				}
 				current := read.facts
-				if read.err == nil || dispatch.Missing(read.err) {
+				if read.err == nil || dispatch.Missing(read.err) || dispatch.NoRouteAtV2(read.err) {
 					a.answeredReadServed(issue.Key)
 				}
 				switch {

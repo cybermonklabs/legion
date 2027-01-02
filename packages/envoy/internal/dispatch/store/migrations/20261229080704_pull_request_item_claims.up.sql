@@ -396,6 +396,21 @@ order by picked.n, picked.key collate "C"
 limit 1
 $$;
 
+create or replace function public.pull_request_item_named_keys(p_head_ref text, p_title text, out title_keys text[], out branch_keys text[])
+language sql immutable parallel safe set search_path = pg_catalog as $$
+-- The keys of issues that a pull request's title and the name of its branch write, each once and in their order.
+select (select coalesce(array_agg(t.key order by t.n), '{}'::text[])
+        from (select r.m[1] as key, min(r.n) as n
+            from regexp_matches(coalesce(p_title, '') collate "C",
+                '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
+            where octet_length(r.m[1]) <= 1024 group by r.m[1]) t),
+    (select coalesce(array_agg(t.key order by t.n), '{}'::text[])
+        from (select r.m[1] as key, min(r.n) as n
+            from regexp_matches(translate(coalesce(p_head_ref, '') collate "C", 'abcdefghijklmnopqrstuvwxyzıſ', 'ABCDEFGHIJKLMNOPQRSTUVWXYZIS'),
+                '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
+            where octet_length(r.m[1]) <= 1024 group by r.m[1]) t)
+$$;
+
 create or replace function public.pull_request_item_cited_keys(text, text[]) returns text[]
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 -- Every issue that links a cited GitHub issue counts: whatever repository its project uses, whether GitHub's id of that
@@ -534,7 +549,7 @@ with norm as (
         d.attribution_commit_trailer_keys, d.attribution_title_only_keys, d.attribution_head_repo
     from deliveries d
     cross join decision dec
-    cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+    cross join lateral public.pull_request_item_named_keys('', d.title) ak
     where d.unread and not (dec.has_heads and dec.words_present)
 ), raw_own (issue_key) as (
     select k.key
@@ -548,7 +563,7 @@ with norm as (
     select k.key
     from heads h
     cross join decision dec
-    cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
+    cross join lateral public.pull_request_item_named_keys(h.head_ref, h.title) ak
     -- GitHub cuts a long list of commits off. So until the head that stands was read whole, a push takes back no key that an
     -- older commit named.
     cross join lateral unnest(
@@ -675,7 +690,7 @@ begin
             union all
             select pulls.repo, pulls.number, key
             from pulls join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = pulls.repo and d.number = pulls.number
-            cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+            cross join lateral public.pull_request_item_named_keys('', d.title) ak
             cross join lateral unnest(coalesce(ak.title_keys, '{}'::text[])
                     || coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
                     || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
@@ -818,7 +833,7 @@ begin
         select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(h.repo), '\.git$', ''), 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via) || jsonb_build_object(
             'own_issue_keys', array(
                 select distinct k.key
-                from public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
+                from public.pull_request_item_named_keys(h.head_ref, h.title) ak
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
@@ -980,7 +995,7 @@ begin
             'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', array(
                 select distinct k.key
-                from public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+                from public.pull_request_item_named_keys('', d.title) ak
                 cross join lateral unnest(
                     coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
                     || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
@@ -1206,6 +1221,7 @@ revoke all on function public.issues_value_lock() from public, dispatch_app, dis
 revoke all on function
     public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]),
     public.pull_request_item_cited_keys(text, text[]),
+    public.pull_request_item_named_keys(text, text),
     public.pull_request_item_claims(text, integer),
     public.settled_pull_request_item_claims(text, integer),
     public.lock_unfound_item_sources(text[], bigint[], text[], text[]),

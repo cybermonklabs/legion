@@ -214,15 +214,23 @@ trap - EXIT
 keep() {
   staging read "$issue" "${@:2}" >"$dir/reading.json" && mv "$dir/reading.json" "$dir/$1.json"
 }
-github() { gh api --hostname github.com "$@"; }
+# github PATH: the status of GitHub's answer, or of the answer of the stand-in that a copy of the system has.
+github() {
+  if [ "${STAGING_RUN_TARGET:-}" = scratch ]; then
+    curl --silent --output /dev/null --write-out '%{http_code}' "$STAGING_RUN_GITHUB_URL/$1"
+  else
+    gh api --hostname github.com --include "$1" 2>/dev/null | sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p'
+  fi
+}
 # pushed_now SHA: true or false, and nothing when GitHub does not say it. The repository itself must be readable, since
 # GitHub answers 404 for one that is hidden too.
 pushed_now() {
-  local said
-  github "repos/$repo" --jq .id >/dev/null || return 1
-  if said=$(github "repos/$repo/commits/$1" --jq .sha 2>&1); then echo true; return; fi
-  [[ $said == *"HTTP 404"* || $said == *"HTTP 422"* ]] || return 1
-  echo false
+  [ "$(github "repos/$repo")" = 200 ] || return 1
+  case $(github "repos/$repo/commits/$1") in
+    200) echo true ;;
+    404 | 422) echo false ;;
+    *) return 1 ;;
+  esac
 }
 # committed: the implementer has printed its commit and runs its long command since 5 seconds or more.
 committed() {

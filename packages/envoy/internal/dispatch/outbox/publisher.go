@@ -142,7 +142,8 @@ type Deps struct {
 	// SelectWriteDestinations): whether the publisher that it answers for sends to roles through the role
 	// service. That publisher skips or holds back copies of a comment that one at the listener sends, and the
 	// service keeps a copy whose holder does not respond. An outbox that sends says it by its RoleSender.
-	RolesAtService bool
+	RolesAtService     bool
+	PrivateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
 	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
@@ -486,6 +487,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
 		events[index] = newBatchEvent(pending[index], deps.SessionCopyForm)
+		events[index].asksSessions = pending[index].private && deps.PrivateCopyRefusal != nil
 		if pending[index].due {
 			result.sendable++
 		}
@@ -973,9 +975,9 @@ type outcome struct {
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every one NATS refused for good, with its error (sendState refused).
-	reached []string
-	refused []refusedDestination
-	batched []string
+	reached   []string
+	refused   []refusedDestination
+	whileHeld []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1042,7 +1044,7 @@ func (d destination) owedKey() string {
 }
 
 func (o outcome) marks(holds bool) bool {
-	return o.state == published && (holds || len(o.batched) == 0)
+	return o.state == published && (holds || len(o.whileHeld) == 0)
 }
 
 type refusedDestination struct {
@@ -1102,7 +1104,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
 			if send.batched || send.dest.forward.storedByRoleService() {
-				result.batched = append(result.batched, send.dest.subject)
+				result.whileHeld = append(result.whileHeld, send.dest.subject)
 			}
 		case refused:
 			result.refused = append(result.refused, refusedDestination{subject: send.dest.subject, err: send.err.Error()})
@@ -1377,10 +1379,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		for _, topic := range result.reached {
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
-			reachedBatched = append(reachedBatched, slices.Contains(result.batched, topic))
+			reachedBatched = append(reachedBatched, slices.Contains(result.whileHeld, topic))
 		}
 		owedKnown = append(owedKnown, result.owedKnown)
-		batched = append(batched, len(result.batched) != 0)
+		batched = append(batched, len(result.whileHeld) != 0)
 		owedSeqs = append(owedSeqs, int32(result.owedSeq))
 		for _, key := range result.owed {
 			owedIDs = append(owedIDs, result.id)
@@ -1399,7 +1401,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientReasons = append(recipientReasons, row.Reason)
 			recipientPlaces = append(recipientPlaces, int64(row.Place))
 			recipientFollows = append(recipientFollows, row.Follows)
-			recipientBatched = append(recipientBatched, row.Batched)
+			recipientBatched = append(recipientBatched, row.WhileHeld)
 			recipientTryUnknown = append(recipientTryUnknown, result.earlierTrace)
 			var ago *float64
 			reason := ""
@@ -1414,17 +1416,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
 		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted}
-	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
+	stored, err := graphstore.WriteArmsAfterLocks(ctx, len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
+	arms := stored.Arms
 	if arms != "" {
 		arms = ",\n" + arms
 	}
-	args = append(args, stored...)
+	args = append(args, stored.Params...)
 	var recordedWarnings, leftOpen []int64
 	batch := &pgx.Batch{}
+	if stored.Locks != "" {
+		batch.Queue(stored.Locks, stored.LockParams...)
+	}
 	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
 	batch.Queue(`
 		with event_record_hold as (
@@ -2298,12 +2304,6 @@ func mentionOutcomesOf(event model.Event, look lookup) (mentionOutcomes, error) 
 	return look.mentionOutcomes(comment.ID)
 }
 
-// eventThread names the comment thread a comment event belongs to, for the read of who left it
-// (readThreadLeave): a reply's reply_to, which the read climbs to the thread's root; and the
-// event's own comment where that comment is no reply - an edit, a delete, a resolution or a
-// reopening of the comment that heads a thread. A comment in an ask's thread names none, since an
-// ask's thread is its followers' (addFollowerRoutes), and so does a new comment that heads a
-// thread, which nobody can have left yet.
 func eventThread(event model.Event) string {
 	comment, _ := commentOf(event)
 	return recipients.EventThread(event.Type, recipients.Payload{

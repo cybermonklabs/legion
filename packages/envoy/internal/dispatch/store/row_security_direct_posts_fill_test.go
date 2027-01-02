@@ -77,6 +77,9 @@ func TestNoPostIsFilledWhileItsMessageWaits(t *testing.T) {
 
 var tableReadByStamp = regexp.MustCompile(`(?:from|join) public\.(\w+)`)
 
+// readForNoKeys are the tables of which a stamp reads what their rows say and none of their keys: the issue of a plan's task.
+var readForNoKeys = []string{"workflow_tuples"}
+
 // TestAStepPutAsideHoldsEachTableWhoseStampReadsIt: such a stamp gives a row no keys while the table that it reads has none.
 func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 	t.Parallel()
@@ -90,8 +93,13 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 			t.Fatalf("the stamp of %s: %v", fill.table, err)
 		}
 		sources := map[string]bool{}
+		keyed := RowSecurityClasses.takesKeysFrom(fill.table)
 		for _, found := range tableReadByStamp.FindAllStringSubmatch(stamp, -1) {
-			if source := found[1]; source != fill.table && RowSecurityClasses[source].installed() {
+			source := found[1]
+			if slices.Contains(readForNoKeys, source) && !slices.Contains(keyed, source) {
+				continue
+			}
+			if source != fill.table && RowSecurityClasses[source].installed() {
 				sources[source] = true
 			}
 		}
@@ -111,7 +119,18 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 }
 
 func stepsOfTheReleaseBefore() []string {
-	return slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
+	steps := slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
+	return append(steps, stepsThatLeft()...)
+}
+
+func stepsThatLeft() []string {
+	var steps []string
+	for name, table := range withLeftTables(RowSecurityClasses, droppedTables) {
+		if table.Leaving != "" {
+			steps = append(steps, name)
+		}
+	}
+	return steps
 }
 
 // setKeyFillSteps stores how far the steps of a key fill have come, beside the row that a server gives each step at its

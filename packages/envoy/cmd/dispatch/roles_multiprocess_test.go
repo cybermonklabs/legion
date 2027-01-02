@@ -164,6 +164,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
+	{name: "rewrite-links", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -604,7 +605,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestReconcileFindsALostEvent",
 	}},
 	{job: jobMergeBot, unitTests: []string{"TestMergeBotStagingRuntime"}},
-	{job: jobMergeGroupCancel, unitTests: []string{"TestMergeGroupCancelInTwoDispatchProcesses"}},
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},

@@ -23,6 +23,7 @@ const (
 	keyFillWords      = `repeat(md5(n::text), 12)`
 	keyFillIssue      = `'FILL-' || n`
 	keyFillProject    = `'F' || n`
+	keyFillRepository = `'fill/source'`
 )
 
 type keyFillClone struct {
@@ -64,6 +65,8 @@ func keyFillSourceRows() []keyFillClone {
 		{relation: "going_plan_rows", row: map[string]string{"row": `2000000 + n`}},
 		{relation: "search_text_versions", row: map[string]string{"kind": `'issue'`, "id": `'KEYCASE-1'`, "issue_key": `'KEYCASE-1'`, "project_key": `'SEEDA'`, "event_seq": `2000000 + n`}},
 	}
+	sources = append(sources,
+		keyFillClone{relation: "pull_request_items", rows: keyFillLargeScale, row: map[string]string{"repo": keyFillRepository, "number": `n`}})
 	for _, relation := range []string{"asks", "comments", "messages", "check_results", "definitions", "going_requests"} {
 		row := map[string]string{"id": keyFillSource(relation, "n")}
 		if relation == "check_results" {
@@ -73,6 +76,8 @@ func keyFillSourceRows() []keyFillClone {
 	}
 	return sources
 }
+
+var keyFillNodesGone = fmt.Sprintf(`delete from public.graph_nodes held using generate_series(1, %d) n where held.kind = 'comment' and held.id = %s::text`, keyFillDearest, keyFillSource("comments", "n"))
 
 func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	scale := keyFillScale
@@ -150,9 +155,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"issue": keyFillIssue}
 	case "embedding_issue_sources", "search_coverage_issues":
 		fixture.row = map[string]string{"key": keyFillIssue}
-	case "issues_never_appended":
+	case "issue_folds", "issues_never_appended":
 		fixture.row = map[string]string{"key": keyFillIssue}
-		fixture.clear = fmt.Sprintf(`delete from public.issues_never_appended held using generate_series(1, %d) n where held.key = %s`, keyFillDearest, keyFillIssue)
+		fixture.clear = fmt.Sprintf(`delete from public.%s held using generate_series(1, %d) n where held.key = %s`, fill.table, keyFillDearest, keyFillIssue)
 	case "workflow_run_reports":
 		fixture.row = map[string]string{"run_id": keyFillID("workflow_run_reports-run", "n")}
 	case "comment_watermarks":
@@ -181,6 +186,64 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"event_id": `3000000 + n`}
 	case "core_outage_items":
 		fixture.row = map[string]string{"ended": `true`}
+
+	case "pull_request_heads_item_claims":
+		fixture.row = map[string]string{"repo": `'fill/claims'`, "number": `n`, "head_sha": keyFillCommit("n"), "item_claim_issue_keys": `null`, "item_claims_unread": `null`, "item_own_claimed": `null`, "item_words_unread": `null`}
+		fixture.dearest = map[string]string{"commit_keys": fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale)}
+		fixture.sources = scale
+		fixture.keyed, fixture.scaled = true, true
+	case "events_source_rule":
+		fixture.row = maps.Clone(event)
+		fixture.row["type"] = `'issue.pull_request_closed'`
+		fixture.row["payload"] = `jsonb_build_object('repo', ` + keyFillRepository + `, 'number', n)`
+		fixture.row["target_project_keys"], fixture.row["source_rule_required"], fixture.row["words_unread"] = `'{}'::text[]`, `null`, `null`
+		fixture.dearest = map[string]string{
+			"type":    `'merge_window.stack_lending_changed'`,
+			"payload": fmt.Sprintf(`jsonb_build_object('repo', %s, 'lending', (select jsonb_agg(jsonb_build_object('lower', place, 'lender', 1)) from generate_series(1, %d) place))`, keyFillRepository, scale),
+		}
+		fixture.sources = scale + 1
+		fixture.keyed, fixture.scaled = true, true
+	case "priority_members", "issue_resolved":
+		fixture.row = map[string]string{"issue_key": keyFillIssue}
+	case "graph_tuples":
+		node := map[string]string{
+			"kind": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`, "subject_project": `'SEEDB'`,
+			"target_project_keys": `'[]'::jsonb`, "target_owner_required": `false`, "target_parties": `'[]'::jsonb`,
+			"copied_project_keys": `'[]'::jsonb`, "copied_owner_required": `false`, "copied_parties": `'[]'::jsonb`,
+		}
+		fixture.row = map[string]string{"from_kind": node["kind"], "from_id": node["id"], "kind": `'mentions'`, "to_kind": `'issue'`, "to_id": `'KEYCASE-1'`}
+		fixture.beside = []keyFillClone{{relation: "graph_nodes", row: node}}
+		fixture.sources = 2
+		fixture.cleanup = fmt.Sprintf(`delete from public.graph_tuples held using generate_series(1, %d) n where held.from_kind = 'comment' and held.from_id = %s::text; `, keyFillDearest, keyFillSource("comments", "n")) + keyFillNodesGone
+	case "graph_nodes":
+		fixture.row = map[string]string{"kind": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`}
+		fixture.sources = 2
+		fixture.cleanup = keyFillNodesGone
+	case "workflow_nodes":
+		fixture.row = map[string]string{"kind": `'workflow_run'`, "id": `'fill-' || n`}
+		fixture.beside = []keyFillClone{{relation: "workflow_tuples", row: map[string]string{
+			"seq":       `4000000 + n`,
+			"from_kind": `'workflow_run'`,
+			"from_id":   `'fill-' || n`,
+			"kind":      `'part_of'`,
+			"to_kind":   `'issue'`,
+			"to_id":     keyFillIssue,
+		}}}
+	case "workflow_tuples":
+		fixture.row = map[string]string{"from_kind": `'workflow_run'`, "from_id": `'fill-tuple-' || n`, "kind": `'part_of'`, "to_kind": `'issue'`, "to_id": keyFillIssue}
+		fixture.beside = []keyFillClone{{relation: "workflow_nodes", row: map[string]string{"kind": `'workflow_run'`, "id": `'fill-tuple-' || n`}}}
+		fixture.sources = 2
+	case "message_block_refs":
+		fixture.sources = 2
+
+	case "pull_request_items":
+		fixture.row = map[string]string{"repo": `'fill/items'`, "number": `n`}
+		fixture.dearest = map[string]string{"item_claim_issue_keys": fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale)}
+		fixture.sources = scale
+		fixture.scaled = true
+	case "merge_window_stack_lending":
+		fixture.row = map[string]string{"repo": keyFillRepository, "lower_pr": `n`, "lower_issue": keyFillIssue, "lender_pr": `n + 1`, "lender_issue": `'FILL-' || n + 1`}
+		fixture.sources = 4
 
 	case "ask_block_state", "ask_rewrites":
 		fixture.row = map[string]string{"ask_id": keyFillSource("asks", "n")}

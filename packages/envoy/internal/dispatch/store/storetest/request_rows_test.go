@@ -16,11 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// laterTablesClosed closes each table that ClosedLater keeps open: the index check judges only a table with row security.
+// laterTablesClosed closes each table of the server's own work that ClosedLater keeps open: the index check judges only a
+// table with row security.
 func laterTablesClosed() []string {
 	var statements []string
 	for _, name := range slices.Sorted(maps.Keys(store.RowSecurityClasses)) {
-		if store.RowSecurityClasses[name].ClosedLater != "" {
+		if entry := store.RowSecurityClasses[name]; entry.ClosedLater != "" && entry.Class == store.RowSecurityServer {
 			statements = append(statements, "alter table "+publicTable(name)+" enable row level security",
 				"create policy dispatch_row_security on "+publicTable(name)+" to "+store.RequestRole+" using (false) with check (false)")
 		}

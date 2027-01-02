@@ -171,8 +171,8 @@ func factWriters() []factWriter {
 	for _, writer := range storeWriters {
 		writers = append(writers, factWriter{
 			name: writer.name,
-			stated: named("ef", Tuple{
-				FromKind: "ab", FromID: "cd", ToKind: "gh", ToID: "ij",
+			stated: named("invented_ef", Tuple{
+				FromKind: "invented_ab", FromID: "cd", ToKind: "invented_gh", ToID: "ij",
 				At: at, Who: model.Actor{Kind: "user", ID: "alice"}, Asserted: true,
 			}),
 			states: func(Tuple) bool { return true },
@@ -196,15 +196,15 @@ func TestARepeatedFactIsStoredOnceBesideEachFactThatDiffersInOneColumn(t *testin
 				stated.SourceEvent = event
 				facts := []Tuple{stated}
 				for _, change := range []func(*statedFact){
-					func(fact *statedFact) { fact.FromKind = "xy" },
+					func(fact *statedFact) { fact.FromKind = "invented_xy" },
 					func(fact *statedFact) { fact.FromID = "xy" },
-					func(fact *statedFact) { fact.Kind = "xy" },
-					func(fact *statedFact) { fact.ToKind = "xy" },
+					func(fact *statedFact) { fact.Kind = "invented_xy" },
+					func(fact *statedFact) { fact.ToKind = "invented_xy" },
 					func(fact *statedFact) { fact.ToID = "xy" },
 					func(fact *statedFact) { fact.SourceEvent = event + 1 },
 					func(fact *statedFact) { fact.Asserted = false },
 					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, "a value" },
-					func(fact *statedFact) { fact.ToKind, fact.ToID = "gh", "a value" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = "invented_gh", "a value" },
 					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"a" },
 					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"b" },
 				} {
@@ -246,11 +246,12 @@ func factsApartInOneBoundary(stated Tuple) []Tuple {
 			facts = append(facts, fact.tuple(stated))
 		}
 		for _, separator := range []string{"", " ", "|", "/", "\n", "\x1f"} {
-			apart("a"+separator+"bc", "d")
-			apart("a", "bc"+separator+"d")
+			apart("invented_a"+separator+"invented_bc", "invented_d")
+			apart("invented_a", "invented_bc"+separator+"invented_d")
 		}
-		apart("m", strings.Repeat("m", 11))
-		apart(strings.Repeat("m", 11), "m")
+		const word = "invented_mm"
+		apart(word, strings.Repeat(word, 101))
+		apart(strings.Repeat(word, 101), word)
 	}
 	return facts
 }
@@ -325,7 +326,7 @@ func TestAClaimWithOneRepeatedStepWritesNoneOfItsStepsAndLeavesTheOthersAlone(t 
 					row.claim.Who = repeatedBy
 				}
 				other := fmt.Sprintf("other-role-%d", index)
-				sql, params, err := armsStatement(WriteArms(1, nil, nil, []Claim{heldBy(other, "a", first), row.claim, heldBy(other, "b", second)}))
+				sql, params, err := armsStatement(WriteArms(ctx, 1, nil, nil, []Claim{heldBy(other, "a", first), row.claim, heldBy(other, "b", second)}))
 				if err != nil {
 					t.Fatalf("build %s: %v", row.name, err)
 				}
@@ -366,9 +367,22 @@ func (w repeatWriter) of62_8_0(t *testing.T) repeatWriter {
 	}
 	return sends(w.name+" of 62.8.0", "", func(event int64) (string, []any, error) {
 		_, params, err := w.build(event)
-		return string(sent), params, err
+		if err != nil || w.recorded == "frame.sql" {
+			return string(sent), params, err
+		}
+		params = params[sourceLockParams:]
+		if w.recorded == "arms.sql" {
+			claimed, err := claimParams([]Claim{racedClaim(event)})
+			if err != nil {
+				return "", nil, err
+			}
+			params = slices.Concat(params[len(claimed):], params[:len(claimed)])
+		}
+		return string(sent), params, nil
 	})
 }
+
+const sourceLockParams = 8
 
 type repeatRace struct {
 	before  func(event int64) (string, []any, error)
@@ -386,13 +400,13 @@ func racedClaim(event int64) Claim { return heldBy(racedRole(event), "after", ev
 
 func racedTuples(event int64) (relation, conditional, value Tuple) {
 	claim := racedClaim(event)
-	relation = named("ef", Tuple{
-		FromKind: "ab", FromID: claim.FromID, ToKind: "gh", ToID: "ij",
+	relation = named("invented_ef", Tuple{
+		FromKind: "invented_ab", FromID: claim.FromID, ToKind: "invented_gh", ToID: "ij",
 		At: claim.At, Who: claim.Who, SourceEvent: event, Asserted: true,
 	})
 	value = relation
 	value.ToKind = KindValue
-	return relation, named("conditional", relation), named("ef", value)
+	return relation, named("invented_conditional", relation), named("invented_ef", value)
 }
 
 func racedTuplesAndClaim(event int64) []Tuple {
@@ -435,14 +449,14 @@ func racedFrame(event int64) Tuple {
 var (
 	racedArms = sends("the relation, conditional, value and claim arms", "arms.sql", func(event int64) (string, []any, error) {
 		relation, conditional, value := racedTuples(event)
-		return armsStatement(WriteArmsWhere(1, nil, []Tuple{relation, value}, []Claim{racedClaim(event)},
+		return armsStatement(WriteArmsWhere(context.Background(), 1, nil, []Tuple{relation, value}, []Claim{racedClaim(event)},
 			ConditionalTuples{Where: "true", Tuples: []Tuple{conditional}}))
 	})
 	racedNodeArm = sends("the arm of a node", "node.sql", func(event int64) (string, []any, error) {
-		return armsStatement(WriteArms(1, []Node{racedNode(event)}, nil, nil))
+		return armsStatement(WriteArms(context.Background(), 1, []Node{racedNode(event)}, nil, nil))
 	})
 	racedAttributeArm = sends("the arm of its attributes' values", "values.sql", func(event int64) (string, []any, error) {
-		return armsStatement(WriteArms(1, nil, racedAttributes(event), nil))
+		return armsStatement(WriteArms(context.Background(), 1, nil, racedAttributes(event), nil))
 	})
 	racedFrameAppend = sends("QueueFrameTuple", "frame.sql", func(event int64) (string, []any, error) {
 		var batch pgx.Batch
@@ -457,7 +471,7 @@ var (
 )
 
 func claimBefore(event int64) (string, []any, error) {
-	return armsStatement(WriteArms(1, nil, nil, []Claim{heldBy(racedRole(event), "before", event-1)}))
+	return armsStatement(WriteArms(context.Background(), 1, nil, nil, []Claim{heldBy(racedRole(event), "before", event-1)}))
 }
 
 func storesFrame(event int64) []Tuple { return []Tuple{racedFrame(event)} }

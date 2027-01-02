@@ -27,7 +27,7 @@ var _ = registerWriteMatrixFamily(writeMatrixFamily{
 	tests:   []func(*testing.T){TestWriteMatrixIssueCreates},
 })
 
-var matrixRestrictedCreate = new(apitest.CallRefused("RESTRICTED_MEMBER"))
+var matrixRestrictedCreate = new(apitest.CallAnswers(http.StatusNotFound, "NOT_FOUND"))
 
 func TestWriteMatrixIssueCreates(t *testing.T) {
 	fillWriteMatrixAlone(t, "issue-creates")

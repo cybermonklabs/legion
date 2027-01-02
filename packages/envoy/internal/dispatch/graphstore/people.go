@@ -129,7 +129,7 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 	if !named {
 		return nil
 	}
-	arms, params, err := WriteArms(1, nodes, tuples, nil)
+	arms, params, _, err := writeArms(1, nodes, tuples, nil, ConditionalTuples{}, true, false)
 	if err != nil {
 		return err
 	}
@@ -153,11 +153,24 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 	if session == "" || !AddressFits(session) {
 		return nil
 	}
-	arms, params, err := WriteArms(1, []Node{SessionNode(session, who, at, event)}, nil, nil)
+	arms, params, _, err := writeArms(1, []Node{SessionNode(session, who, at, event)}, nil, nil, ConditionalTuples{}, true, false)
 	if err != nil {
 		return err
 	}
 	b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	return nil
+}
+
+func QueueDeliveredTo(b *store.WriteBatch, kind, id, session string, who model.Actor, at time.Time, event int64) error {
+	tuple := Tuple{
+		FromKind: kind, FromID: id, Kind: LinkDeliveredTo, ToKind: KindSession, ToID: session,
+		At: at, Who: who, SourceEvent: event, Asserted: true,
+	}
+	arms, params, _, err := writeArms(1, nil, []Tuple{tuple}, nil, ConditionalTuples{}, true, false)
+	if err != nil {
+		return err
+	}
+	b.Queue(fmt.Sprintf("record the session %s %s reached", kind, id), "with "+arms+"\nselect 1", params...)
 	return nil
 }
 

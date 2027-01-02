@@ -33,7 +33,7 @@ func beforeClosedRows(source RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeClosedRows() RowSecurityList {
-	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeClosedRows(RowSecurityClasses)))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeClosedRows(releasedRegistry)))))
 }
 
 // RowSecurityClosedRowsSQL renders the stamps that close a row of the command bar which nobody can place, and begins each
@@ -43,15 +43,18 @@ func RowSecurityClosedRowsSQL() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return closedRowsHead + changed + `
-do $$
+	return closedRowsHead + changed + "\n" + walksAgain(goingTables), nil
+}
+
+func walksAgain(steps []string) string {
+	return `do $$
 begin
   update key_fills set next_block = 0, stale = 0, done_at = null
-  where started_at is not null and table_name in (` + QuoteLiterals(goingTables) + `);
+  where started_at is not null and table_name in (` + QuoteLiterals(steps) + `);
   if found then
     update key_fill_control set paused = true;
   end if;
 end
 $$;
-`, nil
+`
 }

@@ -903,6 +903,55 @@ test("on a phone, the connection pill covers none of a thread's composers @phone
   }
 });
 
+// SLOW(>=2s): a thread of thirteen comments seeded, the Conversation loaded at 390 px, the thread
+// opened and a reply of ten lines typed
+test("on a phone, a thread's last answer scrolls clear of the reply box, however tall a draft makes it @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Phone thread under its reply box" });
+  const root = await createComment(issue.key, { body: "Thread root" });
+  await Promise.all(
+    Array.from({ length: 12 }, (_unused, index) =>
+      createComment(issue.key, {
+        body: `Answer ${index + 1} to the thread root, long enough to take a line or two of a phone.`,
+        reply_to: root.id,
+      })
+    )
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(phone);
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const thread = await openThread(page, root.id);
+    const list = thread.locator(":scope > ol");
+    const answers = list.locator("[data-reply]");
+    await expect(answers).toHaveCount(12);
+    const box = list.getByRole("form", { name: "Comment composer" }).locator("xpath=..");
+    const clear = async () => {
+      await list.evaluate((node) => node.scrollTo(0, node.scrollHeight));
+      const last = await answers.last().boundingBox();
+      const over = await box.boundingBox();
+      if (last === null || over === null) throw new Error("the answer or its box is not drawn");
+      return over.y - (last.y + last.height);
+    };
+    await expect.poll(clear, PROBE).toBeGreaterThanOrEqual(0);
+
+    const short = (await box.boundingBox())?.height ?? 0;
+    await box
+      .getByRole("textbox", { name: "Reply" })
+      .fill(Array.from({ length: 10 }, (_unused, line) => `Line ${line + 1}`).join("\n"));
+    await expect
+      .poll(async () => (await box.boundingBox())?.height ?? 0, PROBE)
+      .toBeGreaterThan(Math.max(short, 128));
+    await expect.poll(clear, PROBE).toBeGreaterThanOrEqual(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("on a phone, Jump to latest stays off a thread opened over the Conversation @phone", async ({
   browser,
 }) => {

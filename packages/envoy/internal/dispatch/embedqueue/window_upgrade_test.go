@@ -34,6 +34,10 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 		}
 		mustExec(t, database.Pool, later)
 	}
+	const graphSourceLocksMigration = 20270102100004
+	if _, err := storetest.MigrateVersions(t.Context(), database, []int{graphSourceLocksMigration}); err != nil {
+		t.Fatalf("add what this build's writers of the graph ask for: %v", err)
+	}
 	return database
 }
 

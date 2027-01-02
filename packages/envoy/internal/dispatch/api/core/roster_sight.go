@@ -93,8 +93,8 @@ func (r RouteRoster) seeingAgentsOf(ctx context.Context, shown []RouteAndClaim, 
 }
 
 // SeeAgentsOf returns roster for an answer that shows those routes and claims and no others, to the caller whom ctx
-// names now, or where it names none, to the one whom roster was read for. Before it a roster hides every agent from its
-// caller, so an answer that leaves it out shows too little, never too much.
+// names now, or where it names none, to the one whom roster was read for. Before it a roster hides every agent from a
+// caller who may not see them all, so an answer that leaves it out shows too little, never too much.
 func (s *Server) SeeAgentsOf(ctx context.Context, roster RouteRoster, shown []RouteAndClaim) (RouteRoster, error) {
 	return roster.seeingAgentsOf(ctx, shown, s.sightQuestion(ctx))
 }

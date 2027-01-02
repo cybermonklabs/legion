@@ -23,6 +23,7 @@ bun_build(
     ],
     out_dir = "bundle",
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/dispatch:__subpackages__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",

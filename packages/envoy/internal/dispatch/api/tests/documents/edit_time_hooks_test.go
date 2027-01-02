@@ -227,7 +227,7 @@ func newRebuildingEditRig(t *testing.T, customize ...func(*testserver.TestServer
 	return rig, func(t *testing.T, document editedDocument, markdown string) {
 		t.Helper()
 		broken.FailNextLoad(document.id)
-		rebuilt := apitest.DispatchRequest(t, rig.second.handler, http.MethodPost, "/api/v1/artifacts/"+document.id+"/rebuild", map[string]any{"markdown": markdown}, "alice")
+		rebuilt := apitest.DispatchRequest(t, rig.second.handler, http.MethodPost, "/api/v2/artifacts/"+document.id+"/rebuilds", map[string]any{"markdown": markdown}, "alice")
 		if rebuilt.Code != http.StatusOK {
 			t.Fatalf("rebuild the document in between: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 		}
@@ -566,7 +566,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.documents)
 				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.second.documents)
 				b.signals.AwaitReceiver(t, b.rig.documents.ProcessID())
-				response := apitest.DispatchRequest(t, b.rig.second.handler, http.MethodPost, "/api/v1/artifacts/"+b.document.id+"/edits",
+				response := apitest.DispatchRequest(t, b.rig.second.handler, http.MethodPost, "/api/v2/artifacts/"+b.document.id+"/edits",
 					map[string]any{"ops": replaces("The third place.", written)}, "alice")
 				if response.Code != http.StatusOK {
 					t.Fatalf("the write of the other server: status=%d body=%s", response.Code, response.Body.String())

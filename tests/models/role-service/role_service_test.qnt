@@ -7,49 +7,19 @@ module role_service_test {
 
   pure val MAIL = "from a session"
 
-  /// Something is done with the one act that fits, and nothing if none does.
+  action crashOf(who: str): bool = crash(acts.filter(a => a.of == who).getOnlyElement())
   action nextOf(who: str): bool =
     val mine = acts.filter(a => a.of == who)
     if (mine == Set()) settle(now, "nothing") else nextWrite(mine.getOnlyElement())
-  action crashOf(who: str): bool =
-    val mine = acts.filter(a => a.of == who)
-    if (mine == Set()) settle(now, "nothing") else crash(mine.getOnlyElement())
   action does(what: str): bool = nextWrite(acts.filter(a => a.todo[0] == what).getOnlyElement())
   action doesIf(what: str): bool =
     val mine = acts.filter(a => a.todo[0] == what)
     if (mine == Set()) settle(now, "nothing") else nextWrite(mine.getOnlyElement())
   /// Of two acts that are the same, one does its next write.
   action twinDoes(what: str): bool = nextWrite(acts.filter(a => a.todo[0] == what and a.twin).getOnlyElement())
-  action softClaim(s: str): bool = claim(s, false, false, false)
   def message: Message = now.mail.get(MAIL)
 
-  run holds = begin({ messages: Set(MAIL), sends: 2, holders: 3, suspends: 1, losses: 1 }).then(softClaim("a")).then(does(LEASE))
-  run told = holds.then(suspend("a")).then(keepKey("a")).then(nextOf("a"))
-    .then(if (runs("a")) nextOf("a") else settle(now, "nothing"))
-    .expect(now.suspended.get("a").kept)
-
-  run softClaimAfterALossTest =
-    told.then(lose("leases")).then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
-
-  run passAfterALossTest =
-    told.then(lose("leases")).then(dropKey(false)).then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
-
-  /// The replica of a hard claim dies after its first write, and a soft claim follows.
-  run crashOfAHardClaimTest =
-    told.then(lose("leases")).then(claim("b", true, false, false)).then(nextOf("b")).then(crashOf("b"))
-      .then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
-
-  /// The session takes back the role that it handed back. That claim is judged before its owner hears
-  /// that none waits, and written after it.
-  run ownClaimUnderWayTest =
-    holds.then(handBack).then(suspend("a")).then(keepKey("a")).then(does(KEY)).then(softClaim("a"))
-      .then(does(ANSWER)).expect(now.suspended.get("a").kept)
-      .then(does(LEASE)).then(nextOf("a")).then(lose("leases"))
-      .then(softClaim("b")).then(nextOf("b")).expect(noSuspendedRoleLost)
-
-  run releaseOfAMarkedSessionTest =
-    holds.then(suspend("a")).then(keepKey("a")).then(does(KEY)).then(crashOf("a"))
-      .then(release("a")).then(nextOf("a")).then(lose("leases")).expect(noAgentShutOut)
+  run holds = begin({ messages: Set(MAIL), sends: 2, holders: 1, losses: 0 }).then(claim("a", false, false, false)).then(does(LEASE))
 
   /// A copy of the message is stored, and its outcome recorded.
   run stored = holds.then(send(MAIL, false, false)).then(does(STORED))

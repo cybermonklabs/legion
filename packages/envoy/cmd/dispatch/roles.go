@@ -98,7 +98,6 @@ const (
 	jobMergeWindowReconcile
 	jobMergeWindow
 	jobMergeBot
-	jobMergeGroupCancel
 	jobArchitectureImport
 	jobDeliveryReconcile
 	jobDeployFanOut
@@ -138,7 +137,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
-	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
+	jobNATSAccess:                     {"NATS access", apiRole | workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobCommitStamps:                   {"commit stamps", roles.All, nil, nil},
@@ -205,7 +204,6 @@ var jobs = [...]struct {
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
-	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, nil, nil},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile", delivery.PullReplayLease}},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},

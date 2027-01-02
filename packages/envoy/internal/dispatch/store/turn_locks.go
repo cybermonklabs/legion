@@ -6,6 +6,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // LockAdvisory takes lock for tx's transaction. It waits as ExecLockWait does, and only tries while
@@ -42,6 +44,12 @@ func LockAdvisoriesAndRead(ctx context.Context, tx pgx.Tx, key string, args []st
 // shares them.
 func LockAdvisoriesShared(ctx context.Context, tx pgx.Tx, key string, args []string) error {
 	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Key: key}, args), turnShared, true)
+}
+
+// LockAgentRoots takes the lock of each Agent thread's root alone, so that the trigger of a session's reply waits for the
+// dismissal that reads the thread.
+func LockAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
+	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Space: advisorystore.AgentThreadRootNamespace, Key: "hashtext($1)"}, roots), turnExclusive, true)
 }
 
 func advisoriesOf(lock AdvisoryLock, args []string) []turnLock {

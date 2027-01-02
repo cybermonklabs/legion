@@ -5,22 +5,7 @@ package store
 import (
 	"fmt"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
-
-// ValueLockNamespace is the first key of the advisory locks on the values by which rows find a parent.
-const ValueLockNamespace = int(advisorystore.SourceValueNamespace)
-
-// ValueLocks is how many locks all values of one parent share. A row can name any number of values, and PostgreSQL keeps
-// the locks of every session of the server in one table of a fixed size.
-const ValueLocks = 1024
-
-// ValueLockKey renders the second key of the lock on value, by which rows find a row of parent. Whoever takes several
-// takes them in the order of this key.
-func ValueLockKey(parent, value string) string {
-	return fmt.Sprintf("((hashtext('%s') & %d) | (hashtext(nullif(%s, '')) & %d))", parent, -ValueLocks, value, ValueLocks-1)
-}
 
 func sharedValueLocks(keys string) string {
 	return fmt.Sprintf("perform pg_advisory_xact_lock_shared(%d, named.key) from (%s) named;", ValueLockNamespace, keys)

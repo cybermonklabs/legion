@@ -303,14 +303,14 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 			},
 			at:          nodeMarker,
 			notYet:      []string{tupleMarker, projectionMarker},
-			laterTables: []string{"graph_tuples", "comments"},
+			laterTables: []string{"graph_tuples", "comments written"},
 		},
 		{
 			name:        "the tuple append",
 			hold:        holdTheTupleAppend,
 			at:          tupleMarker,
 			notYet:      []string{projectionMarker},
-			laterTables: []string{"comments"},
+			laterTables: []string{"comments written"},
 		},
 		{
 			name: "the projection row",
@@ -390,7 +390,7 @@ var storeWriters = []struct {
 		return tx.Commit(ctx)
 	}},
 	{name: "WriteArms", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
-		arms, params, err := WriteArms(1, nodes, tuples, nil)
+		arms, params, err := WriteArms(ctx, 1, nodes, tuples, nil)
 		if err != nil {
 			return err
 		}
@@ -399,7 +399,7 @@ var storeWriters = []struct {
 	}},
 	{name: "WriteArmsWhere", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
 		relations, values := splitTuples(tuples)
-		arms, params, err := WriteArmsWhere(1, nodes, values, nil, ConditionalTuples{Where: "true", Tuples: relations})
+		arms, params, err := WriteArmsWhere(ctx, 1, nodes, values, nil, ConditionalTuples{Where: "true", Tuples: relations})
 		if err != nil {
 			return err
 		}
@@ -609,9 +609,11 @@ func runningStatement(t *testing.T, ctx context.Context, database *store.Store, 
 func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid uint32) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
-		select distinct c.relname::text from pg_locks l
+		select distinct c.relname::text || form.suffix from pg_locks l
 		join pg_class c on c.oid = l.relation
+		cross join (values (''), (' written')) form(suffix)
 		where l.pid = $1 and c.relkind in ('r', 'p')
+		  and (form.suffix = '' or l.mode not in ('AccessShareLock', 'RowShareLock'))
 		order by 1`, pid)
 	if err != nil {
 		t.Fatalf("read the tables backend %d has locked: %v", pid, err)

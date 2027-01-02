@@ -223,12 +223,15 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 }
 
 func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, held []store.Owner) ([]model.Event, error) {
-	left, found, err := headIssueBefore(ctx, tx, repo, number)
+	left, found, _, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
 	}
 	if !found || left != nil && *left != issue {
 		return nil, fmt.Errorf("the head of %s#%d cannot be attributed to %s", repo, number, issue)
+	}
+	if err := lockHeadNumber(ctx, tx, repo, number); err != nil {
+		return nil, fmt.Errorf("lock the number of %s#%d: %w", repo, number, err)
 	}
 	head := PullRequestHead{Repo: repo, Number: number, IssueKey: &issue,
 		AttributionSource: string(sourceTaskBinding), AttributionReason: taskPullAttributionReason, AttributionComplete: true}

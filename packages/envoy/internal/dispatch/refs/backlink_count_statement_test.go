@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedInOneTransaction(t, ctx, database.Pool, "seed", []struct{ what, statement string }{
+		{"stop the key stamps of the links", `alter table graph_tuples disable trigger zz_row_security_stamp`},
 		{"create the project", `insert into projects (key, name, default_assignee) values ('COST', 'COST', 'alice')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)
@@ -43,7 +45,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from cost_blocks`},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from cost_blocks`},
+			select 'block', node_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from cost_blocks`},
 		{"state each block's mention twice", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'block', node_id, 'mentions', 'issue', 'COST-1', now(), '{"kind":"user","id":"alice"}', 0, true
@@ -210,7 +212,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			where a.issue_key = 'STAT-1'`},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from stat_blocks`},
+			select 'block', node_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0 from stat_blocks`},
 		{"index the blocks, each row naming its node", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from stat_blocks`},
@@ -280,18 +282,15 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 
 func seedInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, what string, steps []struct{ what, statement string }) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the %s's transaction: %v", what, err)
-	}
-	defer tx.Rollback(ctx)
-	for _, step := range steps {
-		if _, err := tx.Exec(ctx, step.statement); err != nil {
-			t.Fatalf("%s: %v", step.what, err)
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		for _, step := range steps {
+			if _, err := tx.Exec(ctx, step.statement); err != nil {
+				return fmt.Errorf("%s: %w", step.what, err)
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the %s: %v", what, err)
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: %v", what, err)
 	}
 }
 

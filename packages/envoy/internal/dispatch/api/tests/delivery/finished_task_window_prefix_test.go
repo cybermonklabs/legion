@@ -269,6 +269,8 @@ func seedFinishedWindowProjects(t *testing.T, q *store.Pool, projects []string) 
 func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects []string, first, last, tasks int, newestClose time.Time) {
 	t.Helper()
 	seedFinishedWindowIssues(t, q, projects, first, last, newestClose)
+	turnFinishedWindowTriggers(t, q, "disable")
+	defer turnFinishedWindowTriggers(t, q, "enable")
 	execFinishedWindowPrefix(t, q, `insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 		select 'step', gen_random_uuid()::text, 'step', 'live', 'project',
 			jsonb_build_object('issue', i.key, 'generation', 1, 'task', 't' || lpad(k::text, 3, '0'), 'kind', 'step', 'step', v,
@@ -283,6 +285,15 @@ func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects [
 		select n.kind, n.id, 'part_of', 'issue', i.key, n.made_at, n.made_by, 0
 		from workflow_nodes n join issues i on i.key = n.attributes->>'issue'
 		where n.kind = 'step' and i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last)
+}
+
+func turnFinishedWindowTriggers(t *testing.T, q *store.Pool, turn string) {
+	t.Helper()
+	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
+		for _, trigger := range []string{"graph_store_copy", "zz_row_security_stamp", "zz_row_security_stamp_unfilled", "zz_row_security_propagate"} {
+			execFinishedWindowPrefix(t, q, `alter table `+table+` `+turn+` trigger `+trigger)
+		}
+	}
 }
 
 func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...any) {

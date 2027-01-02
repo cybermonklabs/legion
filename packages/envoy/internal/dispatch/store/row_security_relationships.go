@@ -11,7 +11,7 @@ var relationshipRelations = []string{
 	"merge_bot_outcomes", "merge_bot_pull_request_claims", "merge_bot_queue_reads", "merge_bot_run_causes",
 	"merge_bot_staging_cancels", "merge_bot_staging_claims", "merge_bot_staging_left", "merge_bot_staging_prefixes",
 	"merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_target_report_chunks", "merge_bot_tells", "merge_bot_tree_checks", "merge_bot_tree_claims",
-	"merge_window_code_owners", "merge_window_current_file_lists", "merge_window_events", "merge_window_label_writes",
+	"merge_window_current_file_lists", "merge_window_events", "merge_window_label_writes",
 	"merge_window_merge_groups", "merge_window_passes", "merge_window_queues", "merge_window_repositories",
 	"merge_window_stack_lending", "message_block_refs", "priority_members", "priority_nodes", "priority_tuples",
 	"pull_request_deploys", "pull_request_event_window_checks", "pull_request_former_heads",
@@ -20,6 +20,8 @@ var relationshipRelations = []string{
 	"pull_request_window_checks", "pull_request_window_facts",
 	"pull_request_window_files", "refs", "repo_projects", "workflow_nodes", "workflow_tuples",
 }
+
+const policyLater = "their rows store whose they are, and no policy asks for it yet"
 
 func init() {
 	for _, name := range relationshipRelations {

@@ -32,7 +32,7 @@ type RowSecurityMetadata struct {
 }
 
 // RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance and policy metadata for
-// table.
+// table. A TargetOnly table has no policy.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
 	entry, found := classes[table]
 	if !found {
@@ -53,14 +53,16 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if len(entry.CustomKeyColumns) != 0 {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s lacks specialized metadata", table)
 	}
-	policies, err := rowSecurityPolicies(classes, table)
-	if err != nil {
-		return RowSecurityMetadata{}, err
-	}
 	metadata := RowSecurityMetadata{
-		Columns:  RowSecurityColumns(classes, table),
-		Policies: policies,
-		Source:   entry.Source,
+		Columns: RowSecurityColumns(classes, table),
+		Source:  entry.Source,
+	}
+	if !entry.TargetOnly {
+		policies, err := rowSecurityPolicies(classes, table)
+		if err != nil {
+			return RowSecurityMetadata{}, err
+		}
+		metadata.Policies = policies
 	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
@@ -143,7 +145,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		return metadata
 	}
 	kept := `coalesce(t.filters->'projects', '[]'::jsonb)`
-	keyProjects := `case when t.shape = 'issue-key' then array` + text.WrittenKeyProjectsSQL("t.words") + ` else '{}' end`
+	keyProjects := `case when t.shape in ('issue-key', 'references') then array` + text.WrittenKeyProjectsSQL("t.words") + ` else '{}' end`
 	metadata.ExpectedKeys = `select` +
 		` array(select distinct key from (` +
 		` select jsonb_array_elements_text(` + kept + `) as key` +

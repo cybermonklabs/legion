@@ -62,17 +62,18 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	const closedAnchorRefreshStatement = 1
 	const coldLoadStatements = 2
 	const recordedRecipientsStatement = 1
+	const graphSourceLockStatements = 2 * 4
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             20 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             18 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + recordedRecipientsStatement,
-		"cookie-post-comment":        35 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
-		expertPressSendName:          34 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       48 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + registryClockStatements + recordedRecipientsStatement,
-		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements + registryClockStatements + recordedRecipientsStatement,
-		expertPressAskReply:          37 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + recordedRecipientsStatement + graphSourceLockStatements,
+		"cookie-post-comment":        35 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement + graphSourceLockStatements,
+		expertPressSendName:          34 + 2*timeoutBookkeepingStatements + graphSourceLockStatements,
+		expertPressBlockAnswer:       48 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + registryClockStatements + recordedRecipientsStatement + graphSourceLockStatements,
+		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements + registryClockStatements + recordedRecipientsStatement + graphSourceLockStatements,
+		expertPressAskReply:          37 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement + graphSourceLockStatements,
 		meInboxCookieList:            9,
 		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,

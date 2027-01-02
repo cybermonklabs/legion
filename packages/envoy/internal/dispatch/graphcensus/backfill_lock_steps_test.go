@@ -29,7 +29,7 @@ func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeOwedRun takes no owner row, then the run's going_requests row, then its node rows ascending and the tuple append", requireTheOwedRunLockOrder)
 	t.Run("writeRunFrames takes no owner row and no run row, then the run's interaction node row and the tuple append", requireTheRunFramesLockOrder)
 	t.Run("writeGoneRun takes no owner row, then the run's interaction node row, which it moves", requireTheGoneRunLockOrder)
-	t.Run("writeEndedPreventions takes the checks' owner row, then the tuple append, and no node row", requireTheEndedPreventionsLockOrder)
+	t.Run("writeEndedPreventions takes the checks' owner row, then for key share the node rows its tuples name, ascending, then the tuple append", requireTheEndedPreventionsLockOrder)
 }
 
 func requireTheBlockRefBatchLockOrder(t *testing.T) {
@@ -233,15 +233,15 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 		`select 1 from projects where key = $1 for update`, "CENS")
 	pageNode := holdWrite(t, database, &lockstep.Hold{
 		Name: "the role's page's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindPage, ID: page,
-		Statement: "with graph_nodes_written as (",
+		Statement: "with graph_claims as materialized (",
 	}, []graphstore.Node{graphstore.PageNode(page, backfillActor, now, graphstore.NoEvent)}, nil)
 	roleNode := holdWrite(t, database, &lockstep.Hold{
 		Name: "the role's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindRole, ID: role,
-		Statement: "with graph_nodes_written as (",
+		Statement: "with graph_claims as materialized (",
 	}, []graphstore.Node{graphstore.RoleNode(role, backfillActor, now, graphstore.NoEvent)}, nil)
 	partOf := holdWrite(t, database, &lockstep.Hold{
 		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true,
-		Statement: "with graph_nodes_written as (",
+		Statement: "with graph_claims as materialized (",
 	}, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindRole, ToID: role,
 		At: now, Who: backfillActor, SourceEvent: routed.ID, Asserted: true,
@@ -271,7 +271,7 @@ func TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow(t *testing.T) {
 	ownerHold := func(issue string) *lockstep.Hold {
 		return lockstep.HoldOwner(t, database, &lockstep.Hold{
 			Name: "issue " + issue + "'s owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: issue,
-			Statement: lockstep.OwnerLockStatement,
+			Statement: "with wanted as materialized (select listed.key, listed.mode from ",
 			Unlocked:  []string{"document_block_versions", "document_blocks", "graph_nodes", "graph_tuples"},
 		}, store.IssueOwner(issue))
 	}
@@ -351,6 +351,74 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
 	return hold
+}
+
+const (
+	graphSourceLockMigration = 20270102100004
+
+	sourceLockRole     = "source-lock-role"
+	sourceLockAuthor   = "ses_source_lock_author"
+	sourceLockFollower = "ses_source_lock_follower"
+)
+
+func seedSourceLockRows(t *testing.T, database *store.Store) (comment string) {
+	t.Helper()
+	ctx := context.Background()
+	seedPreStoreDocument(t, database, "only")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, route, created_by, rank)
+		values ('CORE-2', 'CORE', 2, 'Routed to a role', $1, '{"kind":"user","id":"alice"}', 'V')
+	`, "role:"+sourceLockRole); err != nil {
+		t.Fatalf("write the routed issue: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body)
+		values ('CORE-1', jsonb_build_object('kind', 'session', 'id', $1::text), 'Written before the store existed.') returning id::text
+	`, sourceLockAuthor).Scan(&comment); err != nil {
+		t.Fatalf("write the comment: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		with asked as (
+			insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Who follows?') returning id
+		)
+		insert into ask_followers (ask_id, session_id) select id, $1 from asked
+	`, sourceLockFollower); err != nil {
+		t.Fatalf("write the ask and its follower: %v", err)
+	}
+	return comment
+}
+
+func TestTheBackfillCompletesOnADatabaseFromBeforeTheSourceLocks(t *testing.T) {
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, graphSourceLockMigration))
+	seedSourceLockRows(t, database)
+	report, err := Backfill(context.Background(), database, io.Discard)
+	if err != nil {
+		t.Fatalf("backfill a database that has no source-lock function: %v", err)
+	}
+	for _, kind := range []string{refs.BlockNodeKind, graphstore.KindComment, graphstore.KindRole, graphstore.KindSession, graphstore.KindAsk} {
+		if done := reportedKind(t, report, kind); done.Rows == 0 || !done.Complete {
+			t.Errorf("the backfill reports %#v for %s, want its rows written and the kind complete", done, kind)
+		}
+	}
+}
+
+func TestTheBackfillTakesTheSourceLocksWhereTheirFunctionIsThere(t *testing.T) {
+	database := storetest.Open(t)
+	facts.DropHandWrittenRows(t, database.Pool)
+	comment := seedSourceLockRows(t, database)
+	if _, err := database.Pool.Exec(context.Background(), `insert into agent_sessions (id) values ($1)`, sourceLockFollower); err != nil {
+		t.Fatalf("write the follower's session: %v", err)
+	}
+	followTheBackfill(t, database, "batches", []*lockstep.Hold{
+		lockstep.HoldRow(t, database, &lockstep.Hold{
+			Name: "the comment's row", Step: lockstep.StepHeld, Taken: true,
+			Statement: "select public.dispatch_lock_graph_inputs(",
+		}, `select 1 from comments where id = $1::uuid for update`, comment),
+		lockstep.HoldRow(t, database, &lockstep.Hold{
+			Name: "the follower's session row", Step: lockstep.StepHeld, Taken: true,
+			Statement: "with graph_sources_locked as materialized ( select public.dispatch_lock_graph_inputs(",
+		}, `select 1 from agent_sessions where id = $1 for update`, sourceLockFollower),
+	})
 }
 
 func followTheBackfill(t *testing.T, database *store.Store, batch string, holds []*lockstep.Hold) BackfillReport {

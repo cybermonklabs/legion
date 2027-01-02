@@ -65,7 +65,14 @@ func (l RowSecurityList) readsStopped(wait string, tables []string, sql string) 
 	if len(tables) == 1 && !l.partitioned(tables[0]) {
 		return "set local lock_timeout = '" + wait + "';\n" + sql
 	}
-	return "set local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables) + sql
+	lock := lockAtOnce("access exclusive", tables)
+	for _, name := range tables {
+		if l.partitioned(name) {
+			table := pgx.Identifier{"public", name}.Sanitize()
+			lock = strings.Replace(lock, table, "only "+table, 1)
+		}
+	}
+	return "set local lock_timeout = '500ms';\n" + lock + sql
 }
 
 const migrationVersion = "20060102150405"

@@ -313,6 +313,7 @@ func (p *Publisher) StoredBytes(subject string, in contracts.RepairInput) (int, 
 func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
+	// arch: sends id=dispatch-listener-ci-repairs in="Dispatch server" to="Envoy listener" via="NATS (JetStream)" crosses="Repaired build and test results from GitHub" when="ENVOY_WEBHOOKS includes github"
 	ack, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 	if !errors.Is(err, bus.ErrTooLarge) {
 		return ack, err

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -112,38 +113,23 @@ func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
 }
 
 func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, resultsUnread bool, lending []deliveryrank.StackLending) time.Time {
+	var lendingErr error
+	if complete {
+		lendingErr = e.storeStackLending(lease, repo, lending)
+	}
 	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
 	if complete {
-		e.mu.Lock()
-		told := e.lendingTold[repo]
-		e.mu.Unlock()
-		broker := e.broker()
-		var changed []model.Event
-		tx, err := lease.Begin(ctx)
+		err := lendingErr
 		if err == nil {
-			changed, err = storeStackLending(ctx, tx, broker, repo, lending, e.clock().Now().UTC(), told)
-			if err == nil {
-				var retry *time.Time
-				if !due.IsZero() {
-					retry = &due
-				}
-				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=$3,
-					failures=case when $4 then least(failures+1,8) else 0 end where repo=$1`, repo, fingerprint, retry, resultsUnread)
+			var retry *time.Time
+			if !due.IsZero() {
+				retry = &due
 			}
-			if err == nil {
-				err = tx.Commit(ctx)
-			}
-			tx.Rollback(ctx)
+			_, err = lease.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=$3,
+				failures=case when $4 then least(failures+1,8) else 0 end where repo=$1`, repo, fingerprint, retry, resultsUnread)
 		}
 		if err == nil {
-			broker.Publish(changed...)
-			e.mu.Lock()
-			if e.lendingTold == nil {
-				e.lendingTold = map[string]bool{}
-			}
-			e.lendingTold[repo] = true
-			e.mu.Unlock()
 			return due
 		}
 		e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
@@ -170,26 +156,66 @@ func (e *Evaluator) broker() *events.Broker {
 	return e.ownEvents
 }
 
-func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, lending []deliveryrank.StackLending, passAt time.Time, told bool) ([]model.Event, error) {
-	rows, err := tx.Query(ctx, `select lower_pr, lender_pr, stack_number, stack_trunk from merge_window_stack_lending
-		where repo = $1 order by lower_pr, lender_pr`, repo)
-	if err != nil {
-		return nil, err
+func (e *Evaluator) storeStackLending(lease *pgxpool.Conn, repo string, lending []deliveryrank.StackLending) error {
+	ctx, cancel := duty.LeaseCallOn(e.clock())
+	defer cancel()
+	e.mu.Lock()
+	told := e.lendingTold[repo]
+	e.mu.Unlock()
+	broker, passAt, edges := e.broker(), e.clock().Now().UTC(), stackLendingEdges(lending)
+	var projects []string
+	var changed []model.Event
+	if err := e.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "stack-lending", Subject: repo, GiveWay: time.Second,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			projects = nil
+			rows, err := tx.Query(ctx, `select lower_pr, lender_pr, stack_number, stack_trunk from merge_window_stack_lending
+				where repo = $1 order by lower_pr, lender_pr`, repo)
+			if err != nil {
+				return err
+			}
+			stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[model.StackLendingEdge])
+			if err != nil || told && slices.Equal(stored, edges) {
+				return err
+			}
+			projects, err = broker.LockRepositoryProjects(ctx, tx, repo)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if err := replaceStackLending(ctx, tx, repo, lending, passAt); err != nil {
+				return err
+			}
+			if len(projects) != 0 {
+				var pass int64
+				if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
+					return err
+				}
+				if changed, err = broker.AppendOnProjects(ctx, tx, projects, model.StackLendingChanged.New(model.Event{}, model.Actor{Kind: "system", ID: "merge-window"},
+					model.StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges})); err != nil {
+					return err
+				}
+			}
+			if err := lease.Ping(ctx); err != nil {
+				return fmt.Errorf("the session that holds the merge window's lease: %w", err)
+			}
+			return nil
+		},
+	}); err != nil {
+		return err
 	}
-	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (edge model.StackLendingEdge, err error) {
-		return edge, row.Scan(&edge.Lower, &edge.Lender, &edge.Stack, &edge.Trunk)
-	})
-	if err != nil {
-		return nil, err
+	broker.Publish(changed...)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.lendingTold == nil {
+		e.lendingTold = map[string]bool{}
 	}
+	e.lendingTold[repo] = true
+	return nil
+}
+
+func stackLendingEdges(lending []deliveryrank.StackLending) []model.StackLendingEdge {
 	edges := make([]model.StackLendingEdge, len(lending))
-	batch := &pgx.Batch{}
-	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
 	for i, l := range lending {
-		batch.Queue(`insert into merge_window_stack_lending
-			(repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
-			values ($1,$2,$3,$4,$5,$6,$7,$8)`,
-			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 		edges[i] = model.StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
 	slices.SortFunc(edges, func(a, b model.StackLendingEdge) int {
@@ -198,24 +224,26 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		}
 		return a.Lender - b.Lender
 	})
-	var projects []string
-	if !told || !slices.Equal(stored, edges) {
-		if projects, err = broker.LockRepositoryProjects(ctx, tx, repo); err != nil {
-			return nil, err
-		}
+	return edges
+}
+
+func replaceStackLending(ctx context.Context, tx pgx.Tx, repo string, lending []deliveryrank.StackLending, passAt time.Time) error {
+	numbers := make([]int, 0, 2*len(lending))
+	for _, l := range lending {
+		numbers = append(numbers, l.PullRequest.Number, l.LenderPullRequest.Number)
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
+	if err := store.LockItemsOfRows(ctx, tx, repo, numbers); err != nil {
+		return err
 	}
-	if len(projects) == 0 {
-		return nil, nil
+	batch := &pgx.Batch{}
+	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
+	for _, l := range lending {
+		batch.Queue(`insert into merge_window_stack_lending
+			(repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
+			values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 	}
-	var pass int64
-	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
-		return nil, err
-	}
-	return broker.AppendOnProjects(ctx, tx, projects, model.StackLendingChanged.New(model.Event{}, model.Actor{Kind: "system", ID: "merge-window"},
-		model.StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}))
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
