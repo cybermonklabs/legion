@@ -31,8 +31,8 @@ type workState struct {
 }
 
 type batchKey struct {
-	host  string
-	batch int32
+	hostRef string
+	batch   int32
 }
 
 // readTimelineCut reads the state of the named sessions' records at the cut, as the prototype's
@@ -52,45 +52,45 @@ func readTimelineCut(ctx context.Context, r *storeReader, sessions []SessionKey,
 		floor: map[SessionKey]map[uint64]int32{}, proofs: map[workProofKey]workProof{}, measuringAgain: map[SessionKey]bool{},
 		loading: map[SessionKey]bool{}, replaced: map[SessionKey]bool{},
 	}
-	hosts := hostsOf(sessions)
+	hostRefs := hostRefsOf(sessions)
 	if len(sessions) == 0 {
 		return state, nil
 	}
 	if err := r.check(ctx); err != nil {
 		return state, err
 	}
-	loads, err := r.views.Loads(ctx, r.scope, hosts)
+	loads, err := r.views.Loads(ctx, r.scope, hostRefs)
 	if err != nil {
 		return state, err
 	}
 	blocks := map[batchKey]int64{}
 	loadedAt := map[batchKey]time.Time{}
 	for _, load := range loads {
-		key := batchKey{host: load.Host, batch: load.Batch}
+		key := batchKey{hostRef: load.HostRef, batch: load.Batch}
 		blocks[key] = load.LoadBlock
 		loadedAt[key] = load.LoadedAt
 		if !load.LoadedAt.Before(cut) {
 			continue
 		}
 		state.committed[key] = true
-		if through, held := state.hostThrough[load.Host]; !held || load.LoadedAt.After(through) {
-			state.hostThrough[load.Host] = load.LoadedAt
+		if through, held := state.hostThrough[load.HostRef]; !held || load.LoadedAt.After(through) {
+			state.hostThrough[load.HostRef] = load.LoadedAt
 		}
 	}
 	if err := r.check(ctx); err != nil {
 		return state, err
 	}
-	starts, err := r.views.LoadStarts(ctx, r.scope, hosts)
+	starts, err := r.views.LoadStarts(ctx, r.scope, hostRefs)
 	if err != nil {
 		return state, err
 	}
 	for _, start := range starts {
-		key := batchKey{host: start.Host, batch: start.Batch}
+		key := batchKey{hostRef: start.HostRef, batch: start.Batch}
 		if _, loaded := blocks[key]; loaded {
 			continue
 		}
-		if since, held := state.hostHeld[start.Host]; !held || start.StartedAt.Before(since) {
-			state.hostHeld[start.Host] = start.StartedAt
+		if since, held := state.hostHeld[start.HostRef]; !held || start.StartedAt.Before(since) {
+			state.hostHeld[start.HostRef] = start.StartedAt
 		}
 	}
 	batches, err := byPairs(ctx, r, sessions, func(ctx context.Context, keys []SessionKey) ([]SessionBatchRow, error) {
@@ -150,13 +150,13 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 	}
 	sessionBatches := map[SessionKey][]int32{}
 	for _, row := range batches {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
 		sessionBatches[key] = append(sessionBatches[key], row.Batch)
 	}
 	for _, key := range sessions {
 		committed := false
 		for _, batch := range sessionBatches[key] {
-			if s.committed[batchKey{host: key.Host, batch: batch}] {
+			if s.committed[batchKey{hostRef: key.HostRef, batch: batch}] {
 				committed = true
 				break
 			}
@@ -171,8 +171,8 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 	}
 	resetOf := map[SessionKey]*resetState{}
 	for _, row := range resets {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
-		batch := batchKey{host: row.Host, batch: row.Batch}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
+		batch := batchKey{hostRef: row.HostRef, batch: row.Batch}
 		if s.floor[key] == nil {
 			s.floor[key] = map[uint64]int32{}
 		}
@@ -201,7 +201,7 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 	}
 	invalOf := map[SessionKey]*invalidationState{}
 	for _, row := range invalidations {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
 		v := invalOf[key]
 		if v == nil {
 			v = &invalidationState{}
@@ -214,7 +214,7 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 		v.block = max(v.block, row.InvalBlock)
 	}
 	for _, set := range sets {
-		key := SessionKey{Host: set.Host, SessionID: set.SessionID}
+		key := SessionKey{HostRef: set.HostRef, SessionID: set.SessionID}
 		if set.Outcome != "ok" || set.Epoch != epoch || observed == nil {
 			continue
 		}
@@ -230,7 +230,7 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 		}
 		before, after := false, false
 		for _, batch := range sessionBatches[key] {
-			b := batchKey{host: key.Host, batch: batch}
+			b := batchKey{hostRef: key.HostRef, batch: batch}
 			block, loaded := blocks[b]
 			if !loaded || block > set.CutLoads {
 				continue
@@ -247,16 +247,16 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 		if held, proved := s.proofs[key]; proved && held.version >= set.Version {
 			continue
 		}
-		s.proofs[key] = workProof{version: set.Version, completeThrough: frontierOf(key.Host, set.CutLoads, blocks, loadedAt)}
+		s.proofs[key] = workProof{version: set.Version, completeThrough: frontierOf(key.HostRef, set.CutLoads, blocks, loadedAt)}
 	}
 }
 
 // frontierOf is the newest load of the host that the classifier's own load cut holds: the
 // instant through which its result can count a session's work.
-func frontierOf(host string, cutLoads int64, blocks map[batchKey]int64, loadedAt map[batchKey]time.Time) time.Time {
+func frontierOf(hostRef string, cutLoads int64, blocks map[batchKey]int64, loadedAt map[batchKey]time.Time) time.Time {
 	var frontier time.Time
 	for key, block := range blocks {
-		if key.host != host || block > cutLoads {
+		if key.hostRef != hostRef || block > cutLoads {
 			continue
 		}
 		if at := loadedAt[key]; at.After(frontier) {
@@ -270,8 +270,8 @@ func frontierOf(host string, cutLoads int64, blocks map[batchKey]int64, loadedAt
 // whose file no newer committed batch of the session reset, as the session detail's cut does.
 func committedCompactions(rows []SessionCompaction, state workState) []SessionCompaction {
 	return slices.DeleteFunc(slices.Clone(rows), func(row SessionCompaction) bool {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
-		if !state.committed[batchKey{host: row.Host, batch: row.Batch}] {
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
+		if !state.committed[batchKey{hostRef: row.HostRef, batch: row.Batch}] {
 			return true
 		}
 		floor, held := state.floor[key][row.RawFileHash]

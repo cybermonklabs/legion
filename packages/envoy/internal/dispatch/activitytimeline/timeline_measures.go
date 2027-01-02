@@ -126,13 +126,18 @@ type memberKey struct {
 	key   SessionKey
 }
 
+// tieHostRef is the host reference of a tie, which the store keys a session by beside its ID.
+// activity.SessionTie still spells it Host until the core package renames it, and this is the
+// one place that reads it.
+func tieHostRef(tie activity.SessionTie) string { return tie.Host }
+
 // membersOf groups ties into members, one for each issue and session, in issue and session
 // order. A session is a subagent of an issue when the store found it through its parent and
 // neither by its title nor by a claim, as the prototype's inherited rule has it.
 func membersOf(ties []activity.SessionTie) []member {
 	grouped := map[memberKey]*member{}
 	for _, tie := range ties {
-		key := memberKey{issue: tie.IssueKey, key: SessionKey{Host: tie.Host, SessionID: tie.SessionID}}
+		key := memberKey{issue: tie.IssueKey, key: SessionKey{HostRef: tieHostRef(tie), SessionID: tie.SessionID}}
 		m, held := grouped[key]
 		if !held {
 			m = &member{issue: tie.IssueKey, key: key.key, role: roleOf(tie), version: tie.Version,
@@ -182,7 +187,7 @@ func roleOf(tie activity.SessionTie) string {
 }
 
 func compareKeys(a, b SessionKey) int {
-	return cmp.Or(strings.Compare(a.Host, b.Host), strings.Compare(a.SessionID, b.SessionID))
+	return cmp.Or(strings.Compare(a.HostRef, b.HostRef), strings.Compare(a.SessionID, b.SessionID))
 }
 
 // mergePeriods is the union of periods as disjoint periods in time order. Two periods that touch
@@ -269,21 +274,21 @@ func newFacts(window activity.Window, cut time.Time) *facts {
 
 func (f *facts) addHours(rows []SessionHour) {
 	for _, row := range rows {
-		key := hourKey{issue: row.IssueKey, key: SessionKey{Host: row.Host, SessionID: row.SessionID}}
+		key := hourKey{issue: row.IssueKey, key: SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}}
 		f.hours[key] = append(f.hours[key], row)
 	}
 }
 
 func (f *facts) addMinutes(rows []SessionMinute) {
 	for _, row := range rows {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
 		f.minutes[key] = append(f.minutes[key], row)
 	}
 }
 
 func (f *facts) addCompactions(rows []SessionCompaction) {
 	for _, row := range rows {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
 		f.compactions[key] = append(f.compactions[key], row)
 	}
 }
@@ -444,10 +449,10 @@ func (f *facts) sessionTime(group []member, union []activity.Period) (memberTime
 // within OpenSessionMargin of, that time; or the store holds no measured hour of its current tie.
 func (f *facts) workGaps(s sessionMeasure) []string {
 	var gaps []string
-	if _, loaded := f.work.hostThrough[s.key.Host]; !loaded {
-		gaps = append(gaps, "its host has no load committed before the cut")
-	} else if since, held := f.work.hostHeld[s.key.Host]; held {
-		gaps = append(gaps, "a load of its host began at "+since.UTC().Format(time.RFC3339)+" and had not committed at the cut")
+	if _, loaded := f.work.hostThrough[s.key.HostRef]; !loaded {
+		gaps = append(gaps, "the store has no committed load of its records before the cut")
+	} else if since, held := f.work.hostHeld[s.key.HostRef]; held {
+		gaps = append(gaps, "a load of its records began at "+since.UTC().Format(time.RFC3339)+" and had not committed at the cut")
 	}
 	proof, proved := f.work.proofs[s.key]
 	end := f.window.To
@@ -657,22 +662,22 @@ func (f *facts) figuresOf(sessions []sessionMeasure) figures {
 // session belongs. A host with no committed load, or with a load that had begun and not committed
 // at the cut, makes it unknown.
 func (f *facts) activityThrough(sessions []sessionMeasure) (*time.Time, *activity.Unknown) {
-	hosts := map[string]bool{}
+	hostRefs := map[string]bool{}
 	for _, s := range sessions {
-		hosts[s.key.Host] = true
+		hostRefs[s.key.HostRef] = true
 	}
 	var through *time.Time
 	idleBefore := f.window.To.Add(-IdleHostMargin)
-	for _, host := range slices.Sorted(mapsKeys(hosts)) {
-		loaded, ok := f.work.hostThrough[host]
+	for _, hostRef := range slices.Sorted(mapsKeys(hostRefs)) {
+		loaded, ok := f.work.hostThrough[hostRef]
 		if !ok {
-			return nil, activity.NewUnknown(ReasonNotLoaded, "Host "+host+" has no load committed before the cut.")
+			return nil, activity.NewUnknown(ReasonNotLoaded, "The store has no load of these sessions committed before the cut.")
 		}
-		if since, held := f.work.hostHeld[host]; held {
+		if since, held := f.work.hostHeld[hostRef]; held {
 			return nil, activity.NewUnknown(ReasonNotLoaded,
-				"A load of host "+host+" began at "+since.UTC().Format(time.RFC3339)+" and had not committed at the cut.")
+				"A load of these sessions began at "+since.UTC().Format(time.RFC3339)+" and had not committed at the cut.")
 		}
-		if loaded.Before(idleBefore) && f.hostEndsBefore(host, idleBefore) {
+		if loaded.Before(idleBefore) && f.hostEndsBefore(hostRef, idleBefore) {
 			continue
 		}
 		if through == nil || loaded.Before(*through) {
@@ -685,9 +690,9 @@ func (f *facts) activityThrough(sessions []sessionMeasure) (*time.Time, *activit
 	return through, nil
 }
 
-func (f *facts) hostEndsBefore(host string, at time.Time) bool {
+func (f *facts) hostEndsBefore(hostRef string, at time.Time) bool {
 	for _, m := range f.members {
-		if m.key.Host == host && (!m.ended || !m.endedAt.Before(at)) {
+		if m.key.HostRef == hostRef && (!m.ended || !m.endedAt.Before(at)) {
 			return false
 		}
 	}

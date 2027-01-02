@@ -148,14 +148,14 @@ func readChunk[T any](ctx context.Context, r *storeReader, sessions []SessionKey
 	return append(first, second...), nil
 }
 
-// hostsOf is the hosts of the sessions, each once, in order.
-func hostsOf(sessions []SessionKey) []string {
-	hosts := make([]string, 0, len(sessions))
+// hostRefsOf is the hosts of the sessions, each once, in order.
+func hostRefsOf(sessions []SessionKey) []string {
+	hostRefs := make([]string, 0, len(sessions))
 	for _, key := range sessions {
-		hosts = append(hosts, key.Host)
+		hostRefs = append(hostRefs, key.HostRef)
 	}
-	slices.Sort(hosts)
-	return slices.Compact(hosts)
+	slices.Sort(hostRefs)
+	return slices.Compact(hostRefs)
 }
 
 // sessionsOf is the sessions of the members, each once, in host and session order.

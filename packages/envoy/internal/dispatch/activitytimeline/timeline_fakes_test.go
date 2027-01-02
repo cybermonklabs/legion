@@ -131,7 +131,7 @@ func (v *fakeViews) ActivityMinutes(_ context.Context, _ activity.Scope, session
 	}
 	var out []SessionMinute
 	for _, row := range v.minutes {
-		if slices.Contains(sessions, SessionKey{Host: row.Host, SessionID: row.SessionID}) &&
+		if slices.Contains(sessions, SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}) &&
 			window.Touches(row.FirstEventAt, new(row.LastEventAt.Add(time.Nanosecond))) {
 			out = append(out, row)
 		}
@@ -145,7 +145,7 @@ func (v *fakeViews) Compactions(_ context.Context, _ activity.Scope, sessions []
 	}
 	var out []SessionCompaction
 	for _, row := range v.compactions {
-		if slices.Contains(sessions, SessionKey{Host: row.Host, SessionID: row.SessionID}) && window.Holds(row.At) {
+		if slices.Contains(sessions, SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}) && window.Holds(row.At) {
 			out = append(out, row)
 		}
 	}
@@ -170,7 +170,7 @@ func (v *fakeViews) LoadStarts(context.Context, activity.Scope, []string) ([]Loa
 func (v *fakeViews) SessionBatches(_ context.Context, _ activity.Scope, sessions []SessionKey) ([]SessionBatchRow, error) {
 	var out []SessionBatchRow
 	for _, row := range v.batches {
-		if slices.Contains(sessions, SessionKey{Host: row.Host, SessionID: row.SessionID}) {
+		if slices.Contains(sessions, SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}) {
 			out = append(out, row)
 		}
 	}
@@ -180,7 +180,7 @@ func (v *fakeViews) SessionBatches(_ context.Context, _ activity.Scope, sessions
 func (v *fakeViews) SessionResets(_ context.Context, _ activity.Scope, sessions []SessionKey) ([]SessionResetRow, error) {
 	var out []SessionResetRow
 	for _, row := range v.resets {
-		if slices.Contains(sessions, SessionKey{Host: row.Host, SessionID: row.SessionID}) {
+		if slices.Contains(sessions, SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}) {
 			out = append(out, row)
 		}
 	}
@@ -190,7 +190,7 @@ func (v *fakeViews) SessionResets(_ context.Context, _ activity.Scope, sessions 
 func (v *fakeViews) SessionInvalidations(_ context.Context, _ activity.Scope, sessions []SessionKey) ([]SessionInvalidationRow, error) {
 	var out []SessionInvalidationRow
 	for _, row := range v.invalidations {
-		if slices.Contains(sessions, SessionKey{Host: row.Host, SessionID: row.SessionID}) {
+		if slices.Contains(sessions, SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}) {
 			out = append(out, row)
 		}
 	}
@@ -200,7 +200,7 @@ func (v *fakeViews) SessionInvalidations(_ context.Context, _ activity.Scope, se
 func (v *fakeViews) StateSets(_ context.Context, _ activity.Scope, sessions []SessionKey) ([]StateSetRow, error) {
 	var out []StateSetRow
 	for _, row := range v.sets {
-		if slices.Contains(sessions, SessionKey{Host: row.Host, SessionID: row.SessionID}) {
+		if slices.Contains(sessions, SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}) {
 			out = append(out, row)
 		}
 	}
@@ -213,19 +213,19 @@ func (v *fakeViews) IntervalEpochs(context.Context) ([]IntervalEpochRow, error) 
 	return v.epochs, v.fail
 }
 
-// certify gives every named session a committed load of its host, a committed batch and a
+// certify gives every named session a committed load of its records, a committed batch and a
 // certified classifier result through the cut, so that a case states only what it is about.
 func (v *fakeViews) certify(sessions []SessionKey, at time.Time) *fakeViews {
-	hosts := hostsOf(sessions)
-	for i, host := range hosts {
-		v.loads = append(v.loads, LoadRow{Host: host, Batch: 1, LoadedAt: at, LoadBlock: int64(i + 1)})
+	hostRefs := hostRefsOf(sessions)
+	for i, hostRef := range hostRefs {
+		v.loads = append(v.loads, LoadRow{HostRef: hostRef, Batch: 1, LoadedAt: at, LoadBlock: int64(i + 1)})
 	}
 	for _, key := range sessions {
-		v.batches = append(v.batches, SessionBatchRow{Host: key.Host, SessionID: key.SessionID, Batch: 1})
-		v.sets = append(v.sets, StateSetRow{Host: key.Host, SessionID: key.SessionID, Outcome: "ok", Version: 1,
-			Epoch: 1, CutLoads: int64(len(hosts)), CutInval: 1})
+		v.batches = append(v.batches, SessionBatchRow{HostRef: key.HostRef, SessionID: key.SessionID, Batch: 1})
+		v.sets = append(v.sets, StateSetRow{HostRef: key.HostRef, SessionID: key.SessionID, Outcome: "ok", Version: 1,
+			Epoch: 1, CutLoads: int64(len(hostRefs)), CutInval: 1})
 	}
-	v.cuts = append(v.cuts, IntervalCutRow{TakenAt: at, CutLoads: int64(len(hosts)), CutInval: 1})
+	v.cuts = append(v.cuts, IntervalCutRow{TakenAt: at, CutLoads: int64(len(hostRefs)), CutInval: 1})
 	v.epochs = append(v.epochs, IntervalEpochRow{Epoch: 1, At: at})
 	return v
 }

@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	testHost = "h"
-	minute   = time.Minute
-	hourSpan = time.Hour
+	testHostRef = "h"
+	minute      = time.Minute
+	hourSpan    = time.Hour
 )
 
 var (
@@ -113,15 +113,15 @@ func storeOf(t *testing.T, fixture []fixtureSession, w activity.Window, cut time
 	views := &fakeViews{}
 	var certified []SessionKey
 	for _, session := range fixture {
-		key := SessionKey{Host: testHost, SessionID: session.id}
+		key := SessionKey{HostRef: testHostRef, SessionID: session.id}
 		if session.certified {
 			certified = append(certified, key)
 		} else {
-			views.batches = append(views.batches, SessionBatchRow{Host: key.Host, SessionID: key.SessionID, Batch: 1})
+			views.batches = append(views.batches, SessionBatchRow{HostRef: key.HostRef, SessionID: key.SessionID, Batch: 1})
 		}
 		for _, tie := range session.ties {
 			ended := tie.periods[len(tie.periods)-1].To
-			st.ties = append(st.ties, activity.SessionTie{IssueKey: tie.issue, Host: testHost, SessionID: session.id,
+			st.ties = append(st.ties, activity.SessionTie{IssueKey: tie.issue, Host: testHostRef, SessionID: session.id,
 				WorkerRole: tie.role, FoundBy: tie.foundBy, StartedAt: tie.periods[0].From, EndedAt: &ended,
 				Version: 1, Periods: tie.periods, PeriodsUnknown: tie.unproved})
 			states := map[string]int64{}
@@ -133,7 +133,7 @@ func storeOf(t *testing.T, fixture []fixtureSession, w activity.Window, cut time
 			if len(states) == 0 {
 				continue
 			}
-			row := SessionHour{IssueKey: tie.issue, Host: testHost, SessionID: session.id, HourUTC: w.From,
+			row := SessionHour{IssueKey: tie.issue, HostRef: testHostRef, SessionID: session.id, HourUTC: w.From,
 				TieVersion: 1, PublishedAt: cut.Add(-minute)}
 			for _, state := range slices.Sorted(mapsKeys(states)) {
 				row.States = append(row.States, StateTime{State: state, Ms: states[state]})
@@ -141,7 +141,7 @@ func storeOf(t *testing.T, fixture []fixtureSession, w activity.Window, cut time
 			views.hours = append(views.hours, row)
 		}
 		for _, point := range session.activity {
-			views.minutes = append(views.minutes, SessionMinute{Host: testHost, SessionID: session.id,
+			views.minutes = append(views.minutes, SessionMinute{HostRef: testHostRef, SessionID: session.id,
 				Minute: point.Truncate(minute), FirstEventAt: point, LastEventAt: point})
 		}
 	}
@@ -445,10 +445,10 @@ func TestASessionWhosePeriodsTheStoreCannotGiveCountsAndMeasuresNothing(t *testi
 	database, viewer := seedIssues(t, "DEMO-1")
 	w := activity.Window{From: window, To: window.Add(24 * hourSpan)}
 	ended := w.To
-	st := &fakeStore{ties: []activity.SessionTie{{IssueKey: "DEMO-1", Host: testHost, SessionID: "open",
+	st := &fakeStore{ties: []activity.SessionTie{{IssueKey: "DEMO-1", Host: testHostRef, SessionID: "open",
 		WorkerRole: "worker", FoundBy: "title", StartedAt: w.From, EndedAt: &ended, Version: 1,
 		PeriodsUnknown: activity.ReasonNoCoveringBuild}}}
-	views := (&fakeViews{}).certify([]SessionKey{{Host: testHost, SessionID: "open"}}, w.To)
+	views := (&fakeViews{}).certify([]SessionKey{{HostRef: testHostRef, SessionID: "open"}}, w.To)
 	read := readFor(t, database, viewer, activity.Request{Project: "DEMO", Window: w,
 		By: activity.ByIssue, View: activity.ViewTimeline, Limit: 50}, st, w.To)
 	page, err := Rows(views)(t.Context(), read)
@@ -484,13 +484,13 @@ func TestAPageTheStoreRefusesForItsSizeIsSplitAndRead(t *testing.T) {
 	ended := w.To
 	st := &fakeStore{limit: 2}
 	for _, id := range []string{"a", "b", "c", "d"} {
-		st.ties = append(st.ties, activity.SessionTie{IssueKey: "DEMO-1", Host: testHost, SessionID: id,
+		st.ties = append(st.ties, activity.SessionTie{IssueKey: "DEMO-1", Host: testHostRef, SessionID: id,
 			WorkerRole: "worker", FoundBy: "title", StartedAt: w.From, EndedAt: &ended, Version: 1,
 			Periods: []activity.Period{{From: w.From, To: w.To}}})
 	}
 	var keys []SessionKey
 	for _, id := range []string{"a", "b", "c", "d"} {
-		keys = append(keys, SessionKey{Host: testHost, SessionID: id})
+		keys = append(keys, SessionKey{HostRef: testHostRef, SessionID: id})
 	}
 	read := readFor(t, database, viewer, activity.Request{Project: "DEMO", Window: w,
 		By: activity.ByIssue, View: activity.ViewTimeline, Limit: 50}, st, w.To)

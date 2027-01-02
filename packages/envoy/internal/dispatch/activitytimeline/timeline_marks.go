@@ -21,11 +21,11 @@ import (
 // markSelection selects the marks a read draws: every event of the issues, or the marks of one
 // session of them, which are its compactions.
 type markSelection struct {
-	host      string
+	hostRef   string
 	sessionID string
 }
 
-func (s markSelection) bySession() bool { return s.host != "" || s.sessionID != "" }
+func (s markSelection) bySession() bool { return s.hostRef != "" || s.sessionID != "" }
 
 // markEventTypes are the events of Dispatch that a Timeline lane draws, as the prototype's
 // markers query lists them. An event of issue.updated is drawn only where it changed the issue's
@@ -350,7 +350,7 @@ func compactionMarks(window activity.Window, f *facts, keys []string, selection 
 		if !slices.Contains(keys, m.issue) {
 			continue
 		}
-		if selection.bySession() && (m.key.Host != selection.host || m.key.SessionID != selection.sessionID) {
+		if selection.bySession() && (m.key.HostRef != selection.hostRef || m.key.SessionID != selection.sessionID) {
 			continue
 		}
 		for _, c := range f.compactions[m.key] {

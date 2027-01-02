@@ -259,19 +259,19 @@ func TestTheMarksOfOneSessionAreItsCompactions(t *testing.T) {
 	w := markWindow()
 	f := newFacts(w, w.To.Add(minute))
 	ended := w.To
-	f.members = membersOf([]activity.SessionTie{{IssueKey: "DEMO-1", Host: testHost, SessionID: "one",
+	f.members = membersOf([]activity.SessionTie{{IssueKey: "DEMO-1", Host: testHostRef, SessionID: "one",
 		WorkerRole: "worker", FoundBy: "title", StartedAt: w.From, EndedAt: &ended, Version: 1,
 		Periods: []activity.Period{{From: w.From, To: w.To}}}})
-	f.addCompactions([]SessionCompaction{{Host: testHost, SessionID: "one", ID: "compaction-1", At: w.From.Add(hourSpan)}})
+	f.addCompactions([]SessionCompaction{{HostRef: testHostRef, SessionID: "one", ID: "compaction-1", At: w.From.Add(hourSpan)}})
 	read := marksRead(t, database, viewer)
-	marks, err := readMarks(t.Context(), read, f, []string{"DEMO-1"}, markSelection{host: testHost, sessionID: "one"})
+	marks, err := readMarks(t.Context(), read, f, []string{"DEMO-1"}, markSelection{hostRef: testHostRef, sessionID: "one"})
 	if err != nil {
 		t.Fatalf("read the marks: %v", err)
 	}
 	if len(marks["DEMO-1"]) != 1 || marks["DEMO-1"][0].Kind != "compaction" {
 		t.Errorf("the marks of one session: got %v, want its compaction alone", marks["DEMO-1"])
 	}
-	none, err := readMarks(t.Context(), read, f, []string{"DEMO-1"}, markSelection{host: testHost, sessionID: "other"})
+	none, err := readMarks(t.Context(), read, f, []string{"DEMO-1"}, markSelection{hostRef: testHostRef, sessionID: "other"})
 	if err != nil {
 		t.Fatalf("read the marks of another session: %v", err)
 	}
