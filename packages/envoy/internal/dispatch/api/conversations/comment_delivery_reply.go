@@ -143,7 +143,7 @@ func replacedErrorRefusal(code apicode.Code, reported *string) error {
 	return core.Errorf(code, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
 }
 
-const AnsweredAttemptSelect = `select ` + inboxsql.CommentDeliveryColumns + `
+const AnsweredAttemptSelect = `select ` + attempts.Columns + `
 	from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`
 
 // ErrAttemptMissing answers an attempt that the comment does not have, and one that the caller may not learn of (ShowsAttempt).
@@ -162,7 +162,7 @@ func AnsweredAttempt(ctx context.Context, q core.Queryer, statement, commentID, 
 	if !core.FitsIntegerColumn(number) {
 		return model.CommentDelivery{}, ErrAttemptMissing
 	}
-	attempt, err := conversationkit.ScanCommentDelivery(q.QueryRow(ctx, statement, commentID, target, number))
+	attempt, err := attempts.Scan(q.QueryRow(ctx, statement, commentID, target, number))
 	if core.Unaddressed(err) {
 		return model.CommentDelivery{}, ErrAttemptMissing
 	}

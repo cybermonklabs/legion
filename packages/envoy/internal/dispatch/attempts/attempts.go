@@ -34,7 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Columns is the select list of an attempt, in the order in which Scan reads it.
+// Columns is the select list of an attempt, in the order in which Scan reads it. inboxsql.CommentMentionColumns and the scope
+// arm of conversationkit's scopedCommentSideTablesQuery stand in one union with it, so they list the same columns.
 const Columns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
 	`connected_only is not null, command_outcome, queues_unknown_session`

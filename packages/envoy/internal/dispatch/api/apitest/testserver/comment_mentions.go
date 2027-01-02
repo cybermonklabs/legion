@@ -9,9 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,13 +32,13 @@ func WaitForCommentDeliveries(
 	ctx := testwait.ReadingContext(t)
 	read := func() (reading, bool) {
 		rows, err := database.Pool.Query(ctx, `
-			select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by target, attempt
+			select `+attempts.Columns+` from comment_deliveries where comment_id = $1 order by target, attempt
 		`, commentID)
 		if err != nil {
 			return reading{Err: fmt.Errorf("read comment %s attempts: %w", commentID, err)}, false
 		}
 		attempts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return conversationkit.ScanCommentDeliveryForTest(row)
+			return attempts.Scan(row)
 		})
 		if err != nil {
 			return reading{Err: fmt.Errorf("read comment %s attempts: %w", commentID, err)}, false

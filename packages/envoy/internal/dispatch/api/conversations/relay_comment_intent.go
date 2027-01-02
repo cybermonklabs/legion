@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/attempts"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -544,8 +543,8 @@ func commentDeletedSQL(param string) string {
 
 func (c *CommentRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
 	var mine bool
-	row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, `+attempts.OwesReceiptSQL("comment_deliveries")+`
+	row, err := attempts.Scan(tx.QueryRow(ctx, `
+		select `+attempts.Columns+`, `+attempts.OwesReceiptSQL("comment_deliveries")+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, c.Intent.PostID, c.Intent.Target, c.Intent.Attempt), &mine)

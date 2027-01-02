@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/attempts"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -151,8 +150,8 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
 	var taken *int
 	var requester *string
-	attempt, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`,
+	attempt, err := attempts.Scan(tx.QueryRow(ctx, `
+		select `+attempts.Columns+`,
 		       `+acceptDirectComment+`,
 		       (select author ->> 'kind' = 'user' from comments where id = $1),
 		       (select author ? 'act' from comments where id = $1),
