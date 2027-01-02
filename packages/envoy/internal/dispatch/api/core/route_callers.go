@@ -96,7 +96,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 	case routing.CallerAccessAccount:
 		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired, BrowserLate: true,
 			Services: serviceListAccessAccounts, LateRefusesUnlisted: true,
-			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers"}
+			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers and records a login"}
 	case routing.CallerProjectRepositoryReader:
 		return CallerKindFacts{Name: "callerProjectRepositoryReader", Auth: "any", code: apicode.ProjectRepositoryReaderRequired,
 			Services: serviceListProjectRepositoryReaders, RefusesUnlisted: true,
