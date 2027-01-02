@@ -1,7 +1,7 @@
 import type { AuthenticatedUser } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
-import { pinnedIssues } from "./issues";
+import { pinnedIssues, projectIssues } from "./issues";
 import { myInbox, myReplies } from "./threads";
 
 export const shellEndpoints: readonly Endpoint[] = [
@@ -40,10 +40,14 @@ export const shellEndpoints: readonly Endpoint[] = [
   getEndpoint(
     "/api/v1/issues",
     (world, ask) => {
-      if (singleQuery(ask, "pinned") !== "true") throw new UnmodelledQuery("expected pinned=true");
-      return pinnedIssues(world);
+      if (singleQuery(ask, "pinned") === "true") return pinnedIssues(world);
+      const project = singleQuery(ask, "project");
+      if (project === undefined || singleQuery(ask, "open") !== "true") {
+        throw new UnmodelledQuery("expected pinned=true, or project=<key> with open=true");
+      }
+      return projectIssues(world, project).filter((issue) => issue.status !== "done");
     },
-    ["pinned"]
+    ["open", "pinned", "project"]
   ),
   getEndpoint(
     "/api/v2/priorities",
