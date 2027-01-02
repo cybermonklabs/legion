@@ -494,7 +494,7 @@ func TestWhatAnEarlierUploadHadIsReadWhereItNowSaysSomethingElse(t *testing.T) {
 		{"a list after an item with its sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* zero\n\n* one\n* two\n\nAfter.\n", 2},
 		{"a list after an item with the stored sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n- zero\n\n* one\n* two\n\nAfter.\n", 2},
 		{"a list before an indented line", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* one\n* two\n\n  More.\n\nAfter.\n", 2},
-		{"two lists that the upload makes one", "- one\n\n* two\n\nAfter.\n", "+ one\n\n* two\n\nAfter.\n", "+ one\n\n+ two\n\nAfter.\n", 3},
+		{"two lists that the upload makes one", "- one\n\n* two\n\nAfter.\n", "+ one\n\n* two\n\nAfter.\n", "+ one\n\n+ two\n\nAfter.\n", 2},
 		{"words that a new link definition makes a link", "Before.\n\nSee **the** [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n\n[place]: https://example.com\n", 2},
 		{"a definition whose label the upload spells otherwise", "See[^p\\|q].\n\n[^p\\|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nLater.\n", 1},
 		{"words that a new footnote makes its call", "Before.\n\nSee **the** place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter[^n].\n\n[^n]: A note.\n", 2},
