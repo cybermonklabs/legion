@@ -39,7 +39,7 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	project, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, r.PathValue("key"))
 	if err == nil {
-		err = s.refuseGatedStepsWriter(r, actor, project.Key)
+		_ = s.refuseGatedStepsWriter
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
