@@ -11,6 +11,8 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/excerpt"
 )
 
 type linkify struct{}
@@ -299,7 +301,7 @@ func literalURL(text []byte, domains *literalDomains) (length int, www bool) {
 		if at == len(text) {
 			return 0, false
 		}
-		if char, _ := utf8.DecodeRune(text[at:]); char < ' ' || char == 0x7f || literalEnd(char) || literalPunctuation(char) {
+		if char, _ := utf8.DecodeRune(text[at:]); char < ' ' || char == 0x7f || excerpt.LiteralEnd(char) || literalPunctuation(char) {
 			return 0, false
 		}
 	} else if len(text) == len("www.") {
@@ -354,7 +356,7 @@ func (d *literalDomains) read(text []byte, at int, trail *literalTrail) (int, bo
 				i++
 				continue
 			}
-			if literalEnd(char) || char != '-' && literalPunctuation(char) {
+			if excerpt.LiteralEnd(char) || char != '-' && literalPunctuation(char) {
 				break
 			}
 			d.plain = d.base + i
@@ -387,7 +389,7 @@ func literalPath(text []byte, at int, trail *literalTrail) int {
 			if char == ')' {
 				closed++
 			}
-		case literalEnd(char):
+		case excerpt.LiteralEnd(char):
 			return i
 		}
 		i += width
@@ -426,10 +428,10 @@ func (t *literalTrail) ends(at int) bool {
 			if i == len(text) || text[i] == '(' || text[i] == '[' {
 				return true
 			}
-			if next, _ := utf8.DecodeRune(text[i:]); literalEnd(next) {
+			if next, _ := utf8.DecodeRune(text[i:]); excerpt.LiteralEnd(next) {
 				return true
 			}
-		case char == '<' || literalEnd(char):
+		case char == '<' || excerpt.LiteralEnd(char):
 			return true
 		default:
 			t.runStart, t.runDecided = at, i

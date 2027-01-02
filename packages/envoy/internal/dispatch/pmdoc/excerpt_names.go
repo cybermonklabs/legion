@@ -27,6 +27,4 @@ func escapedByBackslashes[T string | []byte](value T, index int) bool {
 	return excerpt.EscapedByBackslashes(value, index)
 }
 
-func literalEnd(char rune) bool { return excerpt.LiteralEnd(char) }
-
 func directivePunctuation(char rune) bool { return excerpt.DirectivePunctuation(char) }
