@@ -303,7 +303,7 @@ func TestTheRetirementAndAGraphBuildNeverMeetOnOnePartition(t *testing.T) {
 		db := open(t, ctx)
 		release := holdSessionLock(t, ctx, db, fmt.Sprintf(`select pg_advisory_lock(%d)`, meaningVectorsIndexLockKey), false)
 		dropped, err := db.RetireIndexes(ctx)
-		if want := withNarrowIndexes(retiredGraph); !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "MVECIDXB") || !slices.Equal(dropped, want) {
+		if want := withReplacedIndexes(retiredGraph); !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "MVECIDXB") || !slices.Equal(dropped, want) {
 			t.Fatalf("the retirement beside the pass's key dropped %q and answered %v, want %q and ErrIndexRetirementBehindBuild naming MVECIDXB", dropped, err, want)
 		}
 		if _, _, stands := indexValidity(t, db, retired); !stands {

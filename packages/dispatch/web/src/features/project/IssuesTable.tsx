@@ -443,11 +443,7 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    {
-      cells: drawn.cells,
-      priorityTitles,
-      wrapTitles: ownLayout?.wrapTitles,
-    }
+    { cells: drawn.cells, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
   );
 
   const model = useDataTable<Item>({

@@ -99,7 +99,7 @@ It also goes when a run finds the index built and its set holds no file of the m
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
 A database migrated from empty starts from the set's newest baseline, which covers all four landed marked builds whose indexes later migrations drop, and those drops: none of the four builds runs there.
 The step writes no row for an index that the set retires (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
-A database that still owes the build of a version that the baseline names, and whose file is gone from the set, is refused before a run changes anything ([Migration guardrails](README.md#migration-guardrails)).
+A database that still owes the build of a version that the baseline names, and whose file is gone from the set, is refused before a run changes anything ([Migrations](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations)).
 
 **Search and meaning-vector builds record their first try.**
 The row has version zero, and `owed_since` is the time of that first try.
