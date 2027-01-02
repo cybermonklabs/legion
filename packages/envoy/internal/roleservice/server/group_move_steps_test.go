@@ -35,8 +35,8 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 		b.there.leaves(t)
 		b.helper.awaitNothingUnconfirmed(t)
 		b.traffic.goesOn(t, b.here)
+		b.away = []*agent{b.there}
 		b.finishes(t, b.newMover(goal))
-		b.there.listens(t)
 		require.Equal(t, heard, b.holderAsHeard(t, hidden.role), "what each session hears of a holder on a private project, after the move to the %s", goal)
 	}
 	b.goesOn(t)
@@ -51,16 +51,12 @@ func TestAMoveIsKilledAtEachStep(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			b := startMoveBench(t)
-			killed := map[rolelease.Side]map[string]bool{rolelease.SideService: {}, rolelease.SideListener: {}}
-			for alive := map[rolelease.Side]bool{}; !alive[rolelease.SideService] || !alive[rolelease.SideListener]; {
-				for _, goal := range bothWays {
-					b.goesOn(t)
-					alive[goal] = !b.dies(t, goal, killed[goal], late)
-				}
+			for _, goal := range bothWays {
+				b.goesOn(t)
+				t.Logf("on the way to the %s, movers died at %d kinds of write", goal, b.diesAtEachWrite(t, goal, late))
 			}
 			b.goesOn(t)
 			b.requireNothingLost(t)
-			t.Logf("killed on the way to the service at %d points, and on the way back at %d", len(killed[rolelease.SideService]), len(killed[rolelease.SideListener]))
 		})
 	}
 }
@@ -73,6 +69,9 @@ type moveBench struct {
 	traffic     *traffic
 	stores      *moveStores
 	helper      *groupMover
+	away        []*agent
+	// open says that a move has begun and not ended, so the listeners read the note at their short pace.
+	open bool
 }
 
 func startMoveBench(t *testing.T) *moveBench {
@@ -147,7 +146,11 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
 	for {
 		d := m.Decide(ctx, time.Now)
-		if d.End != "" || stops(d) {
+		if d.End != "" {
+			b.open = false
+			return d
+		}
+		if stops(d) {
 			return d
 		}
 		if d.Cause != "" {
@@ -157,7 +160,12 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 			if m.State.Step == rolemove.StepAhead && paced != m.State.Own.Number {
 				paced = m.State.Own.Number
 				b.helper.note = m.State.Own
-				b.helper.awaitNote(t)
+				if b.open {
+					b.helper.awaitNoteRead(t)
+				} else {
+					b.helper.awaitNote(t)
+				}
+				b.open = true
 			}
 			b.passes(t, m, time.Until(d.Until))
 		}
@@ -167,6 +175,11 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 		switch moving := m.State.Own.Side == roles.GroupMoving; {
 		case moving && stoppedAt.IsZero():
 			stoppedAt = m.State.StopAt
+			if len(b.away) > 0 {
+				b.helper.note = m.State.Own
+				b.helper.away, b.away = b.away, nil
+				b.helper.bringsBack(t)
+			}
 		case !moving && !stoppedAt.IsZero():
 			t.Logf("the stop on the way to the %s lasted %s", m.State.Goal, time.Since(stoppedAt).Round(time.Millisecond))
 			stoppedAt = time.Time{}
@@ -192,41 +205,41 @@ func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) 
 	}
 }
 
-// dies lets a mover die at the first kind of write at which none has died yet, and a new one finish its move. It is
-// false where the first one came to its end.
-func (b *moveBench) dies(t *testing.T, goal rolelease.Side, killed map[string]bool, late bool) bool {
+// diesAtEachWrite moves the group while each mover dies at the first kind of write at which none has died yet, until one
+// comes to the end. It returns how many died. The last writes of a dead one are done, or late: then they arrive before
+// the second write of the one after it.
+func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, late bool) int {
 	t.Helper()
-	old, where := b.newMover(goal), ""
-	last := b.runs(t, old, func(d rolemove.Decision) bool {
-		if len(d.Actions) == 0 {
-			return false
+	killed := map[string]bool{}
+	var dead *rolemove.Mover
+	arrive := func() {
+		if dead != nil {
+			dead.Act(testwait.Context(t))
+			dead = nil
 		}
-		where = fmt.Sprintf("step %d, write %d to the %s", d.State.Step, d.Actions[0].Kind, d.Actions[0].Side)
-		return !killed[where]
-	})
-	if last.End != "" {
-		require.Equal(t, rolemove.EndDone, last.End, "%s", last.Cause)
-		return false
 	}
-	killed[where] = true
-	t.Logf("the mover to the %s dies at %s", goal, where)
-	next := b.newMover(goal)
-	if !late {
-		old.Act(testwait.Context(t))
-		b.finishes(t, next)
-		return true
-	}
-	writes := 0
-	end := b.runs(t, next, func(d rolemove.Decision) bool {
-		if len(d.Actions) > 0 {
-			writes++
+	for {
+		m, where, writes := b.newMover(goal), "", 0
+		last := b.runs(t, m, func(d rolemove.Decision) bool {
+			if len(d.Actions) == 0 {
+				return false
+			}
+			if writes++; writes == 2 {
+				arrive()
+			}
+			where = fmt.Sprintf("step %d, write %d to the %s", d.State.Step, d.Actions[0].Kind, d.Actions[0].Side)
+			return !killed[where]
+		})
+		arrive()
+		if last.End != "" {
+			require.Equal(t, rolemove.EndDone, last.End, "%s", last.Cause)
+			require.False(t, last.Alarm, "%s", last.Cause)
+			return len(killed)
 		}
-		return writes == 2
-	})
-	old.Act(testwait.Context(t))
-	if end.End == "" {
-		next.Act(testwait.Context(t))
-		b.finishes(t, next)
+		killed[where] = true
+		t.Logf("the mover to the %s dies at %s", goal, where)
+		if dead = m; !late {
+			arrive()
+		}
 	}
-	return true
 }
