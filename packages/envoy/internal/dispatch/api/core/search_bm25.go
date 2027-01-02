@@ -1052,6 +1052,8 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 			return searchBM25Read{}, err
 		}
 		reset = searchKeywordListFirstBatchReset + "; " + reset
+	} else if parameters.countedBatch {
+		reset = searchKeywordListFirstBatchReset + "; " + reset
 	}
 	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
 	if err != nil {
