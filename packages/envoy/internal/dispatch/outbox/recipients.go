@@ -108,10 +108,9 @@ func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
 	return rows
 }
 
-// lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
-// adds for its list's destinations with a reason: one for each role, whether the event reached it or
-// not, and one for each session that the event reached: one an earlier
-// batch reached (pendingEvent.destinations, its published_destinations) or this batch did
+// lookupPathRecipients records deliveries planned at send time, including a take-back's late
+// recipients. It adds a row for each role in that plan and for each session the event reached:
+// one an earlier batch reached (pendingEvent.destinations, its published_destinations) or this batch did
 // (outcome.reached, which settleEvent set). A session's row
 // records a copy that reached it, so its full read lists the event from the
 // row's write. Evidence from a fast batch alone needs the batch's live take; a persisted or
@@ -124,13 +123,13 @@ func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
 // one record statement (recipients.Statement says why). The batch that reached it names it in the
 // log.
 func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
-	if event.marked {
+	if event.marked && event.event.Type != "ask.opened" {
 		return nil
 	}
 	reachedByBatchAlone := event.reachedByBatchAlone()
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
-		if dest.intent != nil || dest.reason == "" {
+		if dest.intent != nil || dest.reason == "" || event.marked && !dest.addedAfterCommit {
 			continue
 		}
 		recorded := reachedAddressee(event.destinations, dest)

@@ -370,19 +370,15 @@ func timeOf(text string) string {
 // negative place, a copy that a mention decided, says nothing of those three, and neither does a
 // row that the catch-up pass wrote (published); both are left out.
 //
-// A role's row of the route or of an answer party that names the session the role's copy reached
-// (event_recipients.holder, which the outbox writes at its record) adds a row of that session, of
-// the role row's reason and place: the take-back reaches the session that had the answer, whoever
-// holds the role by then, beside the role itself. A role's row that names no session adds none, and
-// its take-back goes to the role alone, to whoever holds it then: the row of an answer sent before
-// the column, of a copy kept for the role's next holder or skipped, or of one whose record the
-// outbox did not write because its process stopped between the send and the record.
+// A role's row of the route or of an answer party adds the recorded session its copy reached,
+// with the role's reason and place. The fifth column identifies these role holders so the
+// outbox can add one that the take-back's commit could not yet see.
 func AnswerReached(answered string) string {
 	return `
-		select addressee_kind, addressee, reason, place from event_recipients
+		select addressee_kind, addressee, reason, place, false as role_holder from event_recipients
 		where event_id = ` + answered + ` and reason in ('route', 'claimant', 'follower') and place > 0
 		union all
-		select 'session', holder, reason, place from event_recipients
+		select 'session', holder, reason, place, true from event_recipients
 		where event_id = ` + answered + ` and addressee_kind = 'role' and holder is not null
 		  and reason in ('route', 'answer-party') and place > 0
 	`

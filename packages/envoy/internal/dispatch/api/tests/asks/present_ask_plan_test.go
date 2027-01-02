@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,6 +97,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	explain := func(q explaintest.Queryer, index string, payloadKeys *explaintest.IndexKeys) int {
 		t.Helper()
 		readEvents := map[string]int{}
+		eventKeyReads, payloadReads := 0, 0
 		indexUses := 0
 		for _, s := range statements {
 			if !planned(s.sql) {
@@ -107,8 +109,12 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			}
 			plan := explaintest.OnePlan(t, raw)
 			scansEvents := false
+			var askKeyPlans []string
 			for _, scan := range explaintest.Nodes(t, plan) {
 				scansEvents = scansEvents || scan.Relation == "events"
+				if scan.FunctionName == "dispatch_ask_event_keys" && scan.SubplanName != "" {
+					askKeyPlans = append(askKeyPlans, scan.SubplanName)
+				}
 				if scan.Index != index {
 					continue
 				}
@@ -122,7 +128,30 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			if scansEvents {
 				readEvents[s.read.route]++
 				if payloadKeys != nil && s.read.route == singleAskRoute {
-					payloadKeys.RequireIndexKeyed(t, plan, apitest.AskPayloadIndex, s.read.route+": "+s.sql, explaintest.CondRequired)
+					readByPayload := false
+					for _, read := range explaintest.ScanReads(t, plan) {
+						scan := read.Node
+						if read.Relation != "events" || scan.Type == "Bitmap Heap Scan" {
+							continue
+						}
+						switch {
+						case scan.Index == apitest.AskPayloadIndex:
+							readByPayload = true
+						case scan.Index == "events_pkey" && slices.ContainsFunc(askKeyPlans, func(name string) bool {
+							return strings.Contains(scan.IndexCond, "id = ANY (("+name+").col1)")
+						}):
+							eventKeyReads++
+						default:
+							t.Errorf("%s: unexpected event lookup %s in statement:\n%s", s.read.route, scan, s.sql)
+							continue
+						}
+						if key := payloadKeys.FirstKey(t, scan.Index); !explaintest.CondNamesFirstKey(scan.IndexCond, key) {
+							t.Errorf("%s: %s does not search by %s in statement:\n%s", s.read.route, scan, key, s.sql)
+						}
+					}
+					if readByPayload {
+						payloadReads++
+					}
 				}
 			}
 		}
@@ -131,8 +160,11 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 				t.Errorf("%s: no recorded statement planned an events read", read.route)
 			}
 		}
-		if payloadKeys != nil && readEvents[singleAskRoute] < 3 {
-			t.Errorf("%s: %d statements read events, want at least 3", singleAskRoute, readEvents[singleAskRoute])
+		if payloadKeys != nil && payloadReads < 3 {
+			t.Errorf("%s: %d statements read events by payload, want at least 3", singleAskRoute, payloadReads)
+		}
+		if payloadKeys != nil && eventKeyReads != 1 {
+			t.Errorf("%s: %d statements read events through dispatch_ask_event_keys, want one", singleAskRoute, eventKeyReads)
 		}
 		return indexUses
 	}
