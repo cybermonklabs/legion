@@ -31,6 +31,11 @@
     "offset": {
       "type": "integer"
     },
+    "read_at": {
+      "description": "Present only on a page of sort=delivery_rank, and not with limit=0: the time of the snapshot that its issues and their ranks were read in.",
+      "format": "date-time",
+      "type": "string"
+    },
     "total": {
       "type": [
         "null",

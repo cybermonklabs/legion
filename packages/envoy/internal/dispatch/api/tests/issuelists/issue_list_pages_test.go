@@ -233,12 +233,18 @@ func TestAnIssueListsPageTokenFitsItsOwnQueryAlone(t *testing.T) {
 	if last := issuePage(t, send, strings.Replace(next, "limit=1", "limit=5", 1), "PAGE-3", "PAGE-4"); last.Next != nil || last.Limit != 5 {
 		t.Errorf("the last page names the next page %v at limit %d, want none at 5", last.Next, last.Limit)
 	}
+	ranked := nextOf(t, issuePage(t, send, "/api/v2/issues?parent=PAGE-1&sort=delivery_rank&limit=1", "PAGE-2"))
+	kept := nextOf(t, issuePage(t, send, "/api/v2/issues?parent=PAGE-1&sort=created&limit=1&continuation=true", "PAGE-2"))
 	for target, want := range map[string]apicode.Code{
 		strings.Replace(next, "parent=PAGE-1", "parent=PAGE-5", 1): apicode.PageTokenFilters,
 		next + "&status=todo":                                                      apicode.PageTokenFilters,
 		next + "&continuation=true":                                                apicode.PageTokenFilters,
 		strings.Replace(next, "sort=created", "sort=-created", 1):                  apicode.PageTokenFilters,
 		strings.Replace(next, "sort=created", "sort=rank", 1):                      apicode.PageTokenFilters,
+		strings.Replace(next, "sort=created", "sort=delivery_rank", 1):             apicode.PageTokenFilters,
+		strings.Replace(ranked, "sort=delivery_rank", "sort=-delivery_rank", 1):    apicode.PageTokenFilters,
+		strings.Replace(ranked, "sort=delivery_rank", "sort=rank", 1):              apicode.PageTokenFilters,
+		strings.Replace(kept, "sort=created", "sort=delivery_rank", 1):             apicode.PageTokenFilters,
 		strings.Replace(next, "/api/v2/issues", "/api/v2/projects/PAGE/issues", 1): apicode.PageTokenInvalid,
 		next + "x":         apicode.PageTokenInvalid,
 		next + "&offset=0": apicode.PageTokenOffset,
