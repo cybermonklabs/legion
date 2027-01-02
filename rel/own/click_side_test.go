@@ -1549,7 +1549,8 @@ func TestClickByAnyOwner(t *testing.T) {
 	r.say("INFO", "attack", "the administrator makes it public and gives it back", "PUT", clickAnswer(back))
 	r.say("INFO", "attack", "the list after that holds D", "GET", strconv.FormatBool(slices.Contains(r.accessOf(clickP).People, D)))
 	_ = r.personOn(clickP, clickOwner, D, false)
-	r.namesMissing("attack, the consent names nobody real", clickOwner, clickP, with("nobody at all"), D)
+	r.namesMissing("attack, the consent names nobody real", clickOwner, clickP, with("nobody.at.all@example.com"), D)
+	r.asksFor("attack, the consent is no address", clickOwner, clickP, with("nobody at all"), http.StatusBadRequest, "public")
 	type answered struct {
 		consent bool
 		answer  httpAnswer
@@ -1587,19 +1588,25 @@ func TestClickByAnyOwner(t *testing.T) {
 	r.line("attack, a consent where nobody is missing", !slices.Contains(r.accessOf(anyR).People, clickMember), "it lets no outsider in", "GET", fmt.Sprintf("%v", r.accessOf(anyR).People))
 
 	if anySetting != "" {
-		r.phase = "an empty setting"
-		if r.restarts("setting", "a Dispatch with an empty DISPATCH_PRIVATE_SWITCH", map[string]string{"DISPATCH_PRIVATE_SWITCH": ""}) {
+		for name, value := range map[string]string{"an empty setting": "", "no setting": anyUnset, "a setting that names other projects": anyR + ",OTHER," + clickP + "X"} {
+			r.phase = name
+			if !r.restarts("setting", "a Dispatch with "+name, map[string]string{"DISPATCH_PRIVATE_SWITCH": value}) {
+				continue
+			}
 			_ = r.changes(clickAdmin, anyR, public)
 			for _, login := range []string{clickOwner, clickAdmin} {
-				for _, change := range []anyChange{private, with(D)} {
+				for _, change := range []anyChange{private, with(D), {visibility: "private", owner: D}} {
 					refused := r.asksFor("setting", login, clickP, change, http.StatusConflict, "public")
 					r.line("setting", refused.code() == "PRIVATE_SWITCH_UNAVAILABLE", "the code of that refusal is PRIVATE_SWITCH_UNAVAILABLE", change.body(), clickAnswer(refused))
 				}
 			}
-			r.asksFor("setting", anyOwnerR, anyR, private, http.StatusConflict, "public")
+			r.line("setting", r.accessOf(clickP).Owner == clickOwner, "the owner is the same", "GET", r.accessOf(clickP).Owner)
+			if name == "a setting that names other projects" {
+				r.asksFor("setting", anyOwnerR, anyR, private, http.StatusOK, "private")
+			} else {
+				r.asksFor("setting", anyOwnerR, anyR, private, http.StatusConflict, "public")
+			}
 		}
-		r.say("INFO", "end", t.Name()+" ran to its end", "", "")
-		return
 	}
 
 	r.phase = "a static NATS user"
@@ -1619,6 +1626,10 @@ func TestClickByAnyOwner(t *testing.T) {
 		t.Error("the seed is in the output")
 	}
 
+	if anySetting != "" {
+		r.say("INFO", "end", t.Name()+" ran to its end", "", "")
+		return
+	}
 	r.phase = "the old setting names another project"
 	if r.restarts("attack", "a Dispatch with DISPATCH_PRIVATE_SWITCH="+anyR, map[string]string{"DISPATCH_PRIVATE_SWITCH": anyR}) {
 		r.asksFor("attack", clickOwner, clickP, with(D), http.StatusOK, "private", D)
@@ -4506,7 +4517,9 @@ func (r *clickRig) stands(project, owner string, inside []string, builds ...clic
 	r.line("upgrade", clickListedEntry(r.entryOf(project)), project+" stands on Envoy's list", "NATS", r.entryOf(project))
 }
 
-func (r *clickRig) turns(build clickBuild, confirmAt *dispatchProcess, login, project string, change anyChange, daemon bool) {
+const clickBefore = "the release before"
+
+func (r *clickRig) turns(build, confirmAt clickBuild, login, project string, change anyChange, daemon bool) {
 	r.t.Helper()
 	r.at(build)
 	var before struct {
@@ -4517,8 +4530,17 @@ func (r *clickRig) turns(build clickBuild, confirmAt *dispatchProcess, login, pr
 	one := r.presses(login, project, change)
 	if change.visibility == "private" && daemon {
 		revision := r.newSwitch("upgrade", project, before.Revision)
-		ack := r.confirms(confirmAt, anyStore, project, revision, "held")
-		r.line("upgrade", ack.status == http.StatusOK, "the store confirms the switch of "+project, "PUT acks/"+anyStore, clickAnswer(ack))
+		ack := r.confirms(confirmAt.process, anyStore, project, revision, "held")
+		if confirmAt.name == clickBefore {
+			r.say("INFO", "upgrade", "the release before takes no word of a switch that stands: the store's word for "+project, "PUT acks/"+anyStore, clickAnswer(ack))
+			if build.name == clickBefore {
+				r.ends("upgrade", login+" makes "+project+" "+change.visibility+" at "+build.name, one, anyList, http.StatusOK)
+				return
+			}
+			r.stillWaits("upgrade", "the press at the new build goes on waiting", one, 5*time.Second)
+			ack = r.confirms(r.process, anyStore, project, revision, "held")
+		}
+		r.line("upgrade", ack.status == http.StatusOK, "the store confirms the switch of "+project+" at the new build", "PUT acks/"+anyStore, clickAnswer(ack))
 	}
 	r.ends("upgrade", login+" makes "+project+" "+change.visibility+" at "+build.name, one, anyList, http.StatusOK)
 }
@@ -4530,7 +4552,7 @@ func TestClickGoesOnFromTheReleaseBefore(t *testing.T) {
 	}
 	named := strings.Join([]string{clickP, anyR, anyS}, ",")
 	r := startClickRig(t, map[string]string{"_ALONE": "yes", "_EARLIER": earlier, "_EMPTY": "on", "_STORES": anyStore, anyNames: anyStore, "DISPATCH_PRIVATE_SWITCH": named})
-	before := clickBuild{"the release before", r.process}
+	before := clickBuild{clickBefore, r.process}
 	conn, err := pgx.Connect(t.Context(), r.database)
 	if err != nil {
 		t.Fatal(err)
@@ -4552,7 +4574,7 @@ func TestClickGoesOnFromTheReleaseBefore(t *testing.T) {
 	for _, project := range []string{clickP, anyS} {
 		r.signsIn("setup", project, clickToken(clickDaemon(project)))
 	}
-	r.turns(before, before.process, clickOwner, clickP, anyChange{visibility: "private"}, true)
+	r.turns(before, before, clickOwner, clickP, anyChange{visibility: "private"}, true)
 	r.stands(clickP, clickOwner, []string{clickPersonP}, before)
 	people, entry := r.accessOf(clickP), r.entryOf(clickP)
 	was := rows("under the release before")
@@ -4574,13 +4596,13 @@ func TestClickGoesOnFromTheReleaseBefore(t *testing.T) {
 	r.stands(clickP, clickOwner, []string{clickPersonP}, before, after)
 
 	r.phase = "the new build turns projects private, the one before reads"
-	r.turns(after, after.process, anyOwnerR, anyR, anyChange{visibility: "private"}, false)
+	r.turns(after, after, anyOwnerR, anyR, anyChange{visibility: "private"}, false)
 	r.stands(anyR, anyOwnerR, nil, before, after)
-	r.turns(after, before.process, anyOwnerS, anyS, anyChange{visibility: "private"}, true)
+	r.turns(after, before, anyOwnerS, anyS, anyChange{visibility: "private"}, true)
 	r.stands(anyS, anyOwnerS, nil, before, after)
 
 	r.phase = "public at the one, private at the other"
-	r.turns(before, before.process, clickOwner, clickP, anyChange{visibility: "public"}, true)
+	r.turns(before, before, clickOwner, clickP, anyChange{visibility: "public"}, true)
 	r.at(after)
 	path := "/api/v1/issues/" + r.issue[clickP]
 	r.reads("upgrade", clickMember+", at the new build, once it is public,", path, http.StatusOK, r.asPerson(clickMember, http.MethodGet, path, ""))
@@ -4589,10 +4611,10 @@ func TestClickGoesOnFromTheReleaseBefore(t *testing.T) {
 	r.say("INFO", "upgrade", "the owner takes "+clickPersonP+" off the list", "DELETE", clickAnswer(off))
 	r.at(after)
 	r.namesMissing("upgrade", clickOwner, clickP, anyChange{visibility: "private"}, clickPersonP)
-	r.turns(after, before.process, clickOwner, clickP, anyChange{visibility: "private", add: clickPersonP}, true)
+	r.turns(after, before, clickOwner, clickP, anyChange{visibility: "private", add: clickPersonP}, true)
 	r.stands(clickP, clickOwner, []string{clickPersonP}, before, after)
-	r.turns(after, before.process, clickOwner, clickP, anyChange{visibility: "public"}, true)
-	r.turns(before, after.process, clickOwner, clickP, anyChange{visibility: "private"}, true)
+	r.turns(after, before, clickOwner, clickP, anyChange{visibility: "public"}, true)
+	r.turns(before, after, clickOwner, clickP, anyChange{visibility: "private"}, true)
 	r.stands(clickP, clickOwner, []string{clickPersonP}, before, after)
 
 	r.phase = "the release before stops"
@@ -4601,7 +4623,21 @@ func TestClickGoesOnFromTheReleaseBefore(t *testing.T) {
 	r.stands(clickP, clickOwner, []string{clickPersonP}, after)
 	r.stands(anyR, anyOwnerR, nil, after)
 	r.stands(anyS, anyOwnerS, nil, after)
-	for _, build := range []clickBuild{before, after} {
+	r.phase = "the new build alone, with an empty setting"
+	r.at(after)
+	first := after.process
+	r.options = direct
+	if r.restarts("upgrade", "the new build with an empty DISPATCH_PRIVATE_SWITCH", map[string]string{"DISPATCH_PRIVATE_SWITCH": "", anyNames: anyUnset, anyGrants: anyUnset}) {
+		bare := clickBuild{"the new build with an empty setting", r.process}
+		r.stands(clickP, clickOwner, []string{clickPersonP}, bare)
+		r.stands(anyR, anyOwnerR, nil, bare)
+		r.stands(anyS, anyOwnerS, nil, bare)
+		again := r.changes(anyOwnerR, anyR, anyChange{visibility: "public"})
+		r.line("upgrade", again.status == http.StatusOK && r.accessOf(anyR).Visibility == "public", "a private project turns public with an empty setting", "PUT", clickAnswer(again))
+		r.asksFor("upgrade", anyOwnerR, anyR, anyChange{visibility: "private"}, http.StatusConflict, "public")
+		after.process = r.process
+	}
+	for _, build := range []clickBuild{before, {"the new build, first start", first}, after} {
 		faults := map[string]int{}
 		for line := range strings.SplitSeq(build.process.Output.String(), "\n") {
 			if low := strings.ToLower(line); strings.Contains(low, "level=error") || strings.Contains(low, `"level":"error"`) || strings.Contains(low, "panic") || strings.Contains(low, "sqlstate") {
