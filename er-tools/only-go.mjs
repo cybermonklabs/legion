@@ -9,7 +9,12 @@ const examples = readFileSync(new URL("./only-go.txt", import.meta.url), "utf8")
     const stored = part.slice(part.indexOf("--- stored\n") + 11).replace(/\n+$/, "\n");
     return { at, head, start: Number(change?.[1]), end: Number(change?.[2]), words: JSON.parse(change?.[3] ?? '"?"'), stored };
   })
-  .filter(({ head }) => head.startsWith("edit "));
+  .filter(({ head }) => head.startsWith("edit "))
+  .filter(({ at, stored }) => {
+    const refused = /^ {0,3}<[a-z/!]/im.test(stored);
+    if (refused && step === "documents") console.log(`left out: example ${at} holds block HTML, which Go refuses to read`);
+    return !refused;
+  });
 const name = ({ at }) => `example ${at}`;
 const guard = { deleteCount: 0 };
 if (step === "documents") {
