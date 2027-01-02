@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/intake/queue"
+	"github.com/sjawhar/envoy/internal/singlenode"
 )
 
 var version = "0.0.0-dev"
@@ -61,6 +62,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open.routes)
 	}
+	if len(args) > 0 && args[0] == "single-node" {
+		return singlenode.Command(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "topology" {
 		return topology.Command(ctx, args[1:], stdout, stderr)
 	}
@@ -85,12 +89,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, fanout, aws-role-token, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, single-node, intake, routes, topology, census, barrier-read, step-read, accounts-compare, fanout, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, open.stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
+	singlenode.Command([]string{"--help"}, stdout, stderr)
 	stderrf(stderr, "%s", resendUsage)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open.routes)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)

@@ -1,0 +1,200 @@
+// Package singlenode is `envoy-infra single-node`, the first step of Envoy's one-machine setup
+// (packages/envoy/deploy/compose/single-node.compose.yml).
+package singlenode
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/nats-io/nkeys"
+)
+
+const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --stores-seed <dir> --hub-logins <dir>
+  init makes the login with which the setup makes its hub's stores. Run it before the hub starts, at
+  each start of the setup: what an earlier run wrote stays as it is.
+  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by --owner. Where the
+    file is there and holds no seed of a user, init ends with an error and changes nothing.
+  --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
+    login above by its public key, and the one that every connection with no credential gets. Both
+    may do everything.
+  Exit codes: 0 done; 1 a file could not be read or written; 2 usage.
+`
+
+const (
+	seedFile   = "stores.seed"
+	loginsFile = "logins.conf"
+)
+
+// Command runs `envoy-infra single-node` with args, the words after "single-node", and returns its
+// exit code.
+func Command(args []string, stdout, stderr io.Writer) int {
+	usage := func(problem string) int {
+		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node: %s\n%s", problem, usageText)
+		return 2
+	}
+	if len(args) == 0 {
+		return usage("name a command: init")
+	}
+	if args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
+		_, _ = io.WriteString(stdout, usageText)
+		return 0
+	}
+	if args[0] != "init" {
+		return usage(fmt.Sprintf("unknown command %q", args[0]))
+	}
+	flags := flag.NewFlagSet("init", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	ownerText := flags.String("owner", "", "")
+	seedDir := flags.String("stores-seed", "", "")
+	loginsDir := flags.String("hub-logins", "", "")
+	switch err := flags.Parse(args[1:]); {
+	case errors.Is(err, flag.ErrHelp):
+		_, _ = io.WriteString(stdout, usageText)
+		return 0
+	case err != nil:
+		return usage(err.Error())
+	case flags.NArg() > 0:
+		return usage(fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
+	case *seedDir == "" || *loginsDir == "":
+		return usage("--stores-seed and --hub-logins are required")
+	}
+	o, err := parseOwner(*ownerText)
+	if err != nil {
+		return usage("--owner: " + err.Error())
+	}
+	if err := start(o, *seedDir, *loginsDir, stdout); err != nil {
+		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node init: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+type owner struct{ uid, gid int }
+
+func parseOwner(value string) (owner, error) {
+	uid, gid, found := strings.Cut(value, ":")
+	u, uidErr := strconv.ParseUint(uid, 10, 31)
+	g, gidErr := strconv.ParseUint(gid, 10, 31)
+	if !found || uidErr != nil || gidErr != nil {
+		return owner{}, fmt.Errorf("%q is not <uid>:<gid>, two numbers", value)
+	}
+	return owner{int(u), int(g)}, nil
+}
+
+func start(o owner, seedDir, loginsDir string, log io.Writer) error {
+	if err := own(seedDir, o, 0o700); err != nil {
+		return err
+	}
+	public, err := storesLogin(filepath.Join(seedDir, seedFile), o, log)
+	if err != nil {
+		return err
+	}
+	logins := filepath.Join(loginsDir, loginsFile)
+	content := []byte(hubLogins(public))
+	kept, err := os.ReadFile(logins)
+	if err == nil && bytes.Equal(kept, content) {
+		_, _ = fmt.Fprintf(log, "kept %s\n", logins)
+		return nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return write(logins, content, owner{os.Geteuid(), os.Getegid()}, 0o644, log)
+}
+
+func hubLogins(public string) string {
+	return `authorization {
+  users: [
+    { user: anyone }
+    { nkey: ` + public + ` }
+  ]
+}
+no_auth_user: anyone
+`
+}
+
+func storesLogin(path string, o owner, log io.Writer) (string, error) {
+	kept, err := os.ReadFile(path)
+	if err == nil {
+		public, err := publicKey(kept)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w; delete it and run init again for a new login", path, err)
+		}
+		_, _ = fmt.Fprintf(log, "kept %s\n", path)
+		return public, own(path, o, 0o600)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	pair, err := nkeys.CreateUser()
+	if err != nil {
+		return "", fmt.Errorf("make a key: %w", err)
+	}
+	seed, err := pair.Seed()
+	if err != nil {
+		return "", fmt.Errorf("make a key: %w", err)
+	}
+	public, err := publicKey(seed)
+	if err != nil {
+		return "", fmt.Errorf("make a key: %w", err)
+	}
+	return public, write(path, seed, o, 0o600, log)
+}
+
+func publicKey(seed []byte) (string, error) {
+	seed = bytes.TrimSpace(seed)
+	prefix, _, err := nkeys.DecodeSeed(seed)
+	if err != nil || prefix != nkeys.PrefixByteUser {
+		return "", errors.New("holds no seed of a user")
+	}
+	pair, err := nkeys.FromSeed(seed)
+	if err != nil {
+		return "", errors.New("holds no seed of a user")
+	}
+	return pair.PublicKey()
+}
+
+func own(path string, o owner, mode fs.FileMode) error {
+	if err := os.Chown(path, o.uid, o.gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode)
+}
+
+func write(path string, content []byte, o owner, mode fs.FileMode, log io.Writer) error {
+	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(temporary.Name()) }()
+	_, err = temporary.Write(content)
+	if err == nil {
+		err = own(temporary.Name(), o, mode)
+	}
+	if err == nil {
+		err = temporary.Sync()
+	}
+	if err = errors.Join(err, temporary.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(dir.Sync(), dir.Close()); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(log, "wrote %s\n", path)
+	return nil
+}

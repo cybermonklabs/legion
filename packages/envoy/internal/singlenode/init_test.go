@@ -1,0 +1,170 @@
+package singlenode_test
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/singlenode"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+type firstStart struct{ seed, logins string }
+
+func newFirstStart(t *testing.T) firstStart {
+	t.Helper()
+	return firstStart{seed: t.TempDir(), logins: t.TempDir()}
+}
+
+func (f firstStart) run(args ...string) (int, string) {
+	var out bytes.Buffer
+	all := append([]string{
+		"init", fmt.Sprintf("--owner=%d:%d", os.Getuid(), os.Getgid()), "--stores-seed=" + f.seed, "--hub-logins=" + f.logins,
+	}, args...)
+	return singlenode.Command(all, &out, &out), out.String()
+}
+
+func (f firstStart) files(t *testing.T) (seed, logins string) {
+	t.Helper()
+	for path, held := range map[string]*string{filepath.Join(f.seed, "stores.seed"): &seed, filepath.Join(f.logins, "logins.conf"): &logins} {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		*held = string(data)
+	}
+	return seed, logins
+}
+
+func startHub(t *testing.T, settings string) *natsserver.Server {
+	t.Helper()
+	opts, err := natsserver.ProcessConfigFile(settings)
+	require.NoError(t, err)
+	opts.Host, opts.Port, opts.NoSigs = "127.0.0.1", -1, true
+	server, _ := testnats.StartOptions(t, opts)
+	return server
+}
+
+func connect(t *testing.T, server *natsserver.Server, options ...nats.Option) error {
+	t.Helper()
+	conn, err := nats.Connect(server.ClientURL(), options...)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	sub, err := conn.SubscribeSync("any.subject")
+	require.NoError(t, err)
+	require.NoError(t, conn.Publish("any.subject", []byte("hello")))
+	_, err = sub.NextMsg(10 * time.Second)
+	return err
+}
+
+func seedOption(t *testing.T, seed []byte) nats.Option {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "seed")
+	require.NoError(t, os.WriteFile(path, seed, 0o600))
+	option, err := nats.NkeyOptionFromSeed(path)
+	require.NoError(t, err)
+	return option
+}
+
+func TestTheHubKnowsTheLoginThatInitMade(t *testing.T) {
+	t.Parallel()
+	first := newFirstStart(t)
+	code, out := first.run()
+	require.Zero(t, code, out)
+	seed, _ := first.files(t)
+	hub := startHub(t, filepath.Join(first.logins, "logins.conf"))
+
+	require.NoError(t, connect(t, hub, seedOption(t, []byte(seed))), "the login that init made")
+	require.NoError(t, connect(t, hub), "a connection with no credential")
+	stranger, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	other, err := stranger.Seed()
+	require.NoError(t, err)
+	require.ErrorIs(t, connect(t, hub, seedOption(t, other)), nats.ErrAuthorization, "a login that the hub does not know")
+}
+
+func TestALaterInitKeepsTheLogin(t *testing.T) {
+	t.Parallel()
+	first := newFirstStart(t)
+	code, out := first.run()
+	require.Zero(t, code, out)
+	seed, logins := first.files(t)
+
+	code, out = first.run()
+	require.Zero(t, code, out)
+	laterSeed, laterLogins := first.files(t)
+	require.Equal(t, seed, laterSeed)
+	require.Equal(t, logins, laterLogins)
+
+	require.NoError(t, os.Remove(filepath.Join(first.logins, "logins.conf")))
+	code, out = first.run()
+	require.Zero(t, code, out)
+	laterSeed, laterLogins = first.files(t)
+	require.Equal(t, seed, laterSeed, "a lost logins file made a new login")
+	require.Equal(t, logins, laterLogins)
+}
+
+func TestInitReplacesNoFileThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	account, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	accountSeed, err := account.Seed()
+	require.NoError(t, err)
+	for name, held := range map[string]string{"cut-off": "SU", "another-kind": string(accountSeed)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			first := newFirstStart(t)
+			path := filepath.Join(first.seed, "stores.seed")
+			require.NoError(t, os.WriteFile(path, []byte(held), 0o600))
+			code, out := first.run()
+			require.Equal(t, 1, code, out)
+			require.Contains(t, out, path)
+			require.NotContains(t, out, string(accountSeed))
+			kept, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, held, string(kept))
+			require.NoFileExists(t, filepath.Join(first.logins, "logins.conf"))
+		})
+	}
+}
+
+func TestTheSeedIsItsOwnersAlone(t *testing.T) {
+	t.Parallel()
+	first := newFirstStart(t)
+	code, out := first.run()
+	require.Zero(t, code, out)
+	for path, mode := range map[string]os.FileMode{
+		first.seed: os.ModeDir | 0o700, filepath.Join(first.seed, "stores.seed"): 0o600, filepath.Join(first.logins, "logins.conf"): 0o644,
+	} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Equal(t, mode, info.Mode(), path)
+	}
+	seed, _ := first.files(t)
+	require.NotContains(t, out, seed, "init printed the seed")
+}
+
+func TestInitRefusesACommandThatItCannotServe(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"no-command": nil, "another-command": {"start"}, "no-owner": {"init", "--stores-seed=a", "--hub-logins=b"},
+		"owner-by-name": {"init", "--owner=envoy:envoy", "--stores-seed=a", "--hub-logins=b"}, "no-seed-directory": {"init", "--owner=1:1", "--hub-logins=b"},
+		"no-logins-directory": {"init", "--owner=1:1", "--stores-seed=a"}, "another-argument": {"init", "--owner=1:1", "--stores-seed=a", "--hub-logins=b", "c"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var out, errs bytes.Buffer
+			require.Equal(t, 2, singlenode.Command(args, &out, &errs))
+			require.Contains(t, errs.String(), "usage: envoy-infra single-node init")
+			require.Empty(t, out.String())
+		})
+	}
+}
