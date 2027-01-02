@@ -714,6 +714,13 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/going-lines"]]),
+    fields: exclusions([
+      "words context.block context.blocks.[] context.issue context.issues.[] context.path context.project context.selection context.session",
+      "read-only command bar line choice, which writes nothing",
+    ]),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/me/push-subscriptions"],
       ["POST", "/api/v2/me/push-subscriptions"],
