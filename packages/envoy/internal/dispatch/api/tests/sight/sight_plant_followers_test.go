@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -25,7 +26,7 @@ const (
 
 type sightRoleHolders struct {
 	roleresolution.Windows
-	f *testserver.SightFixture
+	f *routedrives.SightFixture
 }
 
 func (h sightRoleHolders) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
@@ -42,7 +43,7 @@ func (h sightRoleHolders) LastSeenEntry(context.Context, string) roleresolution.
 	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
 }
 
-func nameSightRecipients(tour *testserver.RouteTour, f *testserver.SightFixture) {
+func nameSightRecipients(tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	holders := sightRoleHolders{f: f}
 	deps := outbox.Deps{Store: tour.Database, RoleClaims: holders, Sessions: holders}
 	api.ServerDepsForTest(tour.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -100,7 +101,7 @@ func (p sightPlanter) plantRouted() (routed sightRouted) {
 	p.hiddenSession(sightVisibleIssueFollower, contracts.DispatchIssueSubject(apitest.SightSeen, routed.visible.Key, ">"))
 	p.hiddenSession(sightVisibleDocumentFollower)
 	p.f.Plant(sightActorTitle, "the session title a hidden agent carries on the posts that the writers act on", routed.visible.Key)
-	p.f.Plant(sightDirectAnswer, "the hidden agent's answer to a direct message by somebody who does not see HIDDEN", "messages, session "+p.f.HiddenSession)
+	p.f.Plant(sightDirectAnswer, "the hidden agent's answer to a direct message by somebody who does not see HIDDEN", "comments, session "+p.f.HiddenSession)
 	p.f.Plant(sightObserved, "what a hidden child's result of the visible issue's check observed", routed.below.Key)
 	routed.past = p.plantOwnPast(routed.above)
 	return routed

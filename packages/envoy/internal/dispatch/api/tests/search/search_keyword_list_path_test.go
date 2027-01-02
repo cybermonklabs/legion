@@ -275,7 +275,7 @@ func TestTheNumberKeptForAProjectChoosesTheWayAsACountOfItsRows(t *testing.T) {
 
 // TestTwoReadersOfAProjectFindEveryRowThatChoosesTheirWay gives one project the rows that come nearest
 // to being seen by one of its readers alone: a comment and a document of one author, a question to one
-// person, a message to one session, and a status comment that names an issue of a project that only one
+// person, a comment to one session, and a status comment that names an issue of a project that only one
 // of them may read. Both readers find each row that is counted, and both read on the same way. The
 // comment and the question on a session's own file have no project and are counted for none.
 func TestTwoReadersOfAProjectFindEveryRowThatChoosesTheirWay(t *testing.T) {
@@ -289,7 +289,9 @@ func TestTwoReadersOfAProjectFindEveryRowThatChoosesTheirWay(t *testing.T) {
 	const alice = `'{"kind":"user","id":"alice@example.com"}'`
 	apitest.SeedExec(t, rig.Database, "a comment of one author", `insert into comments (issue_key, author, body) values ($1, `+alice+`, 'moved by one author')`, parent)
 	apitest.SeedExec(t, rig.Database, "a question to one person", `insert into asks (issue_key, author, question, asked_of) values ($1, `+alice+`, 'moved for one person?', 'alice@example.com')`, parent)
-	apitest.SeedExec(t, rig.Database, "a message to one session", `insert into messages (issue_key, author, body, target) values ($1, `+alice+`, 'moved for one session', 'session:ses_alice')`, parent)
+	apitest.SeedExec(t, rig.Database, "a comment to one session", `with said as (
+		insert into comments (issue_key, author, body) values ($1, `+alice+`, 'moved for one session') returning id)
+		insert into comment_mentions (comment_id, target, delivery) select id, 'session:ses_alice', 'steer' from said`, parent)
 	apitest.SeedExec(t, rig.Database, "a document of one author", `with made as (
 		insert into artifacts (project_key, slug, name, kind, created_by) values ($1, 'moved', 'moved.md', 'doc', `+alice+`) returning id)
 		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'moved words', '[]' from made`, project)
