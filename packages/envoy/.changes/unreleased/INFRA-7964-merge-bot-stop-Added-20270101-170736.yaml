@@ -29,10 +29,13 @@ body: |-
   runs once; Dispatch runs it again only where Postgres ended it as a serialization failure or a
   deadlock, and the `dispatch` client repeats it under the same `Idempotency-Key`, which marks a
   change that was saved, so that it is not made twice. The command fails where
-  Dispatch's answer holds no state for the repository. A call sent before the stop is not taken
+  Dispatch's answer holds no state for the repository, and where Dispatch saved the change but its
+  answer is lost (`409 KEY_COMMITTED`), since then it cannot show that the change confirmed
+  anything. A call sent before the stop is not taken
   back; the bot still settles the merges it sent and takes back each success that no merge holds.
   The stop blocks the bot's new sends only: before relying on the branch ruleset to block other
-  merges, check that the journal has no merge call without its result, that each send that a stop's
+  merges, check that the journal has no merge call without its result (a closed pull request is no
+  result, since a stack merge that GitHub accepted can still run after it closes), that each send that a stop's
   `removed_sends` counts is checked on GitHub, and that no open head carries a passing `merge-bot`
   check, and remove the ruleset's `merge-bot` requirement only after a stop that answered 200 and
   still stands. `GET /api/v2/settings?include=merge_bot` shows each served repository's stop, and

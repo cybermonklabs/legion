@@ -3,6 +3,7 @@ import { canonicalRepo } from "@legion/contracts/repo";
 import {
   type DispatchClient,
   DispatchServiceError,
+  DispatchWriteLandedError,
   type MergeBotSettings,
   type MergeBotState,
 } from "../dispatch-http";
@@ -39,21 +40,31 @@ function stateText(repo: string, state: MergeBotState): string {
 
 export async function mergeBotStateCommand(
   context: SessionContext,
+  command: string,
   write: StateWrite
 ): Promise<DispatchToolResult> {
   const { args, newClient } = context;
   const sent = stringArg(args, "repo");
+  const canonical = () => {
+    const [owner = "", name = ""] = sent.split("/");
+    return canonicalRepo(owner, name);
+  };
   let answer: WithWriteRecipients<MergeBotSettings>;
   try {
     answer = await write(newClient(), sent, stringArg(args, "reason"));
   } catch (error) {
+    if (error instanceof DispatchWriteLandedError) {
+      throw new Error(
+        `Dispatch saved this change of ${printable(canonical())}, but its answer is lost, so this command cannot show that the change confirmed anything. Read the state that stands with ${SETTINGS_READ}, and run ${command} again: it confirms the state under a new key.`,
+        { cause: error }
+      );
+    }
     throw error instanceof DispatchServiceError && error.code === MERGE_BOT_STOP_UNCONFIRMED
       ? refusalWithCode(error, `read the state that stands with ${SETTINGS_READ}.`)
       : refusalWithCode(error);
   }
   const json = printsJson(args);
-  const [owner = "", name = ""] = sent.split("/");
-  const repo = canonicalRepo(owner, name);
+  const repo = canonical();
   const states = answer.merge_bot ?? {};
   const state = Object.hasOwn(states, repo) ? states[repo] : undefined;
   if (state === undefined) {
@@ -72,5 +83,7 @@ export async function mergeBotStateCommand(
 }
 
 export function mergeBotStopCommand(context: SessionContext): Promise<DispatchToolResult> {
-  return mergeBotStateCommand(context, (client, repo, reason) => client.mergeBotStop(repo, reason));
+  return mergeBotStateCommand(context, "dispatch merge-bot-stop", (client, repo, reason) =>
+    client.mergeBotStop(repo, reason)
+  );
 }

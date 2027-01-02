@@ -216,8 +216,8 @@ The proof covers no more than that:
   earlier stop. Check each such pull request on GitHub.
 - The stop reads the registry twice: in the transaction that saves it, and at its last read. A
   process of an earlier release that starts its bot before it registers, that registers after the
-  stop's commit and leaves before its last read, or that runs on after Dispatch removed it from the
-  registry does not obey the stop. A rollback to such a release after the `200` brings back a bot
+  stop's read in that transaction and leaves before its last read, or that runs on after Dispatch
+  removed it from the registry does not obey the stop. A rollback to such a release after the `200` brings back a bot
   that does not read the stop.
 
 Otherwise the answer is `503 MERGE_BOT_STOP_UNCONFIRMED`, and the stop is saved all the same. The
@@ -289,10 +289,15 @@ To halt merging in an incident:
    and that nobody resumes until it is done.
 2. Set the stop with `dispatch merge-bot-stop --repo <owner/name> --reason "<why>"`, go on only
    where the command exits 0, and keep the requirement in the ruleset. The command exits 0 only on
-   a `200`; a refusal of Dispatch, such as a `503`, exits 1, and a usage error exits 2. The answer is
-   the state that your stop made, also where someone resumed while it waited, so then find the record
-   of the stop that stands (as below, under giving merging back) and note its `id`. If no stop
-   stands, someone resumed: start again at step 1.
+   a `200`; a refusal of Dispatch, such as a `503`, a change that Dispatch saved but whose answer
+   was lost, and a failed request exit 1, and a usage error exits 2. The answer is the state that
+   your stop made, also where someone resumed while it waited, so then find the record of the stop
+   that stands (as below, under giving merging back) and note its `id`. If no stop stands, someone
+   resumed: start again at step 1. Set the stop again with the same command and go on only where it
+   exits 0: a stop that already stands keeps its record and its `id`, and this second `200`
+   confirms the stop whose `id` you noted, where the first one may have confirmed a stop that
+   someone then resumed. Find the record again and check that its `id` is the one that you noted.
+   If it is not, start again at step 2.
 3. Read every page of `dispatch merge-bot-stops --repo <owner/name>`, as in step 4 of giving
    merging back below. The `200` does not cover a send that an earlier stop removed. Go on only where
    no record has a count under `SENDS REMOVED` (`removed_sends` is null on each record), or after
@@ -304,10 +309,16 @@ To halt merging in an incident:
    the merge; `merged_outside_landing`: each layer merged outside the bot), where its `posted_at`
    is null (the bot sent no merge call for it), or where it has `stop_refused_call: true` (an
    operator's stop kept back the one merge call of the entry, so no call went out). For each other
-   entry, check that its pull request on GitHub is merged or closed, or that its head is no longer
-   the `head` of its layer. A `failure_posted_at` is not such a result: the call before that post
-   can still reach GitHub. An entry that a release before the operator stop wrote never has
-   `stop_refused_call`, so it gets the check on GitHub.
+   entry, check on GitHub that each pull request of its `layers` merged, or that the head of its top
+   layer (the last of its `layers`) is no longer the `head` that the journal names. A closed pull
+   request is not such a result: a stack merge that GitHub accepted can still run after the pull
+   request closes (see [Stops and the `merge-bot` failure](#stops-and-the-merge-bot-failure) below). Reopen a closed pull request and push to the
+   head of its top layer, or wait until each layer merged. A `failure_posted_at` is not such a
+   result either: the call before that post can still reach GitHub. An entry that a release before
+   the operator stop wrote never has `stop_refused_call`, so it gets the check on GitHub. An entry
+   whose `posted_at` and `failure_posted_at` are both null may still have a success post on its way
+   to GitHub, since the bot posts the success before it sends the merge call: do step 5 only two
+   minutes or more after its `intended_at`, or once it has a `failure_posted_at`.
 5. Check that no open pull request's head carries a passing `merge-bot` check.
 6. Find the record of the stop that stands again and check that its `id` is the one that you noted
    in step 2. If it is not, someone resumed in between: start again at step 2.
@@ -341,12 +352,14 @@ such record, no stop stands: start again at step 2.
    merge counts too. For each merge that the journal does not show as confirmed with its commit, that
    has a `posted_at` (the bot sends no merge call before it sets it) and that has no
    `stop_refused_call: true` (the stop kept back its merge call), check on
-   GitHub that its pull request is merged or closed, or that its head is no longer the head that the
-   journal names. Each merge call of the bot names that head, and GitHub refuses the call on any
-   other head. A `merge-bot` failure in the journal is not such proof: the call before it can still
-   reach GitHub. Until each of those pull requests is merged, closed or pushed to, the handback is
-   not confirmed: keep the requirement. You can close the pull request or push to its head to end
-   the risk.
+   GitHub that each pull request of its `layers` merged, or that the head of its top layer is no
+   longer the head that the journal names. Each merge call of the bot names that head, and GitHub
+   refuses the call on any other head. A closed pull request is not such proof: a stack merge that
+   GitHub accepted can still run after the pull request closes. A `merge-bot` failure in the journal
+   is not such proof either: the call before it can still reach GitHub. Until each of those entries
+   merged or its top layer was pushed to, the handback is not confirmed: keep the requirement. Push
+   to the head of the top layer to end the risk, after you reopen a closed pull request; closing it
+   does not end the risk.
 6. Right before you change the ruleset, run
    `dispatch merge-bot-stop --repo <owner/name> --reason "<why>"` again and go on only where it
    exits 0 (a `200`). It checks again that each registered Dispatch process obeys the stop and that

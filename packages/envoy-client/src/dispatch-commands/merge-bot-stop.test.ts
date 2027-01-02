@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { IDEMPOTENCY_KEY_HEADER, MERGE_BOT_STOP_UNCONFIRMED } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+  MERGE_BOT_STOP_UNCONFIRMED,
+} from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -211,6 +215,35 @@ test("dispatch merge-bot-stop prints a 503 MERGE_BOT_STOP_UNCONFIRMED with Dispa
   expect(result.output).not.toContain("may or may not have taken effect");
   expect(result.sent).toHaveLength(1);
   expect(result.sent[0]?.key).toMatch(UUID);
+});
+
+test("dispatch merge-bot-stop and merge-bot-resume fail on a change that Dispatch saved but whose answer is lost, and say to read the state and run the command again", async () => {
+  for (const command of ["merge-bot-stop", "merge-bot-resume"]) {
+    for (const json of [[], ["--json"]]) {
+      const result = await cli(
+        [command, "--repo", "acme/widgets", "--reason", "main is red", ...json],
+        (_, __, key) =>
+          Response.json(
+            {
+              code: IDEMPOTENCY_KEY_COMMITTED,
+              error: "the write was made; its answer is not kept",
+            },
+            { status: 409, headers: key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key } }
+          )
+      );
+      const label = `${command} ${json.join(" ")}`;
+      expect(result.code, `${label}: ${result.output}`).toBe(1);
+      expect(result.output, label).toContain(
+        `Dispatch saved this change of acme/widgets, but its answer is lost, so this command cannot show that the change confirmed anything. Read the state that stands with dispatch api --path '/api/v2/settings?include=merge_bot', and run dispatch ${command} again: it confirms the state under a new key.`
+      );
+      expect(result.sent, label).toHaveLength(1);
+    }
+  }
+  const control = await cli(
+    ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
+    settingsAnswer({ stopped: true, reason: "main is red" })
+  );
+  expect(control.code, control.output).toBe(0);
 });
 
 test("dispatch merge-bot-stop and merge-bot-resume refuse a missing, blank or long reason and a repository that is no GitHub name before a request", async () => {

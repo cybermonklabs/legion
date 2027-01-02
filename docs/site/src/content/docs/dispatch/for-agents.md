@@ -184,6 +184,7 @@ An architecture source save can keep a completed import when the default branch 
 A save that schedules an import usually makes it due about 5 minutes later. Saves during that wait share the import.
 `dispatch architecture-sync` reads the source at once when no read holds it. Otherwise it waits for that read, answers with it when the read looked up the branch head after the command's mark, and reads the source again if it needs a newer answer.
 Every `dispatch config set` and `unset` needs the `settings` scope, which the shared token and a pod's token do not hold.
+`dispatch merge-bot-stop` and `dispatch merge-bot-resume` change the `merge_bot` member of `PATCH /api/v2/settings` without the `settings` scope: a person, or a credential that acts for one, may run them, and a restricted member may not (see the [merge bot guide](/legion/dispatch/merge-bot/#an-operators-stop)).
 Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
