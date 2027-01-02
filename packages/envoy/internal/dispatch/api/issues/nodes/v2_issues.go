@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,13 +30,13 @@ type issueCollaboratorsV2Query struct {
 }
 
 type collaboratorV2 struct {
-	Kind      string              `json:"kind" enum:"user,session"`
-	Login     string              `json:"login,omitempty"`
-	SessionID string              `json:"session_id,omitempty"`
-	Title     *string             `json:"title,omitempty"`
-	Reasons   []string            `json:"reasons" enum:"assignee,claimed,posted,answered"`
-	LastAt    *string             `json:"last_at"`
-	Legion    *CollaboratorLegion `json:"legion,omitempty"`
+	Kind      string                       `json:"kind" enum:"user,session"`
+	Login     string                       `json:"login,omitempty"`
+	SessionID string                       `json:"session_id,omitempty"`
+	Title     *string                      `json:"title,omitempty"`
+	Reasons   []string                     `json:"reasons" enum:"assignee,claimed,posted,answered"`
+	LastAt    *string                      `json:"last_at"`
+	Legion    *issuekit.CollaboratorLegion `json:"legion,omitempty"`
 }
 
 type issueCollaboratorsV2 struct {

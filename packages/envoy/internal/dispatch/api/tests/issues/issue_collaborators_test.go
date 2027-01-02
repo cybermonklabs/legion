@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,7 +84,7 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 		IssueKey       string `json:"issue_key"`
 		LegionRegistry string `json:"legion_registry"`
 		Items          []struct {
-			nodes.CollaboratorAgent
+			issuekit.CollaboratorAgent
 			Login string `json:"login"`
 		} `json:"items"`
 	}](t, response)
@@ -94,7 +95,7 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 	for _, row := range read.Items {
 		switch row.Kind {
 		case "user":
-			answer.People = append(answer.People, nodes.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+			answer.People = append(answer.People, issuekit.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
 		case "session":
 			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
 		default:

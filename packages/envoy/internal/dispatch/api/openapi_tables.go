@@ -83,6 +83,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
 	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
 	reflect.TypeOf(core.ReplyRead{}):                     "MessageReplyResult",
+	reflect.TypeOf(checkkit.CIVerification{}):            "CiVerificationResponse",
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
 	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
@@ -128,9 +129,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
 	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
-	reflect.TypeOf(nodes.CollaboratorPerson{}): "IssueCollaboratorPerson",
-	reflect.TypeOf(nodes.CollaboratorAgent{}):  "IssueCollaboratorAgent",
-	reflect.TypeOf(nodes.CollaboratorLegion{}): "IssueCollaboratorLegion",
+	reflect.TypeOf(issuekit.CollaboratorPerson{}): "IssueCollaboratorPerson",
+	reflect.TypeOf(issuekit.CollaboratorAgent{}):  "IssueCollaboratorAgent",
+	reflect.TypeOf(issuekit.CollaboratorLegion{}): "IssueCollaboratorLegion",
 
 	reflect.TypeOf(model.Mention{}):        "CommentMention",
 	reflect.TypeOf(model.NodeParent{}):     "GraphNodeParent",

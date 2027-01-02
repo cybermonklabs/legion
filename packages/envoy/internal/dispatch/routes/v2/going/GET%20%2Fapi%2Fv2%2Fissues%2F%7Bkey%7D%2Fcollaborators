@@ -1,1 +1,1 @@
-GET /api/v2/issues/{key}
+GET /api/v2/issues/{key}?include=collaborators

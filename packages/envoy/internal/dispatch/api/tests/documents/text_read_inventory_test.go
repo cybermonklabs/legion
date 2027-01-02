@@ -701,6 +701,8 @@ var scopedOwnTexts = map[string]string{
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
+	"RequirementCoverage.text_tree": "a requirement's own words in the issue's spec, the document that the coverage " +
+		"names (spec_artifact_id)",
 	"SuggestionWithTrees.replace_with_tree": "the replacement a comment suggests, which ThreadCard.tsx draws with no " +
 		"text source (margin-suggestion-diff)",
 	"TextAsk.answer_tree": "an answer embedded in the enclosing artifact (artifacts[].asks[] or " +

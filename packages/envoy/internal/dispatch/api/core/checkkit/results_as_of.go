@@ -40,7 +40,7 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	if err != nil {
 		return nil, nil, err
 	}
-	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
+	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, s.Deps.Store.Pool, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}

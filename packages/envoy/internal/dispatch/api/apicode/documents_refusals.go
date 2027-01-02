@@ -31,6 +31,12 @@ func StoredVersionRefusals(more ...Refusal) []Refusal {
 	return append(more, DocumentNewerContentRefusal, documentOutsideSchemaRefusal, DocumentPointerBrokenRefusal)
 }
 
+// FinalDocumentRefusals is DocumentRefusals for a route that answers a block pointer that breaks a rule as any
+// other text outside the schema.
+func FinalDocumentRefusals(more ...Refusal) []Refusal {
+	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, documentOutsideSchemaRefusal)
+}
+
 func DocumentRefusals(more ...Refusal) []Refusal {
 	return StoredVersionRefusals(append(more, DocumentServiceDownRefusal, documentUnloadableRefusal)...)
 }

@@ -202,6 +202,7 @@ func (rig *originRig) reads() []originRead {
 	}
 	reads := []originRead{
 		{path: "/api/v2/issues/" + rig.issue + "/tree?view=conversation", names: everyone},
+		{path: "/api/v2/issues/" + rig.issue + "?exclude=artifacts&include=collaborators", names: everyone},
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
