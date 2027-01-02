@@ -708,6 +708,17 @@ func TestInboxFlagFollowsReportAfterShorteningInterval(t *testing.T) {
 		t.Fatal("the new report's due time should precede the old one's")
 	}
 	checkInInboxFlag(t, f, thread, newest.ID, false)
+
+	response = f.send(t, http.MethodPatch, "/api/v2/comments/"+newest.ID,
+		map[string]any{"body": "Still watching the rollout."}, apitest.AnswersSession)
+	requireStatus(t, "edit the hourly report into a plain update", response, http.StatusOK, "")
+	read := f.send(t, http.MethodGet, "/api/v2/comments/"+newest.ID, nil, "alice")
+	requireStatus(t, "read the edited update", read, http.StatusOK, "")
+	mark := apitest.DecodeBody[reportAnswer](t, read).CheckInReport
+	if mark == nil || mark.CheckInID != checkIn.ID || mark.Fields != nil {
+		t.Fatalf("want the original check-in mark and no report fields, got %+v", mark)
+	}
+	checkInInboxFlag(t, f, thread, newest.ID, true)
 }
 
 func TestInboxFlagReadsTheFormInAnOrdinaryComment(t *testing.T) {

@@ -207,9 +207,9 @@ const reportPartHeading = `(?:^|[\r\n])(?:` +
 
 // PageCheckIns reads the standing and report candidates of each thread's live check-in
 // ($1, uuid[]). The viewer ($2) and acting credential ($3) decide sight. It keeps the newest
-// recorded report and the eight latest unmarked comments with a form heading, ordered by post time
-// and id. If the unmarked candidates all fail the parser and there is no recorded report, the flag is false.
-// The thread key comes last.
+// marked comment with a form heading and up to eight unmarked ones with headings, in post order.
+// An edit can keep the mark on a plain reply, so both kinds need headings. If none of the
+// candidates parses, the flag is false. The thread key comes last.
 var PageCheckIns = `
 	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `,
 	       array(
@@ -218,7 +218,7 @@ var PageCheckIns = `
 			from public.comments c
 			where (c.id = ci.thread_id or c.reply_to = ci.thread_id) and c.deleted_at is null
 			  and c.author->>'kind' <> 'user'
-			  and (c.check_in_id is not null or c.body ~* '` + reportPartHeading + `')
+			  and c.body ~* '` + reportPartHeading + `'
 			  and ` + access.ProjectClause("c.project_key", "$2") + `
 			  and ` + refs.VisibleKind("comment", "c.id::text", "$3") + `
 		)
