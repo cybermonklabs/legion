@@ -183,7 +183,7 @@ type startupWakes struct {
 	leftBlockIndexes                                  *docs.LeftBlockIndexes
 	blockIndexTest                                    blockIndexTestWake
 	schema                                            <-chan struct{}
-	windowRefresh                                     <-chan struct{}
+	windowRefresh, windowEvidence                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}

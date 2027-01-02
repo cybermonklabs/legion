@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -274,17 +275,11 @@ func ciOKRunAtSevensHead(o *mergewindow.GitHubReadiness, conclusion string) bool
 		})
 }
 
-// #7's readiness was read while its required check ci-ok was queued. GitHub then reports that
-// ci-ok's run 831 passed, and the CI lane records that run for #7's head. In the transaction of that
-// record, the lane makes #7's readiness read unread and wakes the readiness repair, which reads #7
-// again and records ci-ok's success for #7 at the same head. No readiness sweep runs in the test, so
-// only the lane's wake can bring that read.
-//
-// Fails where the lane's write of the head's checks leaves #7's readiness read owed nothing: the
-// repair sleeps, and #7's readiness keeps ci-ok queued until the next sweep, up to five minutes on.
-func TestTheCILanesRecordOfAPassedRequiredCheckWakesTheReadinessRead(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
+// primeSevenWithCIOKQueued is a readiness reconcile whose #7, at head-7, holds a readiness read with
+// its required check ci-ok's run 831 queued, whose fake GitHub answers #7's pull, which a test
+// changes under fake.mu, and which reads Dispatch's CI record from its store, as the server does.
+func primeSevenWithCIOKQueued(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any, *mergewindow.GitHubReadiness) {
+	t.Helper()
 	r, fake := newReadinessTestReconcile(t)
 	pull := readinessTestPull("MERGEABLE", "base")
 	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 831)
@@ -295,19 +290,32 @@ func TestTheCILanesRecordOfAPassedRequiredCheckWakesTheReadinessRead(t *testing.
 	if !ciOKRunAtSevensHead(primed, "") {
 		t.Fatalf("setup: #7's readiness read %+v, want ci-ok's run 831 queued at head-7", primed)
 	}
-	lane := newCIRig(t, cievents.Default(), ciRigOptions{pool: r.pool})
-	startWindowIntake(lane, CIWindow{Repos: []string{"acme/widgets"}})
+	r.ci = cievents.StoreReader{Queryer: r.pool}
+	return r, fake, pull, primed
+}
 
-	listen, stopListening := context.WithCancel(ctx)
+// listenForReadiness listens on r's pool for the wakes of the readiness repair, the window's refresh
+// and the CI evidence (cievents.WindowEvidenceChannel), and takes the wake each gives at its LISTEN.
+func listenForReadiness(t *testing.T, r *WindowReconcile) (wake, evidence <-chan struct{}) {
+	t.Helper()
+	listen, stopListening := context.WithCancel(t.Context())
 	hub := &pglisten.Hub{Owner: "ci-lane-readiness-wake-test", Dial: r.pool.Listener}
-	wake := hub.Wake(MergeWindowRefreshChannel)
+	wake, evidence = hub.Wake(MergeWindowRefreshChannel), hub.Wake(cievents.WindowEvidenceChannel)
 	hubDone := make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(listen) }()
 	t.Cleanup(func() {
 		stopListening()
 		testwait.Receive(t, "the readiness hub's return", hubDone)
 	})
-	testwait.Receive(t, "the readiness hub's LISTEN", wake)
+	testwait.Receive(t, "the readiness hub's LISTEN of the window's refresh", wake)
+	testwait.Receive(t, "the readiness hub's LISTEN of the CI evidence", evidence)
+	return wake, evidence
+}
+
+// startIdleReadinessRepair starts r's readiness repair on wake and evidence, waits for it to idle
+// after its first pass, and answers its clock.
+func startIdleReadinessRepair(t *testing.T, r *WindowReconcile, wake, evidence <-chan struct{}) *clocktest.Fake {
+	t.Helper()
 	idle := make(chan struct{}, 1)
 	setWaitingReadiness(t, r, func() {
 		select {
@@ -316,32 +324,186 @@ func TestTheCILanesRecordOfAPassedRequiredCheckWakesTheReadinessRead(t *testing.
 		}
 	})
 	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
-		r.splitReadinessWake(ctx, leases, wake)
+		r.splitReadinessWake(ctx, leases, wake, evidence)
 	})
 	testwait.Receive(t, "the readiness repair idle after its first pass", idle)
-	clock.Advance(2 * windowWakeGap)
-	reads := readinessReadsOfSeven(fake)
-	fake.mu.Lock()
-	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 831)
-	fake.mu.Unlock()
+	return clock
+}
 
-	lane.publish(windowLaneEnvelope(t, windowLaneRun{repo: "acme/widgets", sha: "head-7", name: "ci-ok", id: 831, app: 15368,
-		status: "completed", conclusion: "success"}, "ci-ok-831-completed"))
+func passCIOKAtGitHub(fake *windowTestGitHub, pull map[string]any) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 831)
+}
+
+var ciOKPassedAtSeven = windowLaneRun{repo: "acme/widgets", sha: "head-7", name: "ci-ok", id: 831, app: 15368,
+	status: "completed", conclusion: "success"}
+
+// ciOKPassedRaw is ci-ok's run 831 passed at #7's head as the CI lane's message seq of its stream.
+func ciOKPassedRaw(t *testing.T, seq uint64) cievents.Raw {
+	t.Helper()
+	envelope := windowLaneEnvelope(t, ciOKPassedAtSeven, fmt.Sprintf("ci-ok-831-completed-%d", seq))
+	envelope.Topic = contracts.GithubCICopySubject("acme", "widgets", contracts.GithubCheckRun, "completed")
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: 1766000000000001, StreamSeq: seq, PublishedAt: time.Now()}
+}
+
+// awaitCIOKSuccessRead waits for #7's readiness, read at primed.ReadAt with ci-ok queued, to be made
+// unread after that read, and then for the repair's read of #7 with ci-ok's success at head-7, which
+// GitHub answered after it had answered reads times.
+func awaitCIOKSuccessRead(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, primed *mergewindow.GitHubReadiness, reads int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("#7's readiness, read at %s with ci-ok queued, made unread after ci-ok's success at head-7 was recorded",
+		primed.ReadAt.Format(time.RFC3339Nano)), func() (*time.Time, bool) {
+		_, invalidated := sevenReadiness(t, r)
+		return invalidated, invalidated != nil && invalidated.After(primed.ReadAt)
+	})
+	testwait.Until(t, "the readiness repair's read of #7 with ci-ok's success at head-7", func() (*mergewindow.GitHubReadiness, bool) {
+		o, _ := sevenReadiness(t, r)
+		return o, ciOKRunAtSevensHead(o, "SUCCESS")
+	})
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatal("#7's readiness holds ci-ok's success at head-7, and GitHub answered no read of #7 after the record")
+	}
+}
+
+func ciEvidenceGeneration(t *testing.T, pool *store.Pool, sha string) int64 {
+	t.Helper()
+	var generation int64
+	if err := pool.QueryRow(t.Context(), `select generation from ci_window_evidence_stamp('acme/widgets', $1)`, sha).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	return generation
+}
+
+// #7's readiness was read while its required check ci-ok was queued. GitHub then reports that
+// ci-ok's run 831 passed, and the CI lane records that run for #7's head. The transaction of that
+// record raises the head's CI evidence generation and wakes the readiness repair
+// (cievents.WindowEvidenceChannel). The repair compares #7's read with the record, makes it unread as
+// it is behind, reads #7 again and records ci-ok's success for #7 at the same head. No readiness
+// sweep runs in the test, so only the lane's wake can bring that read.
+//
+// Fails where the lane's record leaves #7's readiness read owed nothing (the repair compares no read
+// with the CI record), or wakes no repair (MarkOwed notifies nothing): the repair sleeps, and #7's
+// readiness keeps ci-ok queued until the next sweep, up to five minutes on.
+func TestTheCILanesRecordOfAPassedRequiredCheckWakesTheReadinessRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake, pull, primed := primeSevenWithCIOKQueued(t)
+	lane := newCIRig(t, cievents.Default(), ciRigOptions{pool: r.pool})
+	startWindowIntake(lane, CIWindow{Repos: []string{"acme/widgets"}})
+	wake, evidence := listenForReadiness(t, r)
+	clock := startIdleReadinessRepair(t, r, wake, evidence)
+	reads := readinessReadsOfSeven(fake)
+	passCIOKAtGitHub(fake, pull)
+
+	lane.publish(windowLaneEnvelope(t, ciOKPassedAtSeven, "ci-ok-831-completed"))
 	testwait.Until(t, "the CI lane's view of ci-ok's run 831 passed at #7's head", func() (cievents.WindowChecks, bool) {
 		view, held := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, "head-7")
 		return view, held && slices.ContainsFunc(view.AppRuns, func(run cievents.RunRef) bool {
 			return run.Name == "ci-ok" && run.ID == 831 && run.Conclusion == "success"
 		})
 	})
-	if _, invalidated := sevenReadiness(t, r); invalidated == nil || !invalidated.After(primed.ReadAt) {
-		t.Fatalf("the CI lane recorded ci-ok's success at head-7 and left #7's readiness, read at %s with ci-ok queued, owed no read: made unread at %v",
-			primed.ReadAt.Format(time.RFC3339Nano), invalidated)
-	}
-	testwait.Until(t, "the readiness repair's read of #7 with ci-ok's success at head-7", func() (*mergewindow.GitHubReadiness, bool) {
-		o, _ := sevenReadiness(t, r)
-		return o, ciOKRunAtSevensHead(o, "SUCCESS")
+	clock.Advance(2 * windowWakeGap)
+	awaitCIOKSuccessRead(t, r, fake, primed, reads)
+}
+
+// A CI record whose commit no window write follows still brings the readiness read it owes: the
+// transaction that records the evidence raises the head's generation and notifies the repair, and
+// the repair compares by that generation, not by the window's view that the intake writes after its
+// commit. A replayed message (cievents.Replayer.Batch) commits the record with no window write, and
+// wakes the running repair. A process that stops after its intake's commit leaves the generation
+// raised, and the repair's first pass in the next process compares and reads.
+//
+// Fails where the repair compares no read with the CI record (both cases), and where MarkOwed
+// notifies nothing (the replay).
+func TestACIRecordNoWindowWriteFollowsWakesTheReadinessRead(t *testing.T) {
+	t.Parallel()
+	t.Run("a replayed message wakes the running repair", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		r, fake, pull, primed := primeSevenWithCIOKQueued(t)
+		wake, evidence := listenForReadiness(t, r)
+		clock := startIdleReadinessRepair(t, r, wake, evidence)
+		clock.Advance(2 * windowWakeGap)
+		reads := readinessReadsOfSeven(fake)
+		passCIOKAtGitHub(fake, pull)
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results, err := cievents.ApplyBatch(ctx, tx, cievents.NewRegistry(), []cievents.Raw{ciOKPassedRaw(t, 1)})
+		if err != nil || len(results) != 1 || results[0].Parked == "" {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("park ci-ok's run 831 with no handler: %+v, %v; want it parked", results, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if outcome, err := cievents.NewReplayer(cievents.Default()).Batch(ctx, r.pool, time.Now()); err != nil || outcome.Rows != 1 {
+			t.Fatalf("replay ci-ok's run 831: %+v, %v; want one row replayed", outcome, err)
+		}
+		awaitCIOKSuccessRead(t, r, fake, primed, reads)
+		if _, written := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, "head-7"); written {
+			t.Fatal("the replay wrote the window's view of #7, so the test does not show a record with no window write")
+		}
 	})
-	if readinessReadsOfSeven(fake) == reads {
-		t.Fatal("#7's readiness holds ci-ok's success at head-7, and GitHub answered no read of #7 after the lane's record")
+	t.Run("the next process reads what a stop after the commit left", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		r, fake, pull, primed := primeSevenWithCIOKQueued(t)
+		reads := readinessReadsOfSeven(fake)
+		passCIOKAtGitHub(fake, pull)
+		cieventstest.Apply(t, r.pool, ciOKPassedRaw(t, 1))
+		startIdleReadinessRepair(t, r, nil, nil)
+		awaitCIOKSuccessRead(t, r, fake, primed, reads)
+		if _, written := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, "head-7"); written {
+			t.Fatal("something wrote the window's view of #7, so the test does not show a record with no window write")
+		}
+	})
+}
+
+// The CI intake takes no lock of a pull request's facts row. While another transaction holds #7's
+// facts row, the intake records ci-ok's success at #7's head, writes the window's view of it, and
+// then takes and commits its next batch, a run at another head.
+//
+// Fails where the intake makes #7's readiness read unread itself, after its commit and under the
+// facts row's lock (invalidateWindowReadiness in CIWindow.RecordHead): it waits for the held row, and
+// takes no next batch, for any pull request, until the row is free.
+func TestTheCIIntakeTakesItsNextBatchWhileAPullRequestsFactsRowIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _, _, _ := primeSevenWithCIOKQueued(t)
+	lane := newCIRig(t, cievents.Default(), ciRigOptions{pool: r.pool})
+	startWindowIntake(lane, CIWindow{Repos: []string{"acme/widgets"}})
+	held, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
+	if _, err := held.Exec(ctx, `select from pull_request_window_facts where repo = 'acme/widgets' and number = 7 for update`); err != nil {
+		t.Fatalf("hold #7's facts row: %v", err)
+	}
+	seven, eight := ciEvidenceGeneration(t, r.pool, "head-7"), ciEvidenceGeneration(t, r.pool, "head-8")
+
+	lane.publish(windowLaneEnvelope(t, ciOKPassedAtSeven, "ci-ok-831-completed"))
+	testwait.Until(t, "the intake's commit of ci-ok's run 831 at #7's head", func() (int64, bool) {
+		generation := ciEvidenceGeneration(t, r.pool, "head-7")
+		return generation, generation > seven
+	})
+	lane.publish(windowLaneEnvelope(t, windowLaneRun{repo: "acme/widgets", sha: "head-8", name: "lint", id: 832, app: 15368,
+		status: "completed", conclusion: "success"}, "lint-832-completed"))
+	testwait.Until(t, "the intake's next batch, lint's run 832 at head-8, committed while #7's facts row is held", func() (int64, bool) {
+		generation := ciEvidenceGeneration(t, r.pool, "head-8")
+		return generation, generation > eight
+	})
+	view, written := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, "head-7")
+	if !written || !slices.ContainsFunc(view.AppRuns, func(run cievents.RunRef) bool {
+		return run.Name == "ci-ok" && run.ID == 831 && run.Conclusion == "success"
+	}) {
+		t.Fatalf("the intake took its next batch before the window's view of #7 held ci-ok's run 831 passed: %+v (written %v)", view, written)
 	}
 }
