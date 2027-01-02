@@ -1522,7 +1522,7 @@ func withSecondAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) 
 	for _, write := range rows {
 		for _, route := range served {
 			method, pattern := route.KeyedAddress()
-			if !route.AtSecondAddress() || method+" "+pattern != write.route {
+			if !route.AtSecondAddress() && route.SharedKeysOf == "" || method+" "+pattern != write.route {
 				continue
 			}
 			all = append(all, atSecondAddress(route, pattern, write))

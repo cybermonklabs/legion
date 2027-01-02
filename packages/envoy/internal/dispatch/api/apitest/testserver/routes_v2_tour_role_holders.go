@@ -71,6 +71,14 @@ func roleHoldersTourSteps() []TourStep {
 			},
 			Missing: issueMissing,
 		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/role-holders", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				return RoleHolderPublication(issue, TourSessionHolders(issue))
+			},
+			Missing: issueMissing,
+		},
 	}
 }
 

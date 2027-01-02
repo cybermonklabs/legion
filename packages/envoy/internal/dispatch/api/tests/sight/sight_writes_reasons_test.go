@@ -411,6 +411,7 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v2/issues/{key}/notice-comments":                                                                         "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": "the project's proven daemon alone; every person and every other session is refused",
 	"POST /api/v2/issues/{key}/role-failures":                                                                           "the project's proven daemon alone; every person and every other session is refused",
+	"PUT /api/internal/issues/{key}/role-holders":                                                                       "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/role-holder-session-set":                                                                  "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/role-holder-set":                                                                          "the project's proven daemon alone; every person and every other session is refused",
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":                                                          "the project's daemon or the run's own worker alone, each proven by its credential; every person and every other session is refused",
