@@ -443,8 +443,13 @@ filegroup(
     srcs = [
         "way-a/way_a.qnt",
         "way-a/way_a_fault.qnt",
+        "way-a/way_a_recovery.qnt",
+        "way-a/way_a_stays.qnt",
     ],
-    visibility = ["//packages/envoy/internal/catchup/calls:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/catchup/calls:__pkg__",
+        "//packages/envoy/modelreplay/waya:__pkg__",
+    ],
 )
 
 # keep
