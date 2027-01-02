@@ -118,6 +118,7 @@
       "$KV.envoy_session_consumers.>",
       "$JS.API.STREAM.INFO.KV_envoy_presence",
       "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+      "$JS.API.DIRECT.GET.KV_envoy_presence",
       "$KV.envoy_presence.*.*",
       "$KV.envoy_presence._listeners",
       "envoy.private.direct_send.origin.*.*.*",

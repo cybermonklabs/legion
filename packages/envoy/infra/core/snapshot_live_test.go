@@ -32,6 +32,7 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.PURGE.KV_envoy_merge_state",
 	"$JS.API.STREAM.INFO.KV_envoy_presence",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+	"$JS.API.DIRECT.GET.KV_envoy_presence",
 	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 	"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",

@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,8 +85,8 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
 	for _, row := range []struct {
 		name string
-		arms bool
-	}{{"the arms off", false}, {"the arms on", true}} {
+		arms core.MeaningVectorArms
+	}{{"the arms off", core.MeaningVectorArmsOff}, {"the arms on", core.MeaningVectorArmsOn}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -99,8 +100,9 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 			apitest.ProcessAllPending(t, database, embedder)
 
 			response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
-			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != row.arms {
-				t.Errorf("the search ran as %q; want an arm over meaning_vectors run: %t", shape, row.arms)
+			on := row.arms != core.MeaningVectorArmsOff
+			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != on {
+				t.Errorf("the search ran as %q; want an arm over meaning_vectors run: %t", shape, on)
 			}
 			ids := make(map[string]bool, len(response.Results))
 			for _, result := range response.Results {
