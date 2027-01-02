@@ -38,26 +38,13 @@ var (
 
 var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
 
-const artifactRetiredText = "The answer for a retired document also carries " + contracts.DispatchDocumentRetiredHeader + ": " +
-	contracts.DispatchDocumentRetiredValue + ". A list of its owner's documents leaves it out unless slug= names its exact slug, " +
-	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
-
 const artifactSlugText = "A retired document is left out unless slug= names its exact slug. " +
 	"slug=<slug or file name> keeps the artifacts at that slug and the standing documents of that exact " +
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
 	"another's slug or standing documents share a file name."
 
-const typelessVersionAtACut = ", a newest version at the cut that stores no markdown, no bytes and no hash is refused as " +
-	"GET /api/v2/artifacts/{id}/versions/{number} refuses it: 500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured. " +
-	"A read that asks for neither text nor blocks reads no version's text, and answers 200."
-
-const documentAtACut = "At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, " +
-	"and a document's approval at the cut. It carries " + contracts.DispatchDocumentRetiredHeader + " and retired only where the document was retired by then. " +
-	"include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
-	"With include=text or include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentAtACut
-
 const documentListAtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
-	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + AsOfRemovedDocumentNotListed +
+	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + artifacts.TypelessVersionAtACut + " " + AsOfRemovedDocumentNotListed +
 	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
 
 func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -116,7 +103,7 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, documentkit.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(r.Context(), r.Header, renamed, heads, documentkit.ArtifactV2Include{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -390,13 +377,13 @@ func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	var artifact model.Artifact
 	var total int
 	versions := []model.Version{}
-	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+	if err := s.readSeenArtifact(r.Context(), r.PathValue("id"), &ctx, func(b *pgx.Batch, id string) {
 		queueArtifactRow(b, artifactVersionsStatement, id, &artifact, &total)
 	}, func(_ core.Queryer, last *pgx.Batch) error {
 		queueArtifactVersionPage(ctx, last, artifact, query, &versions)
 		return nil
 	}); err != nil {
-		s.writeArtifactReadError(w, r, err)
+		s.WriteArtifactRowsError(w, r, artifactReadError(r.Context(), err))
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
@@ -512,29 +499,12 @@ var (
 	FileStoreDownRefusal = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
 )
 
-const ArtifactRowText = "Each artifact is one row: its own fields " +
-	"(kind doc, image or file), latest_version, the number of its newest " +
-	"version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each " +
-	"null for an artifact with no version, and the size null for a version that records none), version_count, how " +
-	"many versions it holds, and a document's approval; " +
-	"its versions are GET /api/v2/artifacts/{id}/versions. " +
-	"A retired document's row carries retired: true, and any other row has no such member."
+const (
+	ArtifactRowText     = artifacts.RowText
+	ArtifactIncludeText = artifacts.IncludeText
+)
 
-const ArtifactIncludeText = "include=text adds to each document its canonical markdown, its whole-document token, " +
-	"its version, the newest version whose stored markdown is that markdown, and unsettled, false there; " +
-	UnsettledText + " (unsettled is null on a row read without include=text); and asks, one entry per ask block in " +
-	"document order, its state and answer read from its ask; and delete_count, how many times the document was " +
-	"deleted, which a write of its content sends back. A reader that sends Dispatch-Asks: 1 is served markdown " +
-	"with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without " +
-	"that header is served the form kept for one release, with selected, answer and invalid taken off every ask block " +
-	"and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms " +
-	"answer the same token. include=blocks adds its blocks; " +
-	"include=text,blocks " +
-	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
-	"they index. A file or an image carries neither. A document outside the document schema has no text and no " +
-	"blocks: a read that asks for them is 409 DOC_SCHEMA with the delete_count of the first such document."
-
-var ArtifactIncludeRead = core.ReadNoHistoryNoted("include=text or blocks reads live document text or blocks. " + core.DocsCompactionNote)
+var ArtifactIncludeRead = artifacts.IncludeRead
 
 const ArtifactUploadText = "JSON stores a markdown document, or " +
 	"multipart with a file part stores the file: a text/markdown " +
@@ -594,8 +564,8 @@ func ArtifactIncludeOf(include []string) documentkit.ArtifactV2Include {
 }
 
 // ArtifactRowV2 is ArtifactRowsV2 for the one artifact that is the whole answer.
-func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact model.Artifact, heads map[string]documentkit.ArtifactHead, include documentkit.ArtifactV2Include) (documentkit.ArtifactV2, error) {
-	rows, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r.Header, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
+func (s *Server) ArtifactRowV2(ctx context.Context, header http.Header, artifact model.Artifact, heads map[string]documentkit.ArtifactHead, include documentkit.ArtifactV2Include) (documentkit.ArtifactV2, error) {
+	rows, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, header, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
 	if err != nil {
 		return documentkit.ArtifactV2{}, err
 	}
@@ -670,7 +640,7 @@ func (s *Server) uploadRowV2(ctx context.Context, q core.Queryer, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, documentkit.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(ctx, r.Header, artifact, heads, documentkit.ArtifactV2Include{})
 	if err != nil {
 		return nil, err
 	}

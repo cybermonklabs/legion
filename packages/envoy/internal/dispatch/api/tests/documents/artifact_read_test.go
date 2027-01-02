@@ -89,7 +89,7 @@ func TestAnArtifactReadAnswersTheOneThingThatItIsAskedFor(t *testing.T) {
 	}{
 		{notes.ID, "include=task_identities&version=1", 400, apicode.InvalidInput, "include=blocks"},
 		{notes.ID, "include=task_identities,blocks", 400, apicode.InvalidInput, "version"},
-		{notes.ID, "version=0", 400, apicode.InvalidQuery, "version"},
+		{notes.ID, "version=0", 400, apicode.InvalidInput, "version"},
 		{notes.ID, "version=3", 404, apicode.VersionNotFound, "3"},
 		{picture.ID, "version=2", 404, apicode.VersionNotFound, "2"},
 		{apitest.MissingDocument, "version=1", 404, apicode.ArtifactNotFound, ""},

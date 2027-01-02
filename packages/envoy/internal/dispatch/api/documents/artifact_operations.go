@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchops/artifacts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -22,7 +23,10 @@ import (
 // server answers.
 func ArtifactOperations(server func() *core.Server) []routing.Binding {
 	handle := artifactHandlers{server}
-	return []routing.Binding{routing.Bind(artifacts.List, handle.list, routing.Hooks{})}
+	return []routing.Binding{
+		routing.Bind(artifacts.List, handle.list, routing.Hooks{}),
+		routing.Bind(artifacts.Get, handle.get, requestkit.DocumentHooks(server)),
+	}
 }
 
 type artifactHandlers struct{ server func() *core.Server }
