@@ -549,9 +549,8 @@ func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
 			if form.keep != nil {
 				form.keep(t, database)
 			}
-			d.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
-				return appended(t, "A fourth text.")(reworded(t, 0, "The first text.")(tree))
-			})
+			compactionExec(t, database, `update document_block_versions set version = null, texts_written_at = now() - interval '13 hours' where artifact_id = $1`, d.id)
+			d.edit(t, reworded(t, 0, "The first text."))
 			if version := blockIndexAt(t, database, d.id); version != nil {
 				t.Fatalf("the edit indexed version %d itself, so no pass completes the document", *version)
 			}
@@ -561,11 +560,12 @@ func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
 					t.Errorf("the newest recorded text of block %s is %q (%v), want %q", block, recorded, err, text)
 				}
 			}
-			var again bool
+			var again, told bool
 			if err := database.Pool.QueryRow(ctx, `
-				select exists (select 1 from document_block_text_store where artifact_id = $1 and block_id = $2 and version > 1)
-			`, d.id, sound).Scan(&again); err != nil || again {
-				t.Errorf("the text of block %s, which never changed, is recorded once more: %t (%v)", sound, again, err)
+				select exists (select 1 from document_block_text_store where artifact_id = $1 and block_id = $2 and version > 1),
+				       (select texts_written_at > now() - interval '1 hour' from document_block_versions where artifact_id = $1)
+			`, d.id, sound).Scan(&again, &told); err != nil || again || !told {
+				t.Errorf("the text of block %s, which never changed, is recorded once more: %t; the compaction hears of the texts: %t (%v)", sound, again, told, err)
 			}
 		})
 	}

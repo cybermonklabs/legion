@@ -1776,8 +1776,8 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 142 | 52 |
-| `api,worker` or `all` | 142 | 52 |
+| `worker` or `rooms,worker` | 143 | 53 |
+| `api,worker` or `all` | 143 | 53 |
 
 All 53 lease callers run in `worker`.
 They include the key fill, the block text compaction pass, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.

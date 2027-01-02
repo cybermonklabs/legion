@@ -1101,6 +1101,7 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 // text by the first version that held it, although a batch of a pass that did not end has recorded a later text.
 func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
 	b.Queue(fmt.Sprintf("record the texts that stand at version %d of %s over later ones", version, artifactID), `
+		with written as (
 		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 		select d.artifact_id, d.block_id, $2::int, stands.text
 		from document_blocks d
@@ -1117,6 +1118,9 @@ func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
 		where d.artifact_id = $1::uuid and newest.version > d.changed_version
 		  and latest.text_sha256 is distinct from stands.text_sha256
 		on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
+		returning 1)
+		update document_block_versions set texts_written_at = now()
+		where artifact_id = $1::uuid and exists (select from written)
 	`, artifactID, version)
 }
 
