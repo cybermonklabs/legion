@@ -82,7 +82,11 @@ func (p *pool) take(waiting context.Context) (release func(), err error) {
 }
 
 func (p *pool) refuses(err error) error {
-	return &lists.TryAgain{Why: "others of its kind were first", Err: err, Crowded: p.crowds}
+	cause := lists.CauseNoTurn
+	if err == nil {
+		cause = causeTooMany
+	}
+	return &lists.TryAgain{Why: "others of its kind were first", Err: err, Cause: cause, Crowded: p.crowds}
 }
 
 type readList struct {
@@ -106,7 +110,8 @@ func (s *Service) takeList(p *logins, msg *nats.Msg) {
 	serve := func() {
 		defer cancel()
 		defer stop()
-		s.series.countCall(native.SessionCallVerbList, s.serveList(ctx, waiting, p, msg, list))
+		outcome, cause := s.serveList(ctx, waiting, p, msg, list)
+		s.series.countCall(native.SessionCallVerbList, outcome, cause)
 	}
 	if list.unread != nil {
 		serve()

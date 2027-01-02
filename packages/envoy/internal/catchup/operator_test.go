@@ -176,6 +176,7 @@ func TestAnOperatorHearsWithinTenSeconds(t *testing.T) {
 func TestACallThatFindsNoPlaceHearsWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ verb, subject, replies, request string }{
+		{"report", native.CatchupOperatorReportSubject, natsgrant.CatchupOperatorInbox + ".", `{"request_id":"%s","session":"ses_c"}`},
 		{"set_place", native.CatchupOperatorSetPlaceSubject, natsgrant.CatchupOperatorInbox + ".", `{"request_id":"%s","session":"ses_c"}`},
 		{"move_end", native.CatchupMoveEndPrefix + benchSession, natsgrant.CatchupSessionMoveInbox + ".", `{"request_id":"%s","move":7}`},
 	} {
@@ -199,6 +200,7 @@ func TestACallThatFindsNoPlaceHearsWithinTenSeconds(t *testing.T) {
 				require.Equal(t, native.SessionCallRefusalUnavailable, answer.Refusal.Code)
 			}
 			require.Zero(t, b.calls.asked.Load())
+			b.awaitMetric(t, fmt.Sprintf(`envoy_catchup_calls_total{call=%q,outcome="unavailable",cause="no_turn"}`, row.verb), 2)
 		})
 	}
 }

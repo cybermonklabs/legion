@@ -4,7 +4,7 @@
 # must fail: TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor
 --- a/packages/envoy/internal/catchup/lists/finished.go
 +++ b/packages/envoy/internal/catchup/lists/finished.go
-@@ -110,8 +110,12 @@
+@@ -126,9 +126,13 @@
  
  func (k *Keeper) fromCopy(ctx context.Context, c *call, r *reading) error {
  	if !stands(r.CopyAt) {
@@ -12,9 +12,10 @@
 +		duty, err := k.dutyOf(ctx, c, r)
 +		if err != nil {
  			return err
-+		}
+ 		}
 +		if !duty.done {
 +			return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup}
- 		}
++		}
  	} else if r.Copy.RecordsID != r.CopyAt.StoreID {
- 		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup}
+ 		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup, Cause: CauseNotCompared}
+ 	}

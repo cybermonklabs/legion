@@ -6,10 +6,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (s *Service) serveReceipt(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+func (s *Service) serveReceipt(ctx context.Context, p *logins, msg *nats.Msg) (outcome string, cause lists.Cause) {
 	return serveCall(ctx, s, p, msg, callForm[native.SessionReceiptRequest, native.SessionPlaces]{
 		verb:   native.SessionCallVerbReceipt,
 		decode: native.DecodeSessionReceiptRequest,
@@ -22,7 +23,7 @@ func (s *Service) serveReceipt(ctx context.Context, p *logins, msg *nats.Msg) (o
 	})
 }
 
-func (s *Service) serveRefuse(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+func (s *Service) serveRefuse(ctx context.Context, p *logins, msg *nats.Msg) (outcome string, cause lists.Cause) {
 	return serveCall(ctx, s, p, msg, callForm[native.SessionRefuseRequest, native.SessionRefuseResult]{
 		verb:   native.SessionCallVerbRefuse,
 		decode: native.DecodeSessionRefuseRequest,

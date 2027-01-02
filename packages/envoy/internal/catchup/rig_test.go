@@ -14,7 +14,6 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,11 +398,7 @@ func (r *replica) stop(t *testing.T) error {
 func (r *replica) metric(t *testing.T, series string) float64 {
 	t.Helper()
 	_, body := r.get("/metrics")
-	found := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(series) + ` (\S+)$`).FindStringSubmatch(body)
-	require.Len(t, found, 2, "no sample of %s in\n%s", series, body)
-	value, err := strconv.ParseFloat(found[1], 64)
-	require.NoError(t, err)
-	return value
+	return sampled(t, body, series)
 }
 
 func (r *replica) awaitUnderWay(t *testing.T, writes int) {

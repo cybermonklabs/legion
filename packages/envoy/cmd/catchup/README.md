@@ -573,7 +573,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_own_record_since_timestamp_seconds` | From when presences are written without a break, as the own record said when this replica last read it; 0 where it read none. It says something only while the timestamp above is at most 90 seconds old |
 | `envoy_catchup_own_record_try_timestamp_seconds` | When this replica itself last tried to write the own record, by `outcome`: `written`, `other_faster` (the store refused this replica's write, since another was stored in between), `held_back` (on purpose, since a heartbeat was not written, the replica was not subscribed for long enough, or it has stored no presence in the last 55 seconds and `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS` is `on`), `failed` (the store did not answer, or refused). 0 where it never did |
 | `envoy_catchup_heartbeat_mail_total` | Heartbeats with `mail` whose presence is written, by `outcome`: `known`, `unknown`, `bad_mail` (`unknown`, since the form was wrong), `no_place` (`unknown`, since 4,096 other mail parts were under way) |
-| `envoy_catchup_calls_total` | Calls other than heartbeats, by `call` and `outcome` ([below](#outcomes-of-the-calls)) |
+| `envoy_catchup_calls_total` | Calls other than heartbeats, by `call` and `outcome`, and where nothing could be decided by `cause` too ([both below](#outcomes-of-the-calls)) |
 | `envoy_catchup_calls_dropped_total` | Calls other than heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_copies_total` | Copies of mail, by `what`: `confirmed` (a receipt has moved a place past the copy), `refused` (its session's host can never take it), `repeated` (a page has given it again), `expired` (it had ended before the session read it), `read_later` (`mail` has read its text more than a minute after the log stored the message, each time, also where the text did not go out). `confirmed` and `refused` count in the replica whose write the store confirmed, so a copy counts once where two replicas take the same call, and not at all where that confirmation is lost |
 | `envoy_catchup_stored_left_out_total` | Stored messages that a page of `read` passed over, by `why`: `withheld` (the session may not see it), `forged` (its text or its stated source may not stand on its subject, or it stands on a topic of CI events and is no reference of that topic), `no_envelope` (nobody gets a copy of it, so the page names its number in `unreadable`) |
@@ -655,9 +655,31 @@ That copy counts only if the look before found the same one: an agent that comes
 | `not_known_here` | `report`, `give_again`, `set_place` | No store of the new path knows the session |
 | `ended`, `counted`, `changed`, `later_stay` | `move_end` | [The answers to the move tool](#the-end-by-a-move) |
 | `no_reply_address` | `report`, `give_again`, `set_place`, `move_end` | The call names no address of the operator's or of the move tool's, so there is no answer |
-| `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again |
+| `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again, and `cause` says why |
 | `bad_request`, `no_request_id` | All | The form is wrong. Without a valid id there is no answer |
 | `not_sent` | All | No connection to answer on. Or an answer of no valid form, or a page whose connection was lost or made anew: in place of these the session hears `unavailable` |
+
+Only `unavailable`, `end_unavailable` and `no_place` have a `cause`, and no cause names a session:
+
+| Cause | What kept the call from a decision |
+| --- | --- |
+| `rights` | Its header with the session's rights is missing, cannot be read, or does not give the context of its subject |
+| `build` | The build of a NATS server is refused or cannot be read, as the case `build_refused` says |
+| `no_turn` | It waited too long behind others of its kind: 7 seconds for a sign-in, with its first reading in them, 1 second for another call of `list`, and the whole time of the call for the operator and the move tool |
+| `too_many` | The replica held as many calls of its kind as it takes |
+| `no_store_place` | None of the requests that a replica has at the stores for calls of its kind became free within a second |
+| `move` | The session's move is open, has no known state or has led it to the old path, or the record of the move cannot be read |
+| `other_writer` | Another writer was first each time, or the session's list was just being written |
+| `other_identity` | The log or a store is not the one of a moment before, or has lost its newest numbers, or the session's list or handover counts in another log |
+| `not_compared` | The log or a store is new, and the comparison of the lists, or fan-out, has not come to this session in it |
+| `private_projects` | The list of the private projects is not read, and the answer depends on it |
+| `no_answer` | A read or a write of a store got no answer, as one of a copy for which no server answers within 3 seconds, or which only another replica can read. Or the store had no leader, or the connection to it was lost |
+| `out_of_time` | The time of the whole call was over, which is 9 seconds, and 18 for `read`. Also a search that did not get past its first number |
+| `store_refused` | A store refused the read or the write, as a full log does, or is missing, or has other settings than it has to have |
+| `other` | None of these, such as a value that cannot be read, a record with no room for more, or a `read` that the stop of the replica cut off |
+
+Except in `read`, a store that never answers a read counts as `out_of_time` and not as `no_answer`, since one read may wait for 10 seconds, longer than the whole call.
+Where the first reading of a sign-in hangs, its 7 seconds end first, and it counts as `no_turn`.
 
 `envoy_catchup_own_record_timestamp_seconds` and `envoy_catchup_own_record_since_timestamp_seconds` describe one record that all replicas share, so they look well as long as one replica writes it.
 Whether a replica itself reaches the store shows in the newest of its `written` and `other_faster`.

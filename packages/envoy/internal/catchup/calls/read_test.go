@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
@@ -441,6 +442,9 @@ func TestHowFarAnAnswerReaches(t *testing.T) {
 			got, err := r.answer(row.viewer, row.page)
 			if row.stands {
 				require.ErrorIs(t, err, search.ErrNotMoved)
+				var again *lists.TryAgain
+				require.ErrorAs(t, err, &again)
+				require.Equal(t, lists.CausePrivateProjects, again.Cause)
 				return
 			}
 			require.NoError(t, err)

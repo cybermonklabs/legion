@@ -206,7 +206,7 @@ func (c *Calls) askLook(ctx context.Context, store *stores.Store, session, asks 
 			return ask.Status, err
 		}
 	}
-	return "", &lists.TryAgain{Why: "the look for the session changes again and again"}
+	return "", &lists.TryAgain{Why: "the look for the session changes again and again", Cause: lists.CauseOtherWriter}
 }
 
 func (c *Calls) putLook(ctx context.Context, store *stores.Store, session string, at stores.Record, look stores.Look) error {
@@ -243,7 +243,7 @@ func (c *Calls) changeNames(ctx context.Context, store *stores.Store, session st
 			return err
 		}
 	}
-	return &lists.TryAgain{Why: "the names of the replaced sessions change again and again"}
+	return &lists.TryAgain{Why: "the names of the replaced sessions change again and again", Cause: lists.CauseOtherWriter}
 }
 
 func (c *Calls) openNames(ctx context.Context, store *stores.Store, at lists.State, stated []string) (held mailrules.Names, err error) {

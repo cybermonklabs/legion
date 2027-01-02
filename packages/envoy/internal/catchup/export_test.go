@@ -74,6 +74,7 @@ func (s *Service) SeenOf(ctx context.Context, sid string) (mailrules.PresenceFac
 }
 
 var (
+	CauseOf       = causeOf
 	PresenceFacts = presenceFacts
 	ProgramsOf    = programsOf
 )
@@ -83,10 +84,11 @@ func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
 // FillMailParts takes each place of a mail part until release.
 func (s *Service) FillMailParts() (release func()) { return fill(s.mailPlaces) }
 
-func (s *Service) FillHeartbeatReads(ctx context.Context) (release func()) {
-	held := make([]stores.Place, 0, stores.ReadShares()[stores.HeartbeatMail])
+// FillReads takes each place of a kind of reads until release.
+func (s *Service) FillReads(ctx context.Context, kind stores.Kind) (release func()) {
+	held := make([]stores.Place, 0, stores.ReadShares()[kind])
 	for range cap(held) {
-		if place, err := s.requestPlaces.Take(ctx, stores.HeartbeatMail); err == nil {
+		if place, err := s.requestPlaces.Take(ctx, kind); err == nil {
 			held = append(held, place)
 		}
 	}

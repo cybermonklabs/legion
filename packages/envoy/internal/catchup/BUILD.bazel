@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "apart.go",
         "attendance.go",
+        "causes.go",
         "duties.go",
         "hand_on.go",
         "heartbeat.go",
@@ -43,6 +44,7 @@ go_library(
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/catchup/topics",
         "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/internal/session",
@@ -116,6 +118,7 @@ go_test(
         "receipt_live_test.go",
         "record_live_test.go",
         "record_places_live_test.go",
+        "refusal_cause_live_test.go",
         "renewal_live_test.go",
         "rig_test.go",
         "rights_live_test.go",
@@ -255,6 +258,7 @@ _LIVE_PARTS = {
         "TestAReceiptAboveTheNewestCopyIsRefused",
         "TestAReceiptMovesThePlaceOnceAndForward",
     ],
+    "refusals": ["TestEachRefusalIsCountedByItsCause"],
     "renewals": [
         "TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue",
         "TestARenewalWithASlowStoreIsNoBreak",

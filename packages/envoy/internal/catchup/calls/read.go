@@ -3,6 +3,7 @@ package calls
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -95,14 +96,14 @@ func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searc
 	reason := reasonFor(verdict)
 	switch {
 	case verdict.Later:
-		return StoredPage{}, nothing, &lists.TryAgain{Why: "the private projects are unread"}
+		return StoredPage{}, nothing, &lists.TryAgain{Why: "the private projects are unread", Cause: lists.CausePrivateProjects}
 	case reason != "":
 		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusRefused, Reason: reason, Instead: verdict.Instead}}, nothing, nil
 	}
 	question := search.Question{
 		Topic: request.Topic, Limit: int(request.Limit), Bytes: mailrules.AnswerMaxBytes,
 		Judge:     func(_ context.Context, subject string) search.Verdict { return r.judgeSubject(viewer, subject) },
-		JudgeText: func(_ context.Context, m search.Message) (search.Verdict, string) { return c.judgeText(viewer, m) },
+		JudgeText: func(_ context.Context, m search.Message) (search.Verdict, string) { return r.judgeText(viewer, m) },
 	}
 	if request.After != nil {
 		question.After = &search.Place{LogID: request.After.LogID, Seq: request.After.LogSeq}
@@ -112,7 +113,7 @@ func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searc
 	}
 	page, cleanup, err := searcher.Page(ctx, conns.Log, store, question)
 	if err != nil {
-		return StoredPage{Texts: page.Texts}, cleanup, &lists.TryAgain{Why: "the search has not moved", Err: err}
+		return StoredPage{Texts: page.Texts}, cleanup, r.notMoved(err)
 	}
 	if page.OtherLog {
 		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusOtherLog}}, cleanup, nil
@@ -131,6 +132,15 @@ type readCall struct {
 	caller  Caller
 	request native.SessionReadRequest
 	events  map[uint64]*ciEvent
+	unread  bool
+}
+
+func (r *readCall) notMoved(err error) error {
+	again := &lists.TryAgain{Why: "the search has not moved", Err: err}
+	if r.unread && errors.Is(err, search.ErrNotMoved) {
+		again.Cause = lists.CausePrivateProjects
+	}
+	return again
 }
 
 func (c *Calls) viewer(ctx context.Context, conns stores.Conns, store *stores.Store, caller Caller) (copies.Viewer, error) {
@@ -160,6 +170,7 @@ func (r *readCall) judgeSubject(viewer copies.Viewer, subject string) search.Ver
 	}
 	switch visible.JudgeSubject(viewer.Reader, viewer.Private, subject) {
 	case visible.NotNow:
+		r.unread = true
 		return search.Unknown
 	case visible.Withheld:
 		return search.Closed
@@ -212,10 +223,11 @@ func (c *Calls) storedTextFor(viewer copies.Viewer, message search.Message) (got
 	return storedText{first: first, frame: frame, shown: shown}, sight == seesText
 }
 
-func (c *Calls) judgeText(viewer copies.Viewer, message search.Message) (search.Verdict, string) {
-	text, known := c.storedTextFor(viewer, message)
+func (r *readCall) judgeText(viewer copies.Viewer, message search.Message) (search.Verdict, string) {
+	text, known := r.storedTextFor(viewer, message)
 	switch {
 	case !known:
+		r.unread = true
 		return search.Unknown, ""
 	case text.left != "":
 		return search.Closed, string(text.left)
@@ -294,6 +306,7 @@ func (r *readCall) answer(viewer copies.Viewer, page search.Page) (StoredPage, e
 			got, known = r.withEvent(viewer, page.LogID, message, got)
 		}
 		if !known {
+			r.unread = true
 			page = page.Before(message.Seq)
 			break
 		}
@@ -316,7 +329,7 @@ func (r *readCall) answer(viewer copies.Viewer, page search.Page) (StoredPage, e
 		answer = storedPage(page, messages, leaves)
 	}
 	if page.More && page.Reached <= r.begin(page) {
-		return StoredPage{}, &lists.TryAgain{Why: "the search has not moved", Err: search.ErrNotMoved}
+		return StoredPage{}, r.notMoved(search.ErrNotMoved)
 	}
 	return answer, nil
 }

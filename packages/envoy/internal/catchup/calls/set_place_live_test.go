@@ -210,3 +210,22 @@ func TestSetPlaceLeavesWhatItCannotJudge(t *testing.T) {
 		})
 	}
 }
+
+func TestACopyForWhichNoServerAnswersIsNamedSo(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const named, passed = "ses_a", "ses_b"
+	s.signIn(named, ownTopic)
+	s.signIn(passed, ownTopic)
+	s.holds(passed, nil)
+	silent := s.holds(named, nil)
+	require.NoError(t, s.js.DeleteMsg(native.MailboxStream, silent.Seq))
+	s.serversSay(silent.Seq, chains.Single{Found: chains.NoAnswer})
+	s.hasHandled(passed, silent)
+	_, err := s.refusalOf(s.replica, named, fullScope, named, silent.Seq)
+	require.ErrorIs(t, err, ErrCopyUnanswered)
+	for _, session := range []string{named, passed} {
+		_, err = s.placeSet(s.replica, session)
+		require.ErrorIs(t, err, ErrCopyUnanswered, session)
+	}
+}

@@ -97,7 +97,7 @@ func (r *logReads) awaitGroup(ctx context.Context, c clock.Clock, seq uint64, lo
 		}
 		return nil
 	case <-ctx.Done():
-		return &TryAgain{Why: "others wait for their lists too", Err: ctx.Err(), Crowded: true, Group: true}
+		return &TryAgain{Why: "others wait for their lists too", Err: ctx.Err(), Cause: CauseNoTurn, Crowded: true, Group: true}
 	}
 }
 

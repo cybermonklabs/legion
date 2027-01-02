@@ -92,6 +92,7 @@ func TestWhereTheCopyOfACIEventStands(t *testing.T) {
 			var again *lists.TryAgain
 			require.ErrorAs(t, err, &again)
 			require.Equal(t, "the copy that names the event is unread", again.Why)
+			require.Equal(t, row.found == chains.NoAnswer, errors.Is(err, ErrCopyUnanswered))
 		})
 	}
 }

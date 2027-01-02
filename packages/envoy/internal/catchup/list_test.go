@@ -273,11 +273,23 @@ func (b *bench) get(path string) (int, string) {
 func (b *bench) metric(t *testing.T, series string) float64 {
 	t.Helper()
 	_, body := b.get("/metrics")
-	found := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(series) + ` (\S+)$`).FindStringSubmatch(body)
-	require.Len(t, found, 2, "no sample of %s in\n%s", series, body)
-	value, err := strconv.ParseFloat(found[1], 64)
-	require.NoError(t, err)
-	return value
+	return sampled(t, body, series)
+}
+
+func sampled(t *testing.T, body, series string) (sum float64) {
+	t.Helper()
+	pattern := regexp.QuoteMeta(series)
+	if open, labelled := strings.CutSuffix(series, "}"); labelled {
+		pattern = regexp.QuoteMeta(open) + `(?:,cause="[a-z_]+")?}`
+	}
+	samples := regexp.MustCompile(`(?m)^`+pattern+` (\S+)$`).FindAllStringSubmatch(body, -1)
+	require.NotEmpty(t, samples, "no sample of %s in\n%s", series, body)
+	for _, sample := range samples {
+		value, err := strconv.ParseFloat(sample[1], 64)
+		require.NoError(t, err)
+		sum += value
+	}
+	return sum
 }
 
 func (b *bench) awaitMetric(t *testing.T, series string, want float64) {
@@ -286,6 +298,15 @@ func (b *bench) awaitMetric(t *testing.T, series string, want float64) {
 		got := b.metric(t, series)
 		return got, got == want
 	})
+}
+
+func TestTheWordOfARefusalIsThatOfItsError(t *testing.T) {
+	t.Parallel()
+	for err, word := range map[error]lists.Cause{
+		lists.ErrOtherStore: lists.CauseOtherIdentity, calls.ErrTwoLogs: lists.CauseOtherIdentity, calls.ErrCopyUnanswered: "no_answer",
+	} {
+		require.Equal(t, word, catchup.CauseOf(t.Context(), err), err)
+	}
 }
 
 func (b *bench) listed(t *testing.T, outcome string) float64 {
