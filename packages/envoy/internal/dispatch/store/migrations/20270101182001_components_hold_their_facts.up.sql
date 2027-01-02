@@ -14,7 +14,7 @@
 -- Every writer of either table, in both releases, locks the source's row of architecture_sources before it writes, and an import
 -- locks the rows of all the project's sources. So no two transactions write the facts of one component at a time.
 --
--- The triggers end in the release whose rollback floor is this one. component_facts goes in the release after it.
+-- The triggers and component_facts go in a release whose rollback floor is this one.
 --
 -- Locks, to the commit: SHARE ROW EXCLUSIVE on both tables, taken together at once or not at all. Reads go on. Production held
 -- 166 components on 1 January 2027.

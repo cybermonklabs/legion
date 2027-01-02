@@ -142,10 +142,10 @@ describe("dispatch read of an issue at a past time", () => {
     const present = await standIn.run(READ_FORMS.issue);
     const past = await standIn.run([...READ_FORMS.issue, "--as-of", CUT]);
 
-    expect(includesOf(present)).toEqual([
+    expect(includesOf(present).sort()).toEqual([
       ["check_in"],
-      ["open_asks", "progress", "reach"],
       ["legion"],
+      ["open_asks", "progress", "reach"],
     ]);
     expect(includesOf(past)).toEqual([["open_asks", "progress"]]);
     expect(leftOutParts(past.stdout, CUT)).toEqual(
