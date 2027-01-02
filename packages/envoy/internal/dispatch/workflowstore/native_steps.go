@@ -16,8 +16,9 @@ type RecordedStepPass struct {
 	At, ClosedAt *time.Time
 }
 
-// IssueNativeSteps answers the runs that the page shows of the issue's attempts that the reader may
-// see, numbered as IssueNativeRuns numbers them. IssueStepsByWriter reads the runs that step nodes hold.
+// IssueNativeSteps answers the issue's attempts that the reader may see, numbered as IssueNativeRuns
+// numbers them. IssueStepsByWriter reads the runs that step nodes hold, and OverNodes makes of both the
+// runs that the page shows.
 func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]StepRead, error) {
 	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = $1`, issue)
 	if err != nil {
@@ -85,6 +86,9 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 		return err
 	}
 	for _, run := range nativeRuns(stored, plans[w.Issue].Versions) {
+		if !run.begun() {
+			continue
+		}
 		if at := slices.IndexFunc(nodes, func(node StepRead) bool { return node.ID == run.ID }); at >= 0 {
 			attempt := run.Attempt
 			run = OverNode(nodes[at], run)

@@ -1412,6 +1412,9 @@ func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
 		{"the start that reported names no agent", []seededLaunch{{session: "one", agent: new(""), ended: first}, {session: "two", ended: second}},
 			&seededReport{launch: 1, decision: report.TaskPass}, 1, 0, first, false},
 		{"an import brought the run, whose start was retired with no end time", []seededLaunch{{session: "one", retired: true}}, nil, 1, 1, nil, true},
+		{"an import brought the run, whose only start ended with no session", []seededLaunch{{agent: new(""), ended: first}}, nil, 1, 0, first, true},
+		{"an import brought the run, whose only start goes on with no session", []seededLaunch{{}}, nil, 1, 0, nil, true},
+		{"an import brought the run, which its task let go before any start", nil, nil, 1, 0, nil, true},
 	}
 	issues, keys := make([]seededIssue, len(rows)), make([]string, len(rows))
 	for i := range rows {

@@ -141,7 +141,7 @@ func plansStatement(listed, counts, visible string) string {
 				) end as history,
 				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
 				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check,
-				null::text as agent, null::boolean as stopped
+				null::text as agent, null::boolean as stopped, null::boolean as started
 			from listed l
 			cross join lateral (
 				select t.from_kind, t.from_id
@@ -160,12 +160,12 @@ func plansStatement(listed, counts, visible string) string {
 			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
 				a.task_key, coalesce(accepted.at, shown.ended_at),
 				(p.attributes->>'` + AttributeGeneration + `')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check,
-				shown.agent_key, r.id is null and shown.retired
+				shown.agent_key, r.id is null and coalesce(shown.retired, true), coalesce(shown.started, false)
 			from listed l
 			join workflow_task_attempts a on a.issue_key = l.key and ` + native + `
 			left join workflow_run_reports r on ` + plansStandingReport + `
-			join lateral (
-				` + ShownLaunch("shown.agent_key, shown.ended_at, shown.retired", "a.issue_key", "a.id", "r.launch") + `
+			left join lateral (
+				` + shownOrNewestLaunch("shown.agent_key, shown.ended_at, shown.retired, "+LaunchStarted("shown")+" as started", "a.issue_key", "a.id", "r.launch") + `
 			) shown on true
 			left join lateral (
 				select min(e.created_at) as at
@@ -174,10 +174,11 @@ func plansStatement(listed, counts, visible string) string {
 					and e.payload->>'receipt' = r.id::text and e.payload->>'run' = a.id::text
 			) accepted on true
 			left join workflow_nodes p on p.kind = '` + KindPlan + `' and p.id = a.plan_id
+			where shown.started or coalesce(shown.retired or shown.ended_at is not null, ` + taskLetGo + `)
 		)
 		select ` + counts + `,
 			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at, n.history,
-			n.task_key, n.ended_at, n.generation, n.decision, n.rating, n.rating_reason, n.fix_check, n.agent, n.stopped
+			n.task_key, n.ended_at, n.generation, n.decision, n.rating, n.rating_reason, n.fix_check, n.agent, n.stopped, n.started
 		from (values (1)) as answer (one)
 		left join (listed l left join records n on n.issue = l.key) on true
 		order by l.closed_at desc, l.key
@@ -207,9 +208,9 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 		var closed, made, ended *time.Time
 		var attributes, madeBy, selectionTuples []byte
 		var generation, rating *int64
-		var stopped *bool
+		var stopped, started *bool
 		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made,
-			&selectionTuples, &taskKey, &ended, &generation, &decision, &rating, &ratingReason, &fixCheck, &agent, &stopped); err != nil {
+			&selectionTuples, &taskKey, &ended, &generation, &decision, &rating, &ratingReason, &fixCheck, &agent, &stopped, &started); err != nil {
 			return PlansRead{}, err
 		}
 		if key == nil {
@@ -243,7 +244,7 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 			}
 			last.plans = append(last.plans, planHistory{node: current, selections: selections})
 		case *kind == projectPlansAttempt:
-			last.attempts = append(last.attempts, attemptFrom(*id, *taskKey, made, ended, generation, decision, rating, ratingReason, fixCheck, agent, stopped))
+			last.attempts = append(last.attempts, attemptFrom(*id, *taskKey, made, ended, generation, decision, rating, ratingReason, fixCheck, agent, stopped, *started))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -317,7 +318,7 @@ func (issue *IssuePlan) addRun(run StepRead) {
 }
 
 func attemptFrom(id, taskKey string, started, ended *time.Time, generation *int64, decision *string, rating *int64,
-	reason, fixCheck, agent *string, stopped *bool) StepRead {
+	reason, fixCheck, agent *string, stopped *bool, began bool) StepRead {
 	text := func(value *string) string {
 		if value == nil {
 			return ""
@@ -336,6 +337,9 @@ func attemptFrom(id, taskKey string, started, ended *time.Time, generation *int6
 	}
 	if stopped != nil && *stopped {
 		run.Result = ResultStopped
+	}
+	if began {
+		run.Starts = []RunStart{{EndedAt: ended}}
 	}
 	return run
 }
