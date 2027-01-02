@@ -25,13 +25,24 @@ func decisionOf(t *testing.T, login, key string, body map[string]any) *http.Requ
 	return request
 }
 
+func decidedIn(t *testing.T, rig *testserver.PrivateProjectRig, project string) decided {
+	t.Helper()
+	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues",
+		map[string]string{"project": project, "title": t.Name(), "spec": "A spec.\n"}, apitest.BrokerTestPerson)
+	apitest.RequireTaken(t, "create an issue in "+project, created, http.StatusCreated)
+	issue := apitest.DecodeBody[struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created)
+	return decided{handler: rig.Handler, database: rig.Database, issue: issue.Key, spec: issue.PrimaryArtifactID}
+}
+
 func TestAHiddenDecisionIsRefusedAsOneThatIsNotThere(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.PrivateTestProject, "A hidden decision", "A spec.\n")
-	d := decided{handler: rig.Handler, database: rig.Database, issue: issue.Key, spec: issue.PrimaryArtifactID}
+	d := decidedIn(t, rig, apitest.PrivateTestProject)
 	given := requireDecided(t, "the hidden review", d.send(t, d.body(t, "changes_requested", nil)), http.StatusCreated)
-	question := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which option?")
+	question := testserver.OpenAskAs(t, rig.Handler, d.issue, "session-asking", "Which option?")
 	rig.MakePrivate(t)
 	before := d.written(t)
 	for _, c := range []struct {
@@ -66,15 +77,15 @@ func TestAHiddenDecisionIsRefusedAsOneThatIsNotThere(t *testing.T) {
 func TestAKeptDecisionIsReadOnlyWhileItsCallerSeesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.PrivateTestProject, "A kept decision", "A spec.\n")
-	question := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asking", "Which option?")
+	d := decidedIn(t, rig, apitest.PrivateTestProject)
+	question := testserver.OpenAskAs(t, rig.Handler, d.issue, "session-asking", "Which option?")
 	for _, c := range []struct {
 		key, code string
 		body      map[string]any
 	}{
 		{"a-kept-answer", "ASK_NOT_FOUND", map[string]any{"outcome": "answered", "ask": question, "expected_edited_at": nil, "text": "The kept words."}},
 		{"a-kept-review", "ARTIFACT_NOT_FOUND", map[string]any{"outcome": "changes_requested", "reason": "The kept words.",
-			"artifacts": []map[string]any{{"id": issue.PrimaryArtifactID, "version": 1}}}},
+			"artifacts": []map[string]any{{"id": d.spec, "version": 1}}}},
 	} {
 		requireDecided(t, c.key, rig.Serve(decisionOf(t, "bob", c.key, c.body)), http.StatusCreated)
 		defer func() {
@@ -120,10 +131,9 @@ func TestOneDecisionSentTwiceAtOnceIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, key string
-		want      map[int]int
+		other     int
 	}{
-		{"without a key", "", map[int]int{http.StatusCreated: 1, http.StatusOK: 1}},
-		{"under one key", "one-decision-twice", map[int]int{http.StatusCreated: 2}},
+		{"without a key", "", http.StatusOK}, {"under one key", "one-decision-twice", http.StatusConflict},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -142,9 +152,13 @@ func TestOneDecisionSentTwiceAtOnceIsWrittenOnce(t *testing.T) {
 			for _, response := range responses {
 				statuses[response.Code]++
 			}
-			for status, count := range c.want {
-				if statuses[status] != count {
-					t.Fatalf("the two answers are %s and %s, want statuses %v", responses[0].Body, responses[1].Body, c.want)
+			// The second request under a key is refused while the first one runs, and gets its answer once that has ended.
+			if created := statuses[http.StatusCreated]; created == 0 || created+statuses[c.other] != 2 || created == 2 && c.key == "" {
+				t.Fatalf("the two answers are %d %s and %d %s, want one 201 and one %d", responses[0].Code, responses[0].Body, responses[1].Code, responses[1].Body, c.other)
+			}
+			for _, response := range responses {
+				if response.Code == http.StatusConflict {
+					requireAnswerRefused(t, "the second request under the key", response, http.StatusConflict, contracts.IdempotencyKeyInFlight)
 				}
 			}
 			if reviews := apitest.ListReviews(t, handler, d.spec); len(reviews) != 1 {
@@ -177,6 +191,8 @@ func TestAPersonNamedInADecisionIsTold(t *testing.T) {
 func TestADecisionRecordsItsSessionAndTokenAsTheOldRoutesDo(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	old := newDecided(t, rig.Handler, rig.Database, "")
+	now := old
 	personal := "Bearer " + testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson)
 	recorded := func(ask string) string {
 		t.Helper()
@@ -199,7 +215,8 @@ func TestADecisionRecordsItsSessionAndTokenAsTheOldRoutesDo(t *testing.T) {
 			return apitest.BrokerRequest(t, method, path, body, personal, "")
 		}},
 	} {
-		old, now := newDecided(t, rig.Handler, rig.Database, "question"), newDecided(t, rig.Handler, rig.Database, "question")
+		old.ask = testserver.OpenAskAs(t, rig.Handler, old.issue, "session-asking", "Which option?")
+		now.ask = testserver.OpenAskAs(t, rig.Handler, now.issue, "session-asking", "Which other option?")
 		apitest.RequireTaken(t, "the old route for "+c.name, rig.Serve(c.request(http.MethodPut, "/api/v2/asks/"+old.ask+"/state",
 			map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil})), http.StatusOK)
 		requireDecided(t, "the decision of "+c.name, rig.Serve(c.request(http.MethodPost, answersRoute, now.body(t, "answered", nil))), http.StatusCreated)

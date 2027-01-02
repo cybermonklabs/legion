@@ -379,6 +379,38 @@ func TestTheCorrectionOfAnApprovalIsThePersonsOwn(t *testing.T) {
 	}
 }
 
+func TestAnApproveOnlyTokenApprovesAndAnswersNoQuestion(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"", "a-key-of-the-token"} {
+		for _, c := range []struct{ on, outcome string }{
+			{"question", "answered"}, {"question", "declined"}, {"request", "approved"}, {"", "changes_requested"},
+		} {
+			t.Run(strings.TrimSpace(c.outcome+" "+key), func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+				d := newDecided(t, rig.Handler, rig.Database, c.on)
+				request := rig.Caller.Presenting(t, http.MethodPost, answersRoute, rig.ApproveOnly, d.body(t, c.outcome, nil))
+				if key != "" {
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				}
+				before := d.written(t)
+				response := rig.Serve(request)
+				if c.on != "question" {
+					requireDecided(t, "the approve-only token's "+c.outcome, response, http.StatusCreated)
+					return
+				}
+				requireAnswerRefused(t, "the approve-only token's "+c.outcome, response, http.StatusForbidden, "APPROVE_ONLY_TOKEN")
+				if after := d.written(t); after != before {
+					t.Fatalf("the refusal wrote %s, want %s", after, before)
+				}
+				if kept := apitest.RequestKeysNaming(t, rig.Database, key); len(kept) != 0 {
+					t.Fatalf("the refusal is kept under the person's key: %v", kept)
+				}
+			})
+		}
+	}
+}
+
 func TestAnApproveOnlyTokenReadsNoKeptAnswerToAQuestion(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})

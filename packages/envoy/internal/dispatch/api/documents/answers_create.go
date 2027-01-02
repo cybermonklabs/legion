@@ -37,7 +37,7 @@ func bindCreateAnswer(server func() *core.Server) routing.Binding {
 		return given, answerRefusal(err)
 	}, routing.Hooks{
 		AuthorizeRequestKey: func(_ context.Context, request *routing.Request) error {
-			person, err := personOf(request.Callers)
+			credential, err := credentialOf(request.Callers)
 			if err != nil {
 				return err
 			}
@@ -47,7 +47,7 @@ func bindCreateAnswer(server func() *core.Server) routing.Binding {
 					return nil
 				}
 			}
-			return refuseApproveOnlyOutcome(person.Credential, outcome)
+			return refuseApproveOnlyOutcome(credential, outcome)
 		},
 		AuthorizeStoredSuccess: func(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
 			var given answers.GivenAnswer
@@ -63,12 +63,13 @@ func bindCreateAnswer(server func() *core.Server) routing.Binding {
 	})
 }
 
-func personOf(callers routing.Callers) (model.Actor, error) {
-	person, err := callers.Person()
+// credentialOf is the credential that the route's gate admitted. The acting person of routing.Callers has none.
+func credentialOf(callers routing.Callers) (*model.Credential, error) {
+	admitted, _, err := callers.Admitted()
 	if err != nil {
-		return model.Actor{}, err
+		return nil, err
 	}
-	return person.(model.Actor), nil
+	return admitted.(model.Actor).Credential, nil
 }
 
 func refuseApproveOnlyOutcome(credential *model.Credential, outcome string) error {
@@ -80,12 +81,14 @@ func refuseApproveOnlyOutcome(credential *model.Credential, outcome string) erro
 }
 
 func (s *Server) createAnswer(ctx context.Context, in *answers.CreateInput) (*answers.CreateOutput, error) {
-	person, err := personOf(in.Callers())
+	person, err := in.Callers().Person()
 	if err != nil {
 		return nil, err
 	}
-	credential := person.Credential
-	person.Credential = nil
+	credential, err := credentialOf(in.Callers())
+	if err != nil {
+		return nil, err
+	}
 	if err := refuseApproveOnlyOutcome(credential, in.Body.Outcome); err != nil {
 		return nil, err
 	}
@@ -98,7 +101,7 @@ func (s *Server) createAnswer(ctx context.Context, in *answers.CreateInput) (*an
 	if err := s.seeDecided(ctx, in.Callers(), &act); err != nil {
 		return nil, err
 	}
-	writer, session, err := apiform.ActingSession(ctx, person, in.Body.Actor, core.MayNameSessionIn(s.Database()))
+	writer, session, err := apiform.ActingSession(ctx, person.(model.Actor), in.Body.Actor, core.MayNameSessionIn(s.Database()))
 	if err != nil {
 		return nil, err
 	}
