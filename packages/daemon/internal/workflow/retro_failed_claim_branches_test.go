@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tests here hold that a failed claim ends the open retro it works whatever else its failure holds: an
-// architect's failure (the owner's retro), the close of a production check, and the loss of a phase step all still
-// follow the retro's end. Where the retro's agent is not the one the close or the merge names in these fixtures, the
-// test names it on the retro's row, as retroAgent names it in the plan the comment gives.
-
-// failedAs is the failure fact the daemon writes for token (intake.ClaimFailedOf), which names role's own claim "".
 func failedAs(token claim.Token, tree, issue string, role claim.Role, cause supervise.FailureCause) intake.ClaimFailed {
 	return intake.ClaimFailedOf(supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		State: supervise.StateFailed, Failure: "the claim failed", FailureCause: cause}, supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2})
 }
 
-// openTaskRetro opens the retro of task on issue's run, as giveRetroBesideMerge opens it, on agent.
 func openTaskRetro(t *testing.T, pool *pgxpool.Pool, issue record.Issue, task string, agent claim.Token, at time.Time) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

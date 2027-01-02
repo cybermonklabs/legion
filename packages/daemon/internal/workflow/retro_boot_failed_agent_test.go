@@ -58,7 +58,6 @@ func TestABootEndsTheOpenRetroOfAnAgentWhoseClaimFailedWithNoStartQueued(t *test
 						and opened_at is not null`, agent); err != nil {
 						return err
 					}
-					// handRetroTask queues an owner's retro start under the retro's role with the owner named in full.
 					if _, err := tx.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = 'LEGION-209'
 						and payload->>'op' = 'start' and payload->>'retroRun' is null`); err != nil {
 						return err
@@ -81,7 +80,6 @@ func TestABootEndsTheOpenRetroOfAnAgentWhoseClaimFailedWithNoStartQueued(t *test
 					t.Fatalf("UNKNOWN: the run_retros row = %+v (found %t), want the retro open on the owner's claim %s", row, found, agent)
 				}
 			}
-			// As an earlier release left it: the claim's state moved, and no fact ended the retro.
 			if tc.owner {
 				seedRunClaim(t, r.pool, "LEGION-209", claim.RoleArchitect, 3, tc.state, "ses-owner")
 			} else {
@@ -118,7 +116,6 @@ func TestABootEndsTheOpenRetroOfAnAgentWhoseClaimFailedWithNoStartQueued(t *test
 	}
 }
 
-// retroEnd names how a retro row stands: open, or when, how and by what it ended.
 func retroEnd(row runRetroRow) string {
 	if row.ended == nil {
 		return fmt.Sprintf("open=%t", row.open())

@@ -22,7 +22,6 @@ func TestARetroAfterACloseOnAnAgentWhoseClaimAlreadyFailedEndsAtTheClose(t *test
 		startQueued bool
 		wantEnded   bool
 	}{
-		// The store keeps an exhausted claim as failed, so "failed" stands for both.
 		{name: "the agent's claim is failed", state: "failed", wantEnded: true},
 		{name: "the control: the agent's claim is queued", state: "queued"},
 		{name: "the control: the agent's claim is failed with its retro start still queued", state: "failed", startQueued: true},
@@ -39,7 +38,6 @@ func TestARetroAfterACloseOnAnAgentWhoseClaimAlreadyFailedEndsAtTheClose(t *test
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Retro)
 			seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, tc.state, "ses-implementer")
 			if !tc.startQueued {
-				// The start of the retro phase was delivered, as it is for a claim that ran and has since failed.
 				if _, err := r.pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = 'LEGION-209'
 					and payload->>'op' = 'start'`); err != nil {
 					t.Fatal(err)

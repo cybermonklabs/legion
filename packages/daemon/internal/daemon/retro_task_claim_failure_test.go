@@ -135,10 +135,6 @@ type failedRetroAgentRig struct {
 	agent   claim.Token
 }
 
-// newFailedRetroAgentRig starts a root's run as the phase walk does, with role's own claim holding a task launch or
-// not. With closed set, the engine's close of the done issue opens the retro after the close on the implementer's own
-// claim; for an architect, the retro is then the owner's, on the architect's claim, as retroAgent names it for a merging
-// task with no implementation step (workflow's TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer).
 func newFailedRetroAgentRig(t *testing.T, role claim.Role, taskLaunch, closed bool) *failedRetroAgentRig {
 	t.Helper()
 	ctx := context.Background()
@@ -197,9 +193,6 @@ func newFailedRetroAgentRig(t *testing.T, role claim.Role, taskLaunch, closed bo
 	return r
 }
 
-// failTheAgent brings the retro's agent up through its supervisor and ends its pod in a turn, which exhausts the
-// claim. With live set, the claim's durable states reach the workflow as the daemon wires them, with its task
-// custody read.
 func (r *failedRetroAgentRig) failTheAgent(live bool) supervise.Claim {
 	r.t.Helper()
 	if live {
@@ -227,8 +220,6 @@ func (r *failedRetroAgentRig) failTheAgent(live bool) supervise.Claim {
 			r.t.Fatalf("bring the retro's agent into a turn: handle %T: %v", ev, err)
 		}
 	}
-	// An architect's claim spends no launch budget and relaunches after its pod ends (supervise's exhausts), so it
-	// fails by a session conflict, one of the ends an architect's claim has.
 	end, want := supervise.Event(supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now(),
 	}}), supervise.StateExhausted
@@ -247,7 +238,6 @@ func (r *failedRetroAgentRig) failTheAgent(live bool) supervise.Claim {
 	return failed
 }
 
-// workerDied counts the worker-died notices the workflow queued for the rig's issue.
 func (r *failedRetroAgentRig) workerDied() int {
 	r.t.Helper()
 	var n int
@@ -366,13 +356,9 @@ func TestABootEndsTheRetroAnEarlierReleaseLeftOpenOnAFailedClaim(t *testing.T) {
 			if before.ended {
 				t.Fatalf("the retro is %+v after the earlier release applied its agent's failure, want it open", before)
 			}
-			// The daemon's supervisor keeps its claims in Postgres, where the workflow's boot reads them. This rig's
-			// supervisor keeps them in memory (outboxClaimStore), so the test stores the failed claim as the daemon's
-			// store does.
 			if _, err := r.st.PutClaim(r.ctx, failed); err != nil {
 				t.Fatalf("store the failed claim %s as the daemon's store does: %v", r.agent, err)
 			}
-			// The earlier release's outbox delivered the start of the retro after the close long ago.
 			if _, err := r.st.Pool().Exec(r.ctx, `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
 				custodyTestIssue); err != nil {
 				t.Fatal(err)
@@ -452,7 +438,6 @@ func TestAFailureWhoseTaskCustodyTheDaemonCannotReadWaitsForTheBootReplay(t *tes
 			r := newFailedRetroAgentRig(t, claim.RoleArchitect, false, true)
 			died := r.workerDied()
 			failed := r.failTheAgent(false)
-			// Only the custody read fails: the claim's retro still reads as open at its failure.
 			restore := breakTaskCustodyRead(t, r.ctx, r.st, failed.Token, tc.store)
 			logged := &testlog.Buffer{}
 			log := slog.New(slog.NewJSONHandler(logged, nil))
@@ -535,8 +520,6 @@ func TestAWorkingClaimWhoseTaskCustodyTheDaemonCannotReadIsLogged(t *testing.T) 
 	}
 }
 
-// breakTaskCustodyRead makes the task custody read of token fail until the returned func restores it: with storeFails
-// set, as the store fails (storeFailure: the table is missing), and otherwise with an error of another kind.
 func breakTaskCustodyRead(t *testing.T, ctx context.Context, st *store.Store, token claim.Token, storeFails bool) func() {
 	t.Helper()
 	pool := st.Pool()

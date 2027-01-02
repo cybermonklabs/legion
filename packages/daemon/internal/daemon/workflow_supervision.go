@@ -37,8 +37,6 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 	w.terminalOf(c, state, false)
 }
 
-// terminalOf applies c's terminal fact live. With custody set, c holds a task launch, and its failure reaches the
-// workflow only to end the open retro c works (failsAnOpenRetro): the fact is marked RetroOnly.
 func (w *workflowRuntime) terminalOf(c supervise.Claim, state supervise.ClaimState, custody bool) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	f := terminalFact(c, state)
@@ -49,8 +47,6 @@ func (w *workflowRuntime) terminalOf(c supervise.Claim, state supervise.ClaimSta
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 
-// terminalUnapplied settles c's terminal fact that the daemon could not apply for cause, as a fact that fails to apply
-// live: a store failure stops the daemon, and another cause leaves the fact unapplied with an alert.
 func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
@@ -69,9 +65,6 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 	custody, err := w.taskClaimCustody(c, state)
 	if err != nil {
-		// The terminal fact of a claim whose task custody the daemon could not read is not applied, as one that fails to
-		// apply is not (terminalUnapplied), and the boot replay reads the custody again. A state with no terminal fact
-		// has only the log.
 		if state == supervise.StateReady || supervise.IsGone(state) {
 			w.terminalUnapplied(pg.Worker(context.Background(), pg.ClassSupervise), c, state, err)
 		} else {
@@ -90,11 +83,6 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 }
 
-// failsAnOpenRetro reads whether a claim in task custody failed as the agent of an open retro of its issue.
-// The daemon leaves the terminal facts of such claims to their task observation, but only the claim's ClaimFailed ends
-// the retro (workflow's endRetroOfFailedClaim), so that fact still reaches the workflow, marked RetroOnly. The
-// claim can be both: the retro after the close runs on the implementer's own claim (retroAgent), which an implementer
-// task launches on too, and an owner's retro runs on the owner's claim, which an owner's step launches on.
 func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.ClaimState) bool {
 	if !supervise.IsGone(state) || !mayEndRetro(c) || w.bootStore == nil || w.life == nil {
 		return false
@@ -102,20 +90,16 @@ func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.Cl
 	ctx := pg.Worker(w.life, pg.ClassSupervise)
 	open, err := w.bootStore.OpenRetroAgents(ctx, []claim.Token{c.Token})
 	if err != nil {
-		// The fact stays unapplied, as one that fails to apply does: an alert names it, and the boot replay reads it again.
 		w.terminalUnapplied(ctx, c, state, fmt.Errorf("read whether the failed claim in task custody works an open retro: %w", err))
 		return false
 	}
 	return worksOpenRetro(open, c)
 }
 
-// mayEndRetro says whether c names an issue whose open retros it could work.
 func mayEndRetro(c supervise.Claim) bool {
 	return c.Issue != ""
 }
 
-// worksOpenRetro says whether an open retro of c's issue names c as its agent. The workflow weighs when the retro
-// opened against c's failure, and the start queued for c (endRetrosOfGoneAgent).
 func worksOpenRetro(open map[store.RetroAgent]time.Time, c supervise.Claim) bool {
 	_, found := open[store.RetroAgent{Issue: c.Issue, Agent: c.Token}]
 	return found && mayEndRetro(c)

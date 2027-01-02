@@ -243,8 +243,6 @@ func TestAFailedClaimEndsOnlyItsOwnTasksRetro(t *testing.T) {
 		t.Fatalf("after both failed claims, ends %+v and ratings %+v; want b stopped after a with no rating", ends, ratings)
 	}
 	issueStandsIn(t, r.pool, key, phase.Merging)
-	// The claims work only the retros beside the merge, so their failures lose no step of the issue: no WorkerLost, whose
-	// worker-died notice follows each one the engine requests.
 	if died := noticesOfKind(t, r.pool, key, "worker-died"); len(died) != 0 {
 		t.Fatalf("the failed claims of the retros beside the merge told the worker-died notices %+v; want none", died)
 	}

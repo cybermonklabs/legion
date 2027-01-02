@@ -86,8 +86,6 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		applied = facts.applied()
 		return len(applied) > 0
 	})
-	// The fact names the claim's failure time, which the workflow weighs against the time a retro opened. The clock's
-	// monotonic reading does not travel, so the time is compared as a time, and the rest of the fact exactly.
 	if len(applied) != 1 || !applied[0].FailedAt.Equal(failed.FailedAt) {
 		t.Fatalf("the workflow was told %+v, want one fact that names the failure time %s of the claim", applied, failed.FailedAt)
 	}

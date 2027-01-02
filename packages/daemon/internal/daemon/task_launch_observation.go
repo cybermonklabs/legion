@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// taskClaimCustody reads whether the task custody holds the claim, and returns the error of a custody it could not
-// read. When the claim stands in state out of its work, it wakes the task claim's slot, or the outside tasks of the
-// claim's team that the custody does not hold.
 func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if c.Issue == "" || w.bootStore == nil || w.life == nil {
 		return false, nil
