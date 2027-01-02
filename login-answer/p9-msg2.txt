@@ -1,0 +1,4 @@
+feat(envoy): the login's program answers the broker's questions for a mail path (INFRA-9351)
+
+The bodies of the three questions, the program's answers from its own store,
+and the broker's client for them. Nothing asks yet.

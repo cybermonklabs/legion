@@ -1,0 +1,45 @@
+## Outcome
+
+A service that signs in at the NATS hub no longer waits behind the sessions that sign in at the same moment.
+
+## Why
+
+INFRA-9351. When everybody signs in at once, for example after an outage, the services should be back first: the sessions need them. So services sign in beside the sessions, not behind them.
+
+## Change
+
+- **The auth service has two rooms** (`internal/cipher/natscallout/queue.go`). One is for sessions and for requests without a credential, the other for services, ClickHouse and the operator. Each room has the bounds that the one room had.
+- **A request is unsealed before it waits for a decision.** Only then the auth service knows who asks. As many requests are unsealed at once as the process has processors. That takes time, but asks no database and no other program. A request whose time runs out first is unsealed at once, so that it can be refused with its reason.
+- **The signature is checked in the room,** once the request has its place. What is read before that chooses the room and nothing else. The decision reads only what was checked.
+- **The time of a request counts from its arrival,** also while it waits to be unsealed.
+- **A full room refuses its own kind alone.** The refusal keeps its label, `waiting_bound`, and its text names the room.
+- **The heartbeat takes a place in each room.** So a process whose services all hang does not look alive.
+
+No right changes, and no setting or table does. The same people and services get in.
+
+## Contract change census
+
+| Contract | Written by | Read by | What the reader needs |
+| --- | --- | --- | --- |
+| The text of a refusal at a full room, which now names the room | the auth service | the operator, in the broker's log | nothing. The label `waiting_bound` is the same |
+| `broker_nats_callout_decisions_total` with `waiting_bound`, and `broker_nats_callout_dropped_total` with `past_bounds`: both now count per room | the auth service | dashboards and alerts | nothing. Names and labels are the same. The guide says what they count now. `past_bounds` also counts a request past the 2,048 that may wait to be unsealed |
+
+**Load:** for each set of NATS servers, one process may have twice as many decisions in hand as before, 64 in each room. It may hold 6,144 waiting requests of at most 32 KiB each, so 192 MiB at worst: 2,048 that wait to be unsealed, and 2,048 in each room. The sizes of its database pools stay. Of the login's database a service's decision reads who has ended and the writer hold, and reads of the same kind already go together.
+
+**The way back:** the release before. Nothing stored changes.
+
+## Not proven
+
+- No run at production's size has this head yet.
+- This change touches no other reason for a refusal.
+
+## Verification
+
+Every test ran on the build machines, with a real NATS server.
+
+- **At this head, 28 of 28 pass** (run `20270102T115307Z-a1bd3aa15142-6f78`): all of `natscallout`, the reference of the broker's settings and series, vet, Gazelle and the change entries. Each stored fault of `packages/envoy` still applies.
+- **Each new test fails with four faults in the code** (run `20270102T122323Z-f2fd80c46a1d-9786`): one room for both, no bound for the requests that wait to be unsealed, a wait for that which outlasts the time of the request, and no check of the signature.
+- **The three stored faults of this change are each caught** by the tests that they name (run `20270102T115925Z-a1bd3aa15142-123b`, `airlock-mutants.sh`). `nats-login-one-room-for-both` is new.
+
+Chain: none. It stands on `main` alone.
+Checks: `dispatch results --issue INFRA-9351`, at `@HEAD@`.

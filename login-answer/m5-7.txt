@@ -1,0 +1,4 @@
+refactor(envoy): hold the login's package apart from the token service
+
+A lint rule refuses an import of the token service, its store or the API in
+internal/cipher/natslogin, and ARCHITECTURE.md says what the package is for.

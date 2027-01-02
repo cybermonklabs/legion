@@ -1,0 +1,42 @@
+ M docs/site/src/content/docs/broker/operate.md
+ M packages/envoy/cmd/cipher-refgen/testdata/refusals.json
+ M packages/envoy/cmd/cipherd/login_database.go
+ M packages/envoy/cmd/cipherd/login_database_live_test.go
+ M packages/envoy/cmd/cipherd/main.go
+ M packages/envoy/infra/docs/nats-hub.md
+ M packages/envoy/internal/cipher/api/BUILD.bazel
+ M packages/envoy/internal/cipher/api/api_test.go
+ M packages/envoy/internal/cipher/api/handlers_introspect.go
+ M packages/envoy/internal/cipher/api/introspect_limit_test.go
+ M packages/envoy/internal/cipher/api/limits.go
+ M packages/envoy/internal/cipher/api/other_issuer_test.go
+ M packages/envoy/internal/cipher/api/routes_table.go
+ M packages/envoy/internal/cipher/api/server.go
+ M packages/envoy/internal/cipher/api/token_answer_routes.go
+ M packages/envoy/internal/cipher/config/BUILD.bazel
+ M packages/envoy/internal/cipher/config/config.go
+ M packages/envoy/internal/cipher/logindb/logindb.go
+ M packages/envoy/internal/cipher/logindb/logindb_test.go
+ M packages/envoy/internal/cipher/natscallout/BUILD.bazel
+ M packages/envoy/internal/cipher/natscallout/decide.go
+ M packages/envoy/internal/cipher/natscallout/decide_test.go
+ M packages/envoy/internal/cipher/natscallout/labels.go
+ M packages/envoy/internal/cipher/natscallout/labels_test.go
+ M packages/envoy/internal/cipher/natscallout/size.go
+ M packages/envoy/internal/cipher/natscallout/size_test.go
+ M packages/envoy/internal/cipher/oauth/exchange_test.go
+ M packages/envoy/internal/cipher/oauth/introspect.go
+ M packages/envoy/internal/cipher/oauthwire/BUILD.bazel
+ M packages/envoy/internal/cipher/oauthwire/oauthwire.go
+ M packages/envoy/internal/cipher/oauthwire/session_path_test.go
+ M packages/envoy/internal/ciphertoken/BUILD.bazel
+ M packages/envoy/internal/ciphertoken/brokertoken.go
+ M packages/envoy/internal/ciphertoken/introspect.go
+?? packages/envoy/.changes/unreleased/INFRA-9351-login-account-Added-20270102-060000.yaml
+?? packages/envoy/internal/cipher/api/handlers_nats_login.go
+?? packages/envoy/internal/cipher/api/nats_login_test.go
+?? packages/envoy/internal/cipher/config/nats_login_account_test.go
+?? packages/envoy/internal/cipher/oauthwire/login.go
+?? packages/envoy/internal/cipher/oauthwire/login_test.go
+?? packages/envoy/internal/ciphertoken/login.go
+?? packages/envoy/internal/ciphertoken/login_test.go

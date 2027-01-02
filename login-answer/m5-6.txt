@@ -1,0 +1,3 @@
+refactor(envoy): move the reading of an issuer's keys beside what uses it
+
+issuerKeys of cmd/cipherd becomes KeysOf in internal/cipher/identity/boot.

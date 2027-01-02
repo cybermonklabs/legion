@@ -1,0 +1,5 @@
+refactor(envoy): move the login at the two sets of servers out of cmd/cipherd
+
+natsSets becomes natslogin.Sets, and the lines of main.go that start it become
+its Start, which ends no process: main passes what to do with a later error.
+What the API shows for a refused login stays in cmd/cipherd, with its test.

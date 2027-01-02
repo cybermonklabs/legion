@@ -1,0 +1,6 @@
+refactor(envoy): move the login's database out of cmd/cipherd
+
+The NATS login's database, as a start opens and prepares it, moves to
+internal/cipher/natslogin, with the read of the schema that the broker's own
+tables are in. The count of unusable session names takes the pool and the
+channel that says when it is ready, so its tests build no database by hand.

@@ -1,0 +1,5 @@
+envoy: the broker answers the login of the NATS hub that runs outside it
+
+POST /v1/nats/login/introspect answers the one account of BROKER_NATS_LOGIN_ACCOUNT what the NATS auth service in the broker reads about a token, with the id of the login's database.
+internal/ciphertoken has the client for it.
+A machine's connection at the hub also carries the label of the person that the machine acts for.

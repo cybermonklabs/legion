@@ -1,0 +1,7 @@
+feat(envoy): a service signs in at the hub without waiting for sessions (INFRA-9351)
+
+When all sessions sign in at once, for example after an outage, a service that
+came back among them waited behind them or was refused. The auth service now
+opens a request first and then puts it into one of two rooms, each with the
+bounds that the one room had: sessions and requests without a credential in
+one, services, ClickHouse and the operator in the other.

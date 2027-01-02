@@ -1,0 +1,6 @@
+refactor(envoy): open the login's database, its pools and its decisions in one place
+
+natslogin.Open and Login.Deps hold what main.go did for the login at NATS, so
+a second program can decide a sign-in the same way. Who asks about a token,
+the hold and the cut stay with the program. A program without the broker's
+database gets an error that names the setting it lacks.

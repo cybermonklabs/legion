@@ -1,0 +1,18 @@
+login2-base lacks it; common f7ee78c30c988cf7e3231d89299295aca6dfc8d6
+2b1d16031d4 2027-01-02 02:41:32 +0000 merge: the login program's tables into the repair of the ended services
+ff90f49bee5 2027-01-02 02:38:04 +0000 feat(broker): the login's database gets the two tables of its own program (INFRA-9351)
+f7ee78c30c9 2027-01-02 02:35:08 +0000 fix(broker): an enrollment asks for the stored end again before it commits
+42e011ef567 2027-01-02 02:28:09 +0000 merge: main into legion/INFRA-9351
+
+014ac055f01 2027-01-02 03:23:54 +0000 test(envoy): more plays of a loss run beside the real fan-out (INFRA-8632) (#22127)
+5b98d72905a 2027-01-02 03:22:37 +0000 feat(envoy): a listener tells the auth service which session it is about to serve (INFRA-8537) (#22097)
+5d0e0417724 2027-01-02 03:22:26 +0000 fix(dispatch): the live view checks the login again before it gives earlier rows, and completes a half-written message (INFRA-8609) (#22042)
+f3bb9669f18 2027-01-02 03:22:21 +0000 feat(dispatch): the ACP view stops a turn in the name of the person who asks (INFRA-8609) (#22084)
+f220e7ca6d9 2027-01-02 03:22:02 +0000 test(dispatch): two store tests take graphs that build at once in either order (#22035)
+5bc1a3c3409 2027-01-02 03:21:51 +0000 fix(daemon): a done issue releases the task of a retro agent that stopped, exited or died (INFRA-10393) (#21686)
+ed5f1d90254 2027-01-02 03:21:47 +0000 fix(daemon): a fresh session gets its task again when the word of an old wait was pending (INFRA-8609) (#22073)
+2b8d513d696 2027-01-02 03:21:36 +0000 docs(dispatch): the keyed writes page names the rollback floor (INFRA-7352) (#22123)
+join of answer-6 with main, base H:
+Terminated                 git -C w-lossj merge-tree --write-tree --name-only --merge-base=$H refs/keep/login-answer-6 $M
+join of start-2 with main, base H:
+Terminated                 git -C w-lossj merge-tree --write-tree --name-only --merge-base=$H refs/keep/login-start-2 $M

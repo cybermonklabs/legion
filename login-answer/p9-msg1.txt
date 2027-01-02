@@ -1,0 +1,5 @@
+feat(envoy): the broker knows the settings for a login in a program of its own (INFRA-9351)
+
+The broker reads where such a program answers, with which token it asks it,
+and where an operator reaches it. It refuses each setting that does not fit
+them, and the address itself until it can leave the hub to that program.

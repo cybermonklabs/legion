@@ -1,0 +1,6 @@
+feat(envoy): the auth service checks a hub request's signature in its room (INFRA-9351)
+
+The time of a request counts from its arrival, also while it waits to be
+unsealed, and at most 2,048 requests wait for that. Before the room the auth
+service reads only who asks. It checks the signature once the request has its
+place, and decides by what it has checked.

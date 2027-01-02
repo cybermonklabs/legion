@@ -1,0 +1,45 @@
+feat(envoy): a service signs in at the hub without waiting for sessions (INFRA-9351)
+
+## Outcome
+
+A service that signs in at the NATS hub no longer waits behind the sessions that sign in at the same moment.
+
+## Why
+
+INFRA-9351. When all sessions come back at once, for example after an outage, they fill the auth service's room for waiting requests. Our services waited in the same room, so they stood behind the sessions or were refused. A connection that comes back after a refusal tries again (`packages/envoy/natsconn/redial.go`), so no service was lost, but it came back late.
+
+## Change
+
+- **The auth service has two rooms** (`internal/cipher/natscallout/queue.go`). One is for sessions and for requests without a credential, the other for services, ClickHouse and the operator. Each room has the bounds that the one room had.
+- **A request is opened before it waits.** Only then the auth service knows who asks. Opening asks no database and no other program, and as many requests are opened at once as the process has processors.
+- **A full room refuses its own kind alone.** The refusal keeps its label, `waiting_bound`, and its text names the room.
+- **The heartbeat takes a place in each room.** So a process whose services all hang does not look alive.
+
+No right changes, and no setting or table does. The same people and services get in.
+
+## Contract change census
+
+| Contract | Written by | Read by | What the reader needs |
+| --- | --- | --- | --- |
+| The text of a refusal at a full room, which now names the room | the auth service | the operator, in the broker's log | nothing. The label `waiting_bound` is the same |
+| `broker_nats_callout_decisions_total` with `waiting_bound`, and `broker_nats_callout_dropped_total` with `past_bounds`: both now count per room | the auth service | dashboards and alerts | nothing. Names and labels are the same. The guide says what they count now |
+
+**Load:** one process may have twice as many decisions in hand and twice as many requests waiting. The sizes of its database pools stay. Of the login's database a service's decision reads only who has ended, and those reads already go together.
+
+**The way back:** the release before. Nothing stored changes.
+
+## Not proven
+
+- No run at production's size has this change yet.
+- Somebody who sends many requests under a service's name without a right token can still fill the services' room, as they can fill the only room today.
+- Services can still be refused for other reasons when everybody comes back, for example when a decision runs out of time. This change does not touch that.
+
+## Verification
+
+Every test ran on the build machines, with a real NATS server.
+
+- **At this head, 28 of 28 pass** (run `20270102T103208Z-48a5e5a22468-21a8`): all of `natscallout`, the reference of the broker's settings and series, vet, Gazelle and the change entries. Each stored fault of `packages/envoy` still applies.
+- **With one room for both, the two new tests fail:** a service is refused behind a flood of sessions, and a session behind a flood of services (run `20270102T101554Z-9725ccea80d2-0fd7`, on another base, with the same `callout.go` and the same tests). That fault is now stored as `nats-login-one-room-for-both`.
+
+Chain: none. It stands on `main` alone.
+Checks: `dispatch results --issue INFRA-9351`, at `48a5e5a22468816a74facb63296ac8dec4267fad`.

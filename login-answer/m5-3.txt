@@ -1,0 +1,5 @@
+refactor(envoy): move the sessions' mail paths out of cmd/cipherd
+
+Their stores, rules and metrics move to natslogin.Paths, with their tests. What
+builds the settings of the token endpoint and of the API's routes from them
+stays in cmd/cipherd.

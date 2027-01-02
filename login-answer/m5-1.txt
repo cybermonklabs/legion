@@ -1,0 +1,5 @@
+refactor(envoy): give the database sign-in a package of its own
+
+The token minter of an RDS IAM database moves from cmd/cipherd to
+internal/cipher/store/signin, with its test. The broker's own database and the
+NATS login's database open with it, and a package cannot import main.

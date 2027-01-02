@@ -1,0 +1,7 @@
+refactor(envoy): what both logins at the hub need at their start has one place (INFRA-9351)
+
+The login's database, the sessions' mail paths and the auth services at the two
+sets of servers move from cmd/cipherd to internal/cipher/natslogin, so that a
+second program can decide the hub's sign-ins the same way. The database sign-in
+moves to store/signin, and the reading of an issuer's keys to identity/boot.
+No setting, table, log line or answer changes.

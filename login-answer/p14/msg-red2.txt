@@ -1,0 +1,1 @@
+scratch: part 14 with one room for both, and the time of the opening as a failure

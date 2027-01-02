@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# runs16.sh: run 43, part 14 on main with one room for both (two tests red) and the time of the opening in the third test's failure. Lines in runs16.out
+cd /legion/scratch/tmp/impl/login-answer; exec > >(tee runs16.out) 2>&1; export LEGION_REMOTE_TEST_SRC_BUNDLE=off; g() { git -C ../w-lossj "$@"; }
+until grep -q 'RUN42 END' runs15.out; do sleep 5; done; c=$(g rev-parse refs/keep/login-part14-main-red); echo "red on main $c"
+TITLE="INFRA-9351 part 14 on main: one room for both, has to fail" bash run.sh 43 "$c" '--test-arg=-test.run=^(TestAServiceWaitsForNoSession|TestASessionWaitsForNoService|TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt)$' //packages/envoy/internal/cipher/natscallout:natscallout_test_shard_1 //packages/envoy/internal/cipher/natscallout:natscallout_drops_test
+grep 'FAILED\|TIMEOUT\|NO STATUS\|PASSED in\|^ERROR\|--- FAIL\|was refused behind\|Messages: \|requests opened in\|\.go:[0-9]*:[0-9]*: ' run-43.log | sort -u | cut -c1-260; grep -h 'test command exited\|^LEGION_REMOTE_TEST_EXIT\|refused the Job' run-43.log run-43.console | cut -c1-200 | sort -u; grep -ohE '20270102T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{4}' run-43.console | head -1; echo "RUN43 END"

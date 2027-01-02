@@ -1,0 +1,6 @@
+cd /legion/scratch/tmp/impl; g() { git -C w-lossj "$@"; }; M=a81f3478b34d4d3633df8fcad93d7294aec41c52; B=38400e7282d7c4fed790bf11cabba304ff9a04d1
+echo "== refs of part 2"; g for-each-ref --sort=-committerdate --format='%(refname:short) %(objectname:short) %(committerdate:iso) %(subject)' refs/keep | grep -i 'login2\|login-2\|outside' | head -12
+echo "== main since f4b7"; g log --oneline --no-decorate f4b718303a0e..$M | grep '9351\|22548\|22819\|22411\|7057' | head
+echo "== part 2 alone on M"; g merge-tree --write-tree --name-only --merge-base=acaf9216900181f7a797577288220293f43f1d2e^ $M acaf9216900181f7a797577288220293f43f1d2e | grep -v '^Auto' | head -20
+echo "== range f4b7..630f on M"; g merge-tree --write-tree --name-only --merge-base=f4b718303a0e $M 630f1f51ca12cdd9093be4304d8a9e879760009e | grep -v '^Auto' | head -40
+echo "== main's change"; g diff f4b718303a0e $M -- packages/envoy/cmd/cipherd/main.go packages/envoy/cmd/cipherd/nats_sets.go packages/envoy/cmd/cipherd/connection_cut.go packages/envoy/cmd/cipherd/login_database.go packages/envoy/cmd/cipherd/session_paths_boot.go packages/envoy/cmd/cipherd/natscallout_login_test.go packages/envoy/cmd/cipherd/pod_audiences_test.go
