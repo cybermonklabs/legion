@@ -2,6 +2,15 @@ package report
 
 import "time"
 
+const (
+	RetainedWaitsView = "retained-waits"
+	StateViewHeader   = "Legion-State-View"
+)
+
+type TaskWaitCandidates struct {
+	Issues []string `json:"issues" nullable:"false"`
+}
+
 type TaskWaitProof struct {
 	Task      string `json:"task_key" required:"true"`
 	Attempt   string `json:"attempt" required:"true" format:"uuid"`
@@ -31,17 +40,19 @@ const (
 	WaitEndInterrupted WaitEndReason = "interrupted"
 	// WaitEndAgentEnded is the end of a wait for a background job of the agent's own, whose agent has ended.
 	WaitEndAgentEnded WaitEndReason = "agent_ended"
+	// WaitEndOperatorRetry is the end of a wait on the launch the operator asked to retry.
+	WaitEndOperatorRetry WaitEndReason = "operator_retry"
 )
 
 // Known says whether Dispatch stores the reason.
 func (r WaitEndReason) Known() bool {
-	return r == "" || r == WaitEndDeadline || r == WaitEndMatched || r == WaitEndInterrupted || r == WaitEndAgentEnded
+	return r == "" || r == WaitEndDeadline || r == WaitEndMatched || r == WaitEndInterrupted || r == WaitEndAgentEnded || r == WaitEndOperatorRetry
 }
 
 // TaskWaitEnd ends a task wait under the proof of its launch.
 type TaskWaitEnd struct {
 	TaskWaitProof
-	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended" description:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known."`
+	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended,operator_retry" description:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, the agent ended while it waited for a background job of its own, or the operator retried the launch. Absent: not known."`
 }
 
 type TaskWait struct {
@@ -55,6 +66,6 @@ type TaskWait struct {
 	OwnJob     *bool         `json:"own_job,omitempty"`
 	DeclaredAt time.Time     `json:"declared_at"`
 	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	EndReason  WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended"`
+	EndReason  WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended,operator_retry"`
 	Current    bool          `json:"current"`
 }

@@ -11,6 +11,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +27,62 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestRetainedWaitReaderSeparatesEmptyFromUnavailable(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, body string
+		supports   bool
+		bound      bool
+		want       string
+	}{
+		{"standing", `{"key":"DSP-4","waits":[{"id":"retained-17","attempt":3}]}`, true, true, "retained-17"},
+		{"empty", `{"key":"DSP-4"}`, true, true, ""},
+		{"old daemon", `{"key":"DSP-4"}`, false, true, ""},
+		{"wrong issue", `{"key":"DSP-5"}`, true, true, ""},
+		{"unbound", `{"key":"DSP-4"}`, true, false, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			called := make(chan struct{}, 1)
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called <- struct{}{}
+				if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/issues/DSP-4/record" ||
+					r.URL.Query().Get("view") != "retained-waits" || r.Header.Get("Authorization") != "Bearer example-reader" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				if test.supports {
+					w.Header().Set("Legion-State-View", "retained-waits")
+				}
+				fmt.Fprint(w, test.body)
+			}))
+			defer daemon.Close()
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "DSP"), []byte("example-reader\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			reader := StateReaders{TokenDir: dir, URLs: map[string]string{}}
+			if test.bound {
+				reader.URLs["DSP"] = daemon.URL
+			}
+			got, err := reader.RetainedWaits(t.Context(), Settings{Project: "DSP", StateURL: daemon.URL}, "DSP-4")
+			if test.name == "standing" || test.name == "empty" {
+				if err != nil || got == nil {
+					t.Fatalf("known waits: %v, %v", got, err)
+				}
+				if test.want == "" && len(got) != 0 || test.want != "" &&
+					(len(got) != 1 || got[0].ID != test.want || got[0].Attempt != 3) {
+					t.Fatalf("waits = %v, want %q", got, test.want)
+				}
+			} else if !errors.Is(err, ErrUnavailable) || got != nil {
+				t.Fatalf("unavailable read: %v, %v", got, err)
+			}
+			if !test.bound && len(called) != 0 {
+				t.Fatal("an unbound address received a request")
+			}
+		})
+	}
+}
 
 type fakeDaemon struct {
 	*httptest.Server

@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 const StatePath = "/legion/v1/state"
@@ -77,18 +79,26 @@ func callFailure(err error) error {
 	return err
 }
 
-func (c *Client) State(ctx context.Context) (State, int64, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+StatePath, nil)
+func (c *Client) get(ctx context.Context, path, view string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
-		return State{}, 0, fmt.Errorf("%w: build GET %s: %v", ErrUnavailable, StatePath, err)
+		return nil, fmt.Errorf("%w: build GET %s: %v", ErrUnavailable, path, err)
 	}
 	if c.bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
-	request.URL.RawQuery = url.Values{"view": {stateView}}.Encode()
+	request.URL.RawQuery = url.Values{"view": {view}}.Encode()
 	response, err := c.http.Do(request)
 	if err != nil {
-		return State{}, 0, fmt.Errorf("%w: GET %s: %v", ErrUnavailable, StatePath, callFailure(err))
+		return nil, fmt.Errorf("%w: GET %s: %v", ErrUnavailable, path, callFailure(err))
+	}
+	return response, nil
+}
+
+func (c *Client) State(ctx context.Context) (State, int64, error) {
+	response, err := c.get(ctx, StatePath, stateView)
+	if err != nil {
+		return State{}, 0, err
 	}
 	defer response.Body.Close()
 	body, read, err := readBounded(response.Body, response.ContentLength)
@@ -103,6 +113,62 @@ func (c *Client) State(ctx context.Context) (State, int64, error) {
 		return State{}, read, fmt.Errorf("%w: decode GET %s: %v", ErrUnavailable, StatePath, err)
 	}
 	return state, read, nil
+}
+
+type RetainedWait struct {
+	ID         string    `json:"id"`
+	Task       string    `json:"task"`
+	Kind       string    `json:"kind"`
+	Position   int       `json:"position"`
+	Attempt    int64     `json:"attempt"`
+	Claim      string    `json:"claim"`
+	WaitingOn  string    `json:"waitingOn"`
+	DeclaredAt time.Time `json:"declaredAt"`
+	WakeAt     time.Time `json:"wakeAt"`
+}
+
+func (r StateReaders) RetainedWaits(ctx context.Context, setting Settings, issue string) ([]RetainedWait, error) {
+	if err := boundTo(r.URLs, setting); err != nil {
+		return nil, err
+	}
+	token, err := stateToken(r.TokenDir, setting.Project)
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, ErrUnavailable
+	}
+	response, err := New(setting.StateURL, WithBearer(token)).get(ctx,
+		"/legion/v1/issues/"+url.PathEscape(issue)+"/record", report.RetainedWaitsView)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.Header.Get(report.StateViewHeader) != report.RetainedWaitsView {
+		return nil, ErrUnavailable
+	}
+	switch response.StatusCode {
+	case http.StatusNotFound:
+		return []RetainedWait{}, nil
+	case http.StatusOK:
+	default:
+		return nil, ErrUnavailable
+	}
+	body, _, err := readBounded(response.Body, response.ContentLength)
+	if err != nil {
+		return nil, err
+	}
+	answer := struct {
+		Key   string         `json:"key"`
+		Waits []RetainedWait `json:"waits"`
+	}{Waits: []RetainedWait{}}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, fmt.Errorf("%w: decode retained waits: %v", ErrUnavailable, err)
+	}
+	if answer.Key != issue || answer.Waits == nil {
+		return nil, ErrUnavailable
+	}
+	return answer.Waits, nil
 }
 
 func readBounded(body io.Reader, length int64) ([]byte, int64, error) {

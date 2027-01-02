@@ -1,0 +1,5 @@
+kind: Fixed
+body: "`dispatch read --issue <KEY>` shows native task waits and retained step waits independently. Each line identifies the attempt and shows the wait's reason, declaration time and deadline. If one source cannot be read, the command still shows waits from the other. A retained wait still appears if its reason names an issue you cannot read, but the reason is withheld."
+time: 2027-01-02T02:01:43Z
+custom:
+    Issue: INFRA-3570

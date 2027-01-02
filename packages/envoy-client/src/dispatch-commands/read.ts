@@ -62,6 +62,7 @@ import {
   graphSections,
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
+  issueWorkflowOrReason,
   legionStateOrReason,
   linksEndingInside,
   typedBlockOf,
@@ -474,6 +475,7 @@ export async function readCommand(
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const checkInPromise = readIssueCheckIn(client, issueKey, cut);
   const read = await readPromise;
+  const workflowPromise = issueWorkflowOrReason(client, read.issue.key, cut);
   if (read.issue.route !== null) cut?.absent(ROUTE_REACH);
   if (sessionsOf([read.issue.claim?.actor]).length > 0) cut?.absent(HOLDER_REACH);
   const issueRef = dispatchIssueRef(read.issue.key);
@@ -508,7 +510,8 @@ export async function readCommand(
       legion,
       agents,
       cut?.asOf,
-      await checkInPromise
+      await checkInPromise,
+      await workflowPromise
     ),
     details: { issue: read.issue.key },
     ...showImages(pictures),

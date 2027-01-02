@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,10 +10,33 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
+const invalidAskCode = "INVALID_ASK"
+
+// EndReasonUnsupported reports the refusal a Dispatch release before the end reason writes for it. That
+// release checks the reason before it writes the end and refuses it with 400 INVALID_ASK and this exact
+// text, so the wait stands as it was. Any other refusal or failure is no such signal.
+func EndReasonUnsupported(err error, reason report.WaitEndReason) bool {
+	var refusal *Error
+	return reason != "" && errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest && refusal.Code == invalidAskCode &&
+		refusal.Message == fmt.Sprintf("end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", reason)
+}
+
 type TaskWaitClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
 	DeclareTaskWait(context.Context, string, string, report.TaskWaitDeclaration) (report.TaskWait, error)
 	EndTaskWait(context.Context, string, string, report.TaskWaitEnd) (report.TaskWait, error)
+}
+
+func (c *HTTPClient) TaskWaitCandidates(ctx context.Context, project string) ([]string, error) {
+	var answer report.TaskWaitCandidates
+	path := "/api/v2/projects/" + url.PathEscape(project) + "/workflow-wait-candidates"
+	if err := c.request(ctx, http.MethodGet, path, nil, &answer); err != nil {
+		return nil, err
+	}
+	if answer.Issues == nil {
+		return nil, fmt.Errorf("Dispatch returned no task wait candidates for %s", project)
+	}
+	return answer.Issues, nil
 }
 
 func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {

@@ -28,6 +28,7 @@ type stateRows struct {
 	plans         map[string]record.PlanVersion
 	movements     map[string]map[string]time.Time
 	imported      map[string]bool
+	retainedWaits []record.Run
 	gates         map[string]map[record.DesignStep]record.DesignGate
 	judged        blockers.AdmissionJudgement
 	claims        []supervise.Claim
@@ -162,6 +163,15 @@ func (r *stateRows) readRuns(ctx context.Context, in Inputs, keys []string) (err
 		return err
 	}
 	if r.imported, err = in.Store.ImportedTaskWorkflows(ctx, in.Tx, keys); err != nil {
+		return err
+	}
+	var imported []string
+	for _, key := range keys {
+		if r.imported[key] {
+			imported = append(imported, key)
+		}
+	}
+	if r.retainedWaits, err = record.RetainedTaskWaitRuns(ctx, in.Tx, imported); err != nil {
 		return err
 	}
 	r.gates, err = in.Store.Gates(ctx, in.Tx, keys)

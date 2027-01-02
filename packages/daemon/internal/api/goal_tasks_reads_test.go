@@ -50,7 +50,7 @@ func TestTheGoalViewReadsTheMembersOfItsTreeFromDispatchAtOnce(t *testing.T) {
 	t.Parallel()
 	reader := &overlappingWorkflowReader{beside: make(chan struct{}), secondDone: make(chan struct{})}
 	s := &server{dispatch: reader, dispatchProject: "LEGION"}
-	failure := s.readNativeGoalPlans(t.Context(), map[string]Issue{"LEGION-2": {}, "LEGION-1": {}})
+	failure := s.readNativeGoalPlans(t.Context(), nil, map[string]Issue{"LEGION-2": {}, "LEGION-1": {}})
 	if !reader.overlapped.Load() {
 		t.Errorf("the goal view read the members of its tree one after another, want the reads under way at once")
 	}
@@ -96,7 +96,7 @@ func TestTheGoalViewAnswersAtTheFirstMemberItCannotReadWithoutWaitingForTheRest(
 		issues[fmt.Sprintf("LEGION-%d", n)] = Issue{}
 	}
 	started := time.Now()
-	failure := s.readNativeGoalPlans(t.Context(), issues)
+	failure := s.readNativeGoalPlans(t.Context(), nil, issues)
 	took := time.Since(started)
 	if failure == nil || !strings.Contains(failure.clientReason, "LEGION-1:") {
 		t.Fatalf("the goal view answered %+v, want the refusal of LEGION-1, the first member in key order", failure)
@@ -135,7 +135,7 @@ func (slowFirstWorkflowReader) WorkflowSnapshot(ctx context.Context, issue strin
 func TestTheGoalViewReadsTheMembersBeforeTheFirstItCannotReadToTheEnd(t *testing.T) {
 	t.Parallel()
 	s := &server{dispatch: slowFirstWorkflowReader{}, dispatchProject: "LEGION"}
-	failure := s.readNativeGoalPlans(t.Context(), map[string]Issue{"LEGION-2": {}, "LEGION-1": {}})
+	failure := s.readNativeGoalPlans(t.Context(), nil, map[string]Issue{"LEGION-2": {}, "LEGION-1": {}})
 	if failure == nil || !strings.Contains(failure.clientReason, "LEGION-2:") {
 		t.Fatalf("the goal view answered %+v, want the refusal of LEGION-2: LEGION-1, before it in key order, answers", failure)
 	}

@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "issues"
+  ],
+  "type": "object"
+}

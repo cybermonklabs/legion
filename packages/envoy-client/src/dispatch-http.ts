@@ -157,6 +157,7 @@ import {
   type IssueListPageV2,
   type IssueReadV2,
   type IssueTreeRead,
+  type IssueWorkflowSnapshot,
   type MeInbox,
   type MergeBotStagingsV2,
   type MilestoneInput,
@@ -3466,6 +3467,10 @@ export class DispatchClient {
     );
   }
 
+  async issueWorkflow(issue: string): Promise<IssueWorkflowSnapshot> {
+    return this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
+  }
+
   async mergedWorkflowPull(
     issue: string,
     subject: { claim: string; launch: number; repository: string; branch: string; head: string }
@@ -3474,7 +3479,7 @@ export class DispatchClient {
     | { state: "unverified" }
     | undefined
   > {
-    const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
+    const answer = await this.issueWorkflow(issue);
     const records = legacyWorkflowMerges.parse(answer);
     if (records.issue !== issue) return { state: "unverified" };
     const [pull, ...duplicates] =

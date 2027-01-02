@@ -1659,6 +1659,9 @@
           },
           "type": "array"
         },
+        "taskWaitsUnavailable": {
+          "type": "boolean"
+        },
         "tasks": {
           "items": {
             "$ref": "#/definitions/ApiTaskView"

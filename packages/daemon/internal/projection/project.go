@@ -125,6 +125,7 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
 	runsByIssue := byIssue(rows.runs, func(run record.Run) string { return run.Ref.Issue() })
+	retainedWaitsByIssue := byIssue(rows.retainedWaits, func(run record.Run) string { return run.Ref.Issue() })
 	entriesByIssue := byIssue(rows.entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	claimWakes := api.ClaimWakes(in.Wakes)
 	claimsByToken := make(map[claim.Token]supervise.Claim, len(claims))
@@ -221,16 +222,22 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 
 		phases := rows.phases[issue.Key]
 		issueRuns := runsByIssue[issue.Key]
-		for _, run := range issueRuns {
-			if run.Wait == nil || run.Wait.EndedAt != nil {
-				continue
-			}
-			cause, err := record.WaitEndCause(ctx, in.Store, in.Tx, issue, run)
-			if err != nil {
-				return api.State{}, err
-			}
-			if cause == "" {
+		if rows.imported[issue.Key] {
+			for _, run := range retainedWaitsByIssue[issue.Key] {
 				view.Waits = append(view.Waits, api.WaitViewOf(run))
+			}
+		} else {
+			for _, run := range issueRuns {
+				if run.Wait == nil || run.Wait.EndedAt != nil {
+					continue
+				}
+				cause, err := record.WaitEndCause(ctx, in.Store, in.Tx, issue, run)
+				if err != nil {
+					return api.State{}, err
+				}
+				if cause == "" {
+					view.Waits = append(view.Waits, api.WaitViewOf(run))
+				}
 			}
 		}
 		role := issue.RunWorkerAt(issueRuns, "", issue.Phase)

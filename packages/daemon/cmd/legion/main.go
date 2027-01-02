@@ -208,10 +208,17 @@ func printState(name, address string, body []byte, asJSON bool, stdout, stderr i
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
 	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
+		if state.Issues[key].TaskWaitsUnavailable {
+			fmt.Fprintf(stdout, "task waits unavailable: %s\n", key)
+		}
 		for _, wait := range state.Issues[key].Waits {
-			fmt.Fprintf(stdout, "wait %s: %s task %s %s %d attempt %d, claim %s; declared %s; wake %s; %s\n",
-				wait.ID, wait.Issue, wait.Task, wait.Kind, wait.Position, wait.Attempt, wait.Claim,
-				wait.DeclaredAt.Format(time.RFC3339), wait.WakeAt.Format(time.RFC3339), terminalText(wait.WaitingOn))
+			attempt := fmt.Sprintf("%s %d attempt %d", wait.Kind, wait.Position, wait.Attempt)
+			if wait.Kind == "task" {
+				attempt = fmt.Sprintf("attempt %s launch %d", wait.TaskAttempt, wait.TaskLaunch)
+			}
+			fmt.Fprintf(stdout, "wait %s: %s task %s %s, claim %s; declared %s; wake %s; %s\n",
+				wait.ID, wait.Issue, wait.Task, attempt, wait.Claim, wait.DeclaredAt.Format(time.RFC3339Nano),
+				wait.WakeAt.Format(time.RFC3339Nano), terminalText(wait.WaitingOn))
 		}
 	}
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))

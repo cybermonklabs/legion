@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -608,6 +610,35 @@ func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 		if strings.Contains(logged, worker.secret) || strings.Contains(logged, idle.secret) || strings.Contains(logged, alone.secret) {
 			t.Fatalf("the log %s carries a claim's secret", logged)
 		}
+	}
+}
+
+func TestEachWaitRefusalTheWorkflowJudgesLogsOneLine(t *testing.T) {
+	t.Parallel()
+	h, _, worker := newWaitWorker(t)
+	const route = "/legion/v1/claims/wait"
+	for _, tc := range []struct {
+		name, code, waitingOn string
+		ahead                 time.Duration
+	}{
+		{name: "a wake time more than 24 hours away", code: "WAIT_TOO_FAR", waitingOn: "the check", ahead: 25 * time.Hour},
+		{name: "no reason", code: "WAIT_TEXT_REQUIRED", waitingOn: "  ", ahead: time.Hour},
+	} {
+		response := h.request(http.MethodPost, route, WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret,
+			WaitingOn: tc.waitingOn, WakeAt: time.Now().UTC().Add(tc.ahead).Format(time.RFC3339)}, nil)
+		var failure Failure
+		if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || response.Code != http.StatusBadRequest || failure.Code != tc.code {
+			t.Fatalf("%s = %d: %s (%v), want 400 %s", tc.name, response.Code, response.Body, err, tc.code)
+		}
+		lines := h.serverLog.lines(`msg="api: refused a wait request"`, "route="+route+" ", "claim="+string(worker.token)+" ",
+			"status=400 ", "code="+tc.code)
+		if len(lines) != 1 || !strings.Contains(lines[0], strconv.Quote(failure.Error)) {
+			t.Fatalf("%s logged %q, want one line with code %s and the reason %q; the whole log is %s", tc.name, lines, tc.code,
+				failure.Error, h.serverLog.String())
+		}
+	}
+	if stored := storedWorkerRun(t, worker); stored.Wait != nil {
+		t.Fatalf("the refused declarations stored the wait %+v, want none", stored.Wait)
 	}
 }
 

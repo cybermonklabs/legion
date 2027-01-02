@@ -764,6 +764,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     lingerUntil: optionalTimestamp,
     ancestry: z.array(issueKey).optional(),
     waits: z.array(legionWaitView).optional(),
+    taskWaitsUnavailable: z.boolean().optional(),
     submittedReviews: z.array(legionSubmittedReview).optional(),
     architect: legionArchitectClaimView.optional(),
     priority: dispatchPriority,

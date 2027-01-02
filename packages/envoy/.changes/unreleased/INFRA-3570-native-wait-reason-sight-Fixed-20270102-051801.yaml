@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A native task wait's reason no longer names an issue its reader may not see. The workflow read
+  gives such a reader "Wait reason withheld" in both its JSON and its text trees, as the issue
+  read already did for a retained wait, and the wait row itself stays visible. The daemon that
+  runs the wait still reads the reason whole, so its deadline message to the worker keeps it.
+  Dispatch also logs each committed end of a native task wait, with the wait, its owner, its
+  stored cause, the actor and the later wait that replaced it, and it names the owner and the
+  actor in the declaration line too. A replayed end writes no line.
+time: 2027-01-02T05:18:01Z
+custom:
+  Issue: INFRA-3570

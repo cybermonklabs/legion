@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 
@@ -52,7 +53,7 @@ const goalPlanReads = 8
 // members after it are cancelled and no later read starts, and the view answers once the reads
 // before it end, as one of them may be the first: a Dispatch that does not answer costs the view one
 // read's time, not one for each member.
-func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issue) *goalTasksFailure {
+func (s *server) readNativeGoalPlans(ctx context.Context, r *http.Request, issues map[string]Issue) *goalTasksFailure {
 	client, _ := s.dispatch.(dispatch.WorkflowSnapshotReader)
 	members := slices.Sorted(maps.Keys(issues))
 	reads := make([]dispatch.GoalPlan, len(members))
@@ -100,12 +101,21 @@ func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issu
 	wg.Wait()
 	snapshots := make([]dispatch.WorkflowSnapshot, 0, len(issues))
 	keys := make([]string, 0, len(issues))
+	withWaits := s.readsNativeTaskWaits(r)
 	// The reads are taken in key order, so where several members cannot be read the refusal names
 	// the same one on every read. Every member before the first that cannot be read was read to the
 	// end, and no member after it is reached.
 	for i, key := range members {
 		member := issues[key]
-		switch read := reads[i]; read.Source {
+		read := reads[i]
+		if withWaits && read.Snapshot.Issue != "" {
+			if err := s.addNativeTaskWaits(ctx, &member, read.Snapshot); err != nil {
+				s.logRequestFailure(r, err, "api: read goal task waits failed")
+				member.TaskWaitsUnavailable = true
+			}
+			issues[key] = member
+		}
+		switch read.Source {
 		case dispatch.GoalPlanUnread:
 			return &goalTasksFailure{clientReason: read.Reason, logCause: read.Cause}
 		case dispatch.GoalPlanNone:

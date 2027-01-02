@@ -9,12 +9,13 @@
       "type": "string"
     },
     "end_reason": {
-      "description": "How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known.",
+      "description": "How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, the agent ended while it waited for a background job of its own, or the operator retried the launch. Absent: not known.",
       "enum": [
         "deadline",
         "matched",
         "interrupted",
-        "agent_ended"
+        "agent_ended",
+        "operator_retry"
       ],
       "type": "string"
     },

@@ -20,13 +20,14 @@ import (
 )
 
 type LegionIssueResponse struct {
-	Issue                      string            `json:"issue"`
-	Project                    string            `json:"project"`
-	Configured                 bool              `json:"configured"`
-	State                      *legionIssueState `json:"state"`
-	Read                       *legionIssueRead  `json:"read"`
-	RunsRevision               int64             `json:"runs_revision"`
-	StartWait, StartHoldReason string            `json:"-" dispatch:"private"`
+	Issue                      string                 `json:"issue"`
+	Project                    string                 `json:"project"`
+	Configured                 bool                   `json:"configured"`
+	State                      *legionIssueState      `json:"state"`
+	Read                       *legionIssueRead       `json:"read"`
+	RunsRevision               int64                  `json:"runs_revision"`
+	RetainedWaits              *[]legion.RetainedWait `json:"retained_waits,omitempty" nullable:"false"`
+	StartWait, StartHoldReason string                 `json:"-" dispatch:"private"`
 }
 
 type legionIssueState struct {
@@ -83,7 +84,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		return LegionIssueResponse{}, err
 	}
 	var current legion.IssueCurrent
-	_, err = legion.GetSettings(ctx, tx, answer.Project)
+	setting, err := legion.GetSettings(ctx, tx, answer.Project)
 	switch {
 	case errors.Is(err, legion.ErrNoSettings):
 	case err != nil:
@@ -133,10 +134,56 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 	}); err != nil {
 		return LegionIssueResponse{}, err
 	}
+	if answer.Configured && detail != nil {
+		reading, cancel := context.WithTimeout(ctx, 2*time.Second)
+		waits, err := s.Deps.LegionStateReaders.RetainedWaits(reading, setting, key)
+		cancel()
+		if err == nil {
+			reasons := make([]*string, len(waits))
+			for i := range waits {
+				reasons[i] = &waits[i].WaitingOn
+			}
+			if err := HoldWaitReasonsToSight(ctx, tx, reasons); err != nil {
+				return LegionIssueResponse{}, err
+			}
+			answer.RetainedWaits = &waits
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return LegionIssueResponse{}, err
 	}
 	return answer, nil
+}
+
+// WaitReasonWithheld stands in place of a wait's reason that names an issue its reader may not see.
+const WaitReasonWithheld = "Wait reason withheld"
+
+// HoldWaitReasonsToSight replaces each of reasons that names an issue the request's viewer may not see with
+// WaitReasonWithheld, and leaves every other reason whole. The wait that holds a reason stays in the answer.
+func HoldWaitReasonsToSight(ctx context.Context, q store.Queryer, reasons []*string) error {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	var keys []string
+	for _, reason := range reasons {
+		keys = append(keys, IssueKeyInText.FindAllString(*reason, -1)...)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var hidden map[string]bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
+		hidden, err = HiddenIssueKeys(ctx, owner, keys)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, reason := range reasons {
+		if slices.ContainsFunc(IssueKeyInText.FindAllString(*reason, -1), func(key string) bool { return hidden[key] }) {
+			*reason = WaitReasonWithheld
+		}
+	}
+	return nil
 }
 
 func childStartWait(answer *LegionIssueResponse, admission *legion.Admission) (wait, holdReason string) {

@@ -16,7 +16,8 @@
         "deadline",
         "matched",
         "interrupted",
-        "agent_ended"
+        "agent_ended",
+        "operator_retry"
       ],
       "type": "string"
     },

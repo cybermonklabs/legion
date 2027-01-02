@@ -1,4 +1,5 @@
 import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
+import { attributeValueText, oneLineJson } from "./one-line-json";
 
 type LegionState = NonNullable<NonNullable<IssueReadV2["legion"]>["state"]>;
 
@@ -10,11 +11,29 @@ export function legionLines(
 ): readonly string[] {
   if (typeof read === "string") return [`Legion: ${read}`];
   const { legion, start_wait: wait } = read;
-  if (wait !== undefined) return [`Legion: has not started it: ${startWait(read, wait)}`];
-  if (legion === undefined || !legion.configured) return [];
+  if (legion === undefined || !legion.configured) {
+    return wait === undefined ? [] : [`Legion: has not started it: ${startWait(read, wait)}`];
+  }
+  const lines = retainedWaitLines(legion.retained_waits);
+  if (wait !== undefined) {
+    return [`Legion: has not started it: ${startWait(read, wait)}`, ...lines];
+  }
   const handedOver = labels.some((label) => label.toLowerCase() === LEGION_LABEL);
-  if (legion.state === null || !(handedOver || atWork(legion.state))) return [];
-  return [`Legion: ${standing(legion.state)}`];
+  return legion.state !== null && (handedOver || atWork(legion.state))
+    ? [`Legion: ${standing(legion.state)}`, ...lines]
+    : lines;
+}
+
+function retainedWaitLines(waits: NonNullable<IssueReadV2["legion"]>["retained_waits"]): string[] {
+  if (waits === undefined) return ["Retained waits: unavailable"];
+  if (waits.length === 0) return [];
+  return [
+    "Retained waits:",
+    ...waits.map(
+      (wait) =>
+        `- ${oneLineJson(wait.task)} · ${attributeValueText("string", wait.kind)} ${wait.position} attempt ${wait.attempt} · claim ${attributeValueText("string", wait.claim)} · wait ${attributeValueText("string", wait.id)} · ${oneLineJson(wait.waitingOn)} · declared ${wait.declaredAt} · due ${wait.wakeAt}`
+    ),
+  ];
 }
 
 function atWork({ roles, slot, waiting_line: place }: LegionState): boolean {

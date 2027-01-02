@@ -28,6 +28,7 @@ import type {
   AgentStateRow,
   IssueReachV2,
   IssueReadV2,
+  IssueWorkflowSnapshot,
   ReferenceDirectionV2,
   ReferenceSummaryV2,
 } from "@legion/contracts/dispatch-api-v2";
@@ -50,6 +51,7 @@ import { dispatchAnswered } from "./failures";
 import { indexOwedLines } from "./index-owed";
 import { legionLines } from "./legion-state";
 import { linkFor } from "./links";
+import { oneLineJson } from "./one-line-json";
 import {
   type EdgeDirection,
   edgeLine,
@@ -516,6 +518,20 @@ function checkInSection(read: CheckInRead): string[] {
   return read.check_in === null ? [] : [`Check-in: ${checkInLine(read.check_in)}`];
 }
 
+function taskWaitLines(read: IssueWorkflowSnapshot | string | undefined): string[] {
+  if (read === undefined) return [];
+  if (typeof read === "string") return [`Task waits: ${read}`];
+  const lines: string[] = [];
+  for (const { current, task_wait: wait } of read.people.waits) {
+    if (!current || wait == null) continue;
+    const job = wait.own_job === undefined ? "" : ` · own job: ${wait.own_job ? "yes" : "no"}`;
+    lines.push(
+      `- ${wait.task_key} · attempt ${wait.attempt} · launch ${wait.launch} · session ${wait.session} · wait ${wait.id} · ${oneLineJson(wait.waiting_on)} · declared ${wait.declared_at} · due ${wait.wake_at}${job}`
+    );
+  }
+  return lines.length === 0 ? lines : ["Task waits:", ...lines];
+}
+
 export function issueSummary(
   issue: IssueWith<"artifacts" | "open_asks" | "progress"> & Reaching,
   events: readonly DispatchEvent[],
@@ -529,7 +545,8 @@ export function issueSummary(
   legion: IssueReadV2 | string,
   agents?: LiveAgents,
   asOf?: string,
-  checkIn?: CheckInRead
+  checkIn?: CheckInRead,
+  workflow?: IssueWorkflowSnapshot | string
 ): string {
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
@@ -584,6 +601,7 @@ export function issueSummary(
           const question: string | undefined = ask.question;
           return `- ${ask.id}: ${orLeftOut(question, asOf)}`;
         })),
+    ...taskWaitLines(workflow),
     ...checkInSection(checkIn),
     "References:",
     ...sections.references,

@@ -8,7 +8,11 @@ import type {
   GraphReferences,
   IssueCoverage,
 } from "@legion/contracts";
-import type { IssueReadV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssueReadV2,
+  IssueWorkflowSnapshot,
+  ReferenceSummaryV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import {
@@ -149,6 +153,14 @@ export function legionStateOrReason(
   cut?: ReadCut
 ): Promise<IssueReadV2 | string> {
   return presentOrUnavailable(cut, LEFT_OUT.legion, () => client.issueLegion(key));
+}
+
+export function issueWorkflowOrReason(
+  client: DispatchClient,
+  key: string,
+  cut?: ReadCut
+): Promise<IssueWorkflowSnapshot | string> | undefined {
+  return cut === undefined ? client.issueWorkflow(key).catch(unavailableReason) : undefined;
 }
 
 export async function graphSections(

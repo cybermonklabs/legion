@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "claim": {
+      "type": "string"
+    },
+    "declaredAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "position": {
+      "type": "integer"
+    },
+    "task": {
+      "type": "string"
+    },
+    "waitingOn": {
+      "type": "string"
+    },
+    "wakeAt": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "task",
+    "kind",
+    "position",
+    "attempt",
+    "claim",
+    "waitingOn",
+    "declaredAt",
+    "wakeAt"
+  ],
+  "type": "object"
+}

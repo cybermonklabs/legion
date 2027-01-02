@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -551,6 +552,9 @@ func logFailureForRequest(logger *slog.Logger, stopping, request context.Context
 const recordNotFound = "RECORD_NOT_FOUND"
 
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == report.RetainedWaitsView {
+		w.Header().Set(report.StateViewHeader, report.RetainedWaitsView)
+	}
 	key := r.PathValue("key")
 	if storetext.Changes(key) {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)

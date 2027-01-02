@@ -105,7 +105,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if result.Refusal != nil {
-		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
+		s.refuseWait(w, r, held.Token, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return
 	}
 	if result.Wait == nil {

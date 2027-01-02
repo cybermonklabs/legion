@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -151,7 +152,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
 	start.StartAt = retainedNextChangeStartAt(s, role)
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
+	return startOrOwe(ctx, tx, e.log, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 
 type readmissionKey struct{}
@@ -225,10 +226,10 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 	if recorded == nil {
 		return fmt.Errorf("start a phase worker on %s: issue is not recorded", issue)
 	}
-	return startOrOwe(ctx, tx, store, record.MainRule, *recorded, payload, at, newsOfTheIssue, nil)
+	return startOrOwe(ctx, tx, slog.Default(), store, record.MainRule, *recorded, payload, at, newsOfTheIssue, nil)
 }
 
-func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue record.Issue, payload record.SuperviseRequest,
+func startOrOwe(ctx context.Context, tx pgx.Tx, log *slog.Logger, store record.Store, rule record.SlotRule, issue record.Issue, payload record.SuperviseRequest,
 	at time.Time, move movement, stored *record.StoredPlan,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
@@ -244,7 +245,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 			return err
 		}
 	}
-	if err := endWaitForStart(ctx, tx, store, issue, payload, at); err != nil {
+	if err := endWaitForStart(ctx, tx, log, store, issue, payload, at); err != nil {
 		return err
 	}
 	if err := store.EnqueueStart(ctx, tx, row); err != nil {

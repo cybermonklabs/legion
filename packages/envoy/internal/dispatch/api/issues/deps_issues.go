@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 type IssuesDepsInput struct {
@@ -22,7 +23,8 @@ type IssuesDepsInput struct {
 	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
 	IssueStreamBound time.Duration
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
-	ParentStatusRule core.ParentStatusRule
+	ParentStatusRule   core.ParentStatusRule
+	LegionStateReaders legion.StateReaders
 }
 
 func NewIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
@@ -41,5 +43,6 @@ func NewIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
 		OutageIssueProjects:          input.OutageIssueProjects,
 		IssueStreamBound:             input.IssueStreamBound,
 		ParentStatusRule:             input.ParentStatusRule,
+		LegionStateReaders:           input.LegionStateReaders,
 	}, nil
 }

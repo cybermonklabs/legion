@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -178,6 +179,109 @@ func (w *nativeWaitWorker) refusedWait(t *testing.T, when string) {
 	refused(t, w.declare(w.worker.secret), http.StatusConflict, "WAIT_NOT_OPEN_PHASE")
 	if declared := w.authority.declarations(); len(declared) != 0 {
 		t.Fatalf("a wait declared %s sent Dispatch %+v, want nothing", when, declared)
+	}
+}
+
+func TestAnOutsideTaskWaitDoesNotReadAsEmpty(t *testing.T) {
+	t.Parallel()
+	w := newNativeWaitWorker(t)
+	now := time.Now().UTC()
+	outside := report.TaskWait{ID: "outside-wait", Task: nativeWaitTask, Attempt: nativeWaitOtherAttempt,
+		Launch: 1, Session: "outside-session", WaitingOn: "the external check", DeclaredAt: now, WakeAt: now.Add(time.Hour), Current: true}
+	local := outside
+	local.ID, local.Attempt, local.Session = "local-wait", nativeWaitAttempt, w.worker.session
+	s := server{pool: w.h.store.Pool(), supervisor: w.h.supervisor}
+	const issueWithNoLocalLaunch = "LEGION-219"
+	for _, tc := range []struct {
+		key  string
+		want []string
+		rows []dispatch.WorkflowWait
+	}{
+		{issueWithNoLocalLaunch, nil, []dispatch.WorkflowWait{{ID: outside.ID, Current: true, TaskWait: &outside}}},
+		{nativeWaitIssue, []string{local.ID}, []dispatch.WorkflowWait{
+			{ID: outside.ID, Current: true, TaskWait: &outside}, {ID: local.ID, Current: true, TaskWait: &local},
+		}},
+	} {
+		w.authority.rest.People = &dispatch.WorkflowPeople{Waits: tc.rows}
+		issues := map[string]Issue{tc.key: {Key: tc.key}}
+		_ = s.readStandingTaskWaits(t.Context(), w.authority, issues, []string{tc.key})
+		got := issues[tc.key]
+		var ids []string
+		for _, wait := range got.Waits {
+			ids = append(ids, wait.ID)
+		}
+		if !got.TaskWaitsUnavailable || !slices.Equal(ids, tc.want) {
+			t.Errorf("%s: waits %v, incomplete %t; want %v with the outside wait marked unread", tc.key, ids, got.TaskWaitsUnavailable, tc.want)
+		}
+	}
+}
+
+type waitCandidateAuthority struct {
+	*taskWaitAuthority
+	candidates []string
+	projects   []string
+	reads      []string
+}
+
+func (a *waitCandidateAuthority) TaskWaitCandidates(_ context.Context, project string) ([]string, error) {
+	a.projects = append(a.projects, project)
+	return a.candidates, nil
+}
+
+func (a *waitCandidateAuthority) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	a.mu.Lock()
+	a.reads = append(a.reads, key)
+	a.mu.Unlock()
+	return a.taskWaitAuthority.WorkflowSnapshot(ctx, key)
+}
+
+func TestProjectStateReadsOnlyTheProjectsTaskWaitCandidates(t *testing.T) {
+	t.Parallel()
+	w := newNativeWaitWorker(t)
+	now := time.Now().UTC()
+	const outsideIssue = "LEGION-219"
+	outside := report.TaskWait{ID: "outside-wait", Task: nativeWaitTask, Attempt: nativeWaitOtherAttempt,
+		Launch: 1, Session: "outside-session", WaitingOn: "the external check", DeclaredAt: now, WakeAt: now.Add(time.Hour), Current: true}
+	w.authority.rest.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: outside.ID, Current: true, TaskWait: &outside}}}
+	reader := &waitCandidateAuthority{taskWaitAuthority: w.authority}
+	projection := map[string]Issue{outsideIssue: {Key: outsideIssue, Status: "in_progress"}}
+	for i := range 1024 {
+		key := fmt.Sprintf("LEGION-%d", 1000+i)
+		projection[key] = Issue{Key: key, Status: "done"}
+	}
+	opts := w.h.pauseOptions(w.h.svc)
+	opts.Dispatch, opts.State = reader, fakeSource{state: State{Issues: projection}}
+	opts.StateTransactions = w.h.store.Pool()
+	w.h.harness.serveWith(opts)
+	projectState := func() State {
+		t.Helper()
+		response := w.h.operator(http.MethodGet, "/legion/v1/state", nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read project state: %d %s", response.Code, response.Body)
+		}
+		var state State
+		decodeInto(t, response, &state)
+		return state
+	}
+	if got := projectState().Issues[outsideIssue]; got.TaskWaitsUnavailable || len(reader.reads) != 0 ||
+		!slices.Equal(reader.projects, []string{testDispatchProject}) {
+		t.Fatalf("empty candidacy did not read as empty: %+v; project reads %v, issue reads %d", got, reader.projects, len(reader.reads))
+	}
+	reader.candidates = []string{"OTHER-1", outsideIssue}
+	if got := projectState().Issues[outsideIssue]; !got.TaskWaitsUnavailable ||
+		!slices.Equal(reader.projects, []string{testDispatchProject, testDispatchProject}) || !slices.Equal(reader.reads, []string{outsideIssue}) {
+		t.Fatalf("foreign launch does not read as incomplete or read beyond the project: %+v; project reads %v, issue reads %v",
+			got, reader.projects, reader.reads)
+	}
+	response := w.h.operator(http.MethodGet, "/legion/v1/issues/"+outsideIssue+"/record", nil)
+	var record Issue
+	if response.Code != http.StatusOK {
+		t.Fatalf("read exact issue: %d %s", response.Code, response.Body)
+	}
+	decodeInto(t, response, &record)
+	if !record.TaskWaitsUnavailable || !slices.Equal(reader.projects, []string{testDispatchProject, testDispatchProject}) ||
+		!slices.Equal(reader.reads, []string{outsideIssue, outsideIssue}) {
+		t.Fatalf("exact read = %+v; project reads %v, issue reads %v", record, reader.projects, reader.reads)
 	}
 }
 

@@ -4,15 +4,19 @@ package sight_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -267,6 +272,62 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		if (state.WaitingOn != nil) != wait.kept {
 			t.Errorf("the Legion state of %s holds a wait %t, want %t", wait.what, state.WaitingOn != nil, wait.kept)
 		}
+	}
+}
+
+func TestRetainedWaitReasonsRespectTheIssueReadersSight(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	project := apitest.BrokerTestProject
+	issue := rig.Issue(t, project, "Visible work", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private work", nil)
+	rig.MakePrivate(t)
+	reason := "Waiting on dispatch://" + hidden
+	const publicReason = "Waiting on a build result"
+	const privateWaitID = "retained-private-reason"
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/legion/v1/issues/"+issue+"/record" || r.URL.Query().Get("view") != report.RetainedWaitsView ||
+			r.Header.Get("Authorization") != "Bearer test-only-reader" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set(report.StateViewHeader, report.RetainedWaitsView)
+		fmt.Fprintf(w, `{"key":%q,"waits":[
+			{"id":%q,"task":"default","kind":"step","position":1,"attempt":2,"claim":"first-test-claim","waitingOn":%q,"declaredAt":"2027-01-01T22:00:00Z","wakeAt":"2027-01-01T23:00:00Z"},
+			{"id":"retained-public-reason","task":"default","kind":"step","position":2,"attempt":3,"claim":"second-test-claim","waitingOn":%q,"declaredAt":"2027-01-01T22:00:00Z","wakeAt":"2027-01-01T23:00:00Z"}
+		]}`, issue, privateWaitID, reason, publicReason)
+	}))
+	defer daemon.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, project), []byte("test-only-reader"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	api.ServerDepsForTest(rig.Served).LegionStateReaders = legion.StateReaders{TokenDir: dir, URLs: map[string]string{project: daemon.URL}}
+	apitest.NameLegionDaemon(t, rig.Handler, project, daemon.URL)
+
+	path := "/api/v2/issues/" + issue + "?include=legion"
+	waitOf := func(what string, response *httptest.ResponseRecorder) legion.RetainedWait {
+		t.Helper()
+		apitest.RequireTaken(t, what, response, http.StatusOK)
+		var live struct {
+			Waits []legion.RetainedWait `json:"retained_waits"`
+		}
+		if err := json.Unmarshal(apitest.LegionOfIssue(t, what, response.Body.Bytes()), &live); err != nil {
+			t.Fatal(err)
+		}
+		if len(live.Waits) != 2 || live.Waits[0].ID != privateWaitID || live.Waits[0].Attempt != 2 || live.Waits[1].WaitingOn != publicReason {
+			t.Fatalf("%s: waits = %+v; want both attempts and the unchanged public reason", what, live.Waits)
+		}
+		return live.Waits[0]
+	}
+	owner := waitOf("authorized reader", rig.AsPerson(t, http.MethodGet, path, nil))
+	if owner.WaitingOn != reason {
+		t.Fatalf("authorized reason = %q, want %q", owner.WaitingOn, reason)
+	}
+	restricted := rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+	got := waitOf("restricted reader", restricted)
+	if strings.Contains(restricted.Body.String(), hidden) || got.WaitingOn == "" {
+		t.Fatalf("restricted read exposes the hidden address or gives the retained wait no explanation: %s", restricted.Body)
 	}
 }
 

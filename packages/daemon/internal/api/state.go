@@ -456,6 +456,7 @@ type Issue struct {
 	CompletionPhase       phase.Phase                    `json:"completionPhase,omitempty"`
 	CompletionRetroReport *bool                          `json:"completionRetroReport,omitempty"`
 	Waits                 []*WaitView                    `json:"waits,omitempty"`
+	TaskWaitsUnavailable  bool                           `json:"taskWaitsUnavailable,omitempty"`
 	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
