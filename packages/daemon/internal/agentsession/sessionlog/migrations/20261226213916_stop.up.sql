@@ -838,7 +838,19 @@ declare
     prior_raw bytea;
     prior_batch_length integer;
     holder text;
+    door_owner name;
 begin
+    -- A not_started result closes a call the live lease holder may still run, so it is written only
+    -- through agentsession_end_not_started, which runs as its owner and calls this function. Any
+    -- other caller runs this function as itself and is refused here, before a result already in
+    -- the log could answer it as a repeat. events_guard_not_started refuses a plain insert.
+    if event_kind = 'tool_result' and event_body ->> 'status' = 'not_started' then
+        select pg_get_userbyid(proowner) into door_owner from pg_proc
+        where oid = 'public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint)'::regprocedure;
+        if current_user is distinct from door_owner then
+            raise sqlstate 'P1001' using message = 'a not_started result is written only through agentsession_end_not_started';
+        end if;
+    end if;
     if event_kind = 'model_reply' and coalesce(event_body ->> 'attempt_id', '') <> '' then
         select kind, seq, body, raw, batch_length into prior_kind, prior_seq, prior_body, prior_raw, prior_batch_length
         from public.events where session_id = sid and kind in ('model_reply', 'model_charge')
@@ -1203,7 +1215,7 @@ grant select on public.launch_tickets, public.stop_drains
 
 create function public.agentsession_reserve_tool_attempt(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_epoch bigint, p_attempt uuid,
-    p_kind text, p_call text, p_generation bigint, p_cgroup bigint, p_launcher uuid
+    p_kind text, p_call text, p_generation bigint, p_cgroup bigint, p_launcher uuid, p_dir text
 ) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     head bigint;
@@ -1229,6 +1241,14 @@ begin
     into head, live, workdir from public.sessions where id = p_sid for no key update;
     if not found then
         raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    -- A call runs only in the directory the session's workspace holds now. A Run that names any
+    -- other is refused before anything is reserved: no right of the call is then taken under a
+    -- directory where the fenced not_started door could never close it, and nothing forks there.
+    -- An exact retry of a reserved attempt is checked the same way, since the directory is not
+    -- part of the attempt's identity.
+    if p_kind = 'call' and (workdir = '' or p_dir is distinct from workdir) then
+        raise sqlstate 'P1027' using message = 'the workspace changed before the tool could start';
     end if;
     select coalesce(max(e.seq), 0) into workclaim from public.events e
         where e.session_id = p_sid and e.kind = 'workspace_set';
@@ -1298,8 +1318,8 @@ begin
     return head + 1;
 end
 $$;
-revoke execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid) from public;
-grant execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid) to agentsession_executor;
+revoke execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid, text) from public;
+grant execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid, text) to agentsession_executor;
 
 create function public.agentsession_consume_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_attempt uuid, p_launcher uuid,
@@ -1720,6 +1740,27 @@ end
 $$;
 revoke execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) from public;
 grant execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) to agentsession_executor;
+
+-- The same rule for a plain insert, which the driver, gateway and executor roles may make. Only
+-- agentsession_end_not_started writes a not_started row: it runs as its owner, and so does the
+-- append it calls, while any other insert runs as the role that makes it.
+create function public.agentsession_guard_not_started() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+declare
+    door_owner name;
+begin
+    select pg_get_userbyid(proowner) into door_owner from pg_proc
+    where oid = 'public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint)'::regprocedure;
+    if current_user is distinct from door_owner then
+        raise sqlstate 'P1001' using message = 'a not_started result is written only through agentsession_end_not_started';
+    end if;
+    return new;
+end
+$$;
+revoke execute on function public.agentsession_guard_not_started() from public;
+create trigger events_guard_not_started before insert or update on public.events
+    for each row when (new.kind = 'tool_result' and new.body ->> 'status' = 'not_started')
+    execute function public.agentsession_guard_not_started();
 
 -- The cutoff this raises is derived here, never supplied, so a caller cannot clear an
 -- obligation the log still holds. It answers the sequence it covered, or 0 when work is owed.

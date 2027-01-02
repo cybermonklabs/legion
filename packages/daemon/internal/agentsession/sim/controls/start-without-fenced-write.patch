@@ -1,12 +1,12 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -639,6 +639,9 @@
+@@ -696,6 +696,9 @@
  		return e.refuseStart(ctx, r, spec.Output, nil, ErrNoReaperLaunch)
  	}
- 	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
+ 	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, r.Dir, gen)
 +	if err != nil {
 +		return nil
 +	}
- 	if attempt != uuid.Nil && (kept.Attempt != attempt || (err == nil && kept.Proof != "")) {
+ 	if err == nil && (kept.Attempt != attempt || kept.Proof != "") {
  		// The attempt is kept before anything can fork for it, so whatever ends it, here or
  		// after a restart, names it. A right the log just granted was never consumed before, so

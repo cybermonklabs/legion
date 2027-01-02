@@ -7,8 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -69,7 +75,7 @@ func TestALeaseThatMovesAtTheFencedStartEndsNothing(t *testing.T) {
 	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
 	moved := false
 	r.log.mu.Lock()
-	r.log.beforeStarted = func(sid uuid.UUID) {
+	r.log.beforeStarted = func(_ context.Context, sid uuid.UUID) {
 		if sid == r.sid && !moved {
 			moved = true
 			r.log.lease(t, r.sid, r.epoch+1)
@@ -134,7 +140,7 @@ func TestAReplacedExecutorEndsItsPredecessorsShutAttempt(t *testing.T) {
 	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
 	moved := false
 	r.log.mu.Lock()
-	r.log.beforeStarted = func(sid uuid.UUID) {
+	r.log.beforeStarted = func(_ context.Context, sid uuid.UUID) {
 		if sid == r.sid && !moved {
 			moved = true
 			r.log.lease(t, r.sid, r.epoch+1)
@@ -285,7 +291,7 @@ func TestAFollowerEndsARecordedNotStartedThroughTheFencedDoor(t *testing.T) {
 
 	const consumed = "consumed"
 	stdin, _ := r.held(consumed, heldTouch, "", nil)
-	attempt, launcher, err := r.e.admitLaunch(ctx, r.sid, r.epoch, consumed, r.generation())
+	attempt, launcher, err := r.e.admitLaunch(ctx, r.sid, r.epoch, consumed, r.work, r.generation())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,4 +416,270 @@ func liveHolderRuns(t *testing.T, r *rig, refused command.Run) {
 	if got, err := os.ReadFile(r.file("ran")); err != nil || string(got) != "ran\n" {
 		t.Fatalf("the tool ran %q (%v); want once, for the live holder", got, err)
 	}
+}
+
+// A call whose not_started write failed holds its consumed right open, and a stop waits for that
+// right. Reconcile ends the call with the proof the Run kept, through the fenced door: the call
+// gets its one not_started, the right closes, and Reconcile answers the call exited, so the driver
+// writes no may_have_run for a tool that never ran. Without the settle Reconcile would answer the
+// call missing and leave the right open; the checks before Reconcile show the state it starts in.
+func TestReconcileEndsACallWithItsKeptProof(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "reconciled"
+	failNotStartedOnce(t, r, call)
+
+	out, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{call}})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !slices.Equal(out.Exited, []string{call}) || len(out.Missing) != 0 || len(out.Live) != 0 {
+		t.Fatalf("Reconcile answered %+v; want the call it ended exited", out)
+	}
+	settledOnce(t, r, call, event.StatusNotStarted)
+}
+
+// A driver that recorded may_have_run for the call, as it does for a call Reconcile answered
+// missing, leaves the attempt's consumed right open under that result, and a pending stop waits
+// for that right. EndProcesses ends the call with the kept proof before it ends processes: the
+// right closes, the driver's result stays the call's one result, and nothing more is written.
+// This rig has no delegated cgroup, so EndProcesses then refuses for the evidence, as in
+// TestAStopDoesNotCompleteWithoutTheEvidence; the right closes before that refusal.
+func TestEndProcessesClosesARightLeftOpenUnderADriverResult(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "stopped-under-result"
+	failNotStartedOnce(t, r, call)
+
+	mayHaveRun, err := event.New(event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: call, Status: event.StatusMayHaveRun})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.Write(ctx, r.sid, r.epoch, mayHaveRun); err != nil {
+		t.Fatalf("the driver's may_have_run: %v", err)
+	}
+	request := r.requestStop(t)
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
+		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence from a rig with no delegated cgroup", err)
+	}
+	settledOnce(t, r, call, event.StatusMayHaveRun)
+}
+
+// A toolwrap that ends after the call's tool_started but before it confirms the release leaves a
+// started call whose tool never ran: toolwrap makes its record running before it opens the gate,
+// and the record still reads starting. Run ends the call with that proof through the fenced door,
+// which takes only the attempt the tool_started names, and the attempt's consumed right closes.
+// Without the settle the call would keep its open right and have no result.
+func TestAToolwrapThatEndsBeforeItsReleaseEndsTheCallNotStarted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "unreleased"
+
+	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
+	var killed error
+	hooked := false
+	r.log.mu.Lock()
+	r.log.beforeStarted = func(_ context.Context, sid uuid.UUID) {
+		if sid == r.sid && !hooked {
+			hooked = true
+			killed = killHeld(recordPath(r.dir, r.sid, call))
+		}
+	}
+	r.log.mu.Unlock()
+	err := r.e.Run(ctx, run)
+	r.log.mu.Lock()
+	r.log.beforeStarted = nil
+	r.log.mu.Unlock()
+	if !hooked || killed != nil {
+		t.Fatalf("the Run answered %v; the toolwrap was not killed before tool_started (reached: %v): %v", err, hooked, killed)
+	}
+	if !errors.Is(err, command.ErrNotStarted) {
+		t.Fatalf("the Run answered %v; want ErrNotStarted, since the gate stayed shut", err)
+	}
+	if _, ok := r.log.started(t, r.sid, call); !ok {
+		t.Fatal("the log holds no tool_started; this case needs a started call")
+	}
+	if rec := r.record(call); rec != nil {
+		t.Fatalf("the Run left the record %+v", rec)
+	}
+	settledOnce(t, r, call, event.StatusNotStarted)
+}
+
+// An executor that closes while a call's toolwrap is held at its gate changes nothing more, as a
+// crash would not: the starting record, the held toolwrap and the kept attempt stay, and the log
+// gets no row. Once that toolwrap is gone, the next executor on the directory drops the dead
+// starting record, keeping the proof that its gate never opened first, and ends the call with it
+// in the background: one not_started, and the consumed right closed. Without the proof kept
+// before the record goes, the restart could only forget the call and leave its right open.
+func TestARestartEndsADeadStartingCallWithItsGateProof(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "crashed-held"
+
+	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
+	closing := r.e
+	closed := make(chan struct{})
+	hooked := false
+	r.log.mu.Lock()
+	r.log.beforeStarted = func(write context.Context, sid uuid.UUID) {
+		if sid != r.sid || hooked {
+			return
+		}
+		hooked = true
+		go func() {
+			_ = closing.Close()
+			close(closed)
+		}()
+		// The write's context ends once the executor's does, so the tool_started below fails
+		// as the executor closes, never before.
+		select {
+		case <-write.Done():
+		case <-ctx.Done():
+		}
+	}
+	r.log.mu.Unlock()
+	err := r.e.Run(ctx, run)
+	r.log.mu.Lock()
+	r.log.beforeStarted = nil
+	r.log.mu.Unlock()
+	if !hooked || !errors.Is(err, errClosed) {
+		t.Fatalf("the Run answered %v (closed at tool_started: %v); want errClosed", err, hooked)
+	}
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("Close did not return after the Run ended")
+	}
+	rec := r.record(call)
+	if rec == nil || rec.State != toolwrap.StateStarting || !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
+		t.Fatalf("the closed Run left the record %+v; want its starting record with its held toolwrap, as a crash would", rec)
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the closed Run wrote %d results (%+v)", n, res)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.Attempt == uuid.Nil || kept.proven() != nil {
+		t.Fatalf("the closed Run kept %+v, %v; want its admitted attempt, with no proof yet", kept, ok)
+	}
+	if err := killHeld(recordPath(r.dir, r.sid, call)); err != nil {
+		t.Fatal(err)
+	}
+
+	r.reopenWith(r.log)
+	testwait.Eventually(t, "the restarted executor to end "+call+" with its gate proof", func() bool {
+		_, n, _ := r.log.result(t, r.sid, call)
+		_, kept := r.e.keptAttempt(r.sid, call)
+		return n > 0 && !kept
+	})
+	if rec := r.record(call); rec != nil {
+		t.Fatalf("the restart left the record %+v", rec)
+	}
+	settledOnce(t, r, call, event.StatusNotStarted)
+}
+
+// A Run that names a directory other than the session's workspace is refused when the log is
+// asked for the call's right, before anything is reserved or cloned. It answers ErrNotStarted
+// saying the workspace changed, writes no result, since the fenced door takes a not_started only
+// for the session's workspace, and leaves the call no right and no kept attempt. Control: the
+// same call in the session's workspace then runs.
+func TestARunInAnotherDirectoryReservesNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "moved-away"
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
+	moved := run
+	moved.Dir = other
+	err = r.e.Run(ctx, moved)
+	if !errors.Is(err, command.ErrNotStarted) || !errors.Is(err, sessionlog.ErrWorkspaceChanged) || !strings.Contains(err.Error(), "workspace changed") {
+		t.Fatalf("the Run in another directory answered %v; want ErrNotStarted saying the workspace changed", err)
+	}
+	if fileExists(filepath.Join(other, "ran")) {
+		t.Fatal("the tool ran in the other directory")
+	}
+	refusedEndedNothing(t, r, call)
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); len(rights) != 0 {
+		t.Fatalf("the refused Run left the call the rights %v; want none", rights)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
+		t.Fatalf("the refused Run kept %+v", kept)
+	}
+
+	if err := r.e.Run(ctx, run); err != nil {
+		t.Fatalf("the Run in the session's workspace answered %v", err)
+	}
+	if res := r.result(call); res.Status != event.StatusOK {
+		t.Fatalf("the call ended %+v; want it run in the session's workspace", res)
+	}
+}
+
+// failNotStartedOnce runs call on an executor whose first not_started write fails, and checks
+// the state that leaves: no result, no record, the kept attempt with the proof that its gate
+// stayed shut, and the attempt's right still open.
+func failNotStartedOnce(t *testing.T, r *rig, call string) {
+	t.Helper()
+	log := &failingNotStarted{Log: r.log}
+	log.fail.Store(1)
+	r.reopenWith(log)
+	if err := r.e.Run(testwait.Context(t), r.command(call, shellArgs{Command: `echo ran >> ran`})); err == nil || errors.Is(err, command.ErrNotStarted) {
+		t.Fatalf("the Run whose not_started failed answered %v; want a refusal that is not settled", err)
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the failed write left %d results (%+v)", n, res)
+	}
+	if rec := r.record(call); rec != nil {
+		t.Fatalf("the Run left the record %+v", rec)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
+		t.Fatalf("the Run kept %+v, %v; want the attempt with the proof that its gate stayed shut", kept, ok)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); len(rights) != 1 || strings.HasPrefix(rights[0], "closed") {
+		t.Fatalf("the call's rights are %v; want its one right still open", rights)
+	}
+}
+
+// settledOnce checks that the call ended once, with the status given, that its one consumed right
+// closed as an abort, that no tool ran, and that no attempt is still kept for it.
+func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus) {
+	t.Helper()
+	if fileExists(r.file("ran")) {
+		t.Fatal("the tool ran")
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 1 || res.Status != status {
+		t.Fatalf("the log holds %d results for the call (%+v); want one %s", n, res, status)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
+		t.Fatalf("the call's rights are %v; want its one consumed right closed as an abort", rights)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
+		t.Fatalf("the settled call still keeps its attempt %+v", kept)
+	}
+}
+
+// killHeld kills the toolwrap a call's record names, and its held group, and waits until the
+// toolwrap is gone. It answers an error rather than failing, so a log hook can call it.
+func killHeld(path string) error {
+	rec, err := toolwrap.ReadRecord(path)
+	if err != nil || rec == nil || rec.Supervisor <= 0 {
+		return fmt.Errorf("the held call's record is %+v (%v); want one that names its toolwrap", rec, err)
+	}
+	_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
+	if rec.PGID > 0 {
+		_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
+	}
+	for deadline := time.Now().Add(10 * time.Second); toolwrap.Alive(rec.Supervisor, rec.SupervisorStart); {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("toolwrap %d outlived its SIGKILL", rec.Supervisor)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return nil
 }
