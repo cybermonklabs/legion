@@ -233,6 +233,11 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 
 func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
 	if !taskWait.Current {
+		if taskWait.EndReason == report.WaitEndInterrupted && r.reportSender != nil {
+			return r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+				Text: fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn),
+				IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true})
+		}
 		return taskWaitNotCurrent(snapshot, taskWait)
 	}
 	if taskWait.WakeAt.After(r.now()) {
