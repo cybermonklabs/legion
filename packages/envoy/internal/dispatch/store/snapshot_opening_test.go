@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -56,30 +55,21 @@ func TestReadSnapshotSendsTheOpeningBatchThatItJudged(t *testing.T) {
 	}
 }
 
-func TestATakenReadSnapshotKeepsItsConnectionUntilRelease(t *testing.T) {
+func TestAReadSnapshotHeldUntilReleaseKeepsItsConnection(t *testing.T) {
 	t.Parallel()
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	})
 	for _, closing := range []bool{false, true} {
 		ctx := poolguard.WithTransactionTracking(t.Context())
-		read, err := database.Pool.TakeReadSnapshot(ctx, time.Second)
+		read, err := database.Pool.ReadSnapshot(ctx, &pgx.Batch{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer read.Release(context.Background())
-		before := read.Tx()
-		if BackendPID(before) != 0 || TxStatus(before) != 'I' || ConnClosed(before) {
-			t.Fatal("a Snapshot before Begin reports a connection")
-		}
-		if _, err := before.Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
-			t.Fatalf("before Begin: %v, want ErrTxClosed", err)
-		}
+		read.HoldUntilRelease()
 		if !poolguard.HoldsPooledConnection(ctx) || database.Pool.Stat().AcquiredConns() != 1 {
-			t.Fatal("take acquired no marked connection")
-		}
-		if err := read.Begin(ctx, &pgx.Batch{}); err != nil {
-			t.Fatal(err)
+			t.Fatal("opening the Snapshot acquired no marked connection")
 		}
 		tx := read.Tx()
 		last := &pgx.Batch{}

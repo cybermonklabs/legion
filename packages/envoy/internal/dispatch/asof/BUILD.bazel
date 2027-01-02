@@ -13,6 +13,7 @@ go_library(
         "event_log.go",
         "ids.go",
         "leave_out.go",
+        "listing_events.go",
         "one_trip.go",
         "pool_reads.go",
         "shadows.go",

@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -19,23 +19,31 @@ type issueListRead struct {
 	tx       pgx.Tx
 }
 
-func (s *Server) takeIssueListRead(ctx context.Context) (context.Context, *issueListRead, error) {
+func (s *Server) beginIssueListRead(ctx context.Context, queue func(ctx context.Context, batch *pgx.Batch)) (context.Context, *issueListRead, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	snapshot, err := s.Deps.Store.Pool.TakeReadSnapshot(ctx, apiissues.IssueListRollbackBound)
+	batch := &pgx.Batch{}
+	queue(ctx, batch)
+	snapshotViewer, err := core.QueueSnapshotViewer(ctx, batch)
 	if err != nil {
 		return ctx, nil, err
 	}
-	return ctx, &issueListRead{snapshot: snapshot}, nil
-}
-
-func (read *issueListRead) begin(ctx context.Context, queue func(batch *pgx.Batch)) error {
-	batch := &pgx.Batch{}
-	queue(batch)
-	if err := read.snapshot.Begin(ctx, batch); err != nil {
-		return err
+	snapshot, err := s.StoreOf(ctx).Pool.ReadSnapshot(ctx, batch)
+	if err != nil {
+		return ctx, nil, err
 	}
-	read.tx = read.snapshot.Tx()
-	return nil
+	snapshot.HoldUntilRelease()
+	read := &issueListRead{snapshot: snapshot, tx: snapshot.Tx()}
+	seen, changed, err := snapshotViewer()
+	if err == nil && changed {
+		batch = &pgx.Batch{}
+		queue(seen, batch)
+		err = read.send(seen, batch, false)
+	}
+	if err != nil {
+		read.release(ctx)
+		return ctx, nil, err
+	}
+	return seen, read, nil
 }
 
 func (read *issueListRead) send(ctx context.Context, batch *pgx.Batch, last bool) error {
@@ -49,31 +57,36 @@ func (read *issueListRead) release(ctx context.Context) {
 	read.snapshot.Release(ctx)
 }
 
-func (s *Server) ReadIssuePageByKeys(ctx context.Context, query string, arguments []any, moved bool, beside func(batch *pgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {
-	ctx, read, err := s.takeIssueListRead(ctx)
+// ReadIssuePageByKeys reads the issues of one page. Its context carries the viewer that the page's own snapshot holds, for
+// whom listing names the statement of the keys, and by whom the caller shapes the answer.
+func (s *Server) ReadIssuePageByKeys(ctx context.Context, listing func(ctx context.Context) (query string, arguments []any), moved bool, beside func(batch *pgx.Batch, keys []string) []string) (context.Context, []displaymodel.IssueSummary, error) {
+	var keys []string
+	ctx, read, err := s.beginIssueListRead(ctx, func(ctx context.Context, batch *pgx.Batch) {
+		store.QueueExec(batch, "set the limits of an issue page's transaction", PlainReadSettings+", "+preferIndexReads)
+		query, arguments := listing(ctx)
+		queueIssueKeys(batch, &keys, query, arguments...)
+	})
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	defer read.release(ctx)
-	var keys []string
-	if err := read.begin(ctx, func(batch *pgx.Batch) {
-		store.QueueExec(batch, "set the limits of an issue page's transaction", PlainReadSettings+", "+preferIndexReads)
-		queueIssueKeys(batch, &keys, query, arguments...)
-	}); err != nil {
-		return nil, err
-	}
 	batch, issues := &pgx.Batch{}, []displaymodel.IssueSummary{}
 	if keys = beside(batch, keys); len(keys) > 0 {
 		queueIssuesByKey(ctx, batch, keys, moved, &issues)
 	}
 	if err := read.send(ctx, batch, true); err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	return issues, nil
+	return ctx, issues, nil
 }
 
-func (s *Server) ReadIssuePage(ctx context.Context, read ListingText, arguments []any, page *IssuePage, moved bool) (issues []displaymodel.IssueSummary, total int, err error) {
-	issues, err = s.ReadIssuePageByKeys(ctx, read.page, append(slices.Clone(arguments), page.limit, page.offset), moved, func(batch *pgx.Batch, keys []string) []string {
+func (s *Server) ReadIssuePage(ctx context.Context, listing func(ctx context.Context) (ListingText, []any), page *IssuePage, moved bool) (_ context.Context, issues []displaymodel.IssueSummary, total int, err error) {
+	var read ListingText
+	var arguments []any
+	ctx, issues, err = s.ReadIssuePageByKeys(ctx, func(ctx context.Context) (string, []any) {
+		read, arguments = listing(ctx)
+		return read.page, append(slices.Clone(arguments), page.limit, page.offset)
+	}, moved, func(batch *pgx.Batch, keys []string) []string {
 		if len(keys) < page.limit && (len(keys) > 0 || page.offset == 0) {
 			total = page.offset + len(keys)
 		} else {
@@ -81,5 +94,5 @@ func (s *Server) ReadIssuePage(ctx context.Context, read ListingText, arguments 
 		}
 		return keys
 	})
-	return issues, total, err
+	return ctx, issues, total, err
 }

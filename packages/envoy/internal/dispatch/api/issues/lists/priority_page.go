@@ -140,28 +140,41 @@ func priorityListingTextsOf(seen func(viewer string) string) priorityListingText
 	}
 }
 
-func (s *Server) readPriorityPage(ctx context.Context, priority string, open bool, page *IssuePage) (issues []displaymodel.IssueSummary, total int, more bool, err error) {
-	texts, viewerArgument := apiissues.TextsForViewer(ctx, priorityListings, priorityListingsLimited)
-	query, arguments := texts.atOffset, []any{priority, open, page.limit + 1, page.offset}
-	if after := page.after; after != nil {
-		query, arguments = texts.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}
+func priorityListingFor(ctx context.Context, priority string, open bool) (texts priorityListingTexts, arguments, viewerArgument []any) {
+	if _, limitedMember := core.RestrictedPersonViewer(ctx); limitedMember {
+		priority = ""
 	}
-	issues, err = s.ReadIssuePageByKeys(ctx, query, append(arguments, viewerArgument...), false, func(batch *pgx.Batch, keys []string) []string {
-		batch.Queue(texts.count, append([]any{priority, open}, viewerArgument...)...).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
+	texts, viewerArgument = apiissues.TextsForViewer(ctx, priorityListings, priorityListingsLimited)
+	return texts, []any{priority, open}, viewerArgument
+}
+
+func (s *Server) readPriorityPage(ctx context.Context, priority string, open bool, page *IssuePage) (_ context.Context, issues []displaymodel.IssueSummary, total int, more bool, err error) {
+	var texts priorityListingTexts
+	var counted []any
+	ctx, issues, err = s.ReadIssuePageByKeys(ctx, func(ctx context.Context) (string, []any) {
+		read, arguments, viewerArgument := priorityListingFor(ctx, priority, open)
+		texts, counted = read, slices.Concat(arguments, viewerArgument)
+		if after := page.after; after != nil {
+			return texts.after, slices.Concat(arguments, []any{page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}, viewerArgument)
+		}
+		return texts.atOffset, slices.Concat(arguments, []any{page.limit + 1, page.offset}, viewerArgument)
+	}, false, func(batch *pgx.Batch, keys []string) []string {
+		batch.Queue(texts.count, counted...).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
 		if more = len(keys) > page.limit; more {
 			keys = keys[:page.limit]
 		}
 		return keys
 	})
-	return issues, total, more, err
+	return ctx, issues, total, more, err
 }
 
 func (s *Server) listPriorityPage(w http.ResponseWriter, r *http.Request, priority string, open bool, page *IssuePage) {
-	issues, total, more, err := s.readPriorityPage(r.Context(), priority, open, page)
+	ctx, issues, total, more, err := s.readPriorityPage(r.Context(), priority, open, page)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = r.WithContext(ctx)
 	if !s.FinishIssueListing(w, r, issues, true, nil) {
 		return
 	}

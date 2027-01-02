@@ -48,8 +48,7 @@ type IssueStream struct {
 	w              http.ResponseWriter
 	r              *http.Request
 	line           accesslog.Stream
-	listing        string
-	arguments      []any
+	listing        func(ctx context.Context) (query string, arguments []any)
 	Reader         *IssueBlock `json:"-" dispatch:"private"`
 	keys           []string
 	ended          bool
@@ -67,7 +66,7 @@ type IssueStream struct {
 	written        int
 }
 
-func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster, firstBlocks int) {
+func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing func(ctx context.Context) (query string, arguments []any), moved bool, roster *core.RouteRoster, firstBlocks int) {
 	line := accesslog.StartStream(r.Context())
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
@@ -78,8 +77,8 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 		roster = &current
 	}
 	stream := &IssueStream{
-		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(), deadline: deadline, firstBlocks: firstBlocks,
-		gzipped: wirekit.AcceptsEncoding(r.Header.Get("Accept-Encoding"), wirekit.CompressedEncoding), origins: s.StreamOriginsFor(ctx, w),
+		S: s.Server, w: w, r: r, line: line, listing: listing, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(), deadline: deadline, firstBlocks: firstBlocks,
+		gzipped: wirekit.AcceptsEncoding(r.Header.Get("Accept-Encoding"), wirekit.CompressedEncoding),
 	}
 	if cause, err := stream.run(ctx, apiissues.Of(s.Server).IssueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
@@ -87,30 +86,33 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 }
 
 func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string, error) {
-	ctx, read, err := (&Server{Server: stream.S}).takeIssueListRead(ctx)
-	if err != nil {
-		return accesslog.StreamEndDatabase, fmt.Errorf("take the connection of a streamed issue listing: %w", err)
-	}
+	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, apiissues.DefaultIssueStreamStatementTimeout)
+	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), stream.firstBlocks*cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
 	stream.line.Hold()
+	opened := false
+	ctx, read, err := (&Server{Server: stream.S}).beginIssueListRead(ctx, func(ctx context.Context, batch *pgx.Batch) {
+		if opened {
+			store.QueueExec(batch, "close the cursor of the viewer before the snapshot's", "close "+issueStreamCursor)
+		}
+		opened = true
+		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
+			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
+			fmt.Sprintf("%dms", apiissues.WholeMilliseconds(statementBound)), fmt.Sprintf("%dms", apiissues.WholeMilliseconds(bound)))
+		query, arguments := stream.listing(ctx)
+		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
+			"declare "+issueStreamCursor+" no scroll cursor for "+query, arguments...)
+		queueIssueKeys(batch, &stream.keys, issueStreamFetch(first))
+	})
+	if err != nil {
+		stream.line.Release()
+		return accesslog.StreamEndDatabase, fmt.Errorf("begin the read of a streamed issue listing: %w", err)
+	}
 	release := sync.OnceFunc(func() {
 		read.release(ctx)
 		stream.line.Release()
 	})
 	defer release()
-
-	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, apiissues.DefaultIssueStreamStatementTimeout)
-	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), stream.firstBlocks*cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
-	if err := read.begin(ctx, func(batch *pgx.Batch) {
-		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
-			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
-			fmt.Sprintf("%dms", apiissues.WholeMilliseconds(statementBound)), fmt.Sprintf("%dms", apiissues.WholeMilliseconds(bound)))
-		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
-			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
-		queueIssueKeys(batch, &stream.keys, issueStreamFetch(first))
-	}); err != nil {
-		return accesslog.StreamEndDatabase, err
-	}
-	stream.ended = len(stream.keys) < first
+	stream.ended, stream.origins = len(stream.keys) < first, stream.S.StreamOriginsFor(ctx, stream.w)
 
 	shapingRequest := stream.r.WithContext(ctx)
 	for blocks := 1; ; blocks++ {

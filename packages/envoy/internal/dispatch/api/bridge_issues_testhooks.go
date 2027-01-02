@@ -99,11 +99,13 @@ var ServerReadIssueForTest = func(s *server, arg0 context.Context, arg1 model.Ac
 }
 
 var ServerReadIssuePageByKeysForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any, arg3 bool, arg4 func(batch *pgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {
-	return lists.Of(s.Server).ReadIssuePageByKeys(arg0, arg1, arg2, arg3, arg4)
+	_, issues, err := lists.Of(s.Server).ReadIssuePageByKeys(core.WithHeldViewer(arg0, *model.ServerViewer), func(context.Context) (string, []any) { return arg1, arg2 }, arg3, arg4)
+	return issues, err
 }
 
 var ServerReadIssuePageForTest = func(s *server, arg0 context.Context, arg1 lists.ListingText, arg2 []any, arg3 *lists.IssuePage, arg4 bool) ([]displaymodel.IssueSummary, int, error) {
-	return lists.Of(s.Server).ReadIssuePage(arg0, arg1, arg2, arg3, arg4)
+	_, issues, total, err := lists.Of(s.Server).ReadIssuePage(core.WithHeldViewer(arg0, *model.ServerViewer), func(context.Context) (lists.ListingText, []any) { return arg1, arg2 }, arg3, arg4)
+	return issues, total, err
 }
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
@@ -119,11 +121,13 @@ func ServerReplayStatusChangeFuncForTest(v *server) func(w http.ResponseWriter, 
 var ServerRouteRosterOrUnknownForTest = (*server).RouteRosterOrUnknown
 
 var ServerScanIssuePageForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, int, error) {
-	return lists.Of(s.Server).ScanIssuePage(arg0, arg1, arg2)
+	_, issues, total, err := lists.Of(s.Server).ScanIssuePage(core.WithHeldViewer(arg0, *model.ServerViewer), func(context.Context) (string, []any) { return arg1, arg2 })
+	return issues, total, err
 }
 
 var ServerScanIssueSummariesForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any) ([]displaymodel.IssueSummary, error) {
-	return lists.Of(s.Server).ScanIssueSummaries(arg0, arg1, arg2)
+	_, issues, err := lists.Of(s.Server).ScanIssueSummaries(core.WithHeldViewer(arg0, *model.ServerViewer), func(context.Context) (string, []any) { return arg1, arg2 })
+	return issues, err
 }
 
 var ServerShapeComponentsReasonsForTest = func(s *server, arg0 *http.Request, arg1 []displaymodel.IssueSummary) {
