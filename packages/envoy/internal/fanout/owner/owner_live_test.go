@@ -71,7 +71,8 @@ func TestLiveACleanReleaseIsTakenWithinTwoLooks(t *testing.T) {
 	errPlace := errors.New("no place")
 	var unplaced atomic.Int64
 	unplaced.Store(-1)
-	a := r.start(t, hooks{place: func(_ context.Context, slice int) error {
+	look := 300 * time.Millisecond
+	a := r.start(t, hooks{cfg: Config{Look: look}, place: func(_ context.Context, slice int) error {
 		if int64(slice) == unplaced.Load() {
 			return errPlace
 		}
@@ -80,10 +81,11 @@ func TestLiveACleanReleaseIsTakenWithinTwoLooks(t *testing.T) {
 	b := r.start(t, hooks{})
 	r.awaitShares(t, []int{4, 4}, a, b)
 	mine := a.held()
-	unplaced.Store(int64(mine[0]))
+	first := mine[len(mine)-1]
+	unplaced.Store(int64(first))
 
-	if err := a.Release(testwait.Context(t)); !errors.Is(err, errPlace) {
-		t.Fatalf("a release with one unstored place answered %v, want %v", err, errPlace)
+	if looks, err := stop(t, a, look, 12); !errors.Is(err, errPlace) || looks < 3 || looks > 5 {
+		t.Fatalf("a release answered %v after %.1f looks, want %v once the place of its first slice was not stored for three", err, looks, errPlace)
 	}
 	if held := a.held(); held != nil {
 		t.Fatalf("slices %v are still claimed after the release", held)
@@ -97,8 +99,8 @@ func TestLiveACleanReleaseIsTakenWithinTwoLooks(t *testing.T) {
 		if !slices.Contains(mine, change.slice) {
 			continue
 		}
-		if change.kind == "end" && (change.slice == mine[0] || change.at.After(gone)) {
-			t.Fatalf("the owner key of slice %d was deleted at %s; slice %d had no stored place and the liveness key ended at %s", change.slice, change.at, mine[0], gone)
+		if change.kind == "end" && (change.slice == first || change.at.After(gone)) {
+			t.Fatalf("the owner key of slice %d was deleted at %s; slice %d had no stored place and the liveness key ended at %s", change.slice, change.at, first, gone)
 		}
 		if after := change.at.Sub(gone); change.kind == "owner" && change.process == b.ID() && after > 2*DefaultLook {
 			t.Fatalf("a cleanly released slice waited %s for its next owner, want at most two looks (%s)", after, 2*DefaultLook)
@@ -111,6 +113,7 @@ func TestLiveACleanReleaseIsTakenWithinTwoLooks(t *testing.T) {
 }
 
 func TestLiveAKilledProcessLosesItsSlicesOnlyAfterTheAge(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 3*time.Second)
 	quick := Config{Beat: 500 * time.Millisecond, Look: 200 * time.Millisecond}
 	a := r.start(t, hooks{cfg: quick})
@@ -239,6 +242,7 @@ func (r racer) TakeOwner(ctx context.Context, slice int, id string, revision uin
 }
 
 func TestLiveAProcessStopsBeforeItsLivenessKeyIsGone(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, 4*time.Second)
 	quick := Config{Beat: time.Second, Look: 200 * time.Millisecond}
 	puts := new(livenessPuts)
@@ -496,6 +500,7 @@ func TestLiveAProcessThatCannotTakeASliceForAnotherCauseStaysAndSaysSo(t *testin
 }
 
 func TestLiveAProcessWhoseTakesGetNoAnswerEnds(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, longAge)
 	quick := Config{Look: 100 * time.Millisecond, Beat: 500 * time.Millisecond, Idle: 2 * time.Second}
 	a := r.start(t, hooks{cfg: quick, owners: func(_ *process, keys Owners) Owners {
@@ -523,6 +528,124 @@ func TestLiveAProcessWhoseTakesGetNoAnswerEnds(t *testing.T) {
 	}
 	if err := a.Release(testwait.Context(t)); err != nil {
 		t.Fatalf("a clean stop after that: %v", err)
+	}
+}
+
+func stop(t *testing.T, p *process, look time.Duration, limit int) (looks float64, err error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Duration(limit)*look)
+	defer cancel()
+	began := time.Now()
+	err = p.Release(ctx)
+	return time.Since(began).Seconds() / look.Seconds(), err
+}
+
+func TestLiveOneOfThreeThatStopsGivesItsSlicesBackOneAfterAnother(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, longAge)
+	a := r.start(t, hooks{cfg: Config{Look: 400 * time.Millisecond}})
+	r.awaitShares(t, []int{8}, a)
+	takers := hooks{cfg: Config{Look: time.Second}}
+	b, c := r.start(t, takers), r.start(t, takers)
+	r.awaitShares(t, []int{3, 3, 2}, a, b, c)
+	mine, before := a.held(), len(r.history(t))
+	if err := a.Release(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.awaitShares(t, []int{4, 4}, b, c)
+	var given []int
+	var waiting *change
+	for _, change := range r.history(t)[before:] {
+		switch {
+		case change.kind == "end" && waiting != nil:
+			t.Fatalf("slice %d was given back while slice %d, given back before it, had no owner", change.slice, waiting.slice)
+		case change.kind == "end":
+			given, waiting = append(given, change.slice), &change
+		case change.kind == "owner" && waiting != nil && change.slice == waiting.slice:
+			if waited := change.at.Sub(waiting.at); len(given) > 1 && waited > takers.cfg.Look/2 {
+				t.Fatalf("slice %d waited %s for its next owner after the others had read who leaves, want about a quarter of a look (%s)", change.slice, waited, takers.cfg.Look/4)
+			}
+			waiting = nil
+		}
+	}
+	slices.Sort(given)
+	if !slices.Equal(given, mine) {
+		t.Fatalf("the slices %v were given back, want %v of the process that stopped", given, mine)
+	}
+}
+
+func TestLiveAStopGivesTheRestBackAtOnceWhereTurnsDoNotHelp(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, longAge)
+	look := 300 * time.Millisecond
+	cfg := Config{Look: look}
+	var stopping *process
+	var dropped atomic.Bool
+	mute := new(livenessPuts)
+	for _, tc := range []struct {
+		name        string
+		stops, runs hooks
+		limit       int
+		from, to    float64
+		err         error
+	}{
+		{"whose word gets no answer", hooks{cfg: Config{Beat: look, Look: look}, live: mute.over}, hooks{cfg: cfg}, 12, 1, 3, nil},
+		{"beside one that does not read who leaves", hooks{cfg: cfg, owners: func(p *process, keys Owners) Owners {
+			stopping = p
+			return keys
+		}, place: func(_ context.Context, slice int) error {
+			if dropped.CompareAndSwap(false, true) {
+				stopping.Drop(slice-1, NumberLowered)
+			}
+			return nil
+		}}, hooks{cfg: cfg, live: (&livenessReads{wordless: true}).over}, 12, 3, 5, nil},
+		{"with less time than its turns need", hooks{cfg: cfg}, hooks{cfg: cfg}, 3, 1, 3, nil},
+		{"with places that stay open until its time ends", hooks{cfg: cfg, place: func(ctx context.Context, _ int) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}, hooks{cfg: cfg}, 6, 5, 7, context.DeadlineExceeded},
+	} {
+		a, b := r.start(t, tc.stops), r.start(t, tc.runs)
+		r.awaitShares(t, []int{4, 4}, a, b)
+		taken := len(a.seen("taken", -1))
+		mute.cut.Store(true)
+		looks, err := stop(t, a, look, tc.limit)
+		if !errors.Is(err, tc.err) || looks < tc.from || looks > tc.to {
+			t.Fatalf("a stop %s ended with %v after %.1f looks, want %v after %v to %v", tc.name, err, looks, tc.err, tc.from, tc.to)
+		}
+		if again := a.seen("taken", -1)[taken:]; len(again) != 0 {
+			t.Fatalf("a process that stops %s took a slice meanwhile: %+v", tc.name, again)
+		}
+		if _, marker := r.livenessWrite(t, a.ID()); !marker {
+			t.Fatalf("a stop %s left its liveness key, so its slices wait for the key's age", tc.name)
+		}
+		r.awaitShares(t, []int{8}, b)
+		if looks, err := stop(t, b, look, 12); err != nil || looks > 2 {
+			t.Fatalf("a process that runs alone gave its slices back after %.1f looks with %v, want it at once", looks, err)
+		}
+	}
+
+	both := []*process{r.start(t, hooks{cfg: cfg}), r.start(t, hooks{cfg: cfg})}
+	r.awaitShares(t, []int{4, 4}, both...)
+	before := len(r.history(t))
+	ended := make(chan float64, len(both))
+	for _, p := range both {
+		go func() {
+			looks, err := stop(t, p, look, 12)
+			if err != nil {
+				t.Errorf("one of two that stop together: %v", err)
+			}
+			ended <- looks
+		}()
+	}
+	for range both {
+		if looks := testwait.Receive(t, "two processes that stop together to end", ended); looks > 2 {
+			t.Errorf("one of two that stop together ended after %.1f looks, want at most one look for the other's word", looks)
+		}
+	}
+	given := slices.DeleteFunc(r.history(t)[before:], func(c change) bool { return c.kind != "end" })
+	if len(given) != native.FanoutSlices {
+		t.Errorf("two that stop together gave %d slices back, want %d", len(given), native.FanoutSlices)
 	}
 }
 

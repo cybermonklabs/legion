@@ -26,7 +26,8 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// DrainLimit is how long a stop lasts at most, AnswerLimit of it included.
+// DrainLimit is how long a stop lasts at most. The slices can go back one after another for half of it, so
+// one that goes back late has less than AnswerLimit for the answers of its open writes.
 const DrainLimit = 25 * time.Second
 
 const closeLimit = time.Second

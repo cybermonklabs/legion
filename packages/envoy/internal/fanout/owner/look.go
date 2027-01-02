@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const turnLooks = 3
+
 type view struct {
 	revision  uint64
 	claims    [native.FanoutSlices]*claim
@@ -36,17 +38,24 @@ type standing struct {
 
 func (p *Process) rounds(run context.Context) (slice int, idle bool) {
 	defer close(p.looksDone)
-	ticker := time.NewTicker(p.look)
-	defer ticker.Stop()
 	failing := false
 	var free [native.FanoutSlices]standing
+	told := p.told.Done()
 	last := time.Now()
 	for {
+		wait := p.look
+		if p.quick {
+			wait /= 4
+		}
 		select {
 		case <-p.looks.Done():
 			return 0, false
-		case <-ticker.C:
+		case <-told:
+			told = nil
+			p.leavers = append(p.leavers, p.id)
+		case <-time.After(time.Until(last.Add(wait))):
 		}
+		p.quick = false
 		began := time.Now()
 		tries, err := p.round(run)
 		failing = changed(p.looks, "fanout: a look at the slices' owners was not answered whole", failing, err)
@@ -104,7 +113,7 @@ func (p *Process) round(run context.Context) (map[int]try, error) {
 			p.judge(c, seen.was[slice], seen.read[slice])
 		}
 	}
-	live, err := p.readLive(ctx, seen.revision)
+	live, leaving, err := p.readLive(ctx, seen.revision)
 	if err != nil {
 		return nil, errors.Join(append(errs, err)...)
 	}
@@ -112,7 +121,12 @@ func (p *Process) round(run context.Context) (map[int]try, error) {
 		p.gone()
 		return nil, errors.Join(errs...)
 	}
-	take, over := plan(p.id, live, slots)
+	take, over, quick := plan(p.id, live, leaving, slots)
+	p.quick = quick
+	if slices.Contains(leaving, p.id) && p.turnsEnd(len(leaving) < len(live), slots, over) {
+		p.stopLooks()
+		return nil, errors.Join(errs...)
+	}
 	tries, err := p.move(run, seen, take, over)
 	for slice, unread := range errs {
 		if unread != nil {
@@ -120,6 +134,15 @@ func (p *Process) round(run context.Context) (map[int]try, error) {
 		}
 	}
 	return tries, errors.Join(append(errs, err)...)
+}
+
+func (p *Process) turnsEnd(othersStay bool, slots [native.FanoutSlices]slot, over int) bool {
+	p.waited++
+	if over > 0 && over != p.turn {
+		p.turn, p.waited = over, 0
+	}
+	holds := slices.ContainsFunc(slots[:], func(s slot) bool { return s.process == p.id })
+	return !othersStay || !holds || p.waited == turnLooks
 }
 
 func (p *Process) view() view {
@@ -135,23 +158,29 @@ func (p *Process) view() view {
 	return seen
 }
 
-func (p *Process) readLive(ctx context.Context, through uint64) ([]string, error) {
+func (p *Process) readLive(ctx context.Context, through uint64) (live, leaving []string, err error) {
 	listed, err := p.liveness.StoredKeys(ctx, "*", through)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	left := make([]bool, len(listed))
 	gone := make([]bool, len(listed))
 	each(len(listed), func(i int) {
 		entry, err := p.liveness.ReadFromLeader(ctx, listed[i])
 		gone[i] = err == nil && entry.Kind == bus.LeaderMarker
+		left[i] = err == nil && leaves(entry.Value)
 	})
-	var live []string
 	for i, process := range listed {
-		if !gone[i] {
-			live = append(live, process)
+		if gone[i] {
+			continue
+		}
+		live = append(live, process)
+		if left[i] || slices.Contains(p.leavers, process) {
+			leaving = append(leaving, process)
 		}
 	}
-	return live, nil
+	p.leavers = leaving
+	return live, leaving, nil
 }
 
 func (p *Process) gone() {
@@ -159,10 +188,7 @@ func (p *Process) gone() {
 	defer p.mu.Unlock()
 	p.endAll(LivenessGone)
 	p.provenUntil = time.Time{}
-	select {
-	case p.beatNow <- struct{}{}:
-	default:
-	}
+	p.beatSoon()
 }
 
 func (p *Process) move(run context.Context, seen view, free []int, over int) (map[int]try, error) {
@@ -181,6 +207,7 @@ func (p *Process) move(run context.Context, seen view, free []int, over int) (ma
 		case mine && over > 0:
 			release = append(release, slice)
 			over--
+		case mine && slices.Contains(p.leavers, p.id):
 		default:
 			take = append(take, slice)
 		}
