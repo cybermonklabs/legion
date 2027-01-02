@@ -337,6 +337,8 @@ func TestEachChosenWriteEndsAsARowAQuestionOrALineThatNamesIt(t *testing.T) {
 			[]string{"Left out: the change of an issue, as I found nothing in the request to change"}},
 		{"an issue change with a clear field and an unclear label", postComment, changeIssue, []string{"op:priority", "op:label_add"},
 			[]string{commentRow, `PATCH DEMO-1 {"priority":2}`}, "", []string{"Left out: a label, as I still need to know: Which label should I add to DEMO-1?"}},
+		{"two writes left out and no row", changeIssue, reviewIssue, []string{"op:label_add"}, nil, "Which label should I add to DEMO-1?",
+			[]string{"Left out: review an issue, as I still need to know: Which verdict should it have: approve or reject?"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

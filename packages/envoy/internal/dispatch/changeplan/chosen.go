@@ -95,6 +95,9 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 	}
 	left = append(left, unsure...)
 	if len(changes) == 0 && len(left) != 0 {
+		if err := noteLeft(ctx, source, left[1:]); err != nil {
+			return Outcome{}, err
+		}
 		return Outcome{Question: left[0].question}, nil
 	}
 	if err := noteLeft(ctx, source, left); err != nil {
