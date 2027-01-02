@@ -135,7 +135,8 @@ Eight of these runs play the order of an engine test, five in [`pass_test.go`](.
 `TestTheRulesFollowTheModel` in [`modelreplay/roleservice`](../../../packages/envoy/modelreplay/roleservice/) takes traces of `role_service_replay`.
 For each step it gives the state before the step to the function of [`rolelease`](../../../packages/envoy/rolelease/) that decides such a step, and compares the decision with what the model did. No engine runs.
 The traces are short and start in any mix of a lease, a key, marks and messages, with ends of each kind for either copy number.
-A receipt, a refusal or the pass may start with an end under way, whose `DECIDE` comes next, so that each end is decided often. The test fails if any comparison in its list is made fewer than 10 times.
+A receipt, a refusal or the pass may start with an end under way, whose `DECIDE` comes next, so that each end is decided often.
+Half the starts aim at a repeat that is decided anew: the role is held, and the other session read each confirmed copy. The test fails if any comparison in its list is made fewer than 10 times.
 Random traces from an empty store hardly ever reach a role that only a key holds, so a wrong rule for it would pass.
 Where a time does not matter to the model, such as the presence of a suspended session, the replay asks the function for both times and expects the same decision.
 

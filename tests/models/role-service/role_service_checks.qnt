@@ -28,11 +28,16 @@ module role_service_deep {
 /// name either session, also where the message has no outcome, as after a new copy was named and not stored.
 /// A receipt, a refusal or the pass may have one end under way, for a message whose copy is stored and has no
 /// end, so that each end is decided often: DECIDE is its next write. The session of a receipt is the holder.
+/// Half the starts aim at a repeat that is decided anew: the role is held, and the other session read each
+/// confirmed copy and is the only session that read a copy of it.
 module role_service_replay {
   import role_service(BUDGETS = Set()) as M from "./role_service"
   action init = {
-    nondet kind = Set("none", "gap", "released", "held").oneOf()
+    nondet aimed = Set(false, true).oneOf()
+    nondet drawn = Set("none", "gap", "released", "held").oneOf()
     nondet by = M::SESSIONS.oneOf()
+    nondet other = M::SESSIONS.exclude(Set(by)).oneOf()
+    val kind = if (aimed) "held" else drawn
     nondet back = Set(false, true).oneOf()
     nondet keyed = Set(M::NOBODY, "a", "b").oneOf()
     nondet keyEpoch = Set(2, 3).oneOf()
@@ -42,9 +47,11 @@ module role_service_replay {
     nondet outcomes = M::MESSAGES.setOfMaps(Set("none", "stored", "refused")).oneOf()
     nondet ends = M::MESSAGES.setOfMaps(Set(M::NO_END, "confirmed", "expired", "recipient_refused")).oneOf()
     nondet endsOf = M::MESSAGES.setOfMaps(Set(1, 2)).oneOf()
-    nondet readBy = M::MESSAGES.setOfMaps(Set(M::NOBODY, "a", "b")).oneOf()
+    nondet drawnReadBy = M::MESSAGES.setOfMaps(Set(M::NOBODY, "a", "b")).oneOf()
     nondet readAt = M::MESSAGES.setOfMaps(Set(1, 2, 3)).oneOf()
-    nondet readers = M::MESSAGES.setOfMaps(Set(Set(), Set("a"), Set("b"), Set("a", "b"))).oneOf()
+    nondet drawnReaders = M::MESSAGES.setOfMaps(Set(Set(), Set("a"), Set("b"), Set("a", "b"))).oneOf()
+    val readBy = M::MESSAGES.mapBy(m => if (aimed) other else drawnReadBy.get(m))
+    val readers = M::MESSAGES.mapBy(m => if (aimed) drawnReaders.get(m).intersect(Set(other)) else drawnReaders.get(m))
     nondet deciding = Set(M::NO_END, "confirmed", "expired", "recipient_refused").oneOf()
     nondet decidingOf = M::MESSAGES.oneOf()
     val holder = if (kind == "held") by else M::NOBODY
