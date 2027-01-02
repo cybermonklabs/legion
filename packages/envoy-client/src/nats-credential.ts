@@ -20,6 +20,11 @@ import {
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
 import { PATH_ANOTHER_LIST, PATH_TRY_AGAIN } from "@legion/cipher-client/wire";
+import {
+  type CanonicalScope,
+  decodeRoleRequestAuthority,
+  encodeRoleRequestAuthority,
+} from "@legion/contracts/envoy-native";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { Auth, NatsConnection, Status } from "@nats-io/nats-core";
 import {
@@ -163,6 +168,25 @@ export interface NatsTokenFunctions {
   readonly tradeBeforeRedial?: boolean | undefined;
   readonly stood?: ((token: NatsToken) => void) | undefined;
   readonly refused?: ((token: NatsToken) => void) | undefined;
+}
+
+export interface TokenRights {
+  readonly scope: CanonicalScope;
+  readonly text: string;
+}
+
+/** @internal */
+export function rightsOf(snapshot: NatsToken | undefined): TokenRights | undefined {
+  if (snapshot?.token.authority == null) return undefined;
+  try {
+    const authority = decodeRoleRequestAuthority(
+      JSON.stringify({ scope: snapshot.token.authority })
+    );
+    if (!("scope" in authority)) return undefined;
+    return { scope: authority.scope, text: encodeRoleRequestAuthority(authority) };
+  } catch {
+    return undefined;
+  }
 }
 
 /** @internal */
