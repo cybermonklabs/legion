@@ -1056,7 +1056,7 @@ func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 	v2 := "/api/v2/artifacts/" + plan.ID
 	bulk := "/api/v2/issues/" + consumer + "/artifacts"
 	reads := []struct {
-		name, target                                      string
+		name, target                                string
 		markdown, blocks, list, standaloneBlockList bool
 	}{
 		{name: "single-text", target: v1 + "/text", markdown: true},

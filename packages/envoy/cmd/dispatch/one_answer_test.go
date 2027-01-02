@@ -774,7 +774,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		t.Helper()
 		text := servedTextOf(t, current, "/api/v1/artifacts/"+copyDocument+"/text")
 		if opener := blockOpener(text.Markdown, c.sourceBlock); opener == "" || askServerAttribute.MatchString(opener) {
-			t.Errorf("%s: %s, GET /api/v1/artifacts/{id}/text read with Dispatch-Asks: 1 opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
+			t.Errorf("%s: %s, GET /api/v1/artifacts/{id}/text opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
 				c.what, when, opener, text.Markdown)
 		}
 		return text

@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -203,7 +202,7 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 
 func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string) (string, error) {
 	path := "/api/v1/artifacts/" + artifactID + "/text"
-	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
+	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asUser(dispatchTestLogin))
 	if err != nil {
 		return "", fmt.Errorf("GET %s: %w", path, err)
 	}
@@ -217,12 +216,6 @@ func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string
 		return "", answerError{fmt.Errorf("decode the document's text: %w: %s", err, answer.body)}
 	}
 	return document.Markdown, nil
-}
-
-func asReaderOfAsks(login string) http.Header {
-	header := asUser(login)
-	header.Set(contracts.DispatchAsksHeader, "1")
-	return header
 }
 
 const (

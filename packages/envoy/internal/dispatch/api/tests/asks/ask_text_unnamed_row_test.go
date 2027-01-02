@@ -86,53 +86,27 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		{"the copy", copied.ID, askID, "dispatch://" + issue.Key + "/artifact/" + source.Slug},
 	} {
 		path := "/api/v1/artifacts/" + document.id + "/text"
-		var forms [2]servedText
-		for index, readsAsks := range []bool{true, false} {
-			response := apitest.TextRead(t, handler, path)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET the text of %s (Dispatch-Asks %t): status=%d body=%s", document.name, readsAsks, response.Code, response.Body.String())
-			}
-			forms[index] = apitest.DecodeBody[servedText](t, response)
+		response := apitest.TextRead(t, handler, path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET the text of %s: status=%d body=%s", document.name, response.Code, response.Body.String())
 		}
-		asked, kept := forms[0], forms[1]
+		read := apitest.DecodeBody[servedText](t, response)
 		var entry model.TextAsk
-		if len(asked.Asks) == 1 {
-			entry = asked.Asks[0]
+		if len(read.Asks) == 1 {
+			entry = read.Asks[0]
 		}
-		if len(asked.Asks) != 1 || entry.State != "answered" || entry.AnsweredBy != "alice" || entry.AnsweredAt != answeredAt ||
+		if len(read.Asks) != 1 || entry.State != "answered" || entry.AnsweredBy != "alice" || entry.AnsweredAt != answeredAt ||
 			entry.Selected == nil || !slices.Equal(*entry.Selected, []string{"Yes"}) || entry.Answer == nil || *entry.Answer != "Monday it is." ||
 			entry.CopiedFrom != document.copiedFrom || entry.CopiedFromDocument != document.copiedFromDocument {
-			t.Errorf("the text of %s with Dispatch-Asks: 1 answers asks %q, want ship answered by alice at %s, with her selection and words, as the ask's row holds them", document.name, apitest.AskLines(asked.Asks), answeredAt)
-		}
-		if apitest.AskLines(kept.Asks) != apitest.AskLines(asked.Asks) {
-			t.Errorf("the text of %s answers asks %q without Dispatch-Asks and %q with it, want the same asks", document.name, apitest.AskLines(kept.Asks), apitest.AskLines(asked.Asks))
-		}
-		var opener string
-		for _, line := range strings.Split(kept.Markdown, "\n") {
-			if strings.HasPrefix(line, ":::ask{#ship ") {
-				opener = line
-			}
-		}
-		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(opener)
-		want := map[string]string{"state": "answered", "answered_by": "alice", "answered_at": answeredAt,
-			"copied_from": document.copiedFrom, "copied_from_document": document.copiedFromDocument}
-		for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"} {
-			got, held := attrs[name]
-			if !opens || held != (want[name] != "") || held && got != want[name] {
-				t.Errorf("the kept form of %s opens ship with %q, which holds %s=%v (held %t), want %q: the state, the person and the time of the ask's row and no answer's words",
-					document.name, opener, name, got, held, want[name])
-			}
+			t.Errorf("the text of %s answers asks %q, want ship answered by alice at %s, with her selection and words, as the ask's row holds them", document.name, apitest.AskLines(read.Asks), answeredAt)
 		}
 	}
 
-	served := func(path string, readsAsks bool) servedText {
+	served := func(path string) servedText {
 		t.Helper()
 		response := apitest.TextRead(t, handler, path)
 		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
-		}
-		if vary := response.Header().Values("Vary"); !slices.Contains(vary, contracts.DispatchAsksHeader) {
-			t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, vary, contracts.DispatchAsksHeader)
+			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
 		if !strings.Contains(path, "slug=") {
 			return apitest.DecodeBody[servedText](t, response)
@@ -141,7 +115,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 			Items []servedText `json:"items"`
 		}](t, response)
 		if len(listed.Items) != 1 {
-			t.Fatalf("GET %s (Dispatch-Asks %t) lists %d documents, want the one its slug names: %s", path, readsAsks, len(listed.Items), response.Body.String())
+			t.Fatalf("GET %s lists %d documents, want the one its slug names: %s", path, len(listed.Items), response.Body.String())
 		}
 		return listed.Items[0]
 	}
@@ -149,18 +123,16 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		name     string
 		artifact model.Artifact
 	}{{"the ask's document", source}, {"the copy", copied}} {
-		for _, readsAsks := range []bool{true, false} {
-			want := served("/api/v1/artifacts/"+document.artifact.ID+"/text", readsAsks)
-			for _, path := range []string{
-				"/api/v2/artifacts/" + document.artifact.ID + "?include=text",
-				"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.artifact.Slug,
-				"/api/v2/projects/" + document.artifact.Project + "/artifacts?include=text&slug=" + document.artifact.Slug,
-			} {
-				got := served(path, readsAsks)
-				if got.Markdown != want.Markdown || apitest.AskLines(got.Asks) != apitest.AskLines(want.Asks) {
-					t.Errorf("GET %s of %s (Dispatch-Asks %t) answers asks %q and markdown:\n%s\nwant the asks %q and the markdown GET /api/v1/artifacts/{id}/text answers:\n%s",
-						path, document.name, readsAsks, apitest.AskLines(got.Asks), got.Markdown, apitest.AskLines(want.Asks), want.Markdown)
-				}
+		want := served("/api/v1/artifacts/" + document.artifact.ID + "/text")
+		for _, path := range []string{
+			"/api/v2/artifacts/" + document.artifact.ID + "?include=text",
+			"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.artifact.Slug,
+			"/api/v2/projects/" + document.artifact.Project + "/artifacts?include=text&slug=" + document.artifact.Slug,
+		} {
+			got := served(path)
+			if got.Markdown != want.Markdown || apitest.AskLines(got.Asks) != apitest.AskLines(want.Asks) {
+				t.Errorf("GET %s of %s answers asks %q and markdown:\n%s\nwant the asks %q and the markdown GET /api/v1/artifacts/{id}/text answers:\n%s",
+					path, document.name, apitest.AskLines(got.Asks), got.Markdown, apitest.AskLines(want.Asks), want.Markdown)
 			}
 		}
 	}

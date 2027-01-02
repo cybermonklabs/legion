@@ -1094,8 +1094,6 @@ func TestPastVersionTreesDifferAcrossBuildsOnlyByTheOrdinaryBlocksIDsAndTheCompr
 var gainedVary = map[string]string{
 	"GET /api/v1/issues/{key}/results": "Dispatch-Check-Applicability",
 	"GET /api/v2/issues/{key}/checks":  "Dispatch-Check-Applicability",
-	"GET /api/v1/reference-reads":      "Dispatch-Asks",
-	"GET /api/v2/reference-reads":      "Dispatch-Asks",
 }
 
 func withoutGainedVary(route string, previous, current []string) []string {
@@ -1111,7 +1109,6 @@ func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T)
 	const v1 = "GET /api/v1/issues/{key}/results"
 	const v2 = "GET /api/v2/issues/{key}/checks"
 	const member = "Dispatch-Check-Applicability"
-	const reads, asks = "GET /api/v2/reference-reads", "Dispatch-Asks"
 	const body = `{"checks":[{"block_id":"build"}]}`
 	base := versionAnswer{status: http.StatusOK, body: []byte(body), header: http.Header{
 		"Content-Type": {"application/json"},
@@ -1127,8 +1124,6 @@ func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T)
 	}{
 		{"v1 gains one member", v1, acrossBuilds, more, body, true},
 		{"v2 gains one member", v2, acrossBuilds, more, body, true},
-		{"the read of several records gains the asks", reads, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", asks}, body, true},
-		{"the read of several records gains another route's member", reads, acrossBuilds, more, body, false},
 		{"same build changes", v2, oneBuild, more, body, false},
 		{"different route", "GET /api/v2/issues/{key}", acrossBuilds, more, body, false},
 		{"known member missing", v1, acrossBuilds, []string{"Accept-Encoding", member}, body, false},

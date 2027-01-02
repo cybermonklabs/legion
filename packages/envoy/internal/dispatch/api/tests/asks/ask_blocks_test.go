@@ -60,7 +60,7 @@ func TestAnAnsweredBlockAskReadsAnsweredInTheAsksOfItsDocumentsText(t *testing.T
 	}
 }
 
-func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKeptForm(t *testing.T) {
+func TestTheTextRoutesAnswerTheStateOfAQuestionBesideTheText(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
@@ -68,7 +68,7 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two forms of the text", "Before\n")
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The state beside the text", "Before\n")
 	const stripped = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 	if _, err := apitest.ReplaceDocumentText(database, documentService, issue.PrimaryArtifactID, stripped, model.Actor{Kind: "session", ID: "session-1"}); err != nil {
 		t.Fatalf("write ask block: %v", err)
@@ -90,13 +90,6 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	references := "/api/v2/reference-reads?read=/api/v2/asks/" + askID
-	for _, readsAsks := range []bool{true, false} {
-		response := apitest.TextRead(t, handler, references)
-		if vary := response.Header().Values("Vary"); response.Code != http.StatusOK || !slices.Contains(vary, contracts.DispatchAsksHeader) {
-			t.Errorf("GET %s (Dispatch-Asks %t): %d with Vary = %v, want 200 with %s named in it", references, readsAsks, response.Code, vary, contracts.DispatchAsksHeader)
-		}
-	}
 	type servedText struct {
 		Markdown string          `json:"markdown"`
 		Token    string          `json:"token"`
@@ -106,42 +99,16 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
 		"/api/v1/issues/" + issue.Key + "/artifacts/spec/text",
 	} {
-		var forms [2]servedText
-		for index, readsAsks := range []bool{true, false} {
-			response := apitest.TextRead(t, handler, path)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
-			}
-			if !slices.Contains(response.Header().Values("Vary"), contracts.DispatchAsksHeader) {
-				t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, response.Header().Values("Vary"), contracts.DispatchAsksHeader)
-			}
-			forms[index] = apitest.DecodeBody[servedText](t, response)
+		response := apitest.TextRead(t, handler, path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
-		asked, kept := forms[0], forms[1]
-		if asked.Markdown != stripped {
-			t.Errorf("GET %s with Dispatch-Asks: 1 serves\n%s\nwant the ask block with none of the server-owned attributes:\n%s", path, asked.Markdown, stripped)
+		served := apitest.DecodeBody[servedText](t, response)
+		if served.Markdown != stripped || served.Token == "" {
+			t.Errorf("GET %s serves token %q and\n%s\nwant a token and the ask block with none of the server-owned attributes:\n%s", path, served.Token, served.Markdown, stripped)
 		}
-		if len(asked.Asks) != 1 || asked.Asks[0].State != "answered" || asked.Asks[0].AnsweredBy != "alice" || asked.Asks[0].AnsweredAt == "" {
-			t.Fatalf("GET %s with Dispatch-Asks: 1 answers asks %s, want ask-1 answered by alice", path, apitest.AskLines(asked.Asks))
-		}
-		opener, _, _ := strings.Cut(kept.Markdown, "\n")
-		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(opener)
-		if !opens || attrs["state"] != "answered" || attrs["answered_by"] != "alice" || attrs["answered_at"] != asked.Asks[0].AnsweredAt {
-			t.Errorf("GET %s without Dispatch-Asks opens the answered ask with %q, want its state, answerer and time as the asks member answers them (%s)", path, opener, apitest.AskLines(asked.Asks))
-		}
-		for _, name := range []string{"selected", "answer", "invalid"} {
-			if value, held := attrs[name]; held {
-				t.Errorf("GET %s without Dispatch-Asks serves the answered ask's %s=%v, want no answer's words on the block", path, name, value)
-			}
-		}
-		if body := strings.TrimPrefix(kept.Markdown, opener); body != strings.TrimPrefix(stripped, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}") {
-			t.Errorf("GET %s without Dispatch-Asks serves\n%s\nwant the text with Dispatch-Asks but for the block's opening line:\n%s", path, kept.Markdown, stripped)
-		}
-		if kept.Token != asked.Token || kept.Token == "" {
-			t.Errorf("GET %s answers token %q without Dispatch-Asks and %q with it, want one token", path, kept.Token, asked.Token)
-		}
-		if apitest.AskLines(kept.Asks) != apitest.AskLines(asked.Asks) {
-			t.Errorf("GET %s answers asks %s without Dispatch-Asks and %s with it, want the same asks", path, apitest.AskLines(kept.Asks), apitest.AskLines(asked.Asks))
+		if len(served.Asks) != 1 || served.Asks[0].State != "answered" || served.Asks[0].AnsweredBy != "alice" || served.Asks[0].AnsweredAt == "" {
+			t.Errorf("GET %s answers asks %s, want ask-1 answered by alice", path, apitest.AskLines(served.Asks))
 		}
 	}
 }

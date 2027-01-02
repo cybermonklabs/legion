@@ -244,7 +244,7 @@ type servedText struct {
 
 func servedTextOf(t *testing.T, p *dispatchProcess, path string) servedText {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
+	answer := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
 	if answer.status != http.StatusOK {
 		t.Fatalf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)
 	}
