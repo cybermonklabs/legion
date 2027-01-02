@@ -242,7 +242,7 @@ async function requestResponse(
   const url = new URL(path, options.baseUrl ?? baseUrl);
   if (options.daemonOf !== undefined) {
     const key = await newBrokerKey();
-    const person = harnessSignIn === "oidc" ? verifiedPersonOf("alice") : "alice";
+    const person = harnessSignIn === "oidc" ? verifiedPersonOf("alice").email : "alice";
     const token = await projectDaemonToken(key, options.daemonOf, person);
     headers.Authorization = `DPoP ${token}`;
     headers.DPoP = await brokerProof(key, method, url.toString(), token);
