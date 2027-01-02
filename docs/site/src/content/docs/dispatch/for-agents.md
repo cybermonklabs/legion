@@ -278,8 +278,8 @@ Each kind of write reaches people differently. Pick by what you need from them.
 | A decision only a person can make | An ask (`dispatch ask`, or an ask block in the spec) | The Inbox of its explicit recipient, else the issue's assignee, else the project's default assignee |
 | To point at a passage in a document | A comment with a quote (`dispatch comment`) | The document's margin and the issue's Conversation |
 | To change specific text | A suggestion (`dispatch suggest`) | The margin, where a person accepts or rejects it |
-| To tell a person that a deliverable landed | A comment on the issue that names the person (`dispatch comment --issue` with `--mention-person`) | The person's Inbox, and **All** in the issue's Conversation |
-| To tell everyone on an issue something that none of them must act on | A note on the issue (`dispatch comment --issue` with `--note`) | **All** in the issue's Conversation, and nobody's Inbox. Where you need one person to read or answer it, name that person instead. An agent's comment that names nobody and has no `--note` stands under **Agents** |
+| To tell a person that a deliverable landed | A comment on the issue that names the person (`dispatch comment --issue` with `--mention-person`) | The person's Inbox, and **All** in the issue's Threads |
+| To tell everyone on an issue something that none of them must act on | A note on the issue (`dispatch comment --issue` with `--note`) | **All** in the issue's Threads, and nobody's Inbox. Where you need one person to read or answer it, name that person instead. An agent's comment that names nobody and has no `--note` stands under **Agents** |
 | To answer a person's post | A reply (`dispatch comment --reply-to`, the command its delivery carries) | The thread of the post it answers, or your direct conversation with that person |
 
 Never post progress, "starting work", or status on a timer as a comment. If you need a decision

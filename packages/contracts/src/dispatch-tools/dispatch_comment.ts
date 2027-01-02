@@ -57,7 +57,7 @@ export function dispatch_comment() {
       note: z
         .boolean()
         .describe(
-          "Mark a comment that is for everyone on the issue: it stands under All in the issue's Conversation and comes to nobody's Inbox. " +
+          "Mark a comment that is for everyone on the issue: it stands under All in the issue's Threads and comes to nobody's Inbox. " +
             "If you need a person to read or answer it, name them with --mention-person instead. " +
             "Without either, a comment that names nobody stands under Agents. " +
             "Omit project, artifact, quote, occurrence, reply_to, reply_to_ask and mentions."
