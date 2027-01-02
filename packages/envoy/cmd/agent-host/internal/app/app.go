@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/cmd/agent-host/internal/hook"
+	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/internal/buildversion"
 )
 
@@ -17,7 +18,11 @@ func Run(ctx context.Context, args []string, lookup agentsession.Lookup, streams
 		detectHost: func() agentsession.Harness {
 			return agentsession.Detect(nil, agentsession.ProcessAncestry).Harness
 		},
-		serve: func(_ context.Context, host agentsession.Harness) error {
+		serve: func(ctx context.Context, host agentsession.Harness) error {
+			config, err := envoysettings.Load(settings.Lookup, "")
+			if err != nil || !config.Enabled {
+				return serveTools(ctx, "", version, settings.Lookup, streams)
+			}
 			return fmt.Errorf("%s host components are unavailable", host)
 		},
 		hook: func(ctx context.Context, name string, host agentsession.Harness) error {

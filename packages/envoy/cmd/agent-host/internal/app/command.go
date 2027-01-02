@@ -11,8 +11,8 @@ import (
 )
 
 type Streams struct {
-	In  io.Reader
-	Out io.Writer
+	In  io.ReadCloser
+	Out io.WriteCloser
 	Err io.Writer
 }
 

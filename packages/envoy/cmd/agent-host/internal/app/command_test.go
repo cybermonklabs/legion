@@ -32,7 +32,7 @@ func TestAgentHostCommand(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			call := ""
-			program := newProgram("1.2.3", Streams{In: strings.NewReader(""), Out: &stdout, Err: &stderr}, commands{
+			program := newProgram("1.2.3", Streams{Out: bufferStream{&stdout}, Err: &stderr}, commands{
 				detectHost: func() agentsession.Harness { return agentsession.OhMyPi },
 				serve: func(_ context.Context, host agentsession.Harness) error {
 					call = "serve:" + string(host)
@@ -60,3 +60,7 @@ func TestAgentHostCommand(t *testing.T) {
 		})
 	}
 }
+
+type bufferStream struct{ *bytes.Buffer }
+
+func (bufferStream) Close() error { return nil }
