@@ -415,6 +415,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
 
+- Where only Dispatch's list brings a request that is older than 72 hours or has no time, the agent is told which of its topics the request ended, since no message says it any more (`carryOutListed` in `src/host/removals.ts`).
+  In the first 72 hours the list says nothing to the agent, since the message itself still comes, so a message that is lost in a younger gap ends its topic without a word.
+  The agent is told once the end is saved, since a word from before the save could name a topic that stays, so a kill between the two loses the word.
+
 - A person's request can come before Envoy's first list, and it says nothing about the topics that it does not name.
   So its follow change does not count as a list (`givesList` in `src/host/saved-follows.ts`), since a follow that still waits for Envoy would otherwise end at the next start.
 

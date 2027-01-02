@@ -598,7 +598,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Both processes follow each topic, so the one that saves a message first shows it, and where both save it at the same moment it can show in both terminals.
   A message whose line the first process had written before it ended, with nothing after that line, shows in the other one only after its own next request.
   A session without host records has no such list: each process writes its whole replay file, so the last one to write decides what the next start follows.
-  Another loss is open: an unsubscribe of one process that is on its way while the other one follows the same topic takes the topic off the row until that one's next heartbeat, and a message from that gap is mostly lost.
+  Another loss is open: an unsubscribe of one process that is on its way while the other one is asked for the same topic takes the topic off the row until the next heartbeat of either process.
+  The messages of that time are lost without a word to the agent, for at most 90 s, and for longer only while heartbeats fail.
 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
