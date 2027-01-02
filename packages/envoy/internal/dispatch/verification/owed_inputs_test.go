@@ -464,3 +464,23 @@ func TestAPlanOrStepNodeMarksItsOwnIssueWhenItsIssueIsWritten(t *testing.T) {
 		{name: "a step", given: []string{bare("step")}, write: named("step"), want: []string{"OWE-1"}},
 	})
 }
+
+// TestAHandoffReadThroughAReportMarksTheReportsIssue: a decision reads a handoff's body and version
+// through the report that names it, so a change of either marks the report's issue; a new creation
+// time and a handoff that no report names mark nothing.
+func TestAHandoffReadThroughAReportMarksTheReportsIssue(t *testing.T) {
+	r := newOwedRig(t)
+	handoff := `insert into handoffs (id, issue_key, phase, version, body, author)
+		select md5('{repo}/handoff')::uuid, 'OWE-1', 'test', coalesce(max(version), 0) + 1, 'The first body.', ` + owedActor + `
+		from handoffs where issue_key = 'OWE-1' and phase = 'test'`
+	report := `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id)
+		values (md5('{repo}')::uuid, 'OWE-1', md5('{repo}')::uuid, 1, 'done', 'pass', '{a}', '{}', md5('{repo}/handoff')::uuid)`
+	given := []string{owedLaunch, handoff, report}
+	where := ` where id = md5('{repo}/handoff')::uuid`
+	r.run(t, []owedCase{
+		{name: "its body", given: given, write: `update handoffs set body = 'Another body.'` + where, want: []string{"OWE-1"}},
+		{name: "its version", given: given, write: `update handoffs set version = version + 100` + where, want: []string{"OWE-1"}},
+		{name: "its creation time", given: given, write: `update handoffs set created_at = created_at + interval '1 minute'` + where},
+		{name: "a handoff that no report names", given: []string{handoff}, write: `update handoffs set body = 'Another body.'` + where},
+	})
+}
