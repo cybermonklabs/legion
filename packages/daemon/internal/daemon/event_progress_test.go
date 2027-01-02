@@ -129,17 +129,16 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	}
 	releaseResult()
 	testwait.Receive(t, "the original launch's reply to leave the observer", held.finished)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the original launch's retained model counts", func() bool {
+	launches := testwait.Until(t, "the original launch's retained model counts", func() (record.AgentLaunches, bool) {
 		launches := eventProgressLaunches(r, worker.token, original)
 		for _, generation := range []uint64{original, replacement} {
 			launch := launches.At(generation)
 			if launch != nil && launch.Newest != nil && launch.Newest.Totals.Read == reply.Totals.Read {
-				return true
+				return launches, true
 			}
 		}
-		return false
+		return launches, false
 	})
-	launches := eventProgressLaunches(r, worker.token, original)
 	if next := launches.At(replacement); next == nil || next.Newest != nil {
 		t.Fatalf("generation %d after the original reply = %+v, want its launch with an unknown count", replacement, next)
 	}
@@ -167,10 +166,12 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	if got := testwait.Receive(t, "the daemon to receive the refusal", failed.responded); got.err == nil || got.totals.Generation != replacement {
 		t.Fatalf("the replacement's totals response = %+v, want a refusal from generation %d", got, replacement)
 	}
-	testwait.ReceiveWithin(t, 5*time.Second, "the collection that issued the refused request to finish",
-		"the transport can return before that collection finishes writing", failedRead.collection.Done())
-	if cause := context.Cause(failedRead.collection); cause != context.Canceled {
-		t.Fatalf("the refused request's collection ended with %v before readback", cause)
+	collection := testwait.Until(t, "the collection that issued the refused request to finish writing, which can come after the transport returns", func() (collectionEnd, bool) {
+		end := collectionEnd{Cause: context.Cause(failedRead.collection)}
+		return end, end.Cause != nil
+	})
+	if collection.Cause != context.Canceled {
+		t.Fatalf("the refused request's collection ended with %v before readback", collection.Cause)
 	}
 	r.waitEmptyRead(worker.token, "refused: fixture declined to count")
 	if newest := eventProgressLaunches(r, worker.token, replacement).At(replacement); newest == nil || newest.Newest != nil {
@@ -268,11 +269,11 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 		t.Fatalf("the shutdown target changed before releasing its outbox row: %+v, originally %+v", stillHeld, recoveredClaim)
 	}
 	r.heldOutbox.release(r.key)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the recovered stop to release its original process", func() bool {
-		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+	testwait.Until(t, "the recovered stop to release its original process", func() ([]fake.Call, bool) {
+		released := r.rt.CallsOf("Release")
+		return released, slices.ContainsFunc(released, func(call fake.Call) bool {
 			ended := call.Released
-			return call.Method == "Release" && ended.Claim == worker.token &&
-				ended.Locator != nil && ended.Locator.Incarnation == recoveredClaim.Locator.Incarnation
+			return ended.Claim == worker.token && ended.Locator != nil && ended.Locator.Incarnation == recoveredClaim.Locator.Incarnation
 		})
 	})
 	t.Logf("the runtime released process generation %d incarnation %s for %s",
@@ -376,9 +377,10 @@ func TestAnotherIssueCommitsWhileTheCoveringTotalsWriterWaitsForItsLaunch(t *tes
 	other, committed := eventProgressTitle(r, r.issues[1].key, "Unrelated issue commits while the launch is locked")
 	requireProgressWithBlockedWriter(r, waiter, other, committed)
 	lock.commit(t)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the original launch to retain the covering sample", func() bool {
-		launch := eventProgressLaunches(r, worker.token, generation).At(generation)
-		return launch != nil && launch.Newest != nil && launch.Newest.Totals.Read == reply.Totals.Read &&
+	testwait.Until(t, "the original launch to retain the covering sample", func() (record.AgentLaunches, bool) {
+		launches := eventProgressLaunches(r, worker.token, generation)
+		launch := launches.At(generation)
+		return launches, launch != nil && launch.Newest != nil && launch.Newest.Totals.Read == reply.Totals.Read &&
 			slices.Equal(launch.Newest.Totals.Counts, []shimwire.ModelCount{{Model: "fixture/row-lock", Calls: 1}})
 	})
 }
@@ -432,6 +434,10 @@ type blockedWriterReading struct {
 	Revision                 int64
 	Receipt, WriterWaits     bool
 	WaitError                error
+}
+
+type collectionEnd struct {
+	Cause error
 }
 
 func newEventProgressRig(t *testing.T, watch *atomic.Pointer[eventProgressRequest], tune func(*overrides)) *ownerStepsRig {
