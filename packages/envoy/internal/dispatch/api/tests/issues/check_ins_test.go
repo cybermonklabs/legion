@@ -290,8 +290,8 @@ func TestAReminderLeavesTheThreadReadAndTheAgentPostMarksItUnread(t *testing.T) 
 	recordLeavingTheThread("the second reminder")
 	requireOwner("after the second reminder, with the agent post unread", true, answer)
 
-	read := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v2/me/marks",
-		map[string]any{"items": []map[string]any{{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)}}}, "bob")
+	read := apitest.PatchMarksV2(t, f.Handler, "bob",
+		map[string]any{"items": []map[string]any{{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)}}})
 	requireStatus(t, "bob reads the thread", read, http.StatusOK, "")
 	requireOwner("after bob reads the thread", false, "")
 
@@ -2286,8 +2286,8 @@ func TestAReminderLeavesTheIssueAsItWas(t *testing.T) {
 		})
 	}
 	before := readIssue("before the reminder")
-	requireStatus(t, "bob reads the issue", apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v2/me/marks",
-		map[string]any{"items": []map[string]any{{"kind": "issue", "id": f.Issue, "last_read_seq": before.lastSeq}}}, "bob"), http.StatusOK, "")
+	requireStatus(t, "bob reads the issue", apitest.PatchMarksV2(t, f.Handler, "bob",
+		map[string]any{"items": []map[string]any{{"kind": "issue", "id": f.Issue, "last_read_seq": before.lastSeq}}}), http.StatusOK, "")
 	if !unread("alice's unread issues", "alice") || unread("bob's unread issues before the reminder", "bob") {
 		t.Fatalf("before the reminder the unread filter does not tell alice, who never read %s, from bob, who read it", f.Issue)
 	}

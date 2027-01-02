@@ -455,10 +455,10 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 			t.Errorf("reparent beside a status write on the new parent: %d %s", response.Code, response.Body.String())
 		}
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+moving, nil, "alice")); issue.Parent == nil || *issue.Parent != sibling {
+	if issue := apitest.ReadIssue(t, handler, moving, "alice"); issue.Parent == nil || *issue.Parent != sibling {
 		t.Fatalf("reparent did not persist: %v", issue.Parent)
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+sibling, nil, "alice")); issue.Status != "todo" {
+	if issue := apitest.ReadIssue(t, handler, sibling, "alice"); issue.Status != "todo" {
 		t.Fatalf("status write did not persist: %s", issue.Status)
 	}
 }
@@ -519,7 +519,7 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 			}
 			issues := map[string]model.Issue{}
 			for _, key := range keys {
-				issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
+				issues[key] = apitest.ReadIssue(t, handler, key, "alice")
 			}
 			if got := issues[child].Parent; got == nil || *got != parent {
 				t.Fatalf("reparent did not persist: %v", got)
@@ -591,7 +591,7 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	}
 	issues := map[string]model.Issue{}
 	for _, key := range keys {
-		issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
+		issues[key] = apitest.ReadIssue(t, handler, key, "alice")
 	}
 	if got := issues[moving].Parent; got == nil || *got != before {
 		t.Fatalf("reparent did not persist: %v", got)
@@ -648,7 +648,7 @@ func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *t
 	}
 	issues := map[string]model.Issue{}
 	for _, key := range keys {
-		issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
+		issues[key] = apitest.ReadIssue(t, handler, key, "alice")
 	}
 	if issues[child].Status != "todo" {
 		t.Fatalf("status write did not persist: %s", issues[child].Status)
@@ -700,10 +700,10 @@ func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *t
 			t.Errorf("reparent to the grandparent beside a status write on the old parent: %d %s", response.Code, response.Body.String())
 		}
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+child, nil, "alice")); issue.Parent == nil || *issue.Parent != grandparent {
+	if issue := apitest.ReadIssue(t, handler, child, "alice"); issue.Parent == nil || *issue.Parent != grandparent {
 		t.Fatalf("reparent did not persist: %v", issue.Parent)
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+parent, nil, "alice")); issue.Status != "todo" {
+	if issue := apitest.ReadIssue(t, handler, parent, "alice"); issue.Status != "todo" {
 		t.Fatalf("status write did not persist: %s", issue.Status)
 	}
 }
@@ -740,7 +740,7 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	}](t, response); refusal.Code != "PARENT_CONTENDED" {
 		t.Fatalf("refusal = %s, want PARENT_CONTENDED", response.Body.String())
 	}
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+child, nil, "alice"))
+	issue := apitest.ReadIssue(t, handler, child, "alice")
 	if issue.Status == "todo" || issue.Parent == nil || *issue.Parent != stands {
 		t.Fatalf("the refused write applied something: status %s, parent %v", issue.Status, issue.Parent)
 	}

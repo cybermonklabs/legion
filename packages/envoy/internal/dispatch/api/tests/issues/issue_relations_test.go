@@ -553,7 +553,14 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	}
 	requireIssueWaits(t, "the replayed OLD-2 entry", answer.Changed[0].Issue, []string{"OLD-9"})
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
-	for _, issue := range []map[string]json.RawMessage{answer.Issue, answer.Changed[0].Issue, answer.Changed[1].Issue} {
+	for _, replayed := range []struct {
+		key   string
+		issue map[string]json.RawMessage
+	}{{"OLD-1", answer.Issue}, {"OLD-2", answer.Changed[0].Issue}, {"OLD-1", answer.Changed[1].Issue}} {
+		issue := replayed.issue
+		if string(issue["key"]) != fmt.Sprintf("%q", replayed.key) {
+			t.Errorf("the replayed status change answers the issue %s, want %s", issue["key"], replayed.key)
+		}
 		if string(issue["eligible"]) != "false" || string(issue["unmet_blockers"]) != string(issue["blocked_by"]) {
 			t.Errorf("the replayed status change answers %s with eligible %s and unmet_blockers %s, want false and its blockers %s",
 				issue["key"], issue["eligible"], issue["unmet_blockers"], issue["blocked_by"])

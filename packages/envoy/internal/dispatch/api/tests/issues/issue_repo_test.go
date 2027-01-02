@@ -28,7 +28,7 @@ func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets")
 
-	root := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Root"}, "alice"))
+	root := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Root"}, "alice")
 	if root.Repo != nil || root.ResolvedRepo == nil || *root.ResolvedRepo != "acme/widgets" {
 		t.Fatalf("root repo=%v resolved=%v, want none and the project default acme/widgets", root.Repo, root.ResolvedRepo)
 	}
@@ -36,11 +36,11 @@ func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 	if created["repo"] != nil || created["resolved_repo"] != "acme/widgets" {
 		t.Fatalf("issue.created payload repo=%v resolved_repo=%v, want null and acme/widgets", created["repo"], created["resolved_repo"])
 	}
-	mid := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Mid", "parent": root.Key, "repo": "acme/gadgets", "force": true}, "alice"))
+	mid := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Mid", "parent": root.Key, "repo": "acme/gadgets", "force": true}, "alice")
 	if mid.Repo == nil || *mid.Repo != "acme/gadgets" {
 		t.Fatalf("mid repo=%v, want its own acme/gadgets", mid.Repo)
 	}
-	leaf := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Leaf", "parent": mid.Key, "force": true}, "alice"))
+	leaf := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Leaf", "parent": mid.Key, "force": true}, "alice")
 	if leaf.Repo != nil || leaf.ResolvedRepo == nil || *leaf.ResolvedRepo != "acme/gadgets" {
 		t.Fatalf("leaf repo=%v resolved=%v, want none and the parent's acme/gadgets", leaf.Repo, leaf.ResolvedRepo)
 	}
@@ -65,7 +65,7 @@ func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
 	if patched.Code != http.StatusOK || apitest.DecodeBody[model.Issue](t, patched).Repo == nil || *apitest.DecodeBody[model.Issue](t, patched).Repo != "acme/widgets" {
 		t.Fatalf("set the leaf's own repo: status=%d body=%s, want it canonical", patched.Code, patched.Body.String())
 	}
-	detail := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+leaf.Key, nil, "alice"))
+	detail := apitest.ReadIssue(t, handler, leaf.Key, "alice")
 	if detail.Repo == nil || *detail.Repo != "acme/widgets" || detail.ResolvedRepo == nil || *detail.ResolvedRepo != "acme/widgets" {
 		t.Fatalf("leaf detail repo=%v resolved=%v, want its own acme/widgets", detail.Repo, detail.ResolvedRepo)
 	}
@@ -114,7 +114,7 @@ func TestIssueRepoResolvesToNoneWithoutADefault(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Alone"}, "alice"))
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Alone"}, "alice")
 	if issue.Repo != nil || issue.ResolvedRepo != nil {
 		t.Fatalf("repo=%v resolved=%v, want both null", issue.Repo, issue.ResolvedRepo)
 	}
@@ -133,7 +133,7 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets")
-	root := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Root", "repo": "acme/gadgets"}, "alice"))
+	root := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Root", "repo": "acme/gadgets"}, "alice")
 	keys := append([]string{root.Key}, issuestest.CreateChain(t, handler, "CORE", root.Key, core.ParentDepthCapForTest)...)
 	listed := map[string]displaymodel.IssueSummary{}
 	for _, issue := range apitest.ListIssues(t, handler, "project=CORE", "alice") {
@@ -141,7 +141,7 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 	}
 	for _, depth := range []int{core.ParentDepthCapForTest - 1, core.ParentDepthCapForTest} {
 		key := keys[depth]
-		detail := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
+		detail := apitest.ReadIssue(t, handler, key, "alice")
 		if detail.ResolvedRepo == nil || *detail.ResolvedRepo != "acme/gadgets" {
 			t.Errorf("depth %d detail resolved_repo=%v, want the root's acme/gadgets", depth, detail.ResolvedRepo)
 		}
@@ -162,9 +162,9 @@ func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice")
-	top := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Top"}, "alice"))
+	top := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Top"}, "alice")
 	upper := append([]string{top.Key}, issuestest.CreateChain(t, handler, "CORE", top.Key, 20)...)
-	moved := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Moved", "force": true}, "alice"))
+	moved := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Moved", "force": true}, "alice")
 	issuestest.CreateChain(t, handler, "CORE", moved.Key, 12)
 	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+moved.Key, map[string]any{"parent": upper[20]}, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_TOO_DEEP") || !strings.Contains(refused.Body.String(), "at most 32 links") {
@@ -187,7 +187,7 @@ func TestIssueParentRefusalPastTheCapSaysMoreThan32Links(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("insert a 41-issue chain: %v", err)
 	}
-	loose := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "LEG", "title": "Loose", "force": true}, "alice"))
+	loose := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "Loose", "force": true}, "alice")
 	for name, response := range map[string]*httptest.ResponseRecorder{
 		"create under LEG-41, 40 links down":     apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "LEG", "title": "Under", "parent": "LEG-41", "force": true}, "alice"),
 		"move Loose under LEG-36, 35 links down": apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+loose.Key, map[string]any{"parent": "LEG-36"}, "alice"),
@@ -301,8 +301,8 @@ func TestIssueRepoRefusesToResolveALoopedParentChain(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets")
-	top := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Top"}, "alice"))
-	below := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Below", "parent": top.Key, "force": true}, "alice"))
+	top := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Top"}, "alice")
+	below := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Below", "parent": top.Key, "force": true}, "alice")
 	if _, err := database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, below.Key, top.Key); err != nil {
 		t.Fatalf("loop the chain: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestIssueRepoRidesTheClaimEvents(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.SetDefaultRepository(t, handler, "CORE", "acme/widgets")
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Claimed"}, "alice"))
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Claimed"}, "alice")
 	for _, write := range []struct {
 		method string
 		send   func(testing.TB, http.Handler, string, any, string) core.ClaimAnswer
@@ -335,7 +335,7 @@ func TestIssueRepoIsRefusedOnAClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateTestProject(t, handler, "CORE")
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Done"}, "alice"))
+	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "CORE", "title": "Done"}, "alice")
 	apitest.ChangeIssue(t, handler, issue.Key, map[string]any{"status": "done"}, "alice")
 	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"repo": "acme/widgets"}, "alice")
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "ISSUE_CLOSED") {

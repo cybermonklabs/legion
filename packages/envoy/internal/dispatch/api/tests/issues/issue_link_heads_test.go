@@ -47,20 +47,20 @@ func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 			t.Fatalf("stamp the head read: %v", err)
 		}
 	}
-	patch := func(what string, body map[string]any) {
+	patch := func(body map[string]any) {
 		t.Helper()
 		apitest.ChangeIssue(t, handler, key, body, "alice")
 	}
 
-	patch("link the pull request", map[string]any{
+	patch(map[string]any{
 		"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/7"}},
 	})
 	if !unread() {
 		t.Fatalf("the head is read after %s linked the pull request, want unread", key)
 	}
 	stamp()
-	patch("retitle the issue", map[string]any{"title": "Link the pull request, retitled"})
-	patch("keep the link beside a new one", map[string]any{
+	patch(map[string]any{"title": "Link the pull request, retitled"})
+	patch(map[string]any{
 		"external_links": []map[string]string{
 			{"url": "https://github.com/acme/widgets/pull/7"}, {"url": "https://example.com/notes"},
 		},
@@ -68,7 +68,7 @@ func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 	if unread() {
 		t.Fatalf("the head is unread after writes that kept the link, want it left read")
 	}
-	patch("remove the links", map[string]any{"external_links": []map[string]string{}})
+	patch(map[string]any{"external_links": []map[string]string{}})
 	if !unread() {
 		t.Fatalf("the head is read after %s dropped the link, want unread", key)
 	}

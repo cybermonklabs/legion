@@ -94,6 +94,6 @@ func TestEveryIssueWriteKeepsItsKeyItsProjectsKeyAndNumber(t *testing.T) {
 	} {
 		write(fmt.Sprintf("the PATCH of %s's %s", child, edit.name), http.MethodPatch, path, edit.body)
 	}
-	write("the status change of "+first+" and its children", http.MethodPost, "/api/v1/issues/"+first+"/status-change",
+	write("the status change of "+first+" and its children", http.MethodPatch, "/api/v2/issues/"+first,
 		map[string]any{"status": "in_progress", "include_children": true})
 }

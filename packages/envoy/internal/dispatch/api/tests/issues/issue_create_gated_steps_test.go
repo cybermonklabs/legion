@@ -33,8 +33,8 @@ func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t 
 	held.Armed.Store(true)
 	published := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		published <- apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
-			map[string]any{"steps": []string{"spec"}, "actor": map[string]string{"kind": "session", "id": "legion-daemon:" + project}},
+		published <- apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+project,
+			map[string]any{"gated_steps": []string{"spec"}, "actor": map[string]string{"kind": "session", "id": "legion-daemon:" + project}},
 			"agent-token")
 	}()
 	testwait.Until(t, "the publish's update of the project's gated steps to be held", func() (string, bool) {

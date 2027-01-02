@@ -1191,8 +1191,7 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	if code, text := testserver.RefusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a URL named twice answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice")
-	if links := apitest.DecodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+	if links := apitest.ReadIssue(t, handler, issue.Key, "alice").ExternalLinks; len(links) != 0 {
 		t.Fatalf("%s external links = %#v, want none after the refused patch", issue.Key, links)
 	}
 }
@@ -1280,8 +1279,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 			if dropped && inserts.armed.Load() {
 				t.Fatal("the patch's insert never ended, so the winner never dropped the URL")
 			}
-			read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+second.Key, nil, "alice")
-			if links := apitest.DecodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+			if links := apitest.ReadIssue(t, handler, second.Key, "alice").ExternalLinks; len(links) != 0 {
 				t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
 			}
 		})
@@ -1395,7 +1393,7 @@ func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing
 		"external_links": []map[string]string{{"url": kept}},
 		"components":     map[string]any{"mode": "explicit", "ids": []string{"daemon"}},
 	}, "alice")
-	original := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+patched.Key, nil, "alice"))
+	original := apitest.ReadIssue(t, handler, patched.Key, "alice")
 
 	answer := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+patched.Key, map[string]any{
 		"external_links": []map[string]string{{"url": held}},
@@ -1405,7 +1403,7 @@ func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing
 	if code, text := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a taken link beside an unknown component answered %d %s %q, want 409 EXTERNAL_LINK_TAKEN %q", answer.Code, code, text, want)
 	}
-	after := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+patched.Key, nil, "alice"))
+	after := apitest.ReadIssue(t, handler, patched.Key, "alice")
 	if !reflect.DeepEqual(after.ExternalLinks, original.ExternalLinks) || len(after.ExternalLinks) != 1 || after.ExternalLinks[0].URL != kept {
 		t.Errorf("%s external links = %#v after the refused patch, want the one it held, %s", patched.Key, after.ExternalLinks, kept)
 	}

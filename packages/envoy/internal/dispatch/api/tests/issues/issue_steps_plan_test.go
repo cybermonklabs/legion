@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -63,8 +64,10 @@ func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	if !strings.Contains(read.Body.String(), `"task":"default","document":null,"needs":null,`) {
 		t.Fatalf("the steps of %s answer %s, want the default task's needs null: its node recorded none", defaults, read.Body.String())
 	}
-	if body := read.Body.String(); !strings.Contains(body, `"runs":[]`) {
-		t.Fatalf("the steps of %s answer %s, want the default task's runs []: none of its steps ran", defaults, body)
+	if runs := apitest.DecodeBody[struct {
+		Runs *[]json.RawMessage `json:"runs"`
+	}](t, read).Runs; runs == nil || len(*runs) != 0 {
+		t.Fatalf("the steps of %s answer %s, want its runs []: no step of it ran", defaults, read.Body.String())
 	}
 
 	later := apitest.StartRun(t, handler, "LEG", none, "y", "implementer", 1, 1, apitest.StepStart.Add(time.Minute))
