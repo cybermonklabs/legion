@@ -1876,7 +1876,7 @@ func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool
 	var live, ended bool
 	var login *string
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects, `+endColumns+`
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects, `+EndColumns+`
 		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
 		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects, &ended, &login)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1890,7 +1890,7 @@ func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool
 		return row, true, nil
 	}
 	if live {
-		if ended, err = sessionEnded(ctx, s.Store.Pool, s.Subjects, id, login); err != nil {
+		if ended, err = SessionEnded(ctx, s.Store.Pool, s.Subjects, id, login); err != nil {
 			return proof.Enrollment{}, false, err
 		}
 		live = !ended

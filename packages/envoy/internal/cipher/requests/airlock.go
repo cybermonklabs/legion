@@ -44,8 +44,8 @@ func (m *Machine) AirlockRules() proxyrules.Rules {
 var ErrAirlockNoNames = errors.New("this grant holds no airlock name the session may still have")
 
 // EndedGrantError is AirlockConnection's refusal of a placeholder whose own row it found, of a
-// grant that has ended: revoked, expired, of an enrollment revoked or whose lease lapsed, or ended
-// for good by the read itself. GrantID is that row's grant, so a refusal names a grant only once
+// grant that has ended: revoked, expired, of an enrollment revoked, whose lease lapsed or that the
+// stored end of its pod or account takes, or ended for good by the read itself. GrantID is that row's grant, so a refusal names a grant only once
 // the placeholder resolved: a placeholder no row holds is the bare ErrGrantNotLive and names none.
 // Reason is the refusal the caller is answered in: ErrGrantNotLive, the *EndedGrant of a grant the
 // read found not live, or an error that wraps ErrGrantNotLive; nil is ErrGrantNotLive itself.
@@ -780,7 +780,10 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // grant, its enrollment and its request, which says who decided it, joined in, the grant's other
 // placeholders by grant_id, and the enrollment's withheld names by enrollment_id. Each name's type
 // comes from the policy snapshot already in memory, which costs no query. The ends of a grant
-// that is not live are read in that same first read, from the rows it joins already. The checks a
+// that is not live are read in that same first read, from the rows it joins already, and so is the
+// stored end of the enrollment's pod. Only a session under a machine login costs one read more, for the
+// end of the login's account (enroll.SessionEnded). The grant counts as ended from that stored end on,
+// also while nobody has cleaned up after it. The checks a
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
@@ -816,14 +819,16 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
 	var conn AirlockConnection
 	var reason, decidedBy string
-	var live bool
+	var live, ended bool
+	var login *string
 	var enr enrollmentRow
 	var ends grantEnds
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
 		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
-		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
+		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now(),
+		`+enroll.EndColumns+`
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
@@ -832,7 +837,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
 			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
-			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
+			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now, &ended, &login)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -841,6 +846,14 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	}
 	if !live {
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
+	}
+	if !ended {
+		if ended, err = enroll.SessionEnded(ctx, m.Store.Pool, m.Subjects, conn.EnrollmentID, login); err != nil {
+			return AirlockConnection{}, err
+		}
+	}
+	if ended {
+		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID}
 	}
 	enr.ID = conn.EnrollmentID
 	enr.roster = m.rosterRead(enr)

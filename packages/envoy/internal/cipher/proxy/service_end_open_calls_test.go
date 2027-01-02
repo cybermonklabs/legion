@@ -52,9 +52,11 @@ func TestOpenCallsOfAnEndedPodClose(t *testing.T) {
 	carries(t, "after the end of the other pod", other)
 }
 
-func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
-	const account = "machine@example-project.iam.gserviceaccount.com"
-	fleets, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: account, Service: "example-fleet"}}})
+const endingAccount = "machine@example-project.iam.gserviceaccount.com"
+
+func newMachineOfTheAccount(t *testing.T) *slackMachine {
+	t.Helper()
+	fleets, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: endingAccount, Service: "example-fleet"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,35 +66,86 @@ func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 	}
 	m := newSlackMachine(t, slackName, nil, nil)
 	m.Subjects = subjects
+	return m
+}
+
+func (m *slackMachine) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	if _, err := m.Store.Pool.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *slackMachine) grantOf(t *testing.T, password string) requests.AirlockConnection {
+	t.Helper()
+	connection, err := m.AirlockConnection(t.Context(), password)
+	if err != nil {
+		t.Fatalf("read the grant of a password: %v", err)
+	}
+	return connection
+}
+
+func (m *slackMachine) sessionOfTheAccount(t *testing.T) (string, requests.AirlockConnection) {
+	t.Helper()
+	password := m.session(t, slackPerson, slackName, []string{}...)
+	held := m.grantOf(t, password)
+	m.exec(t, `update launcher_credentials set operator = null, service = 'example-fleet', subject = $2, expires_at = now() + interval '30 minutes'
+		where id = (select launcher_credential_id from enrollments where id = $1)`,
+		held.EnrollmentID, google.MachineSubject(google.Identity{Account: endingAccount}, held.EnrollmentID))
+	m.exec(t, `update enrollments set session_id = 'session-of-' || id, carry_principal = 'account:' || $2::text where id = $1`, held.EnrollmentID, endingAccount)
+	return password, held
+}
+
+func TestAStoredEndAloneClosesTheAirlock(t *testing.T) {
+	const endingPod, otherPod = "ending-pod", "other-pod"
+	m := newMachineOfTheAccount(t)
 	r, streams, registry := newLossRig(t, m.Machine, m)
-	exec := func(statement string, args ...any) {
-		t.Helper()
-		if _, err := m.Store.Pool.Exec(t.Context(), statement, args...); err != nil {
+	ofPod := func(pod string) (string, requests.AirlockConnection) {
+		password := m.session(t, slackPerson, slackName, []string{}...)
+		held := m.grantOf(t, password)
+		m.exec(t, `update enrollments set kind = 'pod', runtime_id = $2 where id = $1`, held.EnrollmentID, pod)
+		return password, held
+	}
+	streamWith := func(what, password string) openCall {
+		return openStream(t, r.client(password), streams, "the stream of "+what, "https://"+boundHost+streamPrefix+what, "Authorization", "Bearer "+password)
+	}
+	podsPassword, podsGrant := ofPod(endingPod)
+	sessionsPassword, sessionsGrant := m.sessionOfTheAccount(t)
+	othersPassword, _ := ofPod(otherPod)
+	ending := []openCall{streamWith("the-ended-pod", podsPassword), streamWith("the-ended-account", sessionsPassword)}
+	other := []openCall{streamWith("the-other-pod", othersPassword)}
+	awaitCalls(t, registry, 3)
+	r.watchTick(t)
+	next := m.clock.Now().Add(watchInterval)
+	awaitWatchesArmed(t, r, next)
+	carries(t, "before the ends", append(ending, other...))
+
+	for kind, record := range map[string]string{serviceends.KindPod: endingPod, serviceends.KindAccount: endingAccount} {
+		if _, err := serviceends.StoreEnd(t.Context(), m.Store.Pool, serviceends.End{Kind: kind, Record: record, Reason: "its token leaked", By: "operator@example.com"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	grantOf := func(password string) requests.AirlockConnection {
-		t.Helper()
-		connection, err := m.AirlockConnection(t.Context(), password)
-		if err != nil {
-			t.Fatalf("read the grant of a password: %v", err)
+	for password, held := range map[string]requests.AirlockConnection{podsPassword: podsGrant, sessionsPassword: sessionsGrant} {
+		var ended *requests.EndedGrantError
+		if _, err := m.AirlockConnection(t.Context(), password); !errors.Is(err, requests.ErrGrantNotLive) || !errors.As(err, &ended) || ended.GrantID != held.GrantID {
+			t.Errorf("with the end stored and nothing cleaned up, the password of the grant %s is answered %v; want its end", held.GrantID, err)
 		}
-		return connection
 	}
-	sessionOfTheAccount := func() (string, requests.AirlockConnection) {
-		t.Helper()
-		password := m.session(t, slackPerson, slackName, []string{}...)
-		held := grantOf(password)
-		exec(`update launcher_credentials set operator = null, service = 'example-fleet', subject = $2, expires_at = now() + interval '30 minutes'
-			where id = (select launcher_credential_id from enrollments where id = $1)`,
-			held.EnrollmentID, google.MachineSubject(google.Identity{Account: account}, held.EnrollmentID))
-		exec(`update enrollments set session_id = 'session-of-' || id, carry_principal = 'account:' || $2::text where id = $1`, held.EnrollmentID, account)
-		return password, held
-	}
+	m.grantOf(t, othersPassword)
+	m.clock.Set(next)
+	allEnd(t, "at the watch's reading after the end was stored, with nothing cleaned up", ending)
+	awaitCalls(t, registry, 1)
+	awaitWatchesArmed(t, r, next.Add(watchInterval))
+	carries(t, "after the ends", other)
+}
+
+func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
+	m := newMachineOfTheAccount(t)
+	r, streams, registry := newLossRig(t, m.Machine, m)
 	enrolledAnew := func(held requests.AirlockConnection) string {
 		t.Helper()
 		again, _ := enrolSession(t, m.Store, slackPerson, []string{})
-		exec(`with moved as (update grants set enrollment_id = $2 where enrollment_id = $1)
+		m.exec(t, `with moved as (update grants set enrollment_id = $2 where enrollment_id = $1)
 			update requests set enrollment_id = $2 where enrollment_id = $1`, held.EnrollmentID, again)
 		release, err := m.Values(t.Context(), held.GrantID, again, requests.ReleaseCall{})
 		if err != nil || release.Airlock == nil {
@@ -104,9 +157,9 @@ func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 		return []openCall{openStream(t, r.client(password), streams, "the stream of "+what, "https://"+boundHost+streamPrefix+what, "Authorization", "Bearer "+password)}
 	}
 
-	password, held := sessionOfTheAccount()
-	dormantPassword, dormant := sessionOfTheAccount()
-	exec(`update enrollments set revoked_at = now(), dormant_since = now() where id = $1`, dormant.EnrollmentID)
+	password, held := m.sessionOfTheAccount(t)
+	dormantPassword, dormant := m.sessionOfTheAccount(t)
+	m.exec(t, `update enrollments set revoked_at = now(), dormant_since = now() where id = $1`, dormant.EnrollmentID)
 	ending, other := streamWith("the-ended-account", password), streamWith("a-person", m.session(t, slackInsider, slackName, []string{}...))
 	awaitCalls(t, registry, 2)
 	r.watchTick(t)
@@ -114,11 +167,11 @@ func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 	awaitWatchesArmed(t, r, next)
 	carries(t, "before the end", append(ending, other...))
 
-	service, err := enroll.New(&enroll.Service{Store: m.Store, Subjects: subjects}, requests.PendingEnder{})
+	service, err := enroll.New(&enroll.Service{Store: m.Store, Subjects: m.Subjects}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ended, err := service.EndService(t.Context(), serviceends.End{Kind: serviceends.KindAccount, Record: account, Reason: "its token leaked", By: "operator@example.com"}); err != nil {
+	if ended, err := service.EndService(t.Context(), serviceends.End{Kind: serviceends.KindAccount, Record: endingAccount, Reason: "its token leaked", By: "operator@example.com"}); err != nil {
 		t.Fatal(err)
 	} else if ended.Enrollments != 1 {
 		t.Errorf("the end of the account ended %d enrollments, want 1", ended.Enrollments)
@@ -135,7 +188,7 @@ func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 		if after == session.before {
 			t.Errorf("%s has enrolled anew, and its release gives the password from before the end", session.what)
 		}
-		if got := grantOf(after); got.GrantID != session.held.GrantID {
+		if got := m.grantOf(t, after); got.GrantID != session.held.GrantID {
 			t.Errorf("the new password of %s opens the grant %s, want %s", session.what, got.GrantID, session.held.GrantID)
 		}
 	}

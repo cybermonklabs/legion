@@ -545,8 +545,9 @@ only within two hours of its end.
 not confirmed: the routes, the hub, or neither of the two. Where the routes are not confirmed, they can
 refuse the ended one and its sessions already, while some of its machine logins and sessions are not
 cleaned up yet: one call goes on with that for 2 seconds, and the same call again goes on from there. If the
-call for an account never gets to 200, a pod that the account started may be keeping its machine login busy.
-Nobody ended gets anything from that. End that pod by its uid, and send the call for the account again. While one of the two
+call for a pod or an account never gets to 200, another pod that the ended one started may be keeping its
+machine login busy. Nobody ended gets anything from that. End that other pod by its uid, and send the first
+call again. While one of the two
 databases cannot be read, no end is stored, and the text names neither the routes nor the hub. Before you
 end the last good pod of the broker, start another one: an ended one cuts nothing.
 

@@ -49,9 +49,10 @@ func ofEndedSession(account string) string {
 	return `(e.kind = 'session' and ` + serviceends.EndedSQL("null", account, "e.created_at") + `)`
 }
 
-// endColumns are what EndTakes reads of the enrollment e and its login c: whether its pod has ended, and the subject
-// of the login of a session, whose account only identity.Subjects can read from it.
-var endColumns = ofEndedPod + `, case when e.kind = 'session' then c.subject end`
+// EndColumns are what EndTakes reads of the enrollment e and its login c: whether its pod has ended, and the subject
+// of the login of a session, whose account only identity.Subjects can read from it. A query that joins both anyway
+// takes them with it, and asks SessionEnded about that subject.
+var EndColumns = ofEndedPod + `, case when e.kind = 'session' then c.subject end`
 
 // EndTakes says whether a stored end takes the enrollment id, whose lease can still run: the end of its pod or, for a
 // session, that of its login's Google account. One that holds the enrollment or its grant asks in a statement after
@@ -59,14 +60,16 @@ var endColumns = ofEndedPod + `, case when e.kind = 'session' then c.subject end
 func EndTakes(ctx context.Context, db oauthstore.Querier, subjects identity.Subjects, id string) (bool, error) {
 	var ended bool
 	var login *string
-	if err := db.QueryRow(ctx, `select `+endColumns+`
+	if err := db.QueryRow(ctx, `select `+EndColumns+`
 		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).Scan(&ended, &login); err != nil || ended {
 		return ended, err
 	}
-	return sessionEnded(ctx, db, subjects, id, login)
+	return SessionEnded(ctx, db, subjects, id, login)
 }
 
-func sessionEnded(ctx context.Context, db oauthstore.Querier, subjects identity.Subjects, id string, login *string) (ended bool, err error) {
+// SessionEnded says whether a stored end of its login's Google account takes the enrollment id. login is the subject
+// that EndColumns answered for it, nil where no account can end it, which costs no read.
+func SessionEnded(ctx context.Context, db oauthstore.Querier, subjects identity.Subjects, id string, login *string) (ended bool, err error) {
 	if login == nil {
 		return false, nil
 	}
@@ -155,8 +158,8 @@ const endedBatch = 25
 const endedAtATime = 4
 
 // endingLimit is how long one call goes on ending what came from an ended pod or account, from the commit of the
-// end on. A call that is open through the airlock goes by its enrollment and grant, not by the end, and closes up
-// to 8 seconds after they have ended: 10 seconds after the end at the latest.
+// end on, so that its caller soon hears what is left. Nothing ended goes on for that time: each route, and the
+// airlock for an open call too, asks for the stored end itself.
 const endingLimit = 2 * time.Second
 
 // EndService stores end and ends what it takes: the machine logins with their own tokens, and enrollments.
@@ -165,13 +168,13 @@ const endingLimit = 2 * time.Second
 // gets back what it held. Both lose the airlock passwords of their live grants.
 //
 // The end itself is stored first, and waits for nothing that the ended one can hold. From then on each new request
-// of it is refused, so what follows, in several transactions and within endingLimit, waits at most for requests that
-// were let in before. The enrollments that stand there already end first, and wait for no lock of the end, so that
+// of it is refused, so what follows, in several transactions and within endingLimit, waits only for requests that
+// were let in before, and for whoever else holds one of the rows: a pod that an ended account started can keep the
+// row of its login busy, and gains nothing by it. The enrollments that stand there already end first, and wait for no lock of the end, so that
 // one such request keeps none of the others alive. Then LockEnd waits for all of these requests, and what they have
 // written ends the same way: a new enrollment can have taken over grants with their airlock passwords. The logins
-// come last. Each route refuses them and their tokens from the first commit on, while an open call through the
-// airlock goes by its enrollment, which then waits for nobody who holds a login. An error leaves done what was done,
-// and the same end again goes on from there.
+// come last. Each route refuses them and their tokens from the first commit on, and the airlock each call of their
+// enrollments. An error leaves done what was done, and the same end again goes on from there.
 func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, error) {
 	at, err := s.storeEnd(ctx, end)
 	if err != nil {
@@ -280,9 +283,8 @@ const (
 
 // cutOff lets the leases of the live enrollments among ids run out, and each place that serves an enrollment asks
 // whether its lease still runs. Then it deletes their airlock passwords, in a transaction of its own, so that a
-// deletion that fails brings no lease back. A call through the airlock goes by its password alone, so it ends also
-// where somebody holds the enrollment, and no password comes back with the grants once a session enrolls again. The
-// deletion waits for nobody who holds an enrollment or a grant.
+// deletion that fails brings no lease back. A session that enrolls again takes its grants over, and no password from
+// before the end comes back with them. The deletion waits for nobody who holds an enrollment or a grant.
 func (s *Service) cutOff(ctx context.Context, ids []uuid.UUID, lock string) error {
 	if err := s.inTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update enrollments set lease_expires_at = $2 where id in (

@@ -5584,12 +5584,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.
-  From then on no new request of the ended one takes a lock that the end needs, so all that follows waits at most for requests that were let in before, and they get nothing.
+  From then on a new request of the ended one is refused right after it has asked, and holds the lock of the end no longer than that.
+  So what follows waits only for requests that were let in before, which get nothing, and for whoever else holds one of the rows: a pod that an ended account started can keep the row of its login busy.
   An account's end is stored twice in a row: a session that is let in beside the first time can look younger than that, and is older than the second.
   Each request of an enrollment asks for the end too (`enroll.EndTakes`): where its key is checked, and again after the lock under which it gets a grant or a secret, so one that was under way gets nothing either.
+  A registration of a pane or of a pod asks again right before it commits (`serviceends.RefuseEnded`), since the key that it stores goes on without who stored it.
+  A call through the airlock goes by a password alone, so the read of its grant asks for the end as well: at the start of each call, and at each look at an open one.
   A session of an account is asked about by when it was enrolled, since the time of its login moves on with each new token.
-  The clean-up begins with what waits for nobody (`cutOff`): it lets the lease of each enrollment run out (`LeaseCut`), except where somebody holds its row, and deletes the airlock passwords of its grants, since a call through the airlock goes by its password.
-  So the ended one gets nothing more, and its open calls close, even where the clean-up then waits for a row, runs out of time and is never sent again; the sweep of lapsed leases ends those enrollments.
+  The clean-up begins with what waits for nobody (`cutOff`): it lets the lease of each enrollment run out (`LeaseCut`), except where somebody holds its row, and deletes the airlock passwords of its grants, since a session that enrolls again takes its grants over with them.
+  The ended one gets nothing more, and its open calls close, even where nothing is ever cleaned up: where the process dies right after the commit, or the clean-up waits for a row, runs out of time and is never sent again.
+  One limit stays: an open call ends at a look that could read, so where the process that carries it gets no connection from its own pool, it goes on until the first look that does, for ten minutes at most (`lostContact`).
+  The sweep of lapsed leases ends the enrollments whose leases the clean-up cut.
   One whose row stays held all that time keeps its lease until the call is sent again or the lease runs out, since no renewal is let in after the end.
 
 - The enrollments that an end takes at the broker follow in transactions of 25, from a list that is read right after the end has committed.
@@ -5600,7 +5605,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   At most four of them run side by side and never on more than half the pool (`endedAtATime`), since each enrollment takes several trips to the database.
   The logins come last, in one transaction, which sends the same few statements for any number of them, since no index finds the access tokens of one login.
   The routes refuse them from the first commit on, so somebody who holds one of them keeps no session alive.
-  One call goes on with that for 2 seconds after the end has committed (`endingLimit`), since an open call through the airlock goes by its enrollment and closes up to 8 seconds after that has ended.
+  One call goes on with that for 2 seconds after the end has committed (`endingLimit`), so that its caller soon hears what is left.
   Where the time runs out or a transaction fails, the call answers 503, and the same call again ends what is left.
   A pod's enrollments end for ever, since the pod does, and from the first commit on they hand no grant and no request to the next pod of their session or claim (`ofEndedPod`).
   That pod only learns what a person withheld from the session, so that it gets none of it without asking again.

@@ -137,6 +137,13 @@ func Admit(ctx context.Context, tx pgx.Tx, origins ...Origin) error {
 		from unnest($1::text[]) with ordinality as lock (key, place) order by lock.place`, keys); err != nil {
 		return fmt.Errorf("serviceends: lock the ends of a right's pods and accounts: %w", err)
 	}
+	return RefuseEnded(ctx, tx, origins...)
+}
+
+// RefuseEnded answers ErrEnded where one of the origins has ended by now. An end is stored without waiting for what
+// Admit let in, so tx asks again as its last act where it can have waited for a row, and what it writes counts by
+// itself from then on.
+func RefuseEnded(ctx context.Context, tx pgx.Tx, origins ...Origin) error {
 	answers, err := ended(ctx, tx, origins)
 	if err != nil {
 		return err

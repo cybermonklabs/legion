@@ -170,6 +170,61 @@ func awaitBehind(t *testing.T, pool *pgxpool.Pool, holder pgx.Tx, waiters int, c
 	})
 }
 
+func TestARegistrationThatAnEndOvertakesStoresNoKey(t *testing.T) {
+	t.Parallel()
+	byPod, byAccount := serviceends.Origin{Pod: endedPod}, serviceends.Origin{Account: endedAccount, Issued: time.Now().Add(-time.Minute)}
+	for _, row := range []struct {
+		name, table string
+		end         serviceends.End
+		register    func(ctx context.Context, s *oauthstore.Store, jkt string, generation int64) error
+	}{
+		{"of a pane, by an account", "oauth_pane_sessions", serviceends.End{Kind: serviceends.KindAccount, Record: endedAccount},
+			func(ctx context.Context, s *oauthstore.Store, jkt string, generation int64) error {
+				_, err := s.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Origin: byAccount, Machine: "google:box@example.com", Person: "ada@example.com"}, "a-pane", jkt, generation)
+				return err
+			}},
+		{"of a pod, by another pod", "oauth_pod_sessions", serviceends.End{Kind: serviceends.KindPod, Record: endedPod},
+			func(ctx context.Context, s *oauthstore.Store, jkt string, generation int64) error {
+				_, err := s.RegisterPodSession(ctx, registrarA, byPod, registeredAccount, "a-pod-that-goes-on", "a-session", jkt, generation)
+				return err
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, pool := newStore(t)
+			ctx := t.Context()
+			if err := row.register(ctx, s, "key-before-the-end", 1); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := holder.Exec(ctx, `lock table `+row.table+` in exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			wrote := make(chan error, 1)
+			go func() { wrote <- row.register(ctx, s, "key-after-the-end", 2) }()
+			awaitBehind(t, pool, holder, 1, "the registration", wrote)
+			row.end.Reason, row.end.By = "a test ends it", "operator@example.com"
+			if _, err := serviceends.StoreEnd(ctx, pool, row.end); err != nil {
+				t.Fatal(err)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the registration", wrote); !errors.Is(err, serviceends.ErrEnded) {
+				t.Errorf("the registration that waited while the end was stored = %v, want %v", err, serviceends.ErrEnded)
+			}
+			var jkt string
+			if err := pool.QueryRow(ctx, `select jkt from `+row.table).Scan(&jkt); err != nil || jkt != "key-before-the-end" {
+				t.Errorf("the session answers to %q, %v; want the key from before the end", jkt, err)
+			}
+		})
+	}
+}
+
 func TestNoRightEscapesAnEnd(t *testing.T) {
 	t.Parallel()
 	each := func(t *testing.T, run func(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, w rightWriter)) {

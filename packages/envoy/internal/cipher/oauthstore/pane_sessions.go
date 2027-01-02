@@ -108,7 +108,9 @@ type PaneSessionRegistration struct {
 //
 // It is one read-committed transaction of its own, for the reasons RegisterPodSession gives:
 // the binding's read must see the binding a write it waited on committed. So a ctx already
-// carrying a transaction is refused; no caller passes one.
+// carrying a transaction is refused; no caller passes one. A key that is stored counts for
+// PodSessionRetention, whatever becomes of who stored it, so the write asks for the end of
+// registrant.Origin again right before it commits.
 func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
 	if registrant.Machine == "" || registrant.Person == "" || jkt == "" {
 		return PaneSessionRegistration{}, errors.New("register the pane's session name: the write names no machine, no person or no key, and a registration naming none admits nothing")
@@ -125,6 +127,9 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 	err = serviceends.Admit(ctx, tx, registrant.Origin)
 	if err == nil {
 		stored, err = s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
+	}
+	if err == nil {
+		err = serviceends.RefuseEnded(ctx, tx, registrant.Origin)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

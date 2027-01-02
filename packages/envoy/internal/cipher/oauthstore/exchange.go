@@ -289,6 +289,9 @@ type PodEvidence struct {
 // PodSessionSupersededError, and it writes nothing, so a late write of the instance the session
 // left cannot move it back. Once applied, such a write fences the other instances
 // (fenceOtherInstances).
+//
+// As with a pane's (RegisterPaneSession), a stored key outlives who stored it, so the write asks
+// for the ends again right before it commits.
 func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from serviceends.Origin, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
@@ -325,6 +328,9 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from s
 	}
 	if err == nil && stored.Applied && moves {
 		err = s.fenceOtherInstances(txCtx, podUID, session, generation)
+	}
+	if err == nil {
+		err = serviceends.RefuseEnded(ctx, tx, from, serviceends.Origin{Pod: podUID})
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
