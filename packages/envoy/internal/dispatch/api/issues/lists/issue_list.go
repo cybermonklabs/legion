@@ -6,9 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -54,15 +52,12 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	statuses := ParseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
 	apiform.WarnLoneCR(r.Context(), "label", query["label"]...)
-	labels, err := issuekit.NormalizeLabels(query["label"], LabelFilterLimit)
+	picks, err := issuekit.LabelFilter(query["label"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKey(label)
-	}
-	labelsFrom, labelsTo := LabelFoldMap(labels)
+	labels, labelsFrom, labelsTo := picks.Keys, picks.From, picks.To
 	var updatedSince *time.Time
 	if query.Has("updated_since") {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(query.Get("updated_since")))
@@ -255,7 +250,6 @@ func issueSummariesNeedRoster(issues []displaymodel.IssueSummary) bool {
 }
 
 const (
-	maxRepoLabel16      = len(issuekit.RepoLabelPrefix) + 39 + 1 + 100
 	unsetPriorityFilter = "none"
 )
 
@@ -318,34 +312,4 @@ func AdvancesFilterWithoutPriorities(ids []string, none, some, own bool) []strin
 		return []string{}
 	}
 	return []string{""}
-}
-
-func LabelFoldMap(labels []string) (from, to string) {
-	var fromRunes, toRunes strings.Builder
-	seen := make(map[rune]struct{})
-	for _, label := range labels {
-		for _, r := range label {
-			if _, added := seen[r]; added {
-				continue
-			}
-			least := issuekit.LeastFold(r)
-			f := r
-			for {
-				seen[f] = struct{}{}
-				fromRunes.WriteRune(f)
-				toRunes.WriteRune(least)
-				if f = unicode.SimpleFold(f); f == r {
-					break
-				}
-			}
-		}
-	}
-	return fromRunes.String(), toRunes.String()
-}
-
-func LabelFilterLimit(key string) (int, bool) {
-	if strings.HasPrefix(key, issuekit.RepoLabelPrefix) {
-		return maxRepoLabel16, true
-	}
-	return contracts.IssueLabelMax, true
 }

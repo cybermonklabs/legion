@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -32,6 +33,7 @@ type myThreadsV2Query struct {
 	Before         *string  `query:"before"`
 	Issue          string   `query:"issue"`
 	Artifact       string   `query:"artifact"`
+	Label          []string `query:"label"`
 }
 
 type myThreadsV2 struct {
@@ -58,6 +60,11 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	labels, err := issuekit.LabelFilter(query.Label)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var from, after *myRepliesCursor
 	for _, position := range []struct {
 		name string
@@ -80,7 +87,7 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	limit := query.Limit
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
-		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
+		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact, labels: labels,
 		trees:    texttrees.Wanted(r),
 		afterRaw: core.Deref(query.After),
 	})

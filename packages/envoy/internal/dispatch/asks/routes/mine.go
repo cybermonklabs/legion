@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -161,8 +162,9 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, answers)
 }
 
-// ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2.
-func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query) {
+// ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2, where the issue
+// of each carries every picked label.
+func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query, picks labelfold.Picks) {
 	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
@@ -172,6 +174,7 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query o
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	filters = filters.WithLabels(picks)
 	page := asks.Page(query.PageQuery)
 	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
 	if err != nil {

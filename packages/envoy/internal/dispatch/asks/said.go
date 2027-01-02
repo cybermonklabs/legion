@@ -82,7 +82,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
 	}, under)
 	matched := ""
-	if filters.NamesRoot() {
+	if filters.ByIssue() {
 		matched = `matched as materialized (
 			select mine.at, mine.event_id, mine.reply_id` + mine + `
 		), `

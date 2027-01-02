@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1645,10 +1646,10 @@ func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
 	for _, label := range existing {
-		seen[LabelKey(label)] = struct{}{}
+		seen[labelfold.Key(label)] = struct{}{}
 	}
 	for _, label := range added {
-		key := LabelKey(label)
+		key := labelfold.Key(label)
 		if _, held := seen[key]; held {
 			continue
 		}

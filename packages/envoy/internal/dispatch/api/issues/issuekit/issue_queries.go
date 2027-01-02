@@ -10,7 +10,6 @@ import (
 
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -200,16 +200,26 @@ func (a *AdvancesScan) Resolve() []model.IssueAdvance {
 	return entries
 }
 
-func LabelKey(label string) string {
-	return strings.Map(LeastFold, label)
+// LabelsInvalidRefusal is what NormalizeLabels and LabelFilter refuse.
+var LabelsInvalidRefusal = apicode.Refusal{Condition: apicode.LabelsInvalid, Code: apicode.LabelsInput}
+
+// LabelFilter is the labels that a list names, each repeated as label, folded for a read that keeps
+// what carries every one of them whatever its case (labelfold).
+func LabelFilter(values []string) (labelfold.Picks, error) {
+	labels, err := NormalizeLabels(values, filterLabelLimit)
+	if err != nil {
+		return labelfold.Picks{}, err
+	}
+	return labelfold.Of(labels), nil
 }
 
-func LeastFold(r rune) rune {
-	least := r
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		least = min(least, f)
+const maxRepoLabel16 = len(RepoLabelPrefix) + 39 + 1 + 100
+
+func filterLabelLimit(key string) (int, bool) {
+	if strings.HasPrefix(key, RepoLabelPrefix) {
+		return maxRepoLabel16, true
 	}
-	return least
+	return contracts.IssueLabelMax, true
 }
 
 func normalizeIssueLabels(values []string) ([]string, error) {
@@ -240,7 +250,7 @@ func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
 		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
 			return nil, core.Errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
 		}
-		key := LabelKey(label)
+		key := labelfold.Key(label)
 		if _, duplicate := seen[key]; duplicate {
 			continue
 		}
