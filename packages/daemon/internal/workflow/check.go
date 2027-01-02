@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -177,14 +178,23 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	if err != nil {
 		return err
 	}
+	openChecks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if check.Repo != "" && check.Number > 0 && check.MergeSHA != "" && !slices.ContainsFunc(openChecks, func(open record.ProductionCheck) bool {
+		return open.MergeSHA == check.MergeSHA && open.Number == check.Number && e.sameRepository(open.Repo, check.Repo)
+	}) {
+		if err := e.enqueue(ctx, tx, issue.Key, record.OutstandingDeliveryCheckRead{
+			Repository: check.Repo, PullRequest: check.Number, MergeCommit: check.MergeSHA,
+		}); err != nil {
+			return err
+		}
+	}
 	if record.RunsAgain(issue) {
 		e.logOnCommit(ctx, "workflow: production check closed while its issue runs again; its claims and pod are the run's", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return e.closeTreePastLinger(ctx, tx, root)
-	}
-	openChecks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return err
 	}
 	if issue.Phase == phase.Verifying {
 		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {

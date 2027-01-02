@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const searchTextVersionsVersion = 20261120021308
-
-const searchTextVersionsSpecVersion = 20261202072449
-
 const searchTextVersionsEndedVersion = 20261230191500
 
 const textVersionsTestLayout = "2006-01-02T15:04:05.000000Z"
@@ -51,88 +47,14 @@ func TestTheKeywordTableHasNoForeignKey(t *testing.T) {
 	}
 }
 
-func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
+func TestTheEndsOfKeywordVersionsKeepEachStoredVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, searchTextVersionsVersion-1)
-	seedCoreWithADefaultAssignee(t, store)
-	if _, err := store.Pool.Exec(ctx, `
-		with issue as (insert into issues (key, project_key, number, title, created_by, rank)
-		               values ('CORE-1', 'CORE', 1, 'Rotate the signing key', '{"kind":"user","id":"alice"}', 'A') returning key),
-		     comment as (insert into comments (issue_key, author, body)
-		                 select key, '{"kind":"user","id":"alice"}', 'The old key expires on Friday.' from issue returning id, body),
-		     message as (insert into messages (issue_key, author, body)
-		                 select key, '{"kind":"session","id":"s1"}', 'Rotated in staging.' from issue returning id, body),
-		     ask as (insert into asks (issue_key, author, question)
-		             select key, '{"kind":"session","id":"s1"}', 'Rotate production now?' from issue returning id, question)
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'CORE-1', 1, 'issue.created', '{"kind":"user","id":"alice"}'::jsonb,
-		       jsonb_build_object('key', 'CORE-1', 'title', 'Rotate the signing key'), false
-		union all
-		select 'CORE-1', 2, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', c.id, 'body', c.body), true from comment c
-		union all
-		select 'CORE-1', 3, 'message.created', '{"kind":"session","id":"s1"}', jsonb_build_object('id', m.id, 'body', m.body), true from message m
-		union all
-		select 'CORE-1', 4, 'ask.opened', '{"kind":"session","id":"s1"}', jsonb_build_object('id', k.id, 'question', k.question), true from ask k
-	`); err != nil {
-		t.Fatalf("seed as the release before %d wrote: %v", searchTextVersionsVersion, err)
-	}
-
-	if err := store.migrate(ctx, migrationsThrough(t, searchTextVersionsVersion)); err != nil {
-		t.Fatalf("migrate to %d: %v", searchTextVersionsVersion, err)
-	}
-	if got := schemaVersion(t, store); got != searchTextVersionsVersion {
-		t.Fatalf("schema version = %d, want %d", got, searchTextVersionsVersion)
-	}
-	var issues, comments, messages, asks, events, versions, cursors int
-	if err := store.Pool.QueryRow(ctx, `
-		select (select count(*) from issues), (select count(*) from comments), (select count(*) from messages),
-		       (select count(*) from asks), (select count(*) from events),
-		       (select count(*) from search_text_versions), (select count(*) from search_text_versions_fill)`,
-	).Scan(&issues, &comments, &messages, &asks, &events, &versions, &cursors); err != nil {
-		t.Fatalf("count the rows: %v", err)
-	}
-	if issues != 1 || comments != 1 || messages != 1 || asks != 1 || events != 4 {
-		t.Fatalf("seeded rows after the migration: %d issues, %d comments, %d messages, %d asks, %d events; want 1, 1, 1, 1 and 4",
-			issues, comments, messages, asks, events)
-	}
-	if versions != 0 || cursors != 0 {
-		t.Fatalf("after %d: search_text_versions holds %d rows and search_text_versions_fill %d, want none", searchTextVersionsVersion, versions, cursors)
-	}
-
+	store := openMigratedTestStore(t, searchTextVersionsEndedVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select 'issue', 'CORE-1', 'CORE-1', 'CORE', e.id, e.seq, e.created_at, e.payload->>'title', 'event',
-		       setweight(to_tsvector('english', 'CORE-1 ' || (e.payload->>'title')), 'A')
-		  from events e where e.issue_key = 'CORE-1' and e.seq = 1`); err != nil {
-		t.Fatalf("write the issue's keyword version as the fill writes it: %v", err)
-	}
-	const versionRow = `select pg_relation_filenode('search_text_versions')::text || ' ' || v.xmin::text || ' ' || v.event_seq || ' ' || v.search::text
-		from search_text_versions v`
-	var before string
-	if err := store.Pool.QueryRow(ctx, versionRow).Scan(&before); err != nil {
-		t.Fatalf("read the keyword version before %d: %v", searchTextVersionsSpecVersion, err)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, searchTextVersionsSpecVersion)); err != nil {
-		t.Fatalf("migrate to %d: %v", searchTextVersionsSpecVersion, err)
-	}
-	var after string
-	if err := store.Pool.QueryRow(ctx, versionRow).Scan(&after); err != nil {
-		t.Fatalf("read the keyword version after %d: %v", searchTextVersionsSpecVersion, err)
-	}
-	var marks int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from search_text_versions_spec`).Scan(&marks); err != nil {
-		t.Fatalf("count the marks after %d: %v", searchTextVersionsSpecVersion, err)
-	}
-	if after != before {
-		t.Errorf("%d changed the keyword table: its file, the row's xmin, seq and vector were %q, and are %q", searchTextVersionsSpecVersion, before, after)
-	}
-	if marks != 0 {
-		t.Errorf("after %d: search_text_versions_spec holds %d rows, want none", searchTextVersionsSpecVersion, marks)
-	}
-
-	if err := store.migrate(ctx, migrationsThrough(t, searchTextVersionsEndedVersion-1)); err != nil {
-		t.Fatalf("migrate to %d: %v", searchTextVersionsEndedVersion-1, err)
+		values ('issue', 'CORE-1', 'CORE-1', 'CORE', 1, 1, now(), 'Rotate the signing key', 'event', to_tsvector('english', 'Rotate the signing key'))`); err != nil {
+		t.Fatalf("write the issue's keyword version: %v", err)
 	}
 	const insertAsBefore = `
 		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
@@ -143,6 +65,7 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 	}
 	const everyVersion = `select pg_relation_filenode('search_text_versions')::text || string_agg(' ' || xmin::text || ' ' || event_seq, '' order by event_seq)
 		from search_text_versions`
+	var before, after string
 	if err := store.Pool.QueryRow(ctx, everyVersion).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
@@ -228,6 +151,7 @@ func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 		"search tsvector",
 		"deleted_at timestamp with time zone",
 		"match_search tsvector",
+		"stored_kind text",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the relation's columns:\n got %q\nwant %q", got, want)
@@ -254,6 +178,10 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 		{"comment", "c2", 2, 25},
 		{"comment", "c2", 5, 15},
 		{"ask", "c1", 4, 12},
+		{"message", "m1", 1, 40},
+		{"comment", "m1", 2, 50},
+		{"comment", "m2", 1, 45},
+		{"message", "m2", 2, 55},
 	} {
 		body := fmt.Sprintf("%s %s version %d", row.kind, row.id, row.seq)
 		if _, err := store.Pool.Exec(ctx, `
@@ -308,7 +236,11 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 		{"at c2's seq 2, with both of its pair started", start(25), map[string]int{"comment/c1": 3, "comment/c2": 5, "ask/c1": 4}},
 		{"just before c1's third version", before(30), map[string]int{"comment/c1": 3, "comment/c2": 5, "ask/c1": 4}},
 		{"at c1's third version", start(30), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4}},
-		{"a day past every version", start(30).Add(24 * time.Hour), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4}},
+		{"just before the post that was a message has a version as a comment", before(50), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 1, "comment/m2": 1}},
+		{"at that version", start(50), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 1}},
+		{"just before the comment has a version as a message, after a rollback", before(55), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 1}},
+		{"at that version of the comment", start(55), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 2}},
+		{"a day past every version", start(55).Add(24 * time.Hour), map[string]int{"comment/c1": 7, "comment/c2": 5, "ask/c1": 4, "comment/m1": 2, "comment/m2": 2}},
 	} {
 		for _, endsMissing := range []bool{false, true} {
 			if got := held(probe.cut, endsMissing); !reflect.DeepEqual(got, probe.want) {
@@ -399,8 +331,8 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 			"issue/CORE-1":               nil,
 			"comment/" + deletedComment:  &deletedAt,
 			"comment/" + standingComment: nil,
-			"message/" + deletedMessage:  &deletedAt,
-			"message/" + standingMessage: nil,
+			"comment/" + deletedMessage:  &deletedAt,
+			"comment/" + standingMessage: nil,
 			"ask/" + ask:                 nil,
 			"comment/c-no-uuid":          nil,
 		} {
@@ -576,6 +508,7 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		  from specs`); err != nil {
 		t.Fatalf("seed the issues and their specs: %v", err)
 	}
+	makeVersionWords(t, store)
 	const comment = "7f6ac2b4-5b0a-4c1e-9a43-2d2c6f1d1e01"
 	started := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `

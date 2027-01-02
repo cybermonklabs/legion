@@ -134,7 +134,7 @@ func keptReviewFor(ctx context.Context, reader *PlanBackend, stored []byte, plan
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
 		before, after := row.Before, row.After
-		if err := row.FilterRelationships(ctx, reader.VisibleIssues); err != nil {
+		if err := reader.withholdUnseen(ctx, &row.Observation); err != nil {
 			return nil, err
 		}
 		cut = cut || !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After)

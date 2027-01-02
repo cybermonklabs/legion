@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -52,6 +56,7 @@ func newControllersDaemon(t *testing.T, done bool) (*operatorDaemon, string) {
 		opts.State, opts.StateTransactions = pauseState{store: st, now: time.Now}, st.Pool()
 		opts.AgentRun = func(legionclaim.Token, uint64) bool { return true }
 		opts.AgentOrders = cliOrders{done: done}
+		opts.DeleteIssuePod = func(_ context.Context, issue, _ string) (string, error) { return "pod-of-" + issue, nil }
 		opts.RequestPodUpdate = func(context.Context, string) (api.PodUpdateResponse, error) {
 			return api.PodUpdateResponse{Round: "round-1", Reasons: "the controller asked for it", Opened: done}, nil
 		}
@@ -111,6 +116,10 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 			map[string]string{"claim": string(architectClaim)}, "started the agent in a new conversation\n"},
 		{"a stop", true, append([]string{"stop"}, agent...), "/legion/v1/agents/stop",
 			map[string]string{"claim": string(architectClaim)}, "stopped the agent; its state is queued\n"},
+		{"a retry of an issue that is not stopped", true, []string{"retry", "--issue", "LEGION-208"}, "/legion/v1/issues/retry",
+			map[string]string{"issue": "LEGION-208"}, "the daemon had stopped starting no such issue; nothing changed\n"},
+		{"a delete of a pod", true, []string{"delete-pod", "--issue", "LEGION-208", "--reason", "its node is gone"}, "/legion/v1/issues/pod-delete",
+			map[string]string{"issue": "LEGION-208", "reason": "its node is gone"}, "deleted the pod pod-of-LEGION-208. Work that was not pushed"},
 		{"a pause", true, []string{"pause", "--reason", "an outage"}, "/legion/v1/project/pause",
 			map[string]string{"reason": "an outage"}, "project paused: pause 1 since "},
 		{"a replacement of a pod", true, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
@@ -143,6 +152,25 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 					order.Method, order.Path, body, grant != "", order.Authorization, tc.path, tc.body)
 			}
 		})
+	}
+}
+
+func TestARetryNamesOneAgentOneIssueOrAll(t *testing.T) {
+	for _, args := range [][]string{
+		nil,
+		{"--issue", ""},
+		{"--issue", "LEGION-208", "--all"},
+		{"--claim", string(architectClaim), "--issue", "LEGION-208"},
+		{"--claim", string(architectClaim), "--all"},
+	} {
+		d, _ := newControllersDaemon(t, true)
+		before := len(d.requests())
+		if code, out, errb := runController(t, append([]string{"retry"}, args...)...); code == 0 || out != "" || errb == "" {
+			t.Errorf("legion controller retry %q = %d, stdout %q, stderr %q; want a refusal", args, code, out, errb)
+		}
+		if sent := len(d.requests()) - before; sent != 0 {
+			t.Errorf("legion controller retry %q sent %d requests, want none", args, sent)
+		}
 	}
 }
 
@@ -381,5 +409,31 @@ func TestAnAgentThatIsNotTheControllerHasNoLoginForItsOrders(t *testing.T) {
 	}
 	if got := len(d.requests()); got != before {
 		t.Errorf("%d requests reached the daemon, want none", got-before)
+	}
+}
+
+func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := composer.ControllerPromptPaths(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := regexp.MustCompile("(?:`legion|\"\\$\\(which legion\\)\") controller ([a-z-]+)").FindAllStringSubmatch(string(text), -1)
+	if len(named) < 6 {
+		t.Fatalf("the text names %q, want the read of the state, four orders and the shell of a repository", named)
+	}
+	root := newRoot(io.Discard, io.Discard, processWorkspace())
+	for _, name := range named {
+		if found, _, err := root.Find([]string{"controller", name[1]}); err != nil || found.Name() != name[1] {
+			t.Errorf("the text names `legion controller %s`, which does not exist", name[1])
+		}
 	}
 }

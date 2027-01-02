@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -426,7 +427,7 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 		var want []string
 		switch {
 		case e.issue != "" && !e.document:
-			want = []string{contracts.LegacyDispatchIssueSubject(e.issue, e.kind), contracts.DispatchIssueSubject(project, e.issue, e.kind)}
+			want = []string{contracts.DispatchIssueSubject(project, e.issue, e.kind)}
 		case e.document:
 			if len(subjects) == 1 && strings.HasPrefix(subjects[0], envoybustest.DispatchTopicPrefix+"document."+project+".") {
 				want = subjects
@@ -687,7 +688,7 @@ func storeCount(t testing.TB, store *telemetrytest.Store, query string) int {
 	return storeCountAs(t, store, telemetrytest.Admin, query)
 }
 
-func storeCountAs(t testing.TB, store *telemetrytest.Store, login telemetry.Login, query string) int {
+func storeCountAs(t testing.TB, store *telemetrytest.Store, login eventstoreaccess.Login, query string) int {
 	t.Helper()
 	answer := store.Query(t, login, query)
 	n, err := strconv.Atoi(answer)

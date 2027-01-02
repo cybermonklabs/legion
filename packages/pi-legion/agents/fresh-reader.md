@@ -5,7 +5,7 @@ description: |
   brief with the question. The reader uses those and any files or skills the brief names.
   It quotes the words that support each claim.
 # @review is the deployment's `review` model role. The daemon starts only when the operator's
-# settings give this agent a model (docs/kubernetes/operator-configuration.md, "Operator configuration").
+# settings give this agent a model.
 model: ["@review"]
 tools: read, glob, grep
 color: cyan

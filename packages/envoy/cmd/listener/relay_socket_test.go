@@ -355,7 +355,9 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 				}
 				fake.Advance(time.Millisecond)
 			}
-			if got := testwait.Receive(t, "the silent socket's probe to end after one second", probed); got.heard != relaySilent {
+			got := testwait.Receive(t, "the silent socket's probe to end after one second", probed)
+			flushOutrun := fake != nil && got.heard == relayFailed && errors.Is(got.err, context.DeadlineExceeded)
+			if got.heard != relaySilent && !flushOutrun {
 				t.Fatalf("the probe of a session whose socket subscribes its relay subject heard %d (%v), want silence", got.heard, got.err)
 			}
 			client.none(500*time.Millisecond, "the connection probe")

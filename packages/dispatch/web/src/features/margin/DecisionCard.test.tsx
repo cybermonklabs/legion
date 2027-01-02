@@ -1,28 +1,4 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
-import { renderToString } from "react-dom/server";
-import { MemoryRouter } from "react-router-dom";
-
-import { holdNotifications } from "../../__tests__/commits";
-import { displayTree } from "../../__tests__/display-trees";
-import { precedes } from "../../__tests__/document-order";
-import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
-import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerIssueComments } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
-import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
-import { ApiError, api } from "../../api/client";
-import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArtifactText,
   AskRead,
@@ -34,16 +10,40 @@ import type {
   IssueDetails,
   ReferenceTarget,
   ReferenceTargets,
-} from "../../api/types";
+} from "@legion/contracts";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { renderToString } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { holdNotifications } from "../../__tests__/commits";
+import { displayTree } from "../../__tests__/display-trees";
+import { precedes } from "../../__tests__/document-order";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { lateEndings } from "../../__tests__/late-endings";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { installResizeObserver } from "../../__tests__/scroll-box";
+import { answerIssueComments } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
+import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { DecisionCard, DecisionList } from "./DecisionCard";
 import { MarginProvider, useMargin } from "./margin-context";
 import { stubViewport } from "./margin-fixture";
@@ -612,25 +612,28 @@ function keptDecisions(): IssueDecisions {
   };
 }
 
-test("a Keep that may have been made reads the decisions again and hands the focus on once that read lands", async () => {
-  const keep = spyOn(api, "keepDecision").mockRejectedValue(new SendStoppedError());
-  const page = marginDecisions(Promise.resolve(keptDecisions()));
-  try {
-    const pressed = page.controls.getByRole("button", { name: "Keep" });
-    act(() => pressed.focus());
-    await userEvent.setup().keyboard("{Enter}");
-    expect(keep).toHaveBeenCalledTimes(1);
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(
-      page.controls.queryByRole("link", { name: "Store notices in a table." })
-    );
-    expect(pressed).not.toBeInTheDocument();
-  } finally {
-    page.restore();
-    keep.mockRestore();
+test.each(lateEndings)(
+  "a Keep %s reads the decisions again and hands the focus on once that read lands",
+  async (_ending, { stopped }) => {
+    const keep = spyOn(api, "keepDecision").mockRejectedValue(stopped);
+    const page = marginDecisions(Promise.resolve(keptDecisions()));
+    try {
+      const pressed = page.controls.getByRole("button", { name: "Keep" });
+      act(() => pressed.focus());
+      await userEvent.setup().keyboard("{Enter}");
+      expect(keep).toHaveBeenCalledTimes(1);
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(
+        page.controls.queryByRole("link", { name: "Store notices in a table." })
+      );
+      expect(pressed).not.toBeInTheDocument();
+    } finally {
+      page.restore();
+      keep.mockRestore();
+    }
   }
-});
+);
 
 test("a Send change that lands past the write deadline hands the focus on once its write lands", async () => {
   jest.useFakeTimers();

@@ -387,7 +387,7 @@ func TestAStartThatOnlyTheProcessHoldsBecomesTheNote(t *testing.T) {
 			if err != nil || noted != c.noted {
 				t.Fatalf("NoteStart = %t, %v; want %t", noted, err, c.noted)
 			}
-			note, recorded, err := consumers.resumeRecordBy(ctx, session, streamIDOf(t, consumers), consumers.client.LastStoredMessage)
+			note, recorded, err := consumers.resumeRecordBy(ctx, session, streamIDOf(t, consumers), consumers.client.LastStoredMessage, SessionReturn{})
 			if err != nil || recorded != c.noted || recorded && note.Floor+1 != c.want || note.HandedOut != shown {
 				t.Fatalf("the note = %+v, recorded %t, %v; want the start %d, and mail handed out through %d", note, recorded, err, c.want, shown)
 			}

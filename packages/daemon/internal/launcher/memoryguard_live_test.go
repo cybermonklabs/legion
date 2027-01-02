@@ -270,6 +270,15 @@ print("probe: done", flush=True)
 // TestControllerPodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs
 // the controller pod's guard on this machine's own memory, as the container's first process.
 // The test skips unless LEGION_MEMORY_GUARD_LIVE=1.
+// The live test needs a dedicated gVisor container with a memory limit.
+// Build it with `bazel build //packages/daemon/internal/launcher:launcher_live_binary` and run that
+// binary as the container's PID 1 with LEGION_MEMORY_GUARD_LIVE=1 and -test.run naming the test.
+// The container also needs python3 and a cgroup v1 memory limit: the test reads
+// /sys/fs/cgroup/memory/memory.limit_in_bytes and memory.usage_in_bytes, and refuses a limit it
+// reads as none. Set the scenario in LEGION_CONTROLLER_LIVE_SCENARIO: grow, mapped, shared, pool,
+// protpool, sharedpool, latepool or band.
+// `//packages/daemon/internal/launcher:launcher_controller_memoryguard_test` checks the
+// controller's kill reports and log lines on fixture cgroup files in CI.
 //
 //nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {

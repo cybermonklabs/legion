@@ -177,12 +177,6 @@ upload() {
   pass "$1" "uploaded $3 to $2"
 }
 
-read_token() {
-  run "$1" "read $2's $3" doc-read --issue "$2" --artifact "$3"
-  doc_token="$(sed -n 's/^Document token: //p' "$work/out" | tail -n 1)"
-  [[ -n "$doc_token" ]] || fail "$1" "read $2's $3" "no document token in: $(<"$work/out")"
-}
-
 document_body() {
   if [[ -n "${4:-}" ]]; then
     jq -cn --arg a "$session" --arg n "$2" --rawfile c "$3" --arg t "$4" \
@@ -378,9 +372,11 @@ grep -qF 'names no version of it' "$work/out" ||
 pass base "the refusal says the replacement names no version"
 
 for version in v1 v2; do
+  unversioned=428
+  [[ "$version" == v1 ]] && unversioned=400
   send POST "/api/$version/issues/$guard/artifacts" \
     "$(document_body "$guard" guard.md "$work/base-five.md")"
-  want_status 400 base "a replacement naming no token over the $version artifacts route"
+  want_status "$unversioned" base "a replacement naming no token over the $version artifacts route"
   expect base "it is refused PRECONDITION_REQUIRED on $version" '"PRECONDITION_REQUIRED"' '.code'
 done
 

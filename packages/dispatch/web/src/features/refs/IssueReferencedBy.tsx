@@ -1,9 +1,11 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type ComponentProps, type ReactNode, useRef } from "react";
+import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 
 import type { ListMoreValue } from "../../components/ShowMore";
+import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
-import { ListDrawing, type ListPlace, type RowAt } from "./ReferencedBy";
+import { PAGE_FOOT_ATTRIBUTE } from "./page-foot";
+import { ListDrawing, type ListPlace, ReferencedByToggle, type RowAt } from "./ReferencedBy";
 import { useNewIssuePageFreshness } from "./reference-target";
 import { referencedByDrawing } from "./referenced-by-drawing";
 import {
@@ -13,7 +15,9 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
   useReferencedByList,
+  useReferencedByMargin,
 } from "./referenced-by-pages";
+import { buildDispatchReference } from "./routes";
 
 interface IssueReferencedByProps
   extends ListPlace,
@@ -25,13 +29,16 @@ interface IssueReferencedByProps
   reference: string;
 }
 
+const surfaceOf = (pages: IssueReferencedByProps["pages"]) =>
+  pages === undefined ? "header" : "details";
+
 export function IssueReferencedBy({
   pages,
   reference,
   ...drawing
 }: IssueReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const surface = pages === undefined ? "header" : "details";
+  const surface = surfaceOf(pages);
   const query = useInfiniteQuery({ ...referencedByPagesQuery(reference, surface), ...freshness });
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
@@ -43,9 +50,10 @@ export function IssueReferencedBy({
 
   const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
     press({
-      focusTarget: (answer) => {
+      focusTarget: (answer, pressed) => {
         if (answer === false) return nextRetry.current;
-        return answer === true ? rowAt(drawn.rows) : undefined;
+        if (answer !== true) return undefined;
+        return rowAt(drawn.rows) ?? (pressed?.isConnected === false ? rowAt(-1) : undefined);
       },
       read,
     });
@@ -54,6 +62,7 @@ export function IssueReferencedBy({
       {...drawing}
       edges={edges}
       empty={drawn.empty}
+      filling={drawn.filling}
       loading={drawn.loading}
       page={pages !== undefined}
       part={{
@@ -63,6 +72,7 @@ export function IssueReferencedBy({
           const footer = drawn.footer;
           if (footer?.kind === "retry") {
             return {
+              error: query.error,
               held: footer.busy,
               kind: "retry",
               onRetry: () => void pressNext(rowAt, list.retry),
@@ -88,7 +98,49 @@ export function IssueReferencedBy({
         },
       }}
       retry={list.retry}
-      unavailable={drawn.unavailable}
+      unavailable={drawn.unavailable && { ...drawn.unavailable, error: query.error }}
     />
+  );
+}
+
+export function IssueFootReferences({
+  handTo,
+  issueKey,
+  pages,
+  shown,
+}: Pick<IssueReferencedByProps, "pages"> & {
+  readonly handTo: () => HTMLElement | null;
+  readonly issueKey: string;
+  readonly shown: boolean;
+}): ReactNode {
+  const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
+  const listed = useReferencedByMargin(reference, surfaceOf(pages));
+  const [open, setOpen] = useState(false);
+  const panel = useId();
+  const control = useRef<HTMLButtonElement>(null);
+  const retry = useRetryHandOff(
+    () => document.getElementById(panel)?.querySelector<HTMLElement>("a[href]") ?? control.current
+  );
+  const leaving = useFocusHandOff(handTo);
+  if (!shown) return null;
+  return (
+    <div
+      className="space-y-2 pt-6"
+      {...{ [PAGE_FOOT_ATTRIBUTE]: "" }}
+      data-testid="issue-foot-references"
+      ref={leaving}
+    >
+      <ReferencedByToggle
+        controls={panel}
+        count={listed}
+        expanded={open}
+        look={pages === undefined ? "link" : "page"}
+        onToggle={() => setOpen((was) => !was)}
+        ref={control}
+      />
+      {open ? (
+        <IssueReferencedBy {...retry} pages={pages} reference={reference} toggle={{ id: panel }} />
+      ) : null}
+    </div>
   );
 }

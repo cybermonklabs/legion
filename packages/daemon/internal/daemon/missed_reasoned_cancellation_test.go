@@ -39,7 +39,7 @@ func missedCancellationBoard(t *testing.T, closed json.RawMessage) (*workflowRun
 	w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
 	for i, summary := range client.listed {
 		if summary.Key == writeChild {
-			// Dispatch's listing names the cancelled close (issue_queries.go cancelledCloseSequence).
+			// Dispatch's listing names the cancelled close (issuekit's CancelledCloseSequence).
 			summary.CancelledCloseSeq = 3
 			client.listed[i] = summary
 		}

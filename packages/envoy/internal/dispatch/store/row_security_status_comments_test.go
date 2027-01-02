@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -143,7 +145,7 @@ func TestOnlyARequestAndTheOwnerRunTheStatusCommentFunction(t *testing.T) {
 }
 
 func TestStatusCommentMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityStatusCommentsSQL(RowSecurityClasses)
+	up, err := RowSecurityStatusCommentsSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}

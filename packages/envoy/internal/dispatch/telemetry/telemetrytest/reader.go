@@ -19,14 +19,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-var Connect = telemetry.Login{User: "legion_connect", Password: "connect"}
+var Connect = eventstoreaccess.Login{User: "legion_connect", Password: "connect"}
 
 const (
 	readerNATSUser     = "clickhouse"
@@ -170,9 +170,18 @@ func stopKeptReaders() ([]error, int) {
 	return problems, stopped
 }
 
+// StartReader starts the shipped reader with a batch period shorter than ackWait, so a test that
+// waits for its messages does not wait for the shipped period too, and a short acknowledgement wait
+// does not pass while a batch fills.
 func (s *Store) StartReader(t testing.TB) {
 	t.Helper()
-	s.StartReaderOn(t, countedConfig(t, telemetry.ReaderConfig))
+	s.StartReaderOn(t, shortPeriodConfig(t, countedConfig(t, eventstoreaccess.ReaderConfig)))
+}
+
+// StartShippedReader starts the reader with every setting it ships with.
+func (s *Store) StartShippedReader(t testing.TB) {
+	t.Helper()
+	s.StartReaderOn(t, countedConfig(t, eventstoreaccess.ReaderConfig))
 }
 
 const filterLabel = "per_session_copies"
@@ -188,6 +197,18 @@ func countedConfig(t testing.TB, shipped []byte) []byte {
 	return append([]byte("metrics:\n  json_api: {}\n"), labelled...)
 }
 
+const shortBatchPeriod = ackWait * 2 / 5
+
+var batchPeriod = regexp.MustCompile(`(?m)^( *period: ).*$`)
+
+func shortPeriodConfig(t testing.TB, config []byte) []byte {
+	t.Helper()
+	if n := len(batchPeriod.FindAllIndex(config, -1)); n != 1 {
+		t.Fatalf("the reader's configuration has %d batch periods, want the one that the harness shortens", n)
+	}
+	return batchPeriod.ReplaceAll(config, []byte("${1}"+shortBatchPeriod.String()))
+}
+
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 	t.Helper()
 	s.startReader(t, config, s.reader.clickHouseNative)
@@ -195,7 +216,7 @@ func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 
 func (s *Store) StartReaderAt(t testing.TB, name string) {
 	t.Helper()
-	s.startReader(t, telemetry.ReaderConfig, s.server(t, name).Native)
+	s.startReader(t, eventstoreaccess.ReaderConfig, s.server(t, name).Native)
 }
 
 func (s *Store) grantWriter(t testing.TB) {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -17,6 +19,7 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 		t.Run("later_"+visibility+"_project", func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			ctx := context.Background()
 			plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)

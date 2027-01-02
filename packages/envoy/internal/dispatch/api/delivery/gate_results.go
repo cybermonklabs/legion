@@ -34,7 +34,7 @@ type GateReader struct {
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
-	faults     map[string]error
+	testHooks  gateReaderTestHooks
 }
 
 type gateContentsToken struct {
@@ -110,7 +110,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := Of(g.S).ReadIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, _, err := Of(g.S).ReadIssueChecks(counted, issueKey, head, gate)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -221,16 +221,13 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHead) (map[string]bool, error) {
-	if err := g.faults["former heads"]; err != nil {
-		return nil, err
-	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
 		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
 	if err != nil {
 		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
 	}
 	former, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	if err = g.testHooks.runAfterRead("former heads", err); err != nil {
 		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
 	}
 	heads := map[string]bool{strings.ToLower(row.HeadSHA): true}
@@ -240,26 +237,11 @@ func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHea
 	return heads, nil
 }
 
-// awaitsManualResults reports whether the decision carries the producer's receipt to head, a head
-// the producer did not report, and every check that fails there is a before_merge check that CI
-// does not prove and that holds no result at head. After a merge of the base, such a check needs a
-// new result or a carry that its decider records (R41: the merger when it made the merge, else the
-// tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
-// receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
-// read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
-// check waits, and the merger gets its task. That carry holds no joined approval, so the gate reads
-// no tree for a joined delivery's inputs there: after a merge it proves the source's report only,
-// and the inputs wait for the read of the merge commit (workflowstore.TaskWorkflow.UnheldJoinedInputs),
-// which follows the input commits and so finds none in a squash merge.
-// A joined approval recorded there before, when the check passed, is withdrawn and the carry kept
-// (withdrawJoinedApprovalKeepingCarry). A failure, a check CI proves, or a missing task step is no
-// such wait.
 func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
-	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
+	if len(evidence.carried) == 0 || !evidence.accepted || len(evidence.failing) != 0 || len(failing) == 0 ||
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
 		return false
 	}
-	waiting := make(map[string]bool)
 	for _, check := range checks {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) ||
 			check.PassStands.Answer == model.PassStandsYes {
@@ -267,12 +249,6 @@ func awaitsManualResults(evidence taskGateResult, head string, checks []displaym
 		}
 		if check.CICheck != "" || check.PassStands.Answer != model.PassStandsNo ||
 			check.PassStands.Reason != model.PassStandsReasonNoResult {
-			return false
-		}
-		waiting[check.BlockID] = true
-	}
-	for _, name := range failing {
-		if !waiting[name] {
 			return false
 		}
 	}
@@ -310,7 +286,7 @@ func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, h
 			continue
 		}
 		delete(observed, prior)
-		previous, _, err := Of(g.S).ReadIssueChecks(ctx, issue, prior, false, &checkkit.CiGate{}, nil)
+		previous, _, err := Of(g.S).ReadIssueChecks(ctx, issue, prior, &checkkit.CiGate{})
 		if err != nil {
 			return err
 		}
@@ -388,10 +364,7 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 	if err == nil {
 		heads, err = claims.Heads(ctx, g.S, issueKey, heads)
 	}
-	if err == nil {
-		err = g.faults["stored heads"]
-	}
-	if err != nil {
+	if err = g.testHooks.runAfterRead("stored heads", err); err != nil {
 		return delivery.AttributedHead{}, err
 	}
 	for i := range heads {
@@ -555,12 +528,6 @@ func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
 }
 
-// withoutManualChecks drops from the interim waiver (NoBranchNoResult) each check that CI does
-// not run. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, a merge of the base leaves such a check
-// with no result at the merge commit until its decider records a result or a carry there (R41),
-// so the waiver would let that head merge undecided: the setting ends the waiver for these checks.
-// A CI check whose ci-ok run proves no check keeps its waiver; the setting does not change how CI
-// results count.
 func withoutManualChecks(checks []displaymodel.CheckBlock, waived []string) []string {
 	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
 		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })

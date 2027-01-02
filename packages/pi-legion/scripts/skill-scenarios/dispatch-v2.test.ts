@@ -8,7 +8,7 @@ import { bet992Refusal, withheldRead } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt } from "./dispatch-v2";
+import { declaredAt, STAND_INS } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -82,6 +82,7 @@ const comment = {
   suggestion: null,
   turn: null,
 };
+const commentV2 = { ...comment, broadcast_id: null, direct_session_id: null };
 const message = {
   author: alice,
   body: "Hello.",
@@ -304,8 +305,8 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
     "/api/v1/asks/ask-1",
     { ...askV2, thread: { replies: [] } },
   ],
-  ["/api/v2/issues/DEMO-1/comments", "/api/v1/issues/DEMO-1/comments", page([comment])],
-  ["/api/v2/comments/cmt-1", "/api/v1/comments/cmt-1", { ...comment, replies: [] }],
+  ["/api/v2/issues/DEMO-1/comments", "/api/v1/issues/DEMO-1/comments", page([commentV2])],
+  ["/api/v2/comments/cmt-1", "/api/v1/comments/cmt-1", { ...commentV2, replies: [] }],
   [
     "/api/v2/issues/DEMO-1/messages",
     "/api/v1/issues/DEMO-1/messages",
@@ -360,10 +361,42 @@ test("a recording of /api/v1 reads answers each of them at /api/v2, in the /api/
   );
 });
 
+test("the schema read is the recorded block schema with the recorded limits, or the run's own where none is recorded", async () => {
+  const schema = { version: 26, nodes: [{ name: "doc" }], marks: [], types: [{ name: "check" }] };
+  const blocks = capturedAnswer("/api/v1/schema/blocks", {
+    ...schema,
+    lens_kinds: [{ id: "map" }],
+    store_types: [{ name: "check" }],
+  });
+  const limits = { ...STAND_INS.limits, block_units: 5, handoff_bytes: 8 };
+  for (const [reads, held] of [
+    [[blocks, capturedAnswer("/api/v1/limits", limits)], limits],
+    [[blocks], STAND_INS.limits],
+  ] as const) {
+    await using server = await standIn([...reads]);
+    const { status, body } = await server.get("/api/v2/schema");
+    expect({ status, body }).toEqual({
+      status: 200,
+      body: {
+        ...schema,
+        lens_kinds: [],
+        limits: {
+          ...held,
+          file_bytes: STAND_INS.fileBytes,
+          file_too_large: STAND_INS.fileTooLarge,
+        },
+      },
+    });
+    expect(answerErrors("GET /api/v2/schema", 200, body)).toEqual([]);
+  }
+});
+
 test("the block schema, the priorities and an issue's comments are answered at both addresses, each in its form", async () => {
   const schema = { types: [{ name: "plan_task", attributes: {} }] };
   const stored = { ...schema, lens_kinds: [{ id: "map" }], store_types: [{ name: "plan_task" }] };
-  const later = { ...comment, id: "cmt-2", body: "Second.", created_at: "2026-01-01T00:01:00Z" };
+  const second = { id: "cmt-2", body: "Second.", created_at: "2026-01-01T00:01:00Z" };
+  const later = { ...comment, ...second };
+  const laterV2 = { ...commentV2, ...second };
   await using server = await standIn([
     capturedAnswer("/api/v1/schema/blocks", stored),
     capturedAnswer("/api/v1/issues/DEMO-1/comments", [comment, later]),
@@ -380,9 +413,9 @@ test("the block schema, the priorities and an issue's comments are answered at b
   expect(await body("/api/v2/priorities")).toEqual({ ...page(none), ...work });
   const comments = "issues/DEMO-1/comments";
   expect(await body(`/api/v1/${comments}`)).toEqual([comment, later]);
-  expect(await body(`/api/v2/${comments}`)).toEqual(page([comment, later]));
+  expect(await body(`/api/v2/${comments}`)).toEqual(page([commentV2, laterV2]));
   expect(await body(`/api/v2/${comments}?limit=1&offset=1`)).toEqual({
-    items: [later],
+    items: [laterV2],
     total: 2,
     limit: 1,
     offset: 1,
@@ -617,6 +650,7 @@ const suggested = (accepted: boolean | null) => ({
   replies: [],
 });
 const issueRow = { ...counted, open_asks: 1 };
+const laterIssueRow = { ...issueRow, key: "DEMO-2" };
 const listed = { issues: [issueRow], total: 1, limit: 50, offset: 0 };
 const openAsks = {
   as_of: at,
@@ -751,6 +785,30 @@ const GAPS: readonly {
       capturedAnswer("/api/v1/issues?q=nothing-matches-this&limit=50", listed),
     ],
   },
+  ...(
+    [
+      ["/api/v1/issues?limit=50", { ...listed, issues: [issueRow, laterIssueRow], total: 2 }],
+      ["/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 }],
+      ["/api/v1/issues?limit=1", [issueRow]],
+    ] as const
+  ).map(([path, more]) => ({
+    read: "/api/v2/issues?limit=1",
+    partial: [capturedAnswer(path, more)],
+    whole: [capturedAnswer(path, listed)],
+    answer: { items: [{ key: "DEMO-1" }], total: 1, limit: 1, next: null },
+  })),
+  {
+    read: "/api/v2/issues?limit=1&offset=1",
+    partial: [capturedAnswer("/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 })],
+    whole: [
+      capturedAnswer("/api/v1/issues?limit=50", {
+        ...listed,
+        issues: [issueRow, laterIssueRow],
+        total: 2,
+      }),
+    ],
+    answer: { items: [{ key: "DEMO-2" }], total: 2, offset: 1, next: null },
+  },
   {
     read: "/api/v2/lens-kinds",
     partial: [ended("/api/v1/lens-kinds")],
@@ -870,6 +928,9 @@ const GAPS: readonly {
     whole: recording,
     answer: { name: "spec.md", markdown: "# Spec\n", unsettled: false },
   },
+  { read: "/api/v2/artifacts/art-1?version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=text&version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=blocks,task_identities", partial: recording },
   {
     read: "/api/v2/artifacts/art-1/versions/1?include=blocks",
     partial: replaced("/api/v1/artifacts/art-1/versions/1?blocks=true", {
@@ -989,6 +1050,9 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
     issue_key: null,
     last_reply: null,
   };
+  const sent = { ...commentV2, id: "cmt-2", broadcast_id: "brd-1" };
+  const { ask: _ask, ...unreplied } = askThread;
+  const thread = { ...unreplied, replies: [comment, sent] };
   await using server = await standIn([
     capturedAnswer("/api/v1/issues?limit=50&offset=0", listed),
     capturedAnswer("/api/v1/issues/resolve?ref=DEMO-1", { key: "DEMO-1" }),
@@ -1013,12 +1077,20 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
     }),
     capturedAnswer("/api/v1/artifacts/art-2/asks", [ofDocument]),
     capturedAnswer("/api/v1/artifacts/art-3", { ...spec, id: "art-3", kind: "image" }),
+    capturedAnswer("/api/v1/comments/cmt-1", { comment, replies: [comment, sent] }),
+    capturedAnswer("/api/v1/artifacts/art-1/comments", [comment, sent]),
+    capturedAnswer("/api/v1/asks/ask-1", { ask, ...thread }),
+    capturedAnswer(`${issueRoute}/asks?thread=1`, [{ ...ask, last_reply: null, thread }]),
   ]);
   const wanted: readonly (readonly [string, Json])[] = [
-    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1 }],
+    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1, next: null }],
     [
       "/api/v2/issues?ref=DEMO-1",
-      { items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }], total: 1 },
+      {
+        items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }],
+        total: 1,
+        next: null,
+      },
     ],
     ["/api/v2/events", { items: [{ seq: 1 }], total: null }],
     ["/api/v2/me", { person: "alice", session: "ses-run", admin: false }],
@@ -1037,6 +1109,13 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
           },
         ],
       },
+    ],
+    ["/api/v2/comments/cmt-1", { ...commentV2, replies: [commentV2, sent] }],
+    ["/api/v2/artifacts/art-1/comments", { items: [commentV2, sent] }],
+    ["/api/v2/asks/ask-1?include=thread", { thread: { replies: [commentV2, sent] } }],
+    [
+      "/api/v2/issues/DEMO-1/asks?include=thread",
+      { items: [{ thread: { replies: [commentV2, sent] } }] },
     ],
   ];
   for (const [read, answer] of wanted) {

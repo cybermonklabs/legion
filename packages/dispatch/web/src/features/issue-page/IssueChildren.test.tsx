@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { IssueChild } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { seedChunk } from "../../__tests__/registry-states";
-import type { IssueChild } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { NoTooltips } from "./NoTooltips";

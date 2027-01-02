@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -201,7 +202,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
 	if IsTaskPlan(write.Tasks) {
-		if err := validateTaskPlan(write.Tasks); err != nil {
+		if err := validateTaskPlan(write.Issue, write.Tasks); err != nil {
 			return "", nil, err
 		}
 		if write.Group != "" {
@@ -386,15 +387,8 @@ type planTextEditReceipt struct {
 	BaseVersion int `json:"base_version"`
 }
 
-// planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	Issue           string               `json:"issue"`
-	Project         string               `json:"project"`
-	Generation      int64                `json:"generation"`
-	Source          string               `json:"source"`
-	Group           string               `json:"plan_group"`
-	ArtifactID      string               `json:"artifact_id"`
-	Version         int                  `json:"version"`
+	graphstore.PlanAttributes
 	TextEditReceipt *planTextEditReceipt `json:"text_edit_receipt"`
 	Tasks           []storedPlanTask     `json:"tasks"`
 }

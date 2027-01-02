@@ -41,6 +41,11 @@ func (c *prefixConn) Read(b []byte) (int, error) {
 type cutConn struct {
 	net.Conn
 	stopped atomic.Bool
+	// The three under carriedCalls.mu: requests is how many requests are being answered on the
+	// connection, and ended how many of them the watch has cut and have not returned yet. over is
+	// whether nothing may follow the calls that a cut found here (cutLocked).
+	requests, ended int
+	over            bool
 }
 
 // errCut ends the copy of a cut connection. Nothing answers it: the join's copy returns with

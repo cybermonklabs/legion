@@ -315,7 +315,6 @@ type orderModelOutbox struct {
 type orderModelReplay struct {
 	t         *testing.T
 	database  *store.Store
-	mode      string
 	recorded  bool
 	broker    *events.Broker
 	open      pgx.Tx
@@ -334,20 +333,15 @@ type orderModelReplay struct {
 	seen      map[string]int
 }
 
-func newOrderModelReplay(t *testing.T, seen map[string]int, mode string, recorded bool) *orderModelReplay {
-	broker := events.NewBroker()
-	if recorded {
-		broker = broker.RecordRecipients()
-	}
+func newOrderModelReplay(t *testing.T, seen map[string]int, recorded bool) *orderModelReplay {
 	r := &orderModelReplay{
-		t: t, database: storetest.Open(t), broker: broker, mode: mode, recorded: recorded, seen: seen,
+		t: t, database: storetest.Open(t), broker: brokerThat(recorded), recorded: recorded, seen: seen,
 		ids: map[int]int64{}, events: map[int]model.Event{}, messages: map[string]orderModelCopy{}, copies: map[orderModelCopy]string{},
 		processes: map[string]*orderModelOutbox{}, landing: map[orderModelCopy]bool{}, modes: map[orderModelCopy]uint8{},
 	}
 	if _, err := r.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	deliveryWriteActivate(t, r.database, mode)
 	return r
 }
 
@@ -497,7 +491,7 @@ func (r *orderModelReplay) apply(was, now orderModelState) error {
 }
 
 func (r *orderModelReplay) schedule(at string, args ...any) error {
-	_, err := r.database.Pool.Exec(r.t.Context(), `update `+deliveryWriteRelation(r.mode)+` set next_attempt_at = `+at, args...)
+	_, err := r.database.Pool.Exec(r.t.Context(), `update event_delivery_state set next_attempt_at = `+at, args...)
 	return err
 }
 
@@ -817,7 +811,6 @@ func (r *orderModelReplay) record(p *orderModelOutbox, fenced, fails, holds bool
 		p.hold = nil
 		return hold.Release(r.t.Context())
 	}
-	r.seen["a record in the "+r.mode+" mode"]++
 	if r.recorded {
 		r.seen["a record of recipients that their commit recorded"]++
 	} else {
@@ -1057,8 +1050,8 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 			for index, trace := range traces[run.Module] {
 				t.Run(trace.Name, func(t *testing.T) {
 					t.Parallel()
-					modes, held := deliveryWriteModes(), map[string]int{}
-					replay := newOrderModelReplay(t, held, modes[index%len(modes)], index/len(modes)%2 == 0)
+					held := map[string]int{}
+					replay := newOrderModelReplay(t, held, index%2 == 0)
 					defer replay.close()
 					modelreplay.Replay(t, trace, replay.step)
 					mu.Lock()
@@ -1082,7 +1075,6 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 		"a failed send backed off before a stop", "a send cut off by a stop due at once",
 		"one stored message id across a batch and a single retry",
 		"a batch that met the hold's deadline", "a pass that met the hold's deadline and recorded nothing",
-		"a record in the compatibility mode", "a record in the state-only mode",
 		"a record of recipients that their commit recorded", "a record of recipients that the pass looked up",
 	} {
 		if seen[behaviour] == 0 {

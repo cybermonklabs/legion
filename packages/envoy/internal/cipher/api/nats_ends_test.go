@@ -8,10 +8,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -28,6 +36,11 @@ func parseEndedAccount(text string) (identity.Account, bool, error) {
 func newEndsRig(t *testing.T) *holdRig {
 	t.Helper()
 	rig := newHoldRig(t)
+	enrollments, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: rig.pool}, Subjects: identities(t)}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.deps.Enroll = enrollments
 	rig.deps.NATSEnds = api.NATSEnds{Store: ends.Store{Pool: rig.pool, Schema: rig.deps.NATSHold.Store.Schema}, On: true, Account: parseEndedAccount}
 	rig.restart()
 	return rig
@@ -43,18 +56,27 @@ func (r *holdRig) requireNothingEnded(t *testing.T, when string) {
 func TestTheOperatorEndsAPodOrAnAccount(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
+	if _, err := rig.pool.Exec(t.Context(), `insert into oauth_pane_sessions (machine, session, jkt, generation, expires_at) values ($1, 'example-pane', 'example', 1, now() + interval '1 hour')`,
+		rig.deps.Enroll.Subjects.MachinePrincipal(endedMachine)); err != nil {
+		t.Fatal(err)
+	}
 	for i, row := range []struct {
-		name, field, sent, kind, record string
+		name, field, sent, kind, record, panes string
+		fields                                 int
 	}{
-		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID},
-		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine},
+		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID, "", 5},
+		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine, `["example-pane"]`, 6},
+		{"a Google account without a pane", "account", "google:without-a-pane@example-project.iam.gserviceaccount.com", "service", "without-a-pane@example-project.iam.gserviceaccount.com", `[]`, 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{row.field: row.sent, "reason": "its token leaked"}).
 				require(t, "the end of "+row.name, http.StatusOK, "")
 			at, err := time.Parse(time.RFC3339Nano, got.str("ended_at"))
-			if err != nil || got.str(row.field) != row.record || got.num("cut") != int64(i+1) || len(got.fields) != 3 {
-				t.Fatalf("the end is answered %s, want %s %s, its time and the row %d", got.body, row.field, row.record, i+1)
+			if err != nil || got.str(row.field) != row.record || got.num("cut") != int64(i+1) || len(got.fields) != row.fields {
+				t.Fatalf("the end is answered %s, want %s %s, its time, the row %d and what it ended", got.body, row.field, row.record, i+1)
+			}
+			if got.num("machine_logins_ended") != 0 || got.num("enrollments_ended") != 0 || string(got.fields["panes_that_go_on"]) != row.panes {
+				t.Errorf("the end is answered %s, want no login, no enrollment and the panes %s", got.body, row.panes)
 			}
 			if stored := rig.count(`select count(*) from nats_ended where kind = $1 and record = $2 and ended_at = $3 and reason = 'its token leaked' and ended_by = $4`,
 				row.kind, row.record, at, holdOperatorAccount); stored != 1 {
@@ -94,10 +116,119 @@ func TestWhatRefusesAnEnd(t *testing.T) {
 			rig.requireNothingEnded(t, "after the refusal")
 		})
 	}
-	rig.deps.NATSEnds.On = false
-	rig.restart()
-	rig.do(http.MethodPost, natsEndsRoute, rig.operator(), pod).require(t, "an end where nothing is cut", http.StatusConflict, "cut_off")
+}
+
+func (r *holdRig) tokenFrom(account, pod string) string {
+	claims := r.issuer.Claims(account, holdNATSAudience)
+	claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
+	return r.issuer.Mint(r.t, r.signer, claims)
+}
+
+func TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone(t *testing.T) {
+	t.Parallel()
+	rig := newEndsRig(t)
+	rig.bootstrap()
+	switchCut := func(on bool) {
+		rig.deps.NATSEnds.On = on
+		rig.restart()
+	}
+	end := func() holdAnswer {
+		return rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"pod_uid": endedPodUID, "reason": "its token leaked"})
+	}
+	atTheRoutes := func() int {
+		return rig.count(`select count(*) from service_ends where kind = 'pod' and record = $1`, endedPodUID)
+	}
+	ownCall := func() holdAnswer {
+		return rig.do(http.MethodGet, "/v1/nats-hold", rig.tokenFrom(holdOperatorAccount, endedPodUID), nil)
+	}
+	alterEnds := func(change string) {
+		if _, err := rig.pool.Exec(t.Context(), `alter table service_ends `+change); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownCall().require(t, "a call of the pod before its end", http.StatusOK, "")
+
+	switchCut(false)
+	alterEnds(`add constraint takes_no_end check (record = '')`)
+	if got := end(); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" || atTheRoutes() != 0 {
+		t.Errorf("an end that the routes' database refuses = %d %s, want 503 DATABASE_UNAVAILABLE", got.status, got.body)
+	}
+	alterEnds(`drop constraint takes_no_end`)
+	end().require(t, "an end where nothing is cut", http.StatusConflict, "cut_off")
+	if stored := atTheRoutes(); stored != 1 {
+		t.Errorf("%d ends are stored for the routes where nothing is cut, want 1", stored)
+	}
 	rig.requireNothingEnded(t, "where nothing is cut")
+	ownCall().require(t, "a call of the ended pod", http.StatusForbidden, "service_ended")
+
+	switchCut(true)
+	end().require(t, "the same end once the cut is on", http.StatusOK, "")
+	if stored := rig.count(`select count(*) from nats_ended where record = $1`, endedPodUID); stored != 1 {
+		t.Errorf("%d ends are stored for the hub once the cut is on, want 1", stored)
+	}
+}
+
+func TestAnEndIsStoredWhileItsPodKeepsEachConnectionWaiting(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := newEndsRig(t)
+	pod := uuid.New()
+	if _, err := rig.pool.Exec(ctx, `with login as (insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, expires_at)
+			values ($1, 'example-fleet', 'example-host', 'example-login-key', '{}', now() + interval '1 hour') returning id)
+		insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at)
+			select $1, 'pod', $2, 'example-pod-key', id, now() + interval '1 hour' from login`, pod, endedPodUID); err != nil {
+		t.Fatal(err)
+	}
+	connect := func() *pgx.Conn {
+		conn, err := pgx.ConnectConfig(ctx, rig.pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	reader, holder := connect(), connect()
+	if _, err := holder.Exec(ctx, `begin`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `select from enrollments where id = $1 for share`, pod); err != nil {
+		t.Fatal(err)
+	}
+	connections := int(rig.pool.Config().MaxConns)
+	renewed := make(chan error, connections)
+	for range connections {
+		go func() {
+			_, err := rig.deps.Enroll.Renew(ctx, pod.String(), "")
+			renewed <- err
+		}()
+	}
+	testwait.UntilBeforeAnswer(t, "each connection of the pool waits for the pod's row", "a renewal", renewed, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, reader, holder.PgConn().PID())
+		return waiting, len(waiting) == connections
+	})
+	end := func() holdAnswer {
+		return rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"pod_uid": endedPodUID, "reason": "its token leaked"})
+	}
+	if got := end(); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" {
+		t.Errorf("the end while its pod keeps each connection waiting = %d %s, want 503 DATABASE_UNAVAILABLE", got.status, got.body)
+	}
+	var atTheRoutes, atTheHub int
+	if err := reader.QueryRow(ctx, `select (select count(*) from service_ends), (select count(*) from nats_ended)`).Scan(&atTheRoutes, &atTheHub); err != nil {
+		t.Fatal(err)
+	}
+	if atTheRoutes != 1 || atTheHub != 1 {
+		t.Errorf("%d ends are stored for the routes and %d for the hub, want 1 for each", atTheRoutes, atTheHub)
+	}
+	if _, err := holder.Exec(ctx, `rollback`); err != nil {
+		t.Fatal(err)
+	}
+	for range connections {
+		if err := testwait.Receive(t, "a renewal that was let in", renewed); err != nil {
+			t.Logf("a renewal that was let in = %v", err)
+		}
+	}
+	end().require(t, "the same end once the row is free", http.StatusOK, "")
 }
 
 func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
@@ -106,12 +237,7 @@ func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
 	rig.deps.SessionPaths.Movers = []api.SessionMover{{Account: inCluster(pathMoverAccount)}}
 	rig.restart()
 	rig.bootstrap()
-	of := func(account, pod string) string {
-		claims := rig.issuer.Claims(account, holdNATSAudience)
-		claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
-		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
-		return rig.issuer.Mint(t, rig.signer, claims)
-	}
+	of := rig.tokenFrom
 	end := func(pod string) map[string]any { return map[string]any{"pod_uid": pod, "reason": "its token leaked"} }
 	const good = "0f7c1c0e-1111-4222-8333-000000000001"
 	callers := map[string]struct {
@@ -194,7 +320,7 @@ func TestAMoversEndedAccountNeedsATokenMadeSince(t *testing.T) {
 	path("since").require(t, "a token made since", http.StatusOK, "")
 }
 
-func TestAnEndThatCannotBeStoredIsNoEnd(t *testing.T) {
+func TestAnEndThatTheLoginCannotStoreLeavesNothingThere(t *testing.T) {
 	t.Parallel()
 	rig := newEndsRig(t)
 	if _, err := rig.pool.Exec(context.Background(), `alter table nats_cuts rename to away_nats_cuts`); err != nil {

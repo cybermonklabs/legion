@@ -48,7 +48,7 @@ const GREGORIAN_CYCLE = 146_097 * DAY;
  *  `Date.UTC` reads a year from 0 to 99 as 1900 to 1999, so this reads the same wall time one
  *  cycle of the calendar later and takes the cycle off again. A day or a month past the end of
  *  its month or year carries on into the next, as in `Date.UTC`. */
-function utcOf(
+export function utcOf(
   year: number,
   month: number,
   day: number,
@@ -142,7 +142,7 @@ export function dayEnd(date: string, clock: WallClock): number | undefined {
 }
 
 const HOUR_STEPS = [1, 3, 6, 12];
-const DAY_STEPS = [1, 7];
+const DAY_STEPS = [1, 2, 7];
 /** The coarsest step of days R4 names, and the unit of each coarser step. */
 const FOUR_WEEKS = 28;
 
@@ -218,7 +218,7 @@ function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): 
   }
 }
 
-/** The smallest allowed step that fits: 1, 3, 6 or 12 hours, 1 or 7 days, else 28 days or the
+/** The smallest allowed step that fits: 1, 3, 6 or 12 hours, 1, 2 or 7 days, else 28 days or the
  *  smallest whole multiple of 28 days that fits (`fourWeekAxis`). */
 export function axisOf(
   from: number,

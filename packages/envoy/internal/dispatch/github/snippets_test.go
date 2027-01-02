@@ -302,7 +302,7 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 	if winners != 1 {
 		t.Fatalf("claim winners = %d, want 1", winners)
 	}
-	exec(t, database, `update duty_holds set expires_at = now() where name = 'github-read:file'`)
+	exec(t, database, `update duty_holds set expires_at = now() where name = $1`, SnippetClaimPrefix+"file")
 	publication := Publication{Files: []File{{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "new"}}}
 	if ok, err := Publish(t.Context(), database.Pool, first, publication); err != nil || ok {
 		t.Fatalf("a claimant past its lease published: %v %v", ok, err)

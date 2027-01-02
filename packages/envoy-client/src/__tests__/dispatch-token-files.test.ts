@@ -40,7 +40,7 @@ beforeEach(() => {
 const READ_ONLY_REFUSAL = {
   code: DISPATCH_READ_ONLY_TOKEN,
   error:
-    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran",
+    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran",
 };
 
 interface Presented {
@@ -89,9 +89,9 @@ const READS: Readonly<Record<string, unknown>> = {
     offset: 0,
   },
   "/api/v1/issues/DSP-1": issue,
+  "/api/v2/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
-  "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
   "/api/v1/issues/DSP-1/coverage": {
     issue: "DSP-1",
     spec_artifact_id: null,
@@ -99,7 +99,7 @@ const READS: Readonly<Record<string, unknown>> = {
     requirements: [],
     gaps: [],
   },
-  "/api/v1/references": { node: { kind: "issue", id: "DSP-1" }, edges: [] },
+  "/api/v2/references": { node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 },
 };
 
 function dispatchAnswer(call: FakeDispatchCall): Response {
@@ -611,7 +611,7 @@ describe("the dispatch command's token files", () => {
     expect(read.stdout).toContain("Token files");
     const reads = dispatch.presented.splice(0);
     expect(reads.map(({ method, url }) => `${method} ${url.pathname}`)).toContain(
-      "GET /api/v1/issues/DSP-1"
+      "GET /api/v2/issues/DSP-1"
     );
     for (const presented of reads)
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
@@ -1083,7 +1083,7 @@ describe("the dispatch command's token files", () => {
         }
       };
       const reads = asked.splice(0);
-      const issueRead = `GET ${mount}/api/v1/issues/DSP-1`;
+      const issueRead = `GET ${mount}/api/v2/issues/DSP-1`;
       seen.push(
         `${row} exits ${read.code}`,
         ...(reads.some((one) => routeOf(one) === issueRead) ? [`${row} asks for ${issueRead}`] : [])

@@ -60,10 +60,25 @@ func TestTheShownReportCommandSendsAReportThatDispatchTakesFromTheRole(t *testin
 		verdict bool
 		// noCommit says that the role's work is no commit.
 		noCommit bool
+		// rates says that the role rates the plan.
+		rates bool
 	}{
-		"an implementer": {task: Task{Role: "implementer"}},
-		"a joiner":       {task: Task{Role: "joiner"}},
-		"a planner":      {task: Task{Role: "planner"}, noCommit: true},
+		"an implementer":                        {task: Task{Role: "implementer"}},
+		"a planner that the plan defines":       {task: Task{Role: "scout", Type: "planning"}, noCommit: true},
+		"an implementer that the plan defines":  {task: Task{Role: "porter", Type: "implementation"}},
+		"a tester that the repository defines":  {task: Task{Role: "prober", RoleType: "testing", Revision: head}, commit: head, verdict: true},
+		"a planner that the repository defines": {task: Task{Role: "scout", RoleType: "planning"}, noCommit: true},
+		"a tester that the plan defines":        {task: Task{Role: "prober", Type: "testing", Revision: head}, commit: head, verdict: true},
+		"a reviewer that the plan defines":      {task: Task{Role: "checker", Type: "review", Revision: head}, commit: head, verdict: true},
+		// Its role has the type of a review, and its task has none.
+		"a retro that Dispatch makes": {task: Task{Role: "retro", RoleType: "review", Revision: head, Repository: "acme/gears", PullRequest: 31},
+			noCommit: true, rates: true},
+		"a retro that the plan makes a review":     {task: Task{Role: "retro", Type: "review", Revision: head}, commit: head, verdict: true, rates: true},
+		"a retro that checks another task":         {task: Task{Role: "retro", Revision: head, Judges: []string{"retry"}}, commit: head, verdict: true, rates: true},
+		"a retro that changes the repository":      {task: Task{Role: "retro", Type: "implementation"}, rates: true},
+		"a retro that the plan makes a test":       {task: Task{Role: "retro", Type: "testing", Revision: head}, commit: head, verdict: true, rates: true},
+		"a joiner":                                 {task: Task{Role: "joiner"}},
+		"a planner":                                {task: Task{Role: "planner"}, noCommit: true},
 		"an implementer whose task checks another": {task: Task{Role: "implementer", Judges: []string{"retry"}}, verdict: true},
 		"a planner whose task checks another":      {task: Task{Role: "planner", Judges: []string{"retry"}}, noCommit: true, verdict: true},
 		"a tester of a pull request": {commit: head, verdict: true,
@@ -113,7 +128,10 @@ func TestTheShownReportCommandSendsAReportThatDispatchTakesFromTheRole(t *testin
 			case !tc.noCommit && !valid, tc.commit != "" && facts.Commit != tc.commit:
 				t.Errorf("the shown commit is %q, want a full commit ID, and %q where the launch is bound to one", facts.Commit, tc.commit)
 			}
-			if facts.ReturnTo != nil || len(facts.FailedTasks) != 0 || facts.Rating != nil || facts.RatingReason != nil {
+			if refusal := report.ValidateRating(tc.rates, facts); refusal != nil || tc.rates != (facts.Rating != nil) {
+				t.Errorf("the shown report rates the plan with %v, want a rating that Dispatch takes: %t (%+v)", facts.Rating, tc.rates, refusal)
+			}
+			if facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
 				t.Errorf("the shown report is %+v, want no field that a passing task does not have", facts)
 			}
 		})
@@ -164,6 +182,29 @@ func TestACheckOfSeveralTasksIsAskedWhichOfThemFailed(t *testing.T) {
 	}
 }
 
+// Dispatch has no type for a task of a role that the repository defines. It takes a body from no such role,
+// and from one that checks another task it takes only the commit of its launch, with a verdict.
+func TestARepositorysRoleIsAskedForWhatDispatchTakesFromATaskWithoutAType(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	for _, typ := range []string{"planning", "implementation", "testing", "review"} {
+		for _, judges := range [][]string{nil, {"retry"}} {
+			section := Task{Role: "prober", RoleType: typ, Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: judges}.ReportSection()
+			facts, _, _ := shownReport(t, section)
+			if facts.Body != "" {
+				t.Errorf("a role of the type %s that checks %v is asked for a body", typ, judges)
+			}
+			if len(judges) != 0 && (facts.Verdict == "" || facts.Commit != "" && facts.Commit != head) {
+				t.Errorf("a role of the type %s that checks %v is shown the verdict %q and the commit %q, want a verdict and no other commit than %s",
+					typ, judges, facts.Verdict, facts.Commit, head)
+			}
+			if strings.Contains(section, "`dispatch result` decide the task") {
+				t.Errorf("a role of the type %s is told that its recorded results decide the task, and its verdict does", typ)
+			}
+		}
+	}
+}
+
 // A plan may give any role any type, and Dispatch decides what a report needs by both.
 func TestEachRoleIsAskedForWhatDispatchNeedsFromATaskOfItsType(t *testing.T) {
 	t.Parallel()
@@ -188,6 +229,25 @@ func TestEachRoleIsAskedForWhatDispatchNeedsFromATaskOfItsType(t *testing.T) {
 					t.Errorf("a %s whose task has the type %q is asked for a body, and Dispatch takes none from it", role, typ)
 				}
 			}
+		}
+	}
+}
+
+// An acceptance decides by its verdict, and a failing one returns the tasks that it names.
+func TestTheArchitectIsAskedForTheVerdictOfAnAcceptance(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	for _, judges := range [][]string{nil, {"retry"}, {"retry", "limits"}} {
+		section := Task{Role: "acceptance", Revision: head, Repository: "acme/gears", Judges: judges}.ReportSection()
+		facts, names, after := shownReport(t, section)
+		if facts.Verdict != "pass" || facts.Summary == "" || facts.Commit != head {
+			t.Errorf("an acceptance that checks %v is shown %+v, want a summary, a verdict and the commit %s", judges, facts, head)
+		}
+		if facts.Body != "" || slices.Contains(names, "body") {
+			t.Errorf("an acceptance that checks %v is asked for a body, and Dispatch takes none from it", judges)
+		}
+		if named := strings.Contains(after, "failed_tasks"); named != (len(judges) > 1) {
+			t.Errorf("an acceptance that checks %v is told of failed_tasks: %t, want it where more than one task can have failed:\n%s", judges, named, after)
 		}
 	}
 }

@@ -53,7 +53,7 @@ type replaced struct {
 	Passed   bool
 	turning  bool
 	reader   string
-	handover mailrules.ListEntry
+	handover lists.Link
 }
 
 func (c *Calls) readReplaced(ctx context.Context, store *stores.Store, own lists.State, session string) (replaced, error) {
@@ -68,11 +68,13 @@ func (c *Calls) settleReplaced(ctx context.Context, store *stores.Store, own lis
 	return c.follows(ctx, store, own, names, c.putRight)
 }
 
-type howToRead func(ctx context.Context, store *stores.Store, session string, read func() (lists.Reading, error)) (lists.Reading, error)
+type readsOne func(ctx context.Context) (lists.Reading, error)
+
+type howToRead func(ctx context.Context, store *stores.Store, session string, read readsOne) (lists.Reading, error)
 
 func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.State, names []string, by howToRead) ([]replaced, error) {
 	out, err := gather(ctx, names, func(ctx context.Context, name string) (replaced, error) {
-		at, err := by(ctx, store, name, func() (lists.Reading, error) {
+		at, err := by(ctx, store, name, func(ctx context.Context) (lists.Reading, error) {
 			return c.settings.Keeper.Finished(ctx, store, name, &own)
 		})
 		return replaced{Session: name, At: at}, err
@@ -84,22 +86,7 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	for _, each := range out {
 		links[each.Session] = lists.LinkOf(each.At.State)
 	}
-	for next := beyond(links); len(next) != 0; next = beyond(links) {
-		found, err := gather(ctx, next, func(ctx context.Context, name string) (lists.Link, error) {
-			at, err := by(ctx, store, name, func() (lists.Reading, error) {
-				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
-				return lists.Reading{State: at}, err
-			})
-			return lists.LinkOf(at.State), err
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, each := range found {
-			links[each.Session] = each
-		}
-	}
-	if err := c.settings.Keeper.StoodTogether(ctx, store, links); err != nil {
+	if err := c.readLinks(ctx, store, own, links, beyond(links), by); err != nil {
 		return nil, err
 	}
 	for i := range out {
@@ -110,12 +97,31 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	return out, nil
 }
 
-func (c *Calls) asItStands(_ context.Context, _ *stores.Store, _ string, read func() (lists.Reading, error)) (lists.Reading, error) {
-	return read()
+func (c *Calls) readLinks(ctx context.Context, store *stores.Store, own lists.State, links map[string]lists.Link, next []string, by howToRead) error {
+	for ; len(next) != 0; next = beyond(links) {
+		found, err := gather(ctx, next, func(ctx context.Context, name string) (lists.Link, error) {
+			at, err := by(ctx, store, name, func(ctx context.Context) (lists.Reading, error) {
+				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
+				return lists.Reading{State: at}, err
+			})
+			return lists.LinkOf(at.State), err
+		})
+		if err != nil {
+			return err
+		}
+		for _, each := range found {
+			links[each.Session] = each
+		}
+	}
+	return c.settings.Keeper.StoodTogether(ctx, store, links)
 }
 
-func (c *Calls) putRight(ctx context.Context, store *stores.Store, session string, read func() (lists.Reading, error)) (lists.Reading, error) {
-	at, err := read()
+func (c *Calls) asItStands(ctx context.Context, _ *stores.Store, _ string, read readsOne) (lists.Reading, error) {
+	return read(ctx)
+}
+
+func (c *Calls) putRight(ctx context.Context, store *stores.Store, session string, read readsOne) (lists.Reading, error) {
+	at, err := read(ctx)
 	right := err == nil && !ofAnotherLog(at.State) && !at.State.Turning()
 	if right || err != nil && !errors.Is(err, lists.ErrBackup) {
 		return at, err
@@ -124,7 +130,7 @@ func (c *Calls) putRight(ctx context.Context, store *stores.Store, session strin
 	if err != nil {
 		return at, err
 	}
-	if at, err = read(); err == nil && (ofAnotherLog(at.State) || at.State.Turning()) {
+	if at, err = read(ctx); err == nil && (ofAnotherLog(at.State) || at.State.Turning()) {
 		err = fmt.Errorf("%w: a replaced session's list has changed again since it was settled", lists.ErrChanged)
 	}
 	at.Gap = settled.Gap
@@ -158,7 +164,7 @@ func (r *replaced) leads(own lists.State, links map[string]lists.Link) error {
 		lost, r.turning = lost || at.Lost, r.turning || at.Turning && next != own.Session
 		if at.To != "" {
 			logs[at.Entry.LogID] = true
-			r.handover = at.Entry
+			r.handover = at
 		}
 	}
 	r.End = mailrules.FollowHandovers(r.Session, nodes)
@@ -192,6 +198,7 @@ func (r replaced) finished(now int64) (finished, butForQuestions bool, err error
 		return false, false, err
 	}
 	facts := r.arrival()
+	facts.MoveOpen = numbers.MoveLost != 0
 	facts.Place, facts.Newest = numbers.PlaceFor(true).Seq, newestIn(r.At.State)
 	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
 	facts.GapsOpen, facts.LateOpen, facts.ReplayOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0, numbers.GivenAgain != nil
@@ -235,6 +242,8 @@ func (c *Calls) mayLeave(ctx context.Context, store *stores.Store, session strin
 	}
 	return leaves
 }
+
+var errNotInTheLog = errors.New("calls: the log does not hold the entry")
 
 type takenEntry struct {
 	log   string
@@ -288,7 +297,7 @@ func storedAt(ctx context.Context, store *stores.Store, log stores.Identity, ent
 			}
 		}
 	}
-	return 0, false, errors.New("calls: the log does not hold the entry")
+	return 0, false, errNotInTheLog
 }
 
 func gather[K, T any](ctx context.Context, keys []K, read func(context.Context, K) (T, error)) ([]T, error) {

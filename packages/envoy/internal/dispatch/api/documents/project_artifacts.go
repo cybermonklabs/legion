@@ -41,6 +41,6 @@ func (s *Server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	s.streamProjectArtifacts(w, r, query, project)
 }
 
-func (s *Server) uploadProjectArtifact(w http.ResponseWriter, r *http.Request) {
-	s.UploadArtifactFor(w, r, core.ArtifactTarget{Project: r.PathValue("key")})
+func (s *Server) uploadProjectArtifact(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
+	s.UploadArtifactFor(w, r, core.ArtifactTarget{Project: r.PathValue("key")}, recovery)
 }

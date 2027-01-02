@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 var (
@@ -155,7 +155,7 @@ func (b proofSourceBinding) deferSource(reason string) error {
 	return proofSourceDeferred{pair: b.proofSourcePair, id: b.RepositoryID, reason: reason}
 }
 
-func readProofSourceBindings(ctx context.Context, store *telemetry.Client, pair proofSourcePair) ([]proofSourceBinding, error) {
+func readProofSourceBindings(ctx context.Context, store *eventstoreaccess.Client, pair proofSourcePair) ([]proofSourceBinding, error) {
 	if !pair.valid() {
 		return nil, pair.deferSource("source_binding_unknown")
 	}
@@ -163,7 +163,7 @@ func readProofSourceBindings(ctx context.Context, store *telemetry.Client, pair 
 FROM events.experiment_source_bindings_scoped(project = `+quote(pair.Project)+`, experiment_id = `+quote(pair.ExperimentID)+`) LIMIT 101`+jsonRows)
 	if err != nil {
 		for _, code := range []int{46, 60, 497} {
-			if telemetry.IsCode(err, code) {
+			if eventstoreaccess.IsCode(err, code) {
 				return nil, pair.deferSource("source_binding_unavailable")
 			}
 		}
@@ -253,7 +253,7 @@ func (e proofSourceEnvelope) grants(binding proofSourceBinding) bool {
 }
 
 type boundProofToken struct {
-	store    *telemetry.Client
+	store    *eventstoreaccess.Client
 	binding  proofSourceBinding
 	selected []proofSourceSelection
 	file     string

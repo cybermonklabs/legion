@@ -25,7 +25,7 @@ func DocumentOwnerOf(pattern string) routing.DocumentOwnerKind {
 
 func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	row := core.RouteRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, FullMembersOnly: declaration.FullMembersOnly, OnRequestPool: declaration.OnRequestPool, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
@@ -36,24 +36,21 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 		StatusChangeForm: declaration.StatusChangeForm,
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	if declaration.Describe != nil {
 		row.Description = declaration.Describe(s)
 	}
 	switch {
-	case declaration.HandlerKey != "":
-		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
+	case declaration.Recovery != nil:
+		row.Recovery = declaration.Recovery(s)
+		row.Handler = row.Recovery.Handler
 	case declaration.Handler != nil:
 		row.Handler = Of(s).bound(declaration.Handler)
 	}
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s)
-	}
-	row.RefuseKey = declaration.RefuseKey
 	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
 		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 			return authorize(s, w, r, stored)
@@ -68,14 +65,16 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{core.RefPrefixAmbiguousRefusal}
 	}
-	return core.ApiRoute{
-		RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor,
-		HandlerKey: declaration.HandlerKey,
-	}
+	return core.ApiRoute{RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor}
 }
 
 func MountRow(row core.RouteRow) []core.ApiRoute {
-	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	if !row.HasCases() {
+		row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	}
+	if row.Handler == nil {
+		row.Handler = row.Recovery.Handler
+	}
 	routes := make([]core.ApiRoute, 0, 3)
 	mount := func(version core.ApiVersion, method, pattern string) {
 		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true}
@@ -83,7 +82,10 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 		if mounted.AtInternal() {
 			mounted.OfRow = core.RowAddress{Method: row.Method, Pattern: row.Pattern}
 		}
-		mounted.BodyLimit = row.BodyLimitForAPI()
+		if !row.HasCases() {
+			mounted.BodyLimit = row.BodyLimitForAPI()
+		}
+		mounted.MountCases()
 		if version == core.ApiV1 {
 			mounted.Successor = core.Successor{Method: row.Method, Pattern: row.Pattern}
 		}

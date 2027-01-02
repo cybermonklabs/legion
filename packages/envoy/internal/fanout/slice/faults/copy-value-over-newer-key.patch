@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -157,7 +157,7 @@
+ }
+ 
+ func (l *losses) stands(s *lossOf) bool {
+-	return !s.missing && s.key.StreamID == s.info.LogID && (s.now == "" || s.now == s.key.Value || s.now == s.key.Before) &&
++	return !s.missing && s.key.StreamID == s.info.LogID && (s.now == "" || s.now == s.key.Value) &&
+ 		(s != l.log || !l.renewed || s.key.Value == l.renewal(s.key.Before))
+ }
+ 
+@@ -254,7 +254,7 @@
+ 	switch {
+ 	case s.missing && l.unread:
+ 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
+-	case s.now != "" && s == l.log:
++	case s.now != "" && s == l.log && s.missing:
+ 		highest, verdict, err := l.proven(ctx, look.Identity{Stream: s.info.LogID, Loss: s.now})
+ 		switch {
+ 		case err != nil:

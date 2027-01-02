@@ -2,15 +2,19 @@ package gcp_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"path"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/accountgate"
@@ -22,7 +26,12 @@ import (
 	"github.com/sjawhar/envoy/natsproof"
 )
 
-const hubNamespace = "envoy"
+const (
+	hubNamespace    = "envoy"
+	statefulSetType = "kubernetes:apps/v1:StatefulSet"
+	hubStatefulSet  = "envoy-nats:envoy/envoy-nats"
+	hubSharedConfig = "envoy-nats:envoy/envoy-nats-config"
+)
 
 func stackTransform(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 	props := maps.Clone(args.Props)
@@ -32,7 +41,17 @@ func stackTransform(_ context.Context, args *pulumi.ResourceTransformArgs) *pulu
 	return &pulumi.ResourceTransformResult{Props: props, Opts: opts}
 }
 
-func withStatefulSetOptions(t *testing.T, args *gcp.ClusteredNatsHubArgs, use func(opts pulumi.ResourceOptions)) {
+func chartChild(chart pulumi.MockResourceArgs, typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions {
+	child := pulumi.ResourceTransformArgs{Custom: true, Type: typ, Name: name, Props: pulumi.Map{}, Opts: given}
+	for _, transform := range append(slices.Clone(chart.Transforms), stackTransform) {
+		if result := transform(context.Background(), &child); result != nil {
+			child.Props, child.Opts = result.Props, result.Opts
+		}
+	}
+	return child.Opts
+}
+
+func withChartChildren(t *testing.T, args *gcp.ClusteredNatsHubArgs, use func(of func(typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions)) {
 	t.Helper()
 	used := false
 	m := newMocks()
@@ -41,19 +60,9 @@ func withStatefulSetOptions(t *testing.T, args *gcp.ClusteredNatsHubArgs, use fu
 			return nil
 		}
 		used = true
-		of := func(typ string) pulumi.ResourceOptions {
-			child := pulumi.ResourceTransformArgs{Custom: true, Type: typ, Name: "example", Props: pulumi.Map{}}
-			for _, transform := range append(registered.Transforms, stackTransform) {
-				if result := transform(context.Background(), &child); result != nil {
-					child.Props, child.Opts = result.Props, result.Opts
-				}
-			}
-			return child.Opts
-		}
-		require.Nil(t, of("kubernetes:core/v1:ConfigMap").Hooks)
-		opts := of("kubernetes:apps/v1:StatefulSet")
-		require.True(t, opts.Protect)
-		use(opts)
+		use(func(typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions {
+			return chartChild(registered, typ, name, given)
+		})
 		return nil
 	}
 	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
@@ -63,13 +72,15 @@ func withStatefulSetOptions(t *testing.T, args *gcp.ClusteredNatsHubArgs, use fu
 	require.True(t, used, "the hub registered its chart")
 }
 
-func withHubHooks(t *testing.T, args *gcp.ClusteredNatsHubArgs, use func(hooks *pulumi.ResourceHookBinding)) {
+func withProofsHook(t *testing.T, args *gcp.ClusteredNatsHubArgs, use func(hook *pulumi.ResourceHook)) {
 	t.Helper()
-	withStatefulSetOptions(t, args, func(opts pulumi.ResourceOptions) {
+	withChartChildren(t, args, func(of func(typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions) {
+		opts := of(statefulSetType, hubStatefulSet, pulumi.ResourceOptions{})
+		require.True(t, opts.Protect)
 		require.NotNil(t, opts.Hooks)
 		require.Len(t, opts.Hooks.BeforeCreate, 1)
-		require.Equal(t, opts.Hooks.BeforeCreate, opts.Hooks.BeforeUpdate)
-		use(opts.Hooks)
+		require.Same(t, opts.Hooks.BeforeCreate[0], opts.Hooks.BeforeUpdate[len(opts.Hooks.BeforeUpdate)-1])
+		use(opts.Hooks.BeforeCreate[0])
 	})
 }
 
@@ -80,14 +91,12 @@ func firstHoldArgs() *gcp.ClusteredNatsHubArgs {
 }
 
 // The StatefulSet of a hub with accounts has a hook that takes the proof away before each create and each
-// update of it, and no other object of the chart has one. A transform of the stack that passes the options on
-// keeps it. Where the ConfigMap cannot be written, the hook fails, and the deploy with it, before the write.
+// update of it. A transform of the stack that passes the options on keeps it. Where the ConfigMap cannot be written, the hook fails, and the deploy with it, before the write.
 func TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten(t *testing.T) {
 	t.Parallel()
 	kube, args := accountgatetest.NewKube(t), firstHoldArgs()
 	args.Kubeconfig = pulumi.String(kube.Kubeconfig)
-	withHubHooks(t, args, func(hooks *pulumi.ResourceHookBinding) {
-		hook := hooks.BeforeUpdate[0]
+	withProofsHook(t, args, func(hook *pulumi.ResourceHook) {
 		require.NoError(t, hook.Callback(&pulumi.ResourceHookArgs{}), "a hub without the ConfigMap")
 		proofs := map[string]string{natsproof.LayoutKey: "example", "other": "kept"}
 		kube.SetProofs(hubNamespace, proofs)
@@ -100,16 +109,21 @@ func TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten(t *te
 	})
 }
 
-// A hub without accounts has no hook, with a login level or without one: a proof in its namespace is another
-// hub's.
-func TestAccountGateCompareHasNoHookOnAHubWithoutAccounts(t *testing.T) {
+// A hub without accounts takes no proof away, with a login level or without one: a proof in its namespace is
+// another hub's.
+func TestAccountGateCompareTakesNoProofAwayOnAHubWithoutAccounts(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
 		t.Run("level="+name, func(t *testing.T) {
 			t.Parallel()
 			args := accountLayoutArgs()
 			args.LoginLevel = level
-			withStatefulSetOptions(t, args, func(opts pulumi.ResourceOptions) { require.Nil(t, opts.Hooks) })
+			withChartChildren(t, args, func(of func(typ, name string, given pulumi.ResourceOptions) pulumi.ResourceOptions) {
+				hooks := of(statefulSetType, hubStatefulSet, pulumi.ResourceOptions{}).Hooks
+				require.NotNil(t, hooks)
+				require.Empty(t, hooks.BeforeCreate)
+				require.Len(t, hooks.BeforeUpdate, 1, "the hook on the hub's form alone")
+			})
 		})
 	}
 }
@@ -127,7 +141,7 @@ func TestAccountGateCompareRefusesAListenerBesideAccounts(t *testing.T) {
 		"listener-beside-the-tailnet": {"listener", func(args *gcp.ClusteredNatsHubArgs) { ownListener(args) }},
 		"listener-of-the-tailnet":     {"tailnet.listener", func(*gcp.ClusteredNatsHubArgs) {}},
 	} {
-		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment, natslayout.StepNative} {
 			for streams, operatorMade := range map[string]*bool{"streams-of-the-listener": nil, "streams-of-an-operator": pulumi.BoolRef(true)} {
 				t.Run(fmt.Sprintf("%s/%s/%s", name, step, streams), func(t *testing.T) {
 					t.Parallel()
@@ -158,24 +172,31 @@ func TestAccountGateCompareRefusesAListenerBesideAccounts(t *testing.T) {
 }
 
 // On a hub that gkeCluster names, the hook asks the cluster with the kubeconfig that the component renders for
-// its providers. No API answers there.
+// its providers. That kubeconfig's user runs a command, and where the machine lacks it, the error names it.
 func TestAccountGateCompareTakesTheProofsAwayWhereGkeClusterNamesTheCluster(t *testing.T) {
-	t.Parallel()
-	withHubHooks(t, onGkeCluster(firstHoldArgs(), "127.0.0.1", pemBase64(newGkeCA(t).cert)), func(hooks *pulumi.ResourceHookBinding) {
-		require.ErrorContains(t, hooks.BeforeUpdate[0].Callback(&pulumi.ResourceHookArgs{}), natsproof.ProofsConfigMap)
+	// Not parallel: t.Setenv.
+	t.Setenv("PATH", t.TempDir())
+	withProofsHook(t, onGkeCluster(firstHoldArgs(), "127.0.0.1", pemBase64(newGkeCA(t).cert)), func(hook *pulumi.ResourceHook) {
+		err := hook.Callback(&pulumi.ResourceHookArgs{})
+		require.ErrorContains(t, err, natsproof.ProofsConfigMap)
+		require.ErrorContains(t, err, "gke-gcloud-auth-plugin")
 	})
 }
 
-// Pulumi runs the hook in an update and not in a preview, and an update ends where the hook fails.
-func TestAccountGateCompareRegistersAHookThatEndsAnUpdate(t *testing.T) {
+// Pulumi runs the hook that takes the proof away in an update and not in a preview, and the one on the hub's
+// form in both. Each ends the deploy where it fails.
+func TestAccountGateCompareRegistersHooksThatEndADeploy(t *testing.T) {
 	t.Parallel()
 	engine, wait := newProdRenderEngine(), testwait.Context(t)
-	var hook *pulumirpc.RegisterResourceHookRequest
+	onDryRun := map[string]bool{}
 	engine.mocks.RegistrationError = func(registered pulumi.MockResourceArgs) error {
-		if registered.TypeToken == chartType {
+		for registered.TypeToken == chartType && len(onDryRun) < 2 {
 			select {
-			case hook = <-engine.hooks:
+			case hook := <-engine.hooks:
+				onDryRun[path.Base(strings.ReplaceAll(hook.GetName(), "::", "/"))] = hook.GetOnDryRun()
+				require.False(t, hook.GetIgnoreErrors())
 			case <-wait.Done():
+				return wait.Err()
 			}
 		}
 		return nil
@@ -191,14 +212,14 @@ func TestAccountGateCompareRegistersAHookThatEndsAnUpdate(t *testing.T) {
 	})}))
 	_, err := prodRenderConstruct(t, engine, prodRenderShape{typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub", inputs: inputs})
 	require.NoError(t, err)
-	require.NotNil(t, hook)
-	require.False(t, hook.GetOnDryRun())
-	require.False(t, hook.GetIgnoreErrors())
+	require.Equal(t, map[string]bool{"proofs": false, "accounts": true}, onDryRun)
 }
 
 // The hub says itself which accounts its file declares: none where the file names none, with a login level
 // or without one, and else the digest that AccountGate asks each server for. It says too which ConfigMap
-// holds that file: one of its own where the file declares accounts, and else the one of the chart.
+// holds that file: one of its own where the file declares accounts, and else the one of the chart. Where the
+// file declares accounts, it gives the hash that its StatefulSet shows outside the pod template. That hash is of
+// the chart's file, by the name that holds its version, and of every value that the chart is given.
 func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
@@ -216,11 +237,31 @@ func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 					file, err = hubfile.ConfigMapName("envoy-nats", []byte(resolved.AuthConf))
 					require.NoError(t, err)
 				}
-				_, err = runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
+				var hash *string
+				m, err := runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
 					require.Equal(t, want, awaitAny(t, h.Accounts))
 					require.Equal(t, file, awaitAny(t, h.FileConfigMapName))
+					hash, _ = awaitAny(t, h.ChartValuesHash).(*string)
 				})
 				require.NoError(t, err)
+				given := chartValues(t, m)
+				annotationsOf := func(object string) map[string]any {
+					merge := given[object].(map[string]any)["merge"].(map[string]any)
+					return merge["metadata"].(map[string]any)["annotations"].(map[string]any)
+				}
+				require.NotContains(t, annotationsOf("podTemplate"), accountgate.ChartValuesAnnotation, "a new hash restarts no server")
+				shown, shows := annotationsOf("statefulSet")[accountgate.ChartValuesAnnotation]
+				require.Equal(t, step != natslayout.StepNone, shows)
+				if !shows {
+					require.Nil(t, hash)
+					return
+				}
+				require.Equal(t, shown, *hash)
+				delete(annotationsOf("statefulSet"), accountgate.ChartValuesAnnotation)
+				archive := filepath.Base(normalizedProperty(m.One(t, chartType).Inputs["chart"]).(string))
+				hashed, err := json.Marshal(map[string]any{"chart": archive, "values": given})
+				require.NoError(t, err)
+				require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(hashed)), *hash)
 			})
 		}
 	}

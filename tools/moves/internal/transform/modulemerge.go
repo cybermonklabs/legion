@@ -133,6 +133,11 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	if err != nil {
 		return "", err
 	}
+	if len(m.Moves) > 0 {
+		if rewritten, err = moveMergedFolders(ctx, r, rewritten, m); err != nil {
+			return "", err
+		}
+	}
 	scratch, err := os.MkdirTemp("", "legion-carry-module-merge-")
 	if err != nil {
 		return "", err
@@ -188,6 +193,20 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		moduleEdits = append(moduleEdits, gitx.Edit{Path: name, Mode: "100644", OID: oid})
 	}
 	return r.EditTree(ctx, rewritten, moduleEdits)
+}
+
+// moveMergedFolders runs before `go mod tidy`, because an import that the merge rewrote can already name a folder's new place.
+func moveMergedFolders(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
+	named, err := r.HashBlob(ctx, []byte("module "+m.Module+"\n"))
+	if err != nil {
+		return "", err
+	}
+	tree, err = r.EditTree(ctx, tree, []gitx.Edit{{Path: "go.mod", Mode: "100644", OID: named}})
+	if err != nil {
+		return "", err
+	}
+	m.Sources, m.Destinations = m.Folders()
+	return renameTree(ctx, r, tree, m)
 }
 
 func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Manifest, overridden map[module.Version]bool) ([]string, error) {

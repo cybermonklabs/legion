@@ -1,10 +1,10 @@
 # daemon-dispatch-skew-event.jq
 
-Select the one passing terminal event of a named test from `go test -json` output.
-[`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) runs it on the pass arm's `go-test.json`:
+Select the one passing terminal event of a named test from `go test -json` output, or from the same events that `go tool test2json` writes for a test binary.
+[`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) runs it on the pass arm's `test-binary.json`:
 
 ```sh
-jq -Rrse --arg name <test> --arg package <import path> -f scripts/e2e/daemon-dispatch-skew-event.jq go-test.json
+jq -Rrse --arg name <test> --arg package <import path> -f scripts/e2e/daemon-dispatch-skew-event.jq test-binary.json
 ```
 
 The filter reads the input as lines and skips each line that is not a JSON object.

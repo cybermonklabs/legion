@@ -86,17 +86,7 @@ func TestARetirementDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 		_, err := database.RetireIndexes(ctx)
 		answered <- err
 	}()
-	testwait.UntilBeforeAnswer(t, "the retirement drop to hold its table and wait on the reader", "RetireIndexes", answered, func() (bool, bool) {
-		var waits bool
-		err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks h join pg_locks w on w.pid = h.pid
-			where h.database = (select oid from pg_database where datname = current_database())
-			and h.relation = 'give_way_retired'::regclass and h.granted and h.mode = 'ShareUpdateExclusiveLock'
-			and w.locktype = 'virtualxid' and not w.granted)`).Scan(&waits)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waits, waits
-	})
+	awaitDropBehindReader(t, database, "give_way_retired", answered)
 	otherTaskConnExec(t, holder, "rollback to savepoint held")
 	migrateBesideOtherTask(t, database, "alter table give_way_retired add column give_way_test integer")
 	err := testwait.Receive(t, "the retirement drop to give way", answered)
@@ -112,12 +102,74 @@ func TestARetirementDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 	}
 }
 
+// A migration run ends the drop of the second older repeat key of graph_tuples, after the first is gone. A repeated
+// claim is refused then too, and the next pass finishes the drop.
+func TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	claim := func(toKind string) error {
+		_, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('issue', 'ACME-1', 'state', $1, 'one', now(), '{"kind": "user", "id": "states"}', 7, true)`, toKind)
+		return err
+	}
+	kinds := []string{"issue", "value"}
+	refusesEach := func(when string) {
+		t.Helper()
+		for _, toKind := range kinds {
+			if err := claim(toKind); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+				t.Errorf("the claim on a %s, stated again %s: %v; want SQLSTATE 23505", toKind, when, err)
+			}
+		}
+	}
+	for _, toKind := range kinds {
+		if err := claim(toKind); err != nil {
+			t.Fatalf("state a claim on a %s for the first time: %v", toKind, err)
+		}
+	}
+	holder := connectForTest(t, ctx, database)
+	held := make(chan error, 1)
+	database.retirementHooks.afterDrop = func(ctx context.Context, gone string) {
+		if gone == repeatKeyIndexes[0] {
+			_, err := holder.Exec(ctx, "begin; savepoint held; select from graph_tuples limit 1")
+			held <- err
+		}
+	}
+	var dropped []string
+	answered := make(chan error, 1)
+	go func() {
+		var err error
+		dropped, err = database.RetireIndexes(ctx)
+		answered <- err
+	}()
+	if err := testwait.Receive(t, "a reader to hold graph_tuples after the first drop", held); err != nil {
+		t.Fatal(err)
+	}
+	awaitDropBehindReader(t, database, "graph_tuples", answered)
+	otherTaskConnExec(t, holder, "rollback to savepoint held")
+	migrateBesideOtherTask(t, database, "alter table graph_tuples add column give_way_test integer")
+	if err := testwait.Receive(t, "the second drop to give way", answered); !errors.Is(err, ErrIndexBuildGaveWay) ||
+		!slices.Contains(dropped, repeatKeyIndexes[0]) || slices.Contains(dropped, repeatKeyIndexes[1]) {
+		t.Fatalf("the cancelled retirement dropped %q (%v), want %s among them, not %s, and ErrIndexBuildGaveWay",
+			dropped, err, repeatKeyIndexes[0], repeatKeyIndexes[1])
+	}
+	requireIndexState(t, database, repeatKeyIndexes[0], false, false)
+	requireIndexState(t, database, repeatKeyIndexes[1], true, false)
+	refusesEach("after the cancelled drop")
+	otherTaskConnExec(t, holder, "rollback")
+	if dropped, err := database.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, repeatKeyIndexes[1:]) {
+		t.Fatalf("the next retirement dropped %q (%v), want %q", dropped, err, repeatKeyIndexes[1:])
+	}
+	refusesEach("once both older keys are gone")
+}
+
 func TestARetirementAtItsOwnStatementBoundDoesNotGiveWay(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
 	otherTaskExec(t, database, "create table give_way_bounded_retired (k integer); create index give_way_bounded_retired_k on give_way_bounded_retired (k)")
 	database.retired = []retiredIndex{{schema: "public", table: "give_way_bounded_retired", name: "give_way_bounded_retired_k"}}
+	usual := database.locking.StatementTimeout
 	database.locking.StatementTimeout = 100 * time.Millisecond
 	database.locking.IndexBuildTimeout = 10 * time.Second
 	holder := connectForTest(t, ctx, database)
@@ -130,12 +182,28 @@ func TestARetirementAtItsOwnStatementBoundDoesNotGiveWay(t *testing.T) {
 		t.Fatalf("the retirement's own bound was hidden as give-way: %v", err)
 	}
 	otherTaskConnExec(t, holder, "rollback")
+	database.locking.StatementTimeout = usual
 	if _, err := database.RetireIndexes(ctx); err != nil {
 		t.Fatalf("the next retirement after the old transaction ended: %v", err)
 	}
 	if _, _, found := indexValidity(t, database, "give_way_bounded_retired_k"); found {
 		t.Fatal("the retired index still stands after the next pass")
 	}
+}
+
+func awaitDropBehindReader(t *testing.T, database *Store, table string, answered <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the retirement drop to hold its table and wait on the reader", "RetireIndexes", answered, func() (bool, bool) {
+		var waits bool
+		err := database.Pool.QueryRow(testwait.Context(t), `select exists (select from pg_locks h join pg_locks w on w.pid = h.pid
+			where h.database = (select oid from pg_database where datname = current_database())
+			and h.relation = $1::text::regclass and h.granted and h.mode = 'ShareUpdateExclusiveLock'
+			and w.locktype = 'virtualxid' and not w.granted)`, table).Scan(&waits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waits, waits
+	})
 }
 
 func migrateBesideOtherTask(t *testing.T, database *Store, statement string) {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const unreadableOuterSightEnv = "UNREADABLE_ROWS_OUTER_SIGHT"
@@ -27,12 +28,12 @@ const unreadableOuterSightEnv = "UNREADABLE_ROWS_OUTER_SIGHT"
 const unreadableOuterSightOutEnv = "UNREADABLE_ROWS_OUTER_SIGHT_OUT"
 
 var unreadableDeployedRoutes = sync.OnceValues(func() (map[string]core.ApiRoute, error) {
-	composed, faults := app.Compose(app.Modules(), core.Deps{})
-	if len(faults) > 0 {
-		return nil, fmt.Errorf("the composed routes cannot be served: %s", strings.Join(faults, "; "))
+	composition := app.Build(app.Modules(), core.Deps{})
+	if len(composition.Faults) > 0 {
+		return nil, fmt.Errorf("the composed routes cannot be served: %s", strings.Join(composition.Faults, "; "))
 	}
-	routes := make(map[string]core.ApiRoute, len(composed))
-	for _, route := range composed {
+	routes := make(map[string]core.ApiRoute, len(composition.Routes))
+	for _, route := range composition.Routes {
 		routes[route.Key()] = route.Route.Route
 	}
 	return routes, nil
@@ -58,13 +59,13 @@ func unreadableOuterSightOf(t *testing.T, route unreadableRoute, caller unreadab
 		return false, "the limited-token gate answers an approve-only token off the routes it may call, before the hold"
 	case caller.delegated && !route.delegation:
 		return false, "the limited-token gate answers a delegation off the routes the delegation policy admits, before the hold"
-	case deployed.Sight != core.SightPath:
-		return false, "classed " + deployed.Sight.String() + ", not " + core.SightPath.String()
-	case slices.Contains([]core.CallerKind{core.CallerAccessAccount, core.CallerReportSession, core.CallerReportDaemon}, deployed.Caller.Kind):
+	case deployed.Sight != routing.SightPath:
+		return false, "classed " + deployed.Sight.String() + ", not " + routing.SightPath.String()
+	case slices.Contains([]routing.CallerKind{routing.CallerAccessAccount, routing.CallerReportSession, routing.CallerReportDaemon}, deployed.Caller.Kind):
 		t.Fatalf("%s refuses a browser sign-in late: the hold hands one on there, and the proof names no caller a sign-in", route.name())
 	case held != "":
 		return false, "the hidden-target check holds " + held
-	case (caller.scoped || caller.delegated) && deployed.Scope == core.ScopeProject:
+	case (caller.scoped || caller.delegated) && deployed.Scope == routing.ScopeProject:
 		return false, "a token naming one project is handed on to the project gate (scope " + string(deployed.Scope) + ")"
 	}
 	why := "sightPath, scope " + string(deployed.Scope) + ", no hidden-target check, and no gate before the hold answers this caller"
@@ -167,7 +168,7 @@ func unreadableRequiredRouteInventory(askKinds []string) (map[string][]unreadabl
 			if required[name], err = unreadableBodyArms(route.Body); err != nil {
 				return nil, fmt.Errorf("required unreadable-row route %s: %w", name, err)
 			}
-			if name == "PATCH /api/v2/asks/{id}" && route.Body.Kind == core.BodyJSON {
+			if name == "PATCH /api/v2/asks/{id}" && route.Body.Kind == routing.BodyJSON {
 				required[name] = []string{"question", "asked_of"}
 			}
 		}
@@ -241,12 +242,12 @@ func unreadableSuccessor(route core.ApiRoute) (string, error) {
 	return next.Method + " " + core.VersionPrefix(core.ApiV2) + next.Pattern, nil
 }
 
-func unreadableBodyArms(body core.RequestBody) ([]string, error) {
+func unreadableBodyArms(body routing.RequestBody) ([]string, error) {
 	arms := slices.Sorted(maps.Keys(body.Arms))
 	switch {
-	case body.Kind == core.BodyJSON && len(arms) == 0:
+	case body.Kind == routing.BodyJSON && len(arms) == 0:
 		return []string{""}, nil
-	case body.Kind == core.BodyStateUnion && len(arms) > 0 && arms[0] != "":
+	case body.Kind == routing.BodyStateUnion && len(arms) > 0 && arms[0] != "":
 		return arms, nil
 	}
 	return nil, fmt.Errorf("its body is of kind %d with the arms %q, want a JSON body with none or a state union with named ones", body.Kind, arms)

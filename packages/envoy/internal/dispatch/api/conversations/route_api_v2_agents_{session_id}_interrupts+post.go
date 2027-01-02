@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the session " +
 			"reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and messages " +
 			"with no attempt to that session. Each new withdrawal marks the newest attempt to that session that " +
-			"existed when Stop was pressed, and appends one quiet message.withdrawn receipt. A retry made after " +
+			"existed when Stop was pressed, and appends one quiet comment.withdrawn receipt. A retry made after " +
 			"the press stays unmarked, for an answer in time and for a late one. The press time is the " +
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +
@@ -52,7 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. The withdrawal write has its own deadline, and Dispatch logs late replies apart from the " +
 			"HTTP result.",
-		Handler:     (&Server{Server: s}).createAgentInterrupt,
+		Recovery:    core.RecoverableWrite[core.InterruptRecovery]{Write: (&Server{Server: s}).createAgentInterrupt, Replay: (&Server{Server: s}).replayAgentInterrupt, KeepsAnswer: true}.On(s),
 		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
 		Resource:    "interrupts", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},

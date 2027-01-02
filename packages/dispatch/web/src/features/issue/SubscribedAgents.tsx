@@ -1,6 +1,5 @@
+import type { Subscriber } from "@legion/contracts";
 import { type ReactNode, useId, useState } from "react";
-
-import type { Subscriber } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
