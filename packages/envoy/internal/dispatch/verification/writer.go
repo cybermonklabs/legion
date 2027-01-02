@@ -50,6 +50,9 @@ type Writer struct {
 	Repos     RepoEntries
 	Log       *slog.Logger
 	Clock     clock.Clock
+	// Origin is Dispatch's canonical origin (DISPATCH_SERVER_URL), on which each run's summary links
+	// the stored decision of each pull request it names (CheckRunText); "" links none.
+	Origin string
 }
 
 func (w *Writer) log() *slog.Logger {
@@ -537,7 +540,7 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 					"issue", decided.Issue, "revision", rev, "pass", decided.Decision.Pass, "missing", len(decided.Decision.Missing))
 			}
 		}
-		conclusion, title, summary := CheckRunText(plan.prs)
+		conclusion, title, summary := CheckRunText(w.Origin, plan.prs)
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
 			Current: current(repo, plan.head, plan.prs)}
 		unchanged, err := w.posted(ctx, lease, repo, post)
