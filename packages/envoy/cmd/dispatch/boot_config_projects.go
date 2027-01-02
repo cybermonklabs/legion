@@ -62,14 +62,6 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
 	boot.SessionMoveConsumers, err = judgedServiceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers, issuersJudged)
 	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
-	var accessAccounts []string
-	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
-		if subject := strings.TrimSpace(entry); subject != "" {
-			accessAccounts = append(accessAccounts, subject)
-		}
-	}
-	boot.AccessAccounts, err = judgedServiceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers, issuersJudged)
-	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
 	boot.SessionMoveLegacy = sessionMoveLegacySettings(env, boot, issuersJudged, problems)
