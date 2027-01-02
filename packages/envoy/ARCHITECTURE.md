@@ -4700,7 +4700,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
 
-- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
+- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`internal/cipher/natslogin/sets.go`).
   Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
   Each set answers only servers of its own layout, because an address can lead to a server of the other set by a second name, and the rules for the new servers read no stop of today's.
 
@@ -5968,6 +5968,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That wait may take what is left of the decision's 1.5 s, less the 200 ms of a list that is still to come and 100 ms for the answer, and never less than a question may.
   Past the bound a write waits in its place, and for no longer than a question.
   A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
+
+- What a program needs to decide the hub's sign-ins has one place, `internal/cipher/natslogin`, so that two programs decide them the same way: the login's database with its pools, the paths and lists of the sessions, and the auth services at the sets of servers.
+  Who answers what a token stands for is the program's own matter, so the package imports neither the broker's token service nor its API, and `checks/subject-order` refuses such an import.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Three more tables stand with them.
