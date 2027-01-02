@@ -198,6 +198,35 @@ function sourceGitEnv(env, protocol) {
   };
 }
 
+// The variables that point Git at another repository, work tree, index or object store than the one it runs in: git
+// rev-parse --local-env-vars, less its configuration ones (GIT_CONFIG, GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT), and
+// GIT_NAMESPACE.
+const REPOSITORY_OVERRIDES = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_GRAFT_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_SHALLOW_FILE",
+  "GIT_PREFIX",
+  "GIT_NAMESPACE",
+]);
+
+// The environment of the steps that read the fetched checkout: stock CodeGraph's full build, whose file list comes
+// from git ls-files, and the manifest's blobs. The caller's, less each repository override, so that an inherited
+// GIT_DIR or GIT_INDEX_FILE cannot make the base describe another repository. Git's configuration stays, so the builder
+// ignores the files that pods of the same image ignore.
+function checkoutEnv(env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !REPOSITORY_OVERRIDES.has(name))
+  );
+}
+
 // Runs one step of the source fetch with its stdout and stderr captured: stdout, trimmed. A failed step throws with the
 // step's name, exit status and the number of lines it wrote on stderr; the lines themselves are never printed, since
 // Git names paths and URLs of the repository in them.
@@ -335,11 +364,15 @@ function seal(db) {
   fs.chmodSync(db, 0o400);
 }
 
-function manifestFiles(db, src) {
+function manifestFiles(db, src, env) {
   const blobs = new Map();
-  for (const line of sourceStep("git ls-files", "git", ["-C", src, "ls-files", "-s", "-z"]).split(
-    "\0"
-  )) {
+  const listed = sourceStep(
+    "git ls-files",
+    "git",
+    ["-C", src, "ls-files", "-s", "-z"],
+    checkoutEnv(env)
+  );
+  for (const line of listed.split("\0")) {
     const match = line.match(/^\d+ ([0-9a-f]{40}) \d+\t(.*)$/s);
     if (match) blobs.set(match[2], match[1]);
   }
@@ -568,7 +601,10 @@ export async function build(args, env = process.env) {
     }
     if (todo.length > 0) {
       const built = await phase("full-build", () =>
-        measured(codegraphCli(env), ["init", "--yes", "--local-only", src], { cwd: src, env })
+        measured(codegraphCli(env), ["init", "--yes", "--local-only", src], {
+          cwd: src,
+          env: checkoutEnv(env),
+        })
       );
       if (built.status !== 0)
         throw new Error(
@@ -583,7 +619,7 @@ export async function build(args, env = process.env) {
         fs.renameSync(built, db);
       });
       const generation = podGeneration();
-      const files = manifestFiles(db, src);
+      const files = manifestFiles(db, src, env);
       const manifest = {
         repo: opts.repo,
         repositoryId: opts.repositoryId,

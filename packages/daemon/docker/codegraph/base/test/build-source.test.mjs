@@ -387,6 +387,57 @@ test("the fetch reads the listed source's URL: Git configuration the caller's en
   }
 });
 
+test("the base describes the fetched checkout: an inherited GIT_INDEX_FILE or GIT_DIR points neither the full build nor the manifest at another repository", async () => {
+  const { dir: source, commits } = repo(HISTORY);
+  git(source, "update-ref", "refs/heads/main", commits[1]);
+  // The fetched commit's files and blobs, as the fixture's own Git names them.
+  const tree = git(source, "ls-tree", "-r", commits[1])
+    .split("\n")
+    .map((line) => {
+      const [meta, name] = line.split("\t");
+      return [name, meta.split(" ")[2]];
+    });
+  // Another repository, whose own exclude file ignores every .ts file.
+  const other = repo([{ "m.ts": "m\n" }]);
+  fs.mkdirSync(path.join(other.dir, ".git", "info"), { recursive: true });
+  fs.writeFileSync(path.join(other.dir, ".git", "info", "exclude"), "*.ts\n");
+  for (const [shape, extra] of [
+    ["GIT_INDEX_FILE", { GIT_INDEX_FILE: path.join(other.dir, ".git", "index") }],
+    ["GIT_DIR", { GIT_DIR: path.join(other.dir, ".git") }],
+  ]) {
+    const e = env(extra);
+    const result = run(buildArgs(e, { source: `file://${source}` }), e);
+    assert.equal(result.code, 0, `${shape}: ${result.stderr}`);
+    assert.equal(
+      result.json.commit,
+      commits[1],
+      `${shape}: CONTROL: the build fetched the listed commit`
+    );
+    const backend = createFileBackend(bucketsOf(e));
+    const name = indexName(REPO, ID, result.json.engineHash);
+    for (const bucket of ["west", "central"]) {
+      const entry = JSON.parse((await backend.read(bucket, name)).data).entries.at(-1);
+      const manifest = JSON.parse(
+        (
+          await backend.read(bucket, entry.manifest.object, {
+            generation: entry.manifest.objectGeneration,
+          })
+        ).data
+      );
+      const files = manifest.files.map((file) => [file.path, file.blob]);
+      assert.ok(
+        manifest.files.every((file) => /^[0-9a-f]{40}$/.test(file.blob ?? "")),
+        `${shape}: every files[].blob in ${bucket}'s manifest is a 40-hex blob: ${JSON.stringify(files)}`
+      );
+      assert.deepEqual(
+        files,
+        tree,
+        `${shape}: ${bucket}'s manifest names the fetched commit's files with their blobs`
+      );
+    }
+  }
+});
+
 test("a build reads the branch again under the broker, targeted at owner/name, from the URL it fetched (review finding 2)", async () => {
   const broker = stubBroker();
   const e = env({ PATH: `${broker.bin}:${process.env.PATH}` });
