@@ -3,7 +3,6 @@ package envoy
 import (
 	"context"
 	"log/slog"
-	"maps"
 	"sync"
 	"time"
 
@@ -62,7 +61,7 @@ func newRoleWaits(clk clock.Clock, log *slog.Logger) *roleWaits {
 func (w *roleWaits) answered() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	maps.DeleteFunc(w.waiting, func(message roleMessage, _ roleWait) bool { return message.publicationID == "" })
+	clear(w.waiting)
 }
 
 func (w *roleWaits) taken() {

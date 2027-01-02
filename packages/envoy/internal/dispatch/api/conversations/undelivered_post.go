@@ -63,7 +63,7 @@ const undeliveredSendersQuery = `
 // an attempt that does not end now says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
 // An attempt that an older build tried has a count and no time, so the time of a later one is not the first.
 var undeliveredTriesQuery = `
-	select case when not bool_or(attempt_count > 0 and first_tried_at is null) then min(first_tried_at) end,
+	select min(first_tried_at),
 	       coalesce(bool_and(attempt_count = 0 and last_error is null), false),
 	       coalesce(bool_or(` + saysPossiblyDeliveredSQL("last_error") + `
 	           or state = 'pending' and first_tried_at is not null and last_error is null)

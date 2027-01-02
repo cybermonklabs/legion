@@ -71,8 +71,6 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 			r.fault(string(read.Result), err.Error())
 		case refused || errors.Is(err, envoybus.ErrRefused):
 			r.fault(roleRightRefused, cmp.Or(words, err.Error()))
-		case !errors.Is(ctx.Err(), context.Canceled):
-			r.waits.unavailable(roleMessage{role: role}, unread.Error())
 		}
 		return RoleHolder{}, unreachable(unread)
 	}
