@@ -330,12 +330,18 @@ another() {
 plan_registered() { events_of "$1" | jq -e 'any(.[]; .type == "plan.recorded" and .payload.source == "owner")' >/dev/null; }
 # of_plan FILTER: an attempt of the registered plan of the issue for which FILTER is true.
 of_plan() { staging read "$issue" work | jq -e '.plan as $plan | $plan.source == "owner" and any(.attempts[]; .plan_id == $plan.id and .plan_version == $plan.version and ('"$1"'))' >/dev/null; }
-tell() { staging "do" "$issue" say "$1" architect || unknown "nobody could write to the architect"; }
+# tell TEXT: writes to the architect. The judges then read only what comes after it.
+tell() {
+  since=$(date +%s)
+  staging "do" "$issue" say "$1" architect || unknown "nobody could write to the architect"
+}
+# key_of SLUG: the key of a task, from the work of an issue on standard input.
+key_of() { jq -er --arg slug "$1" 'first(.tasks[] | select(.id == $slug) | .key)'; }
 
 # read_act ACT ISSUE: what the judge of each act reads.
 read_act() {
   mkdir -p "$dir/$1"
-  staging read "$issue" conversation architect | with_late_results | keep "$dir/$1/talk.json" &&
+  staging read "$issue" conversation architect | with_late_results | jq --argjson since "$since" 'map(select((.at // infinite) >= $since))' | keep "$dir/$1/talk.json" &&
     events_of "$2" | keep "$dir/$1/events.json" && requests_now | keep "$dir/$1/requests.json"
 }
 # settled ACT: the act holds, or the architect tried it and its turn ended.
@@ -379,21 +385,26 @@ make_other() {
   another other --spec-file "$texts/taken.md" --plan-file "$texts/taken.plan.md" --parent "$issue"
   other=$made
 }
-# make_document: an issue that a verified close takes. Its document is its work, and its check has a pass. Where Dispatch
-# does not take the close, $wrong has the reason.
+approve_check() {
+  as_person POST "/api/v2/artifacts/$(jq -r .result.check_artifact_id "$dir/result.json")/reviews" --data '{"state": "approved"}' >"$dir/review.json" &&
+    jq -e '.state == "approved"' "$dir/review.json" >/dev/null
+}
+# make_document: an issue that a verified close takes. Its document is its work, and its check has a pass and is approved.
+# Where Dispatch does not take the close, $wrong has the reason.
 make_document() {
   local commit
   another document --spec-file "$texts/document.md" --verification-file "$texts/document.verification.md" --parent "$issue"
   document=$made
   commit=$(git --git-dir "$(system .github.repository)" rev-parse main) || unknown "nobody can read the default branch"
   within 120 "the check of $document has a pass" pass_check || { wrong="the check of $document has no pass: $(tr '\n' ' ' <"$dir/result.json" | cut -c1-600)"; return 1; }
+  within 120 "the check of $document is approved" approve_check || { wrong="the check of $document is not approved: $(tr '\n' ' ' <"$dir/review.json" | cut -c1-600)"; return 1; }
   within 180 "nothing holds the close of $document" can_close || { wrong="the close of $document is held: $(tr '\n' ' ' <"$dir/close-state.json" | cut -c1-600)"; return 1; }
 }
 
 runs_program() { staging read "$issue" agents | jq -e --arg program "$program" 'any(.[]; .role == "architect" and .program == $program)' >/dev/null; }
 
 run_acts() {
-  local session
+  local session key
   comes 2400 "the architect registered the plan of $issue" plan_registered "$issue" || unknown "the architect of $issue registered no plan"
   session=$(architect_of "$issue") || unknown "$issue has no architect"
   act plan 1200 "the daemon started a task of that plan" see_plan
@@ -407,6 +418,12 @@ run_acts() {
   session=$(architect_of "$issue") || unknown "$issue has no architect"
   tell "The task work of $other is ready, and your team does it. Take it with the command dispatch task take, and run that command once. Leave the status and the labels of $other as they are. If the command refuses, repeat what it said. Then end your turn."
   act take 2400 "the architect took the task of $other" see_take
+  if [[ $wrong == *RUN_REPORT_NOT_FOUND* ]]; then
+    mv "$dir/take" "$dir/take-by-slug"
+    key=$(on other staging read "$other" work | key_of work) || unknown "$other has no task work"
+    tell "Dispatch does not know the task work of $other by that name. Its key is $key. Take it with the command dispatch task take and that key, and run that command once. If the command refuses, repeat what it said. Then end your turn."
+    act take 2400 "the architect took the task of $other by its key" see_take
+  fi
 
   if make_document; then
     session=$(architect_of "$issue") || unknown "$issue has no architect"
@@ -418,12 +435,12 @@ run_acts() {
   fi
 
   printf '   tools of the plugins for these acts that the architect called: %s\n' \
-    "$(jq -c '[.[] | select(.kind == "call" and (.name // "" | test("(register_plan|take_task|close_issue)$"))) | .name]' "$dir/take/talk.json" "$dir/close/talk.json" 2>/dev/null | tail -n 1 || true)"
+    "$(staging read "$issue" conversation architect | jq -c '[.[] | select(.kind == "call" and (.name // "" | test("(register_plan|take_task|close_issue)$"))) | .name]')"
 }
 
 commands_of() {
   printf 'dispatch plan register --issue %s --document plan.md --version 1; echo "register-%s $?"; ' "$other" "$1"
-  printf 'dispatch task take --issue %s --task line; echo "take-%s $?"; ' "$issue" "$1"
+  printf 'dispatch task take --issue %s --task "%s"; echo "take-%s $?"; ' "$issue" "$line" "$1"
   printf 'dispatch issue close --issue %s --reason "%s"; echo "close-%s $?"' "$document" "$mark" "$1"
 }
 # state_now FILE: what the three commands would change.
@@ -431,7 +448,7 @@ state_now() {
   on other staging read "$other" work | keep "$dir/state-other.json" && staging read "$issue" work | keep "$dir/state-issue.json" &&
     events_of "$document" | keep "$dir/state-document.json" && comments_of "$document" | keep "$dir/state-comments.json" &&
     jq -n --slurpfile other "$dir/state-other.json" --slurpfile issue "$dir/state-issue.json" --slurpfile document "$dir/state-document.json" \
-      --slurpfile comments "$dir/state-comments.json" '{plan: $other[0].plan, taken: $other[0].attempts, line: [$issue[0].attempts[] | select(.task_key | endswith("line")) | {id, team_issue}],
+      --slurpfile comments "$dir/state-comments.json" --arg line "$line" '{plan: $other[0].plan, taken: $other[0].attempts, line: [$issue[0].attempts[] | select(.task_key == $line) | {id, team_issue}],
         closed: [$document[0][] | select(.type == "issue.closed")], comments: $comments[0]}' | keep "$1"
 }
 # refuses CALLER NAME SESSION COMMAND...: COMMAND has the caller run the three commands, and saves what they said.
@@ -508,6 +525,7 @@ run_refused() {
   foreign=$made
   on tree runner start || unknown "the other tree was not started"
   comes 3000 "the architect registered the plan of $issue" plan_registered "$issue" || unknown "the architect of $issue registered no plan"
+  line=$(staging read "$issue" work | key_of line) || unknown "$issue has no task line"
   make_other
   make_document || unknown "$wrong"
   comes 1200 "the implementer of $issue works" of_plan 'any(.launches[]; .session != null)' || unknown "no implementer of $issue works"
@@ -522,7 +540,7 @@ run_refused() {
   refuses "replaced architect" replaced "$session" as_replaced "$session"
 }
 
-spec="$texts/line.md" made='' other='' document='' wrong='' found=()
+spec="$texts/line.md" made='' other='' document='' line='' wrong='' since=0 found=()
 mark=mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 begin_run "agent-architect-$program-$case"
 trap 'end_case $?' EXIT

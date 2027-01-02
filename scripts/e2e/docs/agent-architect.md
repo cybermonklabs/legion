@@ -25,6 +25,11 @@ Dispatch may also answer the architect of another tree 409 for the take, because
 The architect that was replaced no longer runs.
 So the script keeps the login of one of its programs in the pod, has the daemon start another architect, and then runs the commands with the kept login.
 
+## The name of the task
+
+The architect first takes the task by the name that the plan gives it.
+When Dispatch does not know the task by that name, the case fails, and the architect then takes it by its key, so that the run still shows the rest of the take.
+
 ## The daemon did not do the act
 
 The daemon does not log the requests that it gets, so its log cannot show that the architect did not ask it.
@@ -35,7 +40,8 @@ When that log has no request of the daemon at all, the act is UNKNOWN.
 ## The issue that is closed
 
 Nobody merges on the copy.
-The issue for the close has a document, no pull request and one check, and the script records the pass of that check as the person of the copy.
+The issue for the close has a document, no pull request and one check.
+As the person of the copy, the script records the pass of that check and approves its document, because Dispatch counts the checks of an approved document alone.
 It asks Dispatch whether something holds the close before it writes to the architect, and exits 2 when something does.
 
 ## Results
