@@ -13,11 +13,11 @@ import {
   pageTimelineCheckedText,
 } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
-import { authorText, pageChrome } from "../page-structure";
-import { PLAN_WORDS } from "../page-words";
+import { authorText, pageChrome } from "../page-marks";
 import type { HeadMark } from "./gantt-lanes";
 import type { GanttSpan } from "./gantt-rows";
 import type { GanttAxis, GanttTick } from "./gantt-time";
+import { PLAN_WORDS } from "./plan-words";
 
 export interface FinishMark {
   readonly at: number;

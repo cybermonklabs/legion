@@ -24,18 +24,16 @@ import { PublishedReferenceNames, type PublishedReferences } from "../refs/refer
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
-import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
+import { type FocusedNode, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
   inRoom,
-  KEEPS_FACTS,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { LineAct } from "./LineAct";
-import { DETAILS_OR_PHONE_THREAD } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
@@ -50,11 +48,13 @@ import {
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
-import { type Press, trackPress, usePressFocus } from "./press-focus";
+import { usePressFocus } from "./press-focus";
+import { useReleaseFocus } from "./release-focus";
 import { FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { TextMarginThread } from "./TextMargin";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
+import { moveToRow } from "./tree-entry";
 import {
   FAILED_READ_RETRY,
   type FocusedRowNote,
@@ -77,7 +77,7 @@ import {
 import { everythingOpened, nodesInOrder, rowKeyOf, rowPathKey } from "./tree-keys";
 import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
-import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
+import { useTreeKeymap } from "./useTreeKeymap";
 
 export function IssueTree({
   addressActs,
@@ -1174,102 +1174,6 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
     ...(node.tree === undefined ? {} : { tree: node.tree }),
     type: node.type,
   };
-}
-
-export function useReleaseFocus({
-  editing,
-  onLeave,
-}: {
-  readonly editing: boolean;
-  readonly onLeave: () => void;
-}): (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => void {
-  const setFocusedNode = useSetFocusedNode();
-  const left = useRef<HTMLElement | null>(null);
-  const leave = useRef(onLeave);
-  leave.current = onLeave;
-  const leftEditing = useRef<HTMLElement | null>(null);
-  const press = useRef<Press | undefined>(undefined);
-  const inBox = useRef<AbortController | undefined>(undefined);
-  useEffect(() => {
-    const release = () => {
-      const tree = left.current;
-      if (tree === null) return;
-      left.current = null;
-      if (!tree.contains(document.activeElement)) leave.current();
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") release();
-    };
-    const listening = new AbortController();
-    window.addEventListener("keydown", closeOnEscape, { capture: true, signal: listening.signal });
-    press.current = trackPress({ onEnd: release, signal: listening.signal, starts: ["mousedown"] });
-    return () => {
-      listening.abort();
-      inBox.current?.abort();
-    };
-  }, []);
-  const keepFacts = useCallback(
-    function keep(tree: HTMLElement, to: EventTarget | null) {
-      inBox.current?.abort();
-      if (to instanceof Node && tree.contains(to)) return;
-      if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
-      const box = to instanceof Element ? to.closest<HTMLElement>(KEEPS_FACTS) : null;
-      if (box === null) {
-        setFocusedNode(undefined);
-        return;
-      }
-      const watch = new AbortController();
-      inBox.current = watch;
-      const inTheBox = (next: EventTarget | null) => next instanceof Node && box.contains(next);
-      box.addEventListener(
-        "focusout",
-        (event) => {
-          const next = event.relatedTarget;
-          if (inTheBox(next)) return;
-          if (next !== null) {
-            keep(tree, next);
-            return;
-          }
-          queueMicrotask(() => {
-            const settled = document.activeElement;
-            if (!watch.signal.aborted && !inTheBox(settled)) keep(tree, settled);
-          });
-        },
-        { signal: watch.signal }
-      );
-    },
-    [setFocusedNode]
-  );
-  const letGo = useCallback(
-    (tree: HTMLElement, to: EventTarget | null) => {
-      if (to instanceof Node && tree.contains(to)) return;
-      if (press.current?.pressing !== true) {
-        left.current = null;
-        onLeave();
-      } else {
-        left.current = tree;
-      }
-      keepFacts(tree, to);
-    },
-    [keepFacts, onLeave]
-  );
-  useEffect(() => {
-    const tree = leftEditing.current;
-    if (editing || tree === null) return;
-    leftEditing.current = null;
-    letGo(tree, document.activeElement);
-  }, [editing, letGo]);
-  return useCallback(
-    (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => {
-      if (isBlurringKeptSlot()) return;
-      if (editing) {
-        leftEditing.current = event.currentTarget;
-        return;
-      }
-      letGo(event.currentTarget, event.relatedTarget);
-    },
-    [editing, letGo]
-  );
 }
 
 export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";

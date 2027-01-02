@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { CHART_ROW } from "../plan-filter/gantt-keys";
-import { moveToRow } from "../useTreeKeymap";
+import { moveToRow } from "../tree-entry";
 import { writeMilestoneDue } from "./milestone-due-write";
 import { TIMELINE_WORDS } from "./timeline-words";
 

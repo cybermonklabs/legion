@@ -1,4 +1,4 @@
-import type { OneLineBox } from "../one-line";
+import type { OneLineBox } from "../one-line-box";
 import type { GanttAxis, GanttTick } from "./gantt-time";
 
 export type HeadMark = "checked" | "due" | "finish" | "now";

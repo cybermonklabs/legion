@@ -27,7 +27,6 @@ import {
   RowMargin,
   type Tone,
   useClamp,
-  useRowOnScreen,
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
@@ -43,6 +42,7 @@ import {
   NODE_TYPE_NAMES,
 } from "../page-words";
 import { RowText } from "../RowText";
+import { useRowOnScreen } from "../row-on-screen";
 import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 

@@ -16,10 +16,10 @@ import { KEY } from "../../decision-card/decision-fixture";
 import { NOTHING_PUBLISHED } from "../../refs/reference-names";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode, useSetFocusedNode } from "../focused-node";
-import { useReleaseFocus } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { framesByHand, type HeldFrames, waitInAct } from "../outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "../page-words";
+import { useReleaseFocus } from "../release-focus";
 import { FailedReadLine } from "./failed-read-line";
 import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, type ViewSlots, ViewStage } from "./stage";
 import {

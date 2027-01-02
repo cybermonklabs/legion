@@ -63,7 +63,7 @@ import {
   type TreeNode,
 } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
-import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
+import { KeepOpen, NodeOptions, NodeRow } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
@@ -86,6 +86,7 @@ import {
 } from "./page-words";
 import { publishedChips, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
+import { useRowOnScreen } from "./row-on-screen";
 import { ProvidersSlot } from "./slots/providers";
 import { blockNodeId } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";

@@ -35,7 +35,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
 import { PLAN_WORDS } from "../page-words";
 import { SHAPE_MIN_WIDTH } from "../plan-filter/GanttTimeMarks";
-import { treeEnterKey } from "../useTreeKeymap";
+import { treeEnterKey } from "../tree-entry";
 import { Timeline, type TimelineProps } from "./Timeline";
 import { CLOSED_LOOK, childIssueHref, DOCUMENT_LOOK, LATE_LOOK, MERGED_LOOK } from "./TimelineRows";
 import {

@@ -5,8 +5,9 @@ import type { TimelineChildIssue, TimelineTask } from "@legion/contracts/dispatc
 import { roleDocument } from "../../../api/issue-cache";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
-import { nodeWords, type TreeNode } from "../issue-tree";
+import type { TreeNode } from "../issue-tree";
 import { childRuns } from "../timeline/timeline-arithmetic";
+import { nodeWords } from "../tree-words";
 import type { GanttAxis } from "./gantt-time";
 import { type GanttRow, neededIds } from "./plan-order";
 

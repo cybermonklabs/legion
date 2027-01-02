@@ -2,15 +2,15 @@ import { type RefObject, useEffect, useRef } from "react";
 
 import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
-import { type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { useKeymap } from "../../hooks/keymap";
 import { focusOnDocument } from "../../lib/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
-import { bringOnScreen } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, replyItemOf, takesAnswer } from "./outline-writer";
 import { KEY_REPORTS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { moveToRow, treeEnterKey, useTreeEntry } from "./tree-entry";
 import { focusedTreeItem } from "./tree-focus";
 import { type DrawnRow, pathTo } from "./tree-fold";
 import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
@@ -67,51 +67,6 @@ function pressedByAKey(control: HTMLElement): boolean {
   if (control.matches(KEYED_CONTROLS)) return true;
   const words = control.textContent;
   return words === CONTROL_LABELS.keep_open || words === CONTROL_LABELS.let_close;
-}
-
-export interface TreeEntry {
-  armed: boolean;
-}
-
-export function useTreeEntry(): TreeEntry {
-  const entry = useRef<TreeEntry>({ armed: true }).current;
-  useEffect(() => {
-    const tabbed = (event: KeyboardEvent): void => {
-      if (event.key === "Tab" && !focusOnDocument()) entry.armed = false;
-    };
-    window.addEventListener("keydown", tabbed, true);
-    return () => window.removeEventListener("keydown", tabbed, true);
-  }, [entry]);
-  return entry;
-}
-
-export function treeEnterKey({
-  entry,
-  moveTo,
-  rows,
-}: {
-  readonly entry: TreeEntry;
-  readonly rows: () => readonly HTMLElement[];
-  readonly moveTo: (index: number) => void;
-}): KeyBinding {
-  return {
-    effect: "moves the reader",
-    id: "tree-enter",
-    keys: ["Tab", "Shift+Tab"],
-    label: "Move into the tree",
-    palette: false,
-    run: () => {
-      entry.armed = false;
-      const stop = rows().findIndex((row) => row.tabIndex === 0);
-      moveTo(stop === -1 ? 0 : stop);
-    },
-    when: () => entry.armed && focusOnDocument() && rows().length > 0,
-  };
-}
-
-export function moveToRow(target: HTMLElement, options?: FocusOptions): void {
-  if (target.contains(document.activeElement)) bringOnScreen(target);
-  target.focus(options);
 }
 
 export function useTreeKeymap(tree: TreeKeyboard): void {

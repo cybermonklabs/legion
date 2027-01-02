@@ -20,11 +20,10 @@ import {
   pageTimelineLate,
 } from "../../../theme/classes";
 import { pageInkText, pageLineBorder, pageQuietText } from "../../../theme/shell-classes";
-import { useReleaseFocus } from "../IssueTree";
-import { useRowOnScreen } from "../NodeRow";
-import { type OneLineBox, useOneLineBox } from "../one-line";
-import { pageChrome } from "../page-structure";
-import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
+import { type OneLineBox, useOneLineBox } from "../one-line-box";
+import { pageChrome } from "../page-marks";
+import { useReleaseFocus } from "../release-focus";
+import { useRowOnScreen } from "../row-on-screen";
 import { AxisGrid, AxisHead, iso, PaneAxisHead, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
 import { paneTicks } from "./gantt-lanes";
@@ -38,6 +37,7 @@ import {
   wallClock,
 } from "./gantt-time";
 import type { GanttRow } from "./plan-order";
+import { PLAN_WORDS, TREE_LABEL } from "./plan-words";
 
 /**
  * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as its caller lays
@@ -547,7 +547,7 @@ export function GanttChart({
           </div>
         </div>
       ))}
-      <div aria-label={CONTROL_LABELS.tree} className="min-w-0" onBlur={blur} role="tree">
+      <div aria-label={TREE_LABEL} className="min-w-0" onBlur={blur} role="tree">
         {places.map((place, index) => (
           <BarRow
             axis={axis}
