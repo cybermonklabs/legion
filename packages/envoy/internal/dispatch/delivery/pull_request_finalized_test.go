@@ -44,7 +44,8 @@ func finalizedPayloads(t *testing.T, ctx context.Context, pool *store.Pool, issu
 }
 
 // A forecast reads the stored rows as if the finished pull requests were already written. It replaces a row only under the
-// stored name and number, and a pull request without a row stays without one.
+// stored name and number, and a pull request without a row stays without one. A replaced row stays without its base, which
+// each step between pull requests compares.
 func TestAForecastReadsTheStoredRowsWithWhatChanges(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -65,7 +66,7 @@ func TestAForecastReadsTheStoredRowsWithWhatChanges(t *testing.T) {
 		t.Helper()
 		rows, err := pool.Query(ctx, finalizedChanges+heads+`
 			select to_jsonb(seen)::text from (select repo, number, base_ref, head_sha, state, merge_commit_sha, issue_key, merged_at,
-				attribution_rule, pull_repository_id, pull_request_id, attribution_complete from heads) seen order by repo, number`, changed)
+				attribution_rule, pull_repository_id, pull_request_id, attribution_complete from heads where base_ref is not null) seen order by repo, number`, changed)
 		if err != nil {
 			t.Fatal(err)
 		}

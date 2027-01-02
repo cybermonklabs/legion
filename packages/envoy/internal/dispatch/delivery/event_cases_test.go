@@ -260,3 +260,7 @@ func (branchPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) 
 	_, err := tx.Exec(ctx, `insert into pushed_branches_test (repo, branch) values ($1, $2) on conflict do nothing`, repo, branch)
 	return nil, err
 }
+
+func (branchPushes) MarkGranted(context.Context, pgx.Tx, int64, string, []string) error {
+	return nil
+}
