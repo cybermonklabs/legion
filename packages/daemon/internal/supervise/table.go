@@ -124,19 +124,20 @@ type PromptRefused struct {
 type TimerKind string
 
 const (
-	TimerBoot           TimerKind = "boot"
-	TimerRegistration   TimerKind = "registration"
-	TimerTurn           TimerKind = "turn"
-	TimerProbe          TimerKind = "probe"
-	TimerRelaunch       TimerKind = "relaunch"
-	TimerWake           TimerKind = "wake"
-	TimerPromptRetry    TimerKind = "prompt_retry"
-	TimerPause          TimerKind = "pause"
-	TimerPodStart       TimerKind = "pod_start"
-	TimerReread         TimerKind = "reread"
-	TimerWindowEnd      TimerKind = "window_end"
-	TimerRestoredResult TimerKind = "restored_result"
-	TimerExitRead       TimerKind = "exit_read"
+	TimerBoot               TimerKind = "boot"
+	TimerRegistration       TimerKind = "registration"
+	TimerTurn               TimerKind = "turn"
+	TimerProbe              TimerKind = "probe"
+	TimerRelaunch           TimerKind = "relaunch"
+	TimerWake               TimerKind = "wake"
+	TimerPromptRetry        TimerKind = "prompt_retry"
+	TimerPause              TimerKind = "pause"
+	TimerPodStart           TimerKind = "pod_start"
+	TimerReread             TimerKind = "reread"
+	TimerWindowEnd          TimerKind = "window_end"
+	TimerRestoredResult     TimerKind = "restored_result"
+	TimerExitRead           TimerKind = "exit_read"
+	TimerInfrastructureStop TimerKind = "infrastructure_stop"
 )
 
 type Timer struct {
@@ -787,6 +788,9 @@ func fillTable(t *builder) {
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed)
+
+	t.row(timerPrefix+eventKind(TimerInfrastructureStop), "a deferred infrastructure stop tries the recorded process again", retryInfrastructureStop,
+		[]ClaimState{StateFailed}, slices.Concat(live, processless)...)
 
 	t.row(onExitReadTimer, "the read of what an architect's exit left open on its issue failed: read it again, and launch the architect again if nothing is open", exitReadAgain,
 		[]ClaimState{StateQueued, StateLaunching}, StateQueued)
@@ -1919,9 +1923,6 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
 		}
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
-		if m.registrationInfrastructureFailure(ctx, o, never) {
-			return m.queueEndedTaskProcess(ctx)
-		}
 		m.log.Warn("supervise: the agent "+never+"; its task process ended",
 			"generation", m.claim.Generation, "incarnation", m.claim.ProcessEnded.Incarnation)
 		return m.finishTaskLaunchFailure(ctx, o)
@@ -1933,10 +1934,6 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		incarnation := m.claim.Locator.Incarnation
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
-		infrastructure := m.registrationInfrastructureFailure(ctx, o, never)
-		if infrastructure {
-			o = runtime.OutcomePodFailed
-		}
 		m.endCauseFailedStart(endNeverReady(never))
 		fails := m.relaunchSpends(o)
 		if !fails {

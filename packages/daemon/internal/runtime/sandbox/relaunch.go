@@ -659,7 +659,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	} else if connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
-		if err := r.launchers.Stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
+		if err := r.stopLauncher(starting, spec.Claim, string(pod.UID), stale); err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
 	}
@@ -816,6 +816,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		}
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
+		var disconnected launcherconn.RequestDisconnected
+		if stopErr == nil && errors.As(err, &disconnected) {
+			err = &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.LaunchWorker, Class: fault.Transient,
+				Code: "LauncherDisconnected", Err: err}
+		}
 		var refused launcherconn.StartRefusal
 		refusedStart := errors.As(err, &refused)
 		noProcess := errors.Is(err, runtime.ErrNoProcessStarted)
@@ -1187,9 +1192,7 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 				return nil
 			}
 		}
-		stop := r.stopFrame(generation)
-		stop.ID += "-" + uuid.NewString()
-		return r.launchers.Stop(stopping, token, uid, stop)
+		return r.stopLauncher(stopping, token, uid, generation)
 	}
 }
 

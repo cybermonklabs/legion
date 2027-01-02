@@ -14,20 +14,48 @@ import (
 
 // InfrastructureFailure records a runtime failure separately from the agent's retry budget.
 type InfrastructureFailure struct {
-	ID       string         `json:"id"`
-	Stage    fault.Op       `json:"stage"`
-	Boundary fault.Boundary `json:"boundary"`
-	Class    string         `json:"class"`
-	Code     string         `json:"code"`
-	Cause    FailureCause   `json:"cause"`
-	Detail   string         `json:"detail"`
-	At       time.Time      `json:"at"`
-	Retry    int            `json:"retry,omitempty"`
+	ID          string              `json:"id"`
+	Stage       fault.Op            `json:"stage"`
+	Boundary    fault.Boundary      `json:"boundary"`
+	Class       string              `json:"class"`
+	Code        string              `json:"code"`
+	Cause       FailureCause        `json:"cause"`
+	Detail      string              `json:"detail"`
+	At          time.Time           `json:"at"`
+	Retry       int                 `json:"retry,omitempty"`
+	PendingStop *infrastructureStop `json:"pendingStop,omitempty"`
+}
+
+type infrastructureStop struct {
+	Locator     runtime.Locator `json:"locator"`
+	Release     bool            `json:"release,omitempty"`
+	Session     string          `json:"session,omitempty"`
+	SessionFile string          `json:"sessionFile,omitempty"`
 }
 
 func (c Claim) PermanentInfrastructureFailure() *InfrastructureFailure {
-	if f := c.InfrastructureFailure; c.State == StateFailed && f != nil && f.Class == fault.Permanent.String() && f.At.Equal(c.FailedAt) {
+	if f := c.InfrastructureFailure; c.State == StateFailed && !c.InfrastructureChanged && f != nil && f.Class == fault.Permanent.String() && f.At.Equal(c.FailedAt) {
 		return f
+	}
+	return nil
+}
+
+func (c Claim) hasStopFault() bool {
+	f := c.InfrastructureFailure
+	return f != nil && f.Stage == fault.StopWorker && f.Code != fault.UnknownCode
+}
+
+// UnconfirmedInfrastructureStop is the process whose failed stop has not been settled.
+func (c Claim) UnconfirmedInfrastructureStop() *runtime.Locator {
+	f := c.InfrastructureFailure
+	if f == nil || f.Stage != fault.StopWorker {
+		return nil
+	}
+	if f.PendingStop != nil {
+		return &f.PendingStop.Locator
+	}
+	if c.State == StateFailed && f.At.Equal(c.FailedAt) && c.ProcessEndedAt().IsZero() {
+		return c.Locator
 	}
 	return nil
 }
@@ -43,8 +71,11 @@ func (m *Machine) infrastructureFailure(ctx context.Context, stage fault.Op, cau
 	if finding == nil {
 		return nil
 	}
-	if stage == fault.LaunchWorker && finding.Op == fault.RegisterWorker {
+	switch finding.Op {
+	case fault.RegisterWorker:
 		stage, cause = fault.RegisterWorker, CauseNeverRegistered
+	case fault.StopWorker:
+		stage, cause = fault.StopWorker, CauseStopRefused
 	}
 	f := &InfrastructureFailure{ID: uuid.NewString(), Stage: stage, Boundary: finding.Boundary, Class: finding.Class.String(),
 		Code: finding.Code, Cause: cause, Detail: storetext.FarSideError(finding.Err.Error()), At: m.deps.Clock.Now().Truncate(time.Microsecond)}
@@ -64,28 +95,67 @@ func (m *Machine) infrastructureFailure(ctx context.Context, stage fault.Op, cau
 	return finding
 }
 
-func (m *Machine) registrationInfrastructureFailure(ctx context.Context, outcome runtime.Outcome, never string) bool {
-	if outcome != runtime.OutcomeNeverRegistered || m.claim.State != StateLaunching || m.claim.Locator == nil || m.claim.Locator.Sandbox == nil {
-		return false
-	}
-	if _, connected := m.deps.Conns.Conn(m.claim.Token); connected {
-		return false
-	}
-	return m.infrastructureFailure(ctx, fault.RegisterWorker, CauseNeverRegistered, &fault.Error{
-		Boundary: fault.WorkerRuntimeBoundary, Op: fault.RegisterWorker, Class: fault.Transient,
-		Code: "RegistrationTimeout", Err: errors.New(never),
-	}) != nil
+func (m *Machine) stopInfrastructureFailure(ctx context.Context, err error) error {
+	return m.recordStopFailure(ctx, err, nil, false)
 }
 
-func (m *Machine) stopInfrastructureFailure(ctx context.Context, err error) error {
+func (m *Machine) recordStopFailure(ctx context.Context, err error, stop *infrastructureStop, deferred bool) error {
 	finding := m.infrastructureFailure(ctx, fault.StopWorker, CauseStopRefused, err)
 	if finding == nil {
 		return err
 	}
+	if finding.Code != fault.UnknownCode {
+		m.claim.InfrastructureFailure.PendingStop = stop
+	}
 	if finding.Class == fault.Permanent {
 		m.disarmAll()
 		why := storetext.FarSideError(fmt.Sprintf("%s: %s", finding.Label(), m.claim.InfrastructureFailure.Detail))
-		return errors.Join(err, m.persistEndedClaim(ctx, StateFailed, CauseUnrecorded, why))
+		return errors.Join(err, m.persistEndedClaim(ctx, StateFailed, CauseStopRefused, why))
 	}
-	return errors.Join(err, m.persist(ctx))
+	saved := m.persist(ctx)
+	if deferred {
+		m.armInfrastructureStop()
+	}
+	return errors.Join(err, saved)
+}
+
+func (m *Machine) armInfrastructureStop() {
+	f := m.claim.InfrastructureFailure
+	if f == nil || f.PendingStop == nil || f.Class != fault.Transient.String() {
+		return
+	}
+	due := f.At.Add(fault.Backoff(f.Retry))
+	m.arm(TimerInfrastructureStop, max(0, due.Sub(m.deps.Clock.Now())), "")
+}
+
+func retryInfrastructureStop(m *Machine, ctx context.Context, _ Event) error {
+	f := m.claim.InfrastructureFailure
+	if f == nil || f.PendingStop == nil || f.Class != fault.Transient.String() {
+		return nil
+	}
+	if m.claim.InfrastructureChanged {
+		if err := m.persist(ctx); err != nil {
+			m.arm(TimerInfrastructureStop, m.deps.Timeouts.Probe, "")
+			return err
+		}
+	}
+	stop := f.PendingStop
+	action := processStop{loc: &stop.Locator, release: stop.Release, session: stop.Session, sessionFile: stop.SessionFile}
+	if err := m.makeStop(ctx, action); err != nil {
+		return m.recordStopFailure(ctx, err, stop, true)
+	}
+	return m.settleInfrastructureStop(ctx, stop.Locator)
+}
+
+func (m *Machine) settleInfrastructureStop(ctx context.Context, loc runtime.Locator) error {
+	f := m.claim.InfrastructureFailure
+	if f == nil || f.PendingStop == nil || f.PendingStop.Locator.Incarnation != loc.Incarnation {
+		return nil
+	}
+	next := *f
+	next.PendingStop = nil
+	m.claim.InfrastructureFailure, m.claim.InfrastructureChanged = &next, true
+	m.stopUnconfirmed = false
+	m.disarm(TimerInfrastructureStop)
+	return m.persist(ctx)
 }

@@ -29,7 +29,15 @@ func recordInfrastructureOutcome(ctx context.Context, tx pgx.Tx, c supervise.Cla
 	}
 	written, err := tx.Exec(ctx, `update claims set infrastructure_failure = $2::jsonb
 		where token = $1 and infrastructure_failure->>'id' is distinct from $3`, c.Token, f, f.ID)
-	if err != nil || written.RowsAffected() == 0 {
+	if err != nil {
+		return err
+	}
+	if written.RowsAffected() == 0 {
+		if f.PendingStop != nil {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `update claims set infrastructure_failure = infrastructure_failure - 'pendingStop'
+			where token = $1 and infrastructure_failure->>'id' = $2 and infrastructure_failure ? 'pendingStop'`, c.Token, f.ID)
 		return err
 	}
 	var n int

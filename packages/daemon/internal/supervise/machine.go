@@ -868,6 +868,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.restoredTurn = true
 	}
+	m.armInfrastructureStop()
 	m.publish()
 }
 
@@ -1312,6 +1313,7 @@ func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation 
 	before := m.claim
 	if generation == 0 || before.Generation != generation || before.State != StateFailed ||
 		before.Over || before.Locator != nil || before.Session == "" || before.StopHolds() ||
+		before.InfrastructureChanged || before.PermanentInfrastructureFailure() != nil ||
 		!slices.Contains(ImportedFailedLaunchCauses(), string(before.FailureCause)) {
 		return false, nil
 	}
@@ -1374,6 +1376,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	if matches != nil && !matches(m.claim) {
 		return nil
+	}
+	if f := m.claim.InfrastructureFailure; f != nil && f.PendingStop != nil {
+		m.armInfrastructureStop()
+		return ErrLaunchWaits
 	}
 	if IsGone(m.claim.State) || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
@@ -1637,7 +1643,7 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 
 func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if err := m.makeStop(ctx, processStop{loc: &loc}); err != nil {
-		return runtime.Observation{}, err
+		return runtime.Observation{}, m.stopInfrastructureFailure(ctx, err)
 	}
 	observed, err := m.deps.Runtime.Probe(ctx, loc)
 	if err == nil && confirmsTaskProcessEnd(loc, observed) {
@@ -2924,11 +2930,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if hold, parked = m.askPod(starting, l, token); parked {
 				return nil
 			}
-			if l.stopFirst {
-				l.stopFirst, stopAsked = false, true
-				if err := m.stopPrevious(starting); err != nil {
-					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
-						"generation", m.claim.Generation, "error", err)
+		}
+		if l.stopFirst || m.stopUnconfirmed && m.previous != nil && m.claim.hasStopFault() ||
+			m.claim.InfrastructureFailure != nil && m.claim.InfrastructureFailure.PendingStop != nil {
+			l.stopFirst, stopAsked = false, true
+			if err := m.stopPrevious(starting); err != nil {
+				m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
+					"generation", m.claim.Generation, "error", err)
+				if m.claim.hasStopFault() {
+					m.podStartFailed(hold, err)
+					return m.retryAfterPreviousStop(starting, l, err)
 				}
 			}
 		}
@@ -2981,7 +2992,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.tryUnwritten(starting, l, err)
 		}
 		if errors.Is(err, errHoldUnanswered) {
-			err = errors.Join(err, m.stopPrevious(starting))
+			if stopped := m.stopPrevious(starting); stopped != nil {
+				err = errors.Join(err, stopped)
+				if m.claim.hasStopFault() {
+					return m.retryAfterPreviousStop(starting, l, err)
+				}
+			}
 			m.log.Warn("supervise: the store did not answer the session's hold; trying the launch again at the probe interval, charging nothing",
 				"generation", m.claim.Generation, "error", err)
 			m.relaunchAtProbe(l)
@@ -3007,7 +3023,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		if errors.Is(err, ErrLaunchWaits) {
 			m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
-			err = errors.Join(err, m.stopPrevious(starting))
+			if stopped := m.stopPrevious(starting); stopped != nil {
+				err = errors.Join(err, stopped)
+				if m.claim.hasStopFault() {
+					return m.retryAfterPreviousStop(starting, l, err)
+				}
+			}
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
 				delay = min(delay, reviewPullRequestRetry)
@@ -3050,7 +3071,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
 		}
-		err = errors.Join(err, m.stopPrevious(starting))
+		if stopped := m.stopPrevious(starting); stopped != nil {
+			err = errors.Join(err, stopped)
+			if m.claim.hasStopFault() {
+				return m.retryAfterPreviousStop(starting, l, err)
+			}
+		}
 		m.endCauseFailedStart(m.claim.LastStartFailure)
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
 		m.credentialSince = time.Time{}
@@ -3065,6 +3091,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		l.charged = true
 		l.waiting = false
 	}
+}
+
+func (m *Machine) retryAfterPreviousStop(ctx context.Context, l launchTry, err error) error {
+	if m.claim.State == StateFailed || ctx.Err() != nil {
+		return err
+	}
+	m.relaunchAfter(l, fault.Backoff(m.claim.InfrastructureFailure.Retry))
+	return err
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
@@ -3803,15 +3837,29 @@ func (m *Machine) checkProcessStart(ctx context.Context) error {
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {
-	if m.previous == nil {
+	previous := m.previous
+	f := m.claim.InfrastructureFailure
+	var owed *infrastructureStop
+	if f != nil && f.PendingStop != nil {
+		owed = f.PendingStop
+		previous = &owed.Locator
+	}
+	if previous == nil {
 		return nil
 	}
-	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
+	action := processStop{loc: previous}
+	if owed != nil {
+		action.release, action.session, action.sessionFile = owed.Release, owed.Session, owed.SessionFile
+	}
+	if err := m.makeStop(ctx, action); err != nil {
 		m.stopUnconfirmed = true
-		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
+		if owed == nil {
+			owed = &infrastructureStop{Locator: *previous}
+		}
+		return fmt.Errorf("stop the process %s let go before its relaunch: %w", previous.Incarnation, m.recordStopFailure(ctx, err, owed, false))
 	}
 	m.stopUnconfirmed = false
-	return nil
+	return m.settleInfrastructureStop(ctx, *previous)
 }
 
 func (m *Machine) endsWhileChildrenWait(ctx context.Context) bool {

@@ -750,17 +750,24 @@ func TestAnInfrastructureFailureChargesNoBudget(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a Sandbox launcher never connects before the registration deadline", func(t *testing.T) {
-		h := newHarness(t)
-		h.rt.ScriptSpawn(inIssuePod(h.token, 1))
-		h.launch()
-		h.advance(deadline)
-		h.wantCalls("Stop", 1)
-		h.wantBudgets(Budgets{})
-		if f := h.store.load(h.token).InfrastructureFailure; f == nil || f.Stage != fault.RegisterWorker || f.Code != "RegistrationTimeout" {
-			t.Fatalf("the registration deadline recorded %+v, want an uncharged runtime timeout", f)
-		}
-	})
+	for _, outcome := range []runtime.ObservationKind{runtime.Alive, runtime.Gone} {
+		t.Run("a started Sandbox agent is "+string(outcome)+" at the registration deadline", func(t *testing.T) {
+			h := newHarness(t)
+			h.rt.ScriptSpawn(inIssuePod(h.token, 1))
+			h.launch()
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: outcome})
+			h.advance(deadline)
+			wantStops := 0
+			if outcome == runtime.Alive {
+				wantStops = 1
+			}
+			h.wantCalls("Stop", wantStops)
+			h.wantBudgets(Budgets{LaunchFailures: 1})
+			if f := h.store.load(h.token).InfrastructureFailure; f != nil {
+				t.Fatalf("a started agent that failed to register was recorded as infrastructure: %+v", f)
+			}
+		})
+	}
 	t.Run("a resumed agent exits before registering", func(t *testing.T) {
 		h := newBareHarness(t)
 		c := queuedClaim()
@@ -810,6 +817,112 @@ func TestAnInfrastructureFailureChargesNoBudget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPreviousProcessStopFaultDoesNotChargeOrStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code      string
+		err       error
+		permanent bool
+	}{
+		{"ServiceUnavailable", apierrors.NewServiceUnavailable("API server is not ready"), false},
+		{"Forbidden", apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errBoom), true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateIdle)
+			running := h.locator()
+			h.rt.RefuseRunningPrevious = true
+			h.rt.FailStop(tc.err)
+			_ = h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: running, Kind: runtime.StaleAddress}})
+
+			if stops := h.wantCalls("Stop", 1); stops[0].Locator != running {
+				t.Fatalf("stop addressed %+v, want the previous process %+v", stops[0].Locator, running)
+			}
+			h.wantCalls("Resume", 0)
+			h.wantBudgets(Budgets{})
+			c := h.store.load(h.token)
+			if f := c.InfrastructureFailure; f == nil || f.Stage != fault.StopWorker || f.Code != tc.code {
+				t.Fatalf("previous stop fault = %+v, want stop/%s", f, tc.code)
+			}
+			h.rt.FailStop(nil)
+			h.advance(fault.Backoff(0))
+			if tc.permanent {
+				h.wantState(StateFailed)
+				h.wantCalls("Stop", 1)
+				h.wantCalls("Resume", 0)
+			} else {
+				if stops := h.wantCalls("Stop", 2); stops[1].Locator != running {
+					t.Fatalf("retry addressed %+v, want the same previous process %+v", stops[1].Locator, running)
+				}
+				h.wantCalls("Resume", 1)
+				h.wantState(StateLaunching)
+			}
+			h.wantBudgets(Budgets{})
+		})
+	}
+}
+
+func TestAPermanentInfrastructureFaultIsNotReportableUntilCommitted(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return c.Token == token, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	refusal := apierrors.NewForbidden(schema.GroupResource{Resource: "sandboxes"}, "worker", errBoom)
+	h.rt.OnSpawn = func(context.Context) error {
+		h.store.fail("PutClaim", errBoom)
+		return refusal
+	}
+	err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil)
+	if !errors.Is(err, refusal) {
+		t.Fatalf("launch returned %v, want the runtime refusal", err)
+	}
+	if got := h.store.load(h.token); got.State == StateFailed || got.InfrastructureFailure != nil {
+		t.Fatalf("failed write changed the stored claim: %+v", got)
+	}
+	if got := h.m.View().Claim.PermanentInfrastructureFailure(); got != nil {
+		t.Fatalf("the uncommitted infrastructure failure became reportable: %+v", got)
+	}
+	h.store.fail("PutClaim", nil)
+	h.advance(testProbe)
+	got := h.m.View().Claim.PermanentInfrastructureFailure()
+	if got == nil || got.Code != "Forbidden" {
+		t.Fatalf("saved failure = %+v, want the permanent runtime refusal after the write retries", got)
+	}
+	h.wantCalls("Spawn", 1)
+}
+
+func TestADeferredStopRetriesTheSameProcessAfterRestart(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	prior := h.locator()
+	refusal := apierrors.NewServiceUnavailable("API server is not ready")
+	h.rt.FailStop(refusal)
+	_ = h.handle(RequestEnd{Claim: h.token})
+
+	if calls := h.wantCalls("Stop", 1); calls[0].Locator != prior {
+		t.Fatalf("stop addressed %+v, want %+v", calls[0].Locator, prior)
+	}
+	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop == nil || *stop != prior {
+		t.Fatalf("persisted stop debt = %+v, want %+v", stop, prior)
+	}
+	h.restart()
+	h.rt.FailStop(nil)
+	h.advance(fault.Backoff(0))
+	if calls := h.wantCalls("Stop", 2); calls[1].Locator != prior {
+		t.Fatalf("stop after restart addressed %+v, want %+v", calls[1].Locator, prior)
+	}
+	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop != nil {
+		t.Fatalf("the stopped process is still owed: %+v", stop)
+	}
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Resume", 0)
 }
 
 func TestATaskProcessThatEndsWithItsFrozenPodBeforeItsAgentIsReadyIsChargedNothing(t *testing.T) {

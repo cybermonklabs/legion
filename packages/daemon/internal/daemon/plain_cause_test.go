@@ -180,22 +180,8 @@ func TestInfrastructureFailureStreakReachesTheLiveController(t *testing.T) {
 		return found && got.State == supervise.StateQueued && got.Budgets == (supervise.Budgets{}) &&
 			got.InfrastructureFailure != nil && got.InfrastructureFailure.Code == code
 	}
-	deadline := func(m *supervise.Machine) {
-		t.Helper()
-		c := m.Claim()
-		loc := podUpdateLocator(c.Token, c.Issue, "registration-pod-"+c.Issue)
-		loc.Sandbox.Generation = c.Generation + 1
-		loc.Incarnation = runtime.SandboxIncarnation(loc.Sandbox.PodUID, loc.Sandbox.Generation)
-		rt.ScriptSpawn(fake.SpawnResult{Locator: *loc})
-		start(m, nil)
-		clock.advance(2 * time.Second)
-		if n := clock.fireKind(supervise.TimerRegistration); n != 1 {
-			t.Fatalf("registration timers fired: %d, want one", n)
-		}
-		testwait.Eventually(t, "the uncharged registration timeout in PostgreSQL", func() bool {
-			return wantFailure(m, "RegistrationTimeout")
-		})
-	}
+	registration := &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.RegisterWorker, Class: fault.Transient,
+		Code: "RegistrationTimeout", Err: errors.New("the role launcher did not register before its deadline")}
 	pending := func(want int) {
 		t.Helper()
 		var n int
@@ -213,7 +199,10 @@ func TestInfrastructureFailureStreakReachesTheLiveController(t *testing.T) {
 		if !wantFailure(m, "Unschedulable") {
 			t.Fatalf("%s's placement refusal was not saved without a retry charge", m.Claim().Token)
 		}
-		deadline(m)
+		start(m, registration)
+		if !wantFailure(m, "RegistrationTimeout") {
+			t.Fatalf("%s's launcher registration refusal was not saved without a retry charge", m.Claim().Token)
+		}
 		pending(0)
 		start(m, unavailable)
 		if !wantFailure(m, "ServiceUnavailable") {
