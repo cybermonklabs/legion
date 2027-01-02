@@ -4,6 +4,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=scripts/e2e/lib/agent-target.sh
 . "$root/scripts/e2e/lib/agent-target.sh"
+# shellcheck source=scripts/e2e/lib/agent-processes.sh
+. "$root/scripts/e2e/lib/agent-processes.sh"
 
 usage() {
   cat <<'EOF'
@@ -41,13 +43,6 @@ EOF
 unknown() {
   echo "UNKNOWN: $*" >&2
   exit 2
-}
-
-writer_of() {
-  awk -v name="$1" '{
-    for (i = 1; i < NF; i++)
-      if ($i == name && substr($(i + 1), 1, 1) == "/") { print $(i + 1); exit }
-  }'
 }
 
 both_run() {
@@ -282,29 +277,6 @@ pod_is_gone() {
   local found
   [ -n "$pod" ] && found=$(cluster get pod "$pod" --ignore-not-found -o name 2>>"$evidence/errors") && [ -z "$found" ]
 }
-
-# An agent and what it starts have the issue and a role in their environment. The launcher of a pod has
-# no role there. The second word is a pattern for a line of the environment that the process must have too.
-# Each listing first finds a process of its own, so that "none" never means "saw nothing".
-# Every user can read the state of a process, so one that was listed once counts until it has ended, also
-# when its environment can no longer be read. Its number with its start time names it, because the
-# number alone can go to another process.
-# shellcheck disable=SC2016
-list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-9]*/environ" || exit 3
-  issue=$1 whose=$2
-  shift 2
-  {
-    grep -slzx -e "LEGION_ISSUE=$issue" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE=" | xargs -r grep -slz -e "$whose"
-    for each; do echo "/proc/${each%:*}/environ $each"; done
-  } | sort -u -k 1,1 |
-  while read -r file known; do
-    each=${file%/environ}
-    state=$(cat "$each/stat" 2>/dev/null) || continue
-    set -- ${state##*) }
-    case $1 in [XZ]) continue ;; esac
-    id=${each#/proc/}:${20}
-    [ "${known:-$id}" != "$id" ] || printf "%s\n" "$id $(tr "\0\n" "  " <"$each/cmdline")"
-  done'
 
 # processes prints the processes of the issue, and which of the given ones still run, each with its
 # number and start time first. A pod that is gone has none.

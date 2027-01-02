@@ -44,9 +44,11 @@ A `refuse` there also cuts the connections that are open.
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
 `--times N` ends the effect after N requests.
+`--seconds N` ends the effect N seconds after the first request that the fault met.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `first`, `last`, `same` and `most`.
+`first` and `last` are the times of the first and the last of these requests, in seconds since 1970.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
@@ -58,19 +60,29 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE replace-pod` orders the replacement of the issue's pod, as the project's controller does (`legion controller replace-pod`), and prints the daemon's answer.
+  Where the controller has a pod, the order comes from there, with the controller's own login.
+  A daemon without `controller: daemon` has no such pod, and gives its operator a login of a controller, which ends the login of the controller before it.
+  The tool asks for one only on a copy of the whole system, since a person can run the controller of another project.
+
 - `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
   It looks again until no process runs, and fails when one still runs after 5 seconds.
   The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
   Nothing lets the processes go on.
 
-- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
+- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report and each declared wait that has no answer, and prints their files.
   It fails when there is none.
 
 - `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
+  It goes to the `dispatch_url` of the daemon's settings, by which the agents send their own reports, so the pass-through sees the pod that sends it.
   The copy has the key, the attempt and the launch of the report, and no report.
   `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
   It has no valid login, so it cannot count.
   The order prints the status of the answer, or null without one.
+
+- `do ISSUE copy-notice WORDS` sends from the pod of the daemon, through the door `envoy`, a copy of the last message about the issue whose reason holds those words, with another key.
+  The copy has no login, so Envoy refuses it where it asks for one.
+  The order prints the status of the answer.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
@@ -119,6 +131,9 @@ Each `read ISSUE WHAT [ROLE]` prints what is there now.
 Times are in Unix seconds.
 
 - `work`: Dispatch's workflow of the issue.
+  The project's default steps can start an implementer before the architect has registered its plan, and the registration ends it.
+  The attempt of that implementer stands in `before_plan`, apart from the others, and `conversation` leaves out its sessions.
+  An implementer that starts without the plan after the plan's first one stands with the others.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
@@ -128,7 +143,7 @@ Times are in Unix seconds.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
 
-- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
+- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, `codex`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.
 
@@ -137,6 +152,7 @@ Times are in Unix seconds.
   A call and its result have one `id`, and the text of a call is its input as JSON.
   In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
   Claude Code's conversation is a file on the disk of the pod.
+  A message of Envoy that came in the middle of a turn is there too, and one that the plugin still holds is not.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
   Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
@@ -145,7 +161,11 @@ Times are in Unix seconds.
   An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
   An answer that was cut off gives no line.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
+  Codex's conversation is its rollout file on the disk of the pod, below `<slot>/codex/sessions`, for the session of the claim.
+  A call of Codex in code mode is `exec` with a script as its input, and the commands of `tools.exec_command` in it give its `command`.
   The conversations of other programs cannot be read.
+
+- `comments`: each comment on the issue, replies left out, that names the session of the role or was delivered to it, as `at`, `text`, and the `state` and the `error` of its last delivery.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 
@@ -169,9 +189,12 @@ Times are in Unix seconds.
 
 - `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
 
+- `comments`: each message of Dispatch to the session of ROLE, as `text` and `state`.
+  `state` is what Dispatch says of its last delivery; it is `failed` when the session was not live for some seconds, and nobody sends that message again.
+
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
-  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
+  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's or Codex's ACP adapter, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.

@@ -5,7 +5,7 @@ It judges what the store refused, what happened to the pod or to the call and wh
 
 Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure|frozen-pod|hung-call|daemon-restart --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
 For `save-failure`, `FILE` asks for work that keeps the implementer busy for at least 15 minutes.
-In the other cases, each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, or `RUN-omp.md` for Oh My Pi, and the script takes it when `--spec-file` is missing.
+In the other cases, each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md`, `RUN-omp.md` for Oh My Pi or `RUN-codex.md` for Codex, and the script takes it when `--spec-file` is missing.
 
 In the case `save-failure`, the store that keeps the agent's conversation outside its pod refuses each write while the agent works.
 It does so for 30 seconds, and nobody may be told of that.
@@ -48,12 +48,23 @@ A call that only takes long must get its answer, and nobody may be told.
 The text of each run makes the agent begin the call.
 A tool call that never returns is for Claude Code a `Read` of a named pipe whose writer stays silent: `Bash` of Claude Code moves a command to the background at its own time limit, so it never hangs.
 For Oh My Pi it is a `bash` command with `pty` and no time limit: its `read` refuses a named pipe, and without `pty` it moves a command to the background after 60 seconds.
-Oh My Pi answers its tool `task` at once, so its text starts the subagent in a cell of the tool `eval` that waits for it: that one call lasts as long as the subagent.
+Codex has no such call: its `exec_command` answers after at most `yield_time_ms`, also while the command still runs, and the agent asks for the rest with `write_stdin` or `wait`.
+So for Codex `tool-call-hangs`, `daemon-down` and `architect-hangs` start a command that never ends, and the agent must go on by itself: no turn may be cancelled, and nobody may be told.
+The launcher cannot see `write_stdin` and `wait`, so the time of such a question counts as a call of the model. The texts for Codex keep each question at 30 seconds, below the limit of a call of the model.
+A conversation of Codex shows the questions as part of the first call: that call has one result, when its command ended, with all that it printed.
+Oh My Pi 19.9 answers its tool `task` at once and moves an `eval` cell to the background after 60 seconds, and its tool `wait` returns after 5 seconds and then after at most 4 minutes.
+So its text starts the subagent with `task` and waits for it in calls of `wait` right after that, and the script judges those calls: none may be cancelled, and one must last longer than the limit of a tool call, or the run says UNKNOWN, since only such a call shows that the launcher gives it the longer limit of a wait.
+Codex does the same with `spawn_agent` and `wait_agent`, and one call of `wait_agent` can last until the subagent ends.
+In `subagent-hangs` the agent of Oh My Pi waits three times and goes on, with its subagent still running.
 Both programs write a result for a cancelled call too, each with a mark of its own, and the script does not take it for an answer.
 A call of the model that never returns, or that takes 3 minutes, is a fault that the staging side plants.
 It stands before the agent starts, and the script says UNKNOWN when no call of the model met it.
 In the run `daemon-down` the daemon stops right after the call began and starts again after the cancel, and the architect must get the notice then.
 `architect-hangs` needs a project where the architect is in `acp_roles`; where it is not, the script exits 3.
+
+The case has two controls, each a patch under [`controls/hung-call/`](../controls/hung-call/) for a build of the launcher.
+With `one-limit.patch` a call that waits gets the limit of a tool call: the wait for the subagent in `slow-subagent` is cancelled after 2 minutes, and the run fails.
+With `no-new-turn.patch` no new turn tells the agent of a cancelled call: the agent of `tool-call-hangs` stays idle, and the run fails.
 
 The case `daemon-restart` has four runs, each with an issue of its own, in which a part of Legion ends while a command of the agent runs.
 Each command of Claude Code takes 4 minutes and has a time limit of its own, which the launcher reads.
@@ -66,11 +77,11 @@ In `pod-ends` the pod is deleted.
 The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 The case does not show the other groups of the check `c-daemon-restart`; [`agent-recovery.sh`](agent-recovery.md) does, and its guide names those that have no script yet.
 
-`hung-call` and `daemon-restart` need `--program omp` or `--program claude-code`, because only their conversations can be read.
+`hung-call` and `daemon-restart` need `--program omp`, `--program claude-code` or `--program codex`, because only their conversations can be read.
 `frozen-pod` needs `--program claude-code`, because it has no texts for Oh My Pi.
 `AGENT_STAGING` is the absolute path of the staging side of these three cases, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout` and `no-daemon` end the daemon of the whole project, so run them alone.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those four.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those four.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.

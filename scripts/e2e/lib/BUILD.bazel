@@ -442,14 +442,14 @@ bun_test(
     name = "bun_test_github_standin",
     size = "small",
     srcs = ["github-standin.test.ts"],
-    bun_args = ["scripts/e2e/lib/github-standin.test.ts"],
+    bun_args = [
+        "--timeout=30000",
+        "scripts/e2e/lib/github-standin.test.ts",
+    ],
     data = ["github-standin.ts"],
     directory = "",
     script = None,
-    tools = [
-        "gh",
-        "git",
-    ],
+    tools = ["gh"],
 )
 
 bun_test(
