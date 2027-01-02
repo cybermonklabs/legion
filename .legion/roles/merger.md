@@ -73,15 +73,18 @@
   A read of it that has not passed, such as a failed, pending or `action_required` run, or a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
   If a GitHub request fails, wait as below and retry the read on the next wake.
   Send a missing required review to the reviewer, or to the architect where only a person can give it.
-  A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
-  Follow “Diagnosis” and “Return” for a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it`, or the line `This unit is held until a new head.`
-  Read the staging run named in that comment.
+  A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line, and a `Staging commit:` line where the bot built one.
+  In land mode Dispatch also delivers the comment to you, as the merger of this pull request, when the departure needs a new head.
+  Act on it in the same way whether it came as a delivery or you read it in the comments. A comment that says `The merge bot is in stage mode` needs nothing from you.
+  For a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it` or `the staging run did not prove a check`, or the line `This unit is held until a new head.`, follow “Diagnosis”, repair the change and push a new head: the bot tests it in a later group.
+  Do not close the pull request, make it a draft, take it off this route or end your task for it.
+  Read the staging run and the staging commit named in that comment.
   Leave its jobs as they ran.
   If diagnosis shows that the change did not cause the failure, tell the architect once with the comment, then wait as below.
   At each end of that wait, read the comments again, and tell the architect again only if a comment names a different cause or a new head.
-  For `Reason: it conflicts with main`, resolve the conflict once `git merge-tree` of the head onto `main`’s tip shows it.
+  For `Reason: it conflicts with main`, resolve the conflict once `git merge-tree` of the head onto `main`’s tip shows it, and push the new head.
   If it shows none and no staging still holds the pull requests before it, tell the architect once with the comment.
-  For `Reason: this stacked pull request does not include its current lower layer`, merge that lower layer as the base.
+  For `Reason: this stacked pull request does not include its current lower layer`, merge that lower layer as the base and push the new head.
   A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
   If the work stays with the merger, wait once on Dispatch’s merge bot and the head, and end the turn.
   On each wake, read the issue comments again while the pull request is open.

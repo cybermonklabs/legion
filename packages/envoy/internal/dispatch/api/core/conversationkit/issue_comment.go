@@ -24,6 +24,19 @@ type PreparedIssueComment struct {
 	index   writequeue.Step
 	changes model.ReferenceChanges
 	people  []string
+	attempt core.AttemptDelivery
+}
+
+// DeliverTo adds a mention that delivers the prepared comment to target in mode.
+// The attempt applies to every delivery of the comment, and is made when the comment is, unless it
+// says otherwise. A system author can use this delivery.
+func (prepared *PreparedIssueComment) DeliverTo(target, mode string, attempt core.AttemptDelivery) {
+	prepared.comment.Mentions = append(prepared.comment.Mentions, MentionForTarget(target, mode))
+	if attempt.CreatedAt == nil {
+		createdAt := prepared.comment.CreatedAt
+		attempt.CreatedAt = &createdAt
+	}
+	prepared.attempt = attempt
 }
 
 func (prepared *PreparedIssueComment) mention() threads.Write {
@@ -117,7 +130,27 @@ func (s *Server) QueuePreparedIssueComment(
 	if err := queue.Queue(prepared.index); err != nil {
 		return nil, "", err
 	}
+	for _, mention := range comment.Mentions {
+		if err := core.QueueExec(queue, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, $2, $3, $4)`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+			return nil, "", err
+		}
+		var attempt model.CommentDelivery
+		if err := QueueMentionAttempt(queue, comment.ID, mention, prepared.attempt, &attempt); err != nil {
+			return nil, "", err
+		}
+	}
 	created, err := s.QueueCommentCreated(ctx, tx, queue, core.OwnerOf(comment.IssueKey, comment.ArtifactID), &comment, "",
-		CommentThreadTarget{}, "", prepared.changes, CommentResolution{}, stored, prepared.reads)
-	return created, comment.Body, err
+		CommentThreadTarget{}, "", prepared.changes, CommentResolution{Mentions: comment.Mentions}, stored, prepared.reads)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(comment.Mentions) > 0 {
+		var intents []string
+		if err := QueueMentionIntents(queue, comment, comment.Mentions, prepared.attempt, &intents); err != nil {
+			return nil, "", err
+		}
+	}
+	return created, comment.Body, nil
 }

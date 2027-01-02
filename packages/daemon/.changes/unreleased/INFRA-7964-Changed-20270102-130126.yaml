@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The merger role says what to do with a merge bot comment that Dispatch delivers to the merger: the comment says that the head left a staging, why, and, where the bot built a staging, its commit and run. On the merge bot route the merger repairs the change in its workspace and pushes a new head, which the bot tests in a later group. It does not close the pull request, make it a draft, take it off the route or end its task. If the change did not cause the failure, it sends the comment's link to the architect.
+time: 2027-01-02T13:01:26Z
+custom:
+  Issue: INFRA-7964
