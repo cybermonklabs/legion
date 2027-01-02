@@ -1,6 +1,6 @@
 # sign-in-waves.sh
 
-Tools: `go`, `git`, `python3`, `tar`, `sha256sum`.
+Tools: `go`, `git`, `python3`, `tar`, `sha256sum`, and with `--commit-us` also `cc` and `taskset`, and `curl` where `PGBIN` is not set.
 
 After a restart of the NATS hub, every agent session signs in again at once.
 This script measures such a wave: how late the last session is in, and how many the auth service (`cipherd`) refuses at first.
@@ -42,6 +42,12 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
   The pools for the hold and for the ended rights keep their own sizes.
   With `--processors` the default is 8, which is what a pool takes by itself on a machine with eight processors.
   A limit on a process's processors does not change that number.
+  The run ends before the first wave where all processes together can open more connections than the PostgreSQL server takes.
+
+- `--commit-us` is how many microseconds one commit takes on production's database server, or 0 where nobody knows it.
+  Measure it as the driver does: the middle one of 1,000 inserts of one row, one after another.
+  Leave out what the network adds, since the run has none.
+  With it the script starts a PostgreSQL server of its own ("The disk").
 
 - `--compile-only` builds everything and measures nothing.
 
@@ -70,6 +76,32 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 - Each round of the plan `stops` also has a wave `again` on `main`.
 
 Without the three options each side has two processes without a limit.
+
+## The disk
+
+How long a wave takes depends on how long the disk takes for one commit, and a build machine's disk can be faster than production's, and change from run to run.
+With `--commit-us` the script starts a PostgreSQL server of its own, in which one commit takes at least the named time, and never less than 600 µs:
+
+- A write of the log that the disk ends sooner waits until its shortest time is over.
+  A write that takes longer waits no more.
+
+- The shortest time is not lowered where the disk itself is slower than that, since it can be fast again in the same round.
+  With the shortest rest of a commit in the run so far it makes 30 µs more than the named time.
+  So a commit takes that time also where the disk ends its write at once, and where the rest gets a little shorter later.
+
+- The driver measures a commit before each round, and sets that shortest time until a commit takes 30 to 90 µs more than wanted.
+  So the time holds where the disk gets a little faster during a round.
+  It measures once more at the end.
+  A commit is an insert of one row, 1,000 of them one after another, and the middle one of their times counts.
+
+- The server has eight processors of its own, in whole cores, and the driver, the hubs and the processes have all others, up to the limit of the pod.
+  So the run needs as many processors more, and no other server:
+  `LEGION_TEST_PG_DSN` is not read.
+
+- The server runs with the settings of the test service and with safe writes.
+  Its programs are those in the directory `PGBIN`, or else the ones that `//bazel/postgres` pins, which the script downloads.
+
+Without `--commit-us` the run takes the server of `LEGION_TEST_PG_DSN` with the disk that it has.
 
 ## The sides
 
@@ -109,8 +141,13 @@ A wave `again` shows how long a real return takes, where the others compare two 
 - Nobody can name a path while the sessions fetch their tokens, as in an outage of the login's database, so each token says `try_again`.
   The driver locks the table `session_paths` for that time.
 
+- It begins harder than a real return, so its times are rather too long.
+  Every session dials and asks for a token at the same moment and with its shortest waits.
+  After a real outage most sessions are at their longer waits, and so they come spread over time.
+
 - Then the paths are there again, and the wave begins.
-  Each session gets a second token from the auth service and signs in.
+  Each session asks the auth service for a second token and dials the hub beside that.
+  The hub refuses it until it has that token, and then it dials at once.
 
 - A session that the hub refuses waits as the TypeScript client does: 2 to 4 seconds, twice as long each time, and 10 to 20 at most.
   The wait counts from the start of its last try.
@@ -123,6 +160,9 @@ A wave `again` shows how long a real return takes, where the others compare two 
 - A token request that brings no usable token is repeated after 30 seconds while the session holds a token that still stands.
   Without one it is repeated after 7.5 to 15 seconds, then twice as long each time, and after 30 to 60 at most.
   It waits longer where the auth service asks for that.
+
+- Every token stands for an hour, so no session needs another one because its own is about to end.
+  Where a token stands for a shorter time than the return takes, real sessions ask for more tokens than here.
 
 - The wave may take ten minutes and always leaves its record, also where sessions are still out.
   Any other wave ends the run after five minutes.
@@ -164,7 +204,7 @@ The table shows the ratio also without these waves.
 Where the two ratios fall on different sides of 1.2, nothing is decided, and the run fails.
 
 The second table says what the processes used, and it judges nothing.
-For each process, and for the pod that holds the driver, the hubs and the processes, it counts two kinds of seconds in which sessions were still out.
+For each process, and for the pod that holds the driver, the hubs and the processes, without a PostgreSQL server of the script's own, it counts two kinds of seconds in which sessions were still out.
 In `full_s` it used nine tenths of its processors or more, and in `idle_s` less than a quarter.
 `refused_full` and `refused_idle` are the refusals of the whole side in these seconds.
 `highest` is the largest share of its processors that it used in one second, and shows a process that was nearly full.
@@ -172,7 +212,15 @@ A last part of less than half a second does not count there.
 Processes that are full at first and idle later are the limit all the same, since whoever they refuse at first waits up to 20 seconds.
 A pod that is full takes processors from the processes, so its run needs more of them.
 
-Only a run of `stops` with 21,700 sessions and at least five rounds qualifies.
+Only a run of `stops` with 21,700 sessions and at least five rounds qualifies, and only where its commits are like production's:
+
+- `--commit-us` named production's time.
+
+- A commit was measured before each round and at the end, each round has its shortest time of a write, and none took less than the wanted time, at the start or the end of a round.
+
+- The lowest of these times and the shortest rest of a commit beside its write (`beside_us`) in the whole run are together no less than the wanted time, also where the disk was slower at that moment.
+
+Where the disk is slower than wanted, the run still counts, and a line says how long its commits took.
 
 The judge also takes the events of an earlier run, without a new one:
 
@@ -187,10 +235,16 @@ It writes the verdict into the second file, prints the table and each missed lim
 - `events.jsonl` has one line for each wave, with the refusals by what the client was told and by the auth service's own reason.
   `connection_cut` is the state of the cut that each process logged, and `ended_rows` the rows of each table of ended pods and accounts right before the wave.
   `seconds` has one entry for each second from the start of the wave until the last session was in: how many were in, how many were refused in it, and the processor time in ms of each process and of the pod.
-  A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token, and when the last session had its first new token.
+  A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many refusals met a session whose token named no path (`refused_without_a_path`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token, and when the last token came.
   A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
+
+  With `--commit-us` a line `commit` before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit, the write in it and the rest of it take since (`one_commit_us`, `write_us`, `beside_us`).
+  The rest is the time of a commit less its own write, and the middle one of all commits that made one write of their own.
+  `settled` says whether that is 30 to 90 µs more than wanted.
+  Where it is not and a write takes clearly longer than `floor_us`, the disk was the slow part.
+  The last one stands at the end of the run.
 
   The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, the connections of a pool, and the client's waits at the hub and for a token.
 
@@ -198,5 +252,5 @@ It writes the verdict into the second file, prints the table and each missed lim
 
 - `commits` and `binaries` name what was measured.
 
-- `driver.log` and one log for each process say the rest.
+- `driver.log`, one log for each process, and `postgres.log` of the script's own server say the rest.
   The requests that give the sessions their tokens are not in it.

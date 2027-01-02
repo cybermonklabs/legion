@@ -648,7 +648,7 @@ func main() {
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
 		deps.LetsIn = cfg.NATS.PathsLetIn
-		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
+		service, err := startFirst(ctx, cfg.NATS, deps, paths.standing(paths.store.Stored))
 		fatal(err)
 		callout.today.Store(service)
 		if cfg.NATS.NativeURLs != nil {

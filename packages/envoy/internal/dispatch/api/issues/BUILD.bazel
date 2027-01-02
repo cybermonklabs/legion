@@ -210,6 +210,7 @@ go_library(
         "timeline_estimates.go",
         "timeline_outputs.go",
         "timeline_outside_writes.go",
+        "timeline_under_way.go",
         "timeline_write_types.go",
         "v2_issues.go",
         "v2_logs.go",

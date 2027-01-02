@@ -559,9 +559,7 @@ describe("a command that names the count its content was made at", () => {
       command: "edit-ask",
       tool: "dispatch_edit_ask",
       args: { ask: BLOCK_ASK, question: "Which window, now?" },
-      // The reword reads the ask, whose stored question an older server needs carried, but no
-      // document text for a newer count.
-      reads: [`GET /api/v1/asks/${BLOCK_ASK}`],
+      reads: [],
       write: `PATCH /api/v2/asks/${BLOCK_ASK}`,
     },
   ])("$command with the earlier count sends it and reads nothing for it", async (row) => {

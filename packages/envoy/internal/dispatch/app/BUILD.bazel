@@ -25,11 +25,13 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/routes",
     ],
 )
 
@@ -43,6 +45,7 @@ go_test(
         "document_members_test.go",
         "dry_run_test.go",
         "huma_test.go",
+        "internal_operations_test.go",
         "list_page_test.go",
         "main_test.go",
         "modules_test.go",
@@ -55,6 +58,7 @@ go_test(
         "scratch_rig_test.go",
         "scratch_write_test.go",
         "sets_test.go",
+        "shared_keys_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
@@ -68,6 +72,8 @@ go_test(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",

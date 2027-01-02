@@ -5,9 +5,6 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 interface PreloadNames {
   readonly BUN_OPTIONS: string | null;
   readonly LEGION_NOT_DUMPABLE_PARENT: string | null;
-  readonly LEGION_LAUNCHED_AGENT: string | null;
-  readonly LEGION_LAUNCH_REPORT_FD: string | null;
-  readonly LEGION_LAUNCH_DATA_FD: string | null;
 }
 
 interface EchoChild {
@@ -49,9 +46,6 @@ function names(read: (name: string) => string | undefined): PreloadNames {
   return {
     BUN_OPTIONS: read("BUN_OPTIONS") ?? null,
     LEGION_NOT_DUMPABLE_PARENT: read("LEGION_NOT_DUMPABLE_PARENT") ?? null,
-    LEGION_LAUNCHED_AGENT: read("LEGION_LAUNCHED_AGENT") ?? null,
-    LEGION_LAUNCH_REPORT_FD: read("LEGION_LAUNCH_REPORT_FD") ?? null,
-    LEGION_LAUNCH_DATA_FD: read("LEGION_LAUNCH_DATA_FD") ?? null,
   };
 }
 

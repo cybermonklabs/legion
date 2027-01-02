@@ -150,6 +150,9 @@ func seedCreditedPullRequest(t *testing.T, pool *store.Pool, number int) {
 		deliveryRepo, number, issue, sourceTitleBody); err != nil {
 		t.Fatalf("credit #%d to %s: %v", number, issue, err)
 	}
+	if err := (&store.Store{Pool: pool}).SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatalf("settle the claims of #%d: %v", number, err)
+	}
 	clearMarksOf(t, pool, issue)
 }
 

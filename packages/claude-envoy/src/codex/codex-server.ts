@@ -446,6 +446,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   check: SESSION_COMMAND,
+  "check-in": SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
   config: SESSION_COMMAND,

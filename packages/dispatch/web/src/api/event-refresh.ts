@@ -934,6 +934,20 @@ function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarg
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
 }
 
+const PRIORITY_ISSUES_LIST = ["priority-issues", "list"];
+
+function listsIssue(key: string): (data: unknown) => boolean {
+  return (data) =>
+    ((data as { issues?: readonly { key: string }[] } | undefined)?.issues ?? []).some(
+      (issue) => issue.key === key
+    );
+}
+
+function listIsCut(data: unknown): boolean {
+  const read = data as { issues?: readonly unknown[]; total?: number } | undefined;
+  return (read?.total ?? 0) > (read?.issues?.length ?? 0);
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -1072,6 +1086,23 @@ function issueWriteTargets(
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
   } else if (moved("rank")) {
     targets.push({ queryKey: ["issues", "advances"] });
+  }
+  const priority = payloadStrings(event, "labels")?.includes("priority");
+  const shown = closed || moved("rank") || moved("title") || moved("status") || moved("closed_at");
+  if (created ? priority !== false : moved("labels") && priority === undefined) {
+    targets.push({ queryKey: PRIORITY_ISSUES_LIST });
+  } else if (moved("labels") || shown) {
+    targets.push({
+      queryKey: PRIORITY_ISSUES_LIST,
+      when: (data) => {
+        const listed = listsIssue(key)(data);
+        return (
+          (moved("labels") && listed !== priority) ||
+          (shown && listed) ||
+          (moved("rank") && priority === true && listIsCut(data))
+        );
+      },
+    });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1493,6 +1524,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 
 export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
+  { queryKey: ["priority-issues"], discardData: true },
   {
     queryKey: ["issues", "project"],
     matchesKey: (key) => key[3] === "done" || key[3] === "count",
@@ -1784,7 +1816,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
-        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
+        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)),
+        {
+          queryKey: ["priority-issues", "members"],
+          when: (data) => data instanceof Map && data.has(key),
+        }
       );
     }
     return targets;

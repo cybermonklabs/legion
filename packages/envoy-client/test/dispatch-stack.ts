@@ -31,10 +31,6 @@ export interface DispatchStack {
   readonly token: string;
   readonly log: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
-  // Stops the first server and starts the one that checkout builds on the same database, home and
-  // token, as a deploy does: the new server migrates the database as it starts. url, log and
-  // stopFirst then name the new server.
-  upgrade(checkout: string): Promise<void>;
   startProcess(process: DispatchProcessOptions): Promise<DispatchProcess>;
   stopFirst(): Promise<void>;
   stop(): Promise<void>;
@@ -172,14 +168,11 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     server: string,
     directory: string,
     identity: DispatchIdentity | undefined,
-    env: Readonly<Record<string, string>>,
-    // upgraded names the checkout that built server, where that is not root, and the file name
-    // of its log.
-    upgraded?: { readonly checkout: string; readonly log: string }
+    env: Readonly<Record<string, string>>
   ): Promise<{ readonly child: Subprocess; readonly url: string; readonly log: string }> => {
     const home = path.join(directory, "home");
     mkdirSync(home, { recursive: true });
-    const log = path.join(directory, upgraded?.log ?? "dispatch.log");
+    const log = path.join(directory, "dispatch.log");
     const started = await startOnHeldPort(
       "dispatch",
       "DISPATCH_LISTEN_FD",
@@ -191,10 +184,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           databaseUrl: database.url,
           token,
           port,
-          webDist:
-            upgraded === undefined
-              ? webDist
-              : path.join(upgraded.checkout, "packages", "dispatch", "web", "dist"),
+          webDist,
           identity,
           natsUrl: options.natsUrl,
         });
@@ -208,7 +198,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         }
         return {
           command: [server],
-          cwd: upgraded === undefined ? module : path.join(upgraded.checkout, "packages", "envoy"),
+          cwd: module,
           env: settings,
           log,
         };
@@ -245,31 +235,13 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       }));
     options.signal?.throwIfAborted();
-    let first = await serve(server, work, options.identity, options.env ?? {});
+    const first = await serve(server, work, options.identity, options.env ?? {});
     let processes = 0;
-    let upgrades = 0;
     return {
-      get url() {
-        return first.url;
-      },
+      url: first.url,
       token,
-      get log() {
-        return first.log;
-      },
+      log: first.log,
       readDatabase: withDatabase,
-      async upgrade(checkout: string): Promise<void> {
-        upgrades += 1;
-        const next = await buildDispatchServer({
-          bin: path.join(work, `bin-${upgrades}`),
-          checkout,
-          ...(options.signal === undefined ? {} : { signal: options.signal }),
-        });
-        await stopChild(first.child);
-        first = await serve(next, work, options.identity, options.env ?? {}, {
-          checkout,
-          log: `dispatch-${upgrades}.log`,
-        });
-      },
       async startProcess(added: DispatchProcessOptions): Promise<DispatchProcess> {
         processes += 1;
         const started = await serve(

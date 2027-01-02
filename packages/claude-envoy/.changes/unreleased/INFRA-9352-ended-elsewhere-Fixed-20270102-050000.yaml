@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Where one Claude Code or Codex session runs in two processes, `envoy_subscribe` now refuses a topic that the other one ended before the answer, and says so. Until now it answered that the topic is followed.'
+time: 2027-01-02T05:00:00.000000000Z
+custom:
+    Issue: INFRA-9352
