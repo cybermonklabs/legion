@@ -48,6 +48,11 @@ type scopeStopKey struct {
 	podUID string
 }
 
+type panePeer struct {
+	pane        runtime.TmuxLocator
+	incarnation string
+}
+
 type Session struct {
 	owner            *Launchers
 	Token            claim.Token
@@ -68,6 +73,7 @@ type Session struct {
 	orders           []string
 	sequence         uint64
 	scopeStop        bool
+	panePeer         *panePeer
 
 	LeakCheckTag       string
 	LeakCheckInstalled atomic.Bool
@@ -96,22 +102,33 @@ func New(agentRuns AgentRuns, podReport func(session *Session, report shimwire.F
 }
 
 func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
-	return d.accept(token, issue, keptSince, hello, false)
+	return d.accept(token, issue, keptSince, hello, false, nil)
 }
 
 // AcceptScopeStop connects a launcher for an outstanding task scope stop.
 func (d *Launchers) AcceptScopeStop(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
-	return d.accept(token, issue, keptSince, shimwire.LauncherHello{LauncherID: hello.LauncherID, PodUID: hello.PodUID}, true)
+	return d.accept(token, issue, keptSince, hello, true, nil)
 }
 
-func (d *Launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello, scopeStop bool) *Session {
+// AcceptPane registers the connection whose Unix peer the tmux runtime verified against loc.
+func (d *Launchers) AcceptPane(loc runtime.Locator, hello shimwire.LauncherHello, scopeStop bool) *Session {
+	issue, _ := loc.Claim.Issue()
+	return d.accept(loc.Claim, issue, time.Time{}, hello, scopeStop, &panePeer{
+		pane: *loc.Tmux, incarnation: loc.Incarnation,
+	})
+}
+
+func (d *Launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello, scopeStop bool, peer *panePeer) *Session {
+	if scopeStop {
+		hello = shimwire.LauncherHello{LauncherID: hello.LauncherID, PodUID: hello.PodUID}
+	}
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		connectionID: rand.Text(), ready: make(chan struct{}), waiters: map[string]chan launcherReply{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
 		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
 		taskStart: hello.DispatchTaskStart, EnvoyProgram: hello.EnvoyProgram,
-		orders: hello.Orders, scopeStop: scopeStop}
+		orders: hello.Orders, scopeStop: scopeStop, panePeer: peer}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
 	var old *Session
@@ -297,7 +314,10 @@ func (d *Launchers) forPod(token claim.Token, podUID string) *Session {
 }
 
 func (d *Launchers) State(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
-	session := d.forPod(token, podUID)
+	return d.forPod(token, podUID).stateSnapshot()
+}
+
+func (session *Session) stateSnapshot() (shimwire.LauncherState, bool) {
 	if session == nil {
 		return shimwire.LauncherState{}, false
 	}
@@ -312,6 +332,21 @@ func (d *Launchers) State(token claim.Token, podUID string) (shimwire.LauncherSt
 		return shimwire.LauncherState{}, false
 	}
 	return session.state, true
+}
+
+func (s *Session) matchesPane(loc runtime.Locator) bool {
+	return s != nil && s.panePeer != nil && loc.Runtime == runtime.RuntimeTmux && loc.Tmux != nil &&
+		loc.Claim == s.Token && loc.Incarnation == s.panePeer.incarnation && *loc.Tmux == s.panePeer.pane
+}
+
+// PaneScopeEnded accepts an exit receipt from the one session bound to the saved pane process.
+func (d *Launchers) PaneScopeEnded(loc runtime.Locator) bool {
+	session := d.forPod(loc.Claim, loc.LauncherID())
+	if !session.matchesPane(loc) {
+		return false
+	}
+	state, connected := session.stateSnapshot()
+	return connected && state.LastExit != nil && state.LastExit.Generation == loc.Tmux.Generation && state.LastExit.ScopeEnded
 }
 
 func (s *Session) ConnectionIdentity() runtime.LauncherConnection {
@@ -647,6 +682,32 @@ func (d *Launchers) Stop(ctx context.Context, token claim.Token, podUID string, 
 // When awaiting ends while ctx is live, it still sends the stop through the pod's current launcher if that launcher has told its state.
 func (d *Launchers) StopAwaiting(awaiting, ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
 	answer, session, err := d.request(awaiting, ctx, token, podUID, command, command.ID)
+	return finishStop(token, command, answer, session, err)
+}
+
+// AwaitPane returns the ready connection bound to the given saved pane process.
+func (d *Launchers) AwaitPane(ctx context.Context, loc runtime.Locator) (*Session, error) {
+	session, err := d.Await(ctx, loc.Claim, loc.LauncherID())
+	if err != nil {
+		return nil, err
+	}
+	if !session.matchesPane(loc) {
+		return nil, errors.New("the launcher connection does not belong to the recorded pane process")
+	}
+	return session, nil
+}
+
+// StopPane requests the receipt on the same session that was verified against loc.
+func (d *Launchers) StopPane(ctx context.Context, loc runtime.Locator, command shimwire.LauncherStop) error {
+	session, err := d.AwaitPane(ctx, loc)
+	if err != nil {
+		return err
+	}
+	answer, replied, err := d.RequestSession(ctx, session, command, command.ID)
+	return finishStop(loc.Claim, command, answer, replied, err)
+}
+
+func finishStop(token claim.Token, command shimwire.LauncherStop, answer shimwire.Frame, session *Session, err error) error {
 	if err != nil {
 		return err
 	}

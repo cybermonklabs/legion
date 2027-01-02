@@ -32,6 +32,11 @@ type HelloResolver func(bootToken string) (c claim.Token, generation uint64, sta
 
 type LauncherResolver func(shimwire.LauncherHello) (LauncherHandler, shimwire.LauncherHelloAck, string)
 
+// LocalLauncherResolver receives the process ID supplied by the kernel for this Unix connection.
+type LocalLauncherResolver func(context.Context, shimwire.LauncherHello, int) (LauncherHandler, shimwire.LauncherHelloAck, string)
+
+type launcherResolver func(context.Context, shimwire.LauncherHello, net.Conn) (LauncherHandler, shimwire.LauncherHelloAck, string)
+
 type LauncherHandler interface {
 	ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
 }
@@ -55,7 +60,7 @@ type Listener struct {
 	ln                net.Listener
 	resolve           HelloResolver
 	resolveScopeStop  HelloResolver
-	launcher          LauncherResolver
+	launcher          launcherResolver
 	timeout           time.Duration
 	log               *slog.Logger
 	events            *eventQueue
@@ -174,6 +179,27 @@ func (l *Listener) Pass() <-chan struct{} {
 }
 
 func (l *Listener) SetLauncherResolver(resolver LauncherResolver) {
+	if resolver == nil {
+		l.setLauncherResolver(nil)
+		return
+	}
+	l.setLauncherResolver(func(_ context.Context, hello shimwire.LauncherHello, _ net.Conn) (LauncherHandler, shimwire.LauncherHelloAck, string) {
+		return resolver(hello)
+	})
+}
+
+// SetLocalLauncherResolver admits launchers only over a Unix socket with kernel peer credentials.
+func (l *Listener) SetLocalLauncherResolver(resolver LocalLauncherResolver) {
+	l.setLauncherResolver(func(ctx context.Context, hello shimwire.LauncherHello, nc net.Conn) (LauncherHandler, shimwire.LauncherHelloAck, string) {
+		pid, err := unixPeerPID(nc)
+		if err != nil {
+			return nil, shimwire.LauncherHelloAck{}, err.Error()
+		}
+		return resolver(ctx, hello, pid)
+	})
+}
+
+func (l *Listener) setLauncherResolver(resolver launcherResolver) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -385,7 +411,9 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		if resolver == nil {
 			return nil, nil, reason
 		}
-		handler, ack, reason := resolver(launcherHello)
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		handler, ack, reason := resolver(ctx, launcherHello, nc)
+		cancel()
 		if handler == nil {
 			if reason == "" {
 				reason = "launcher refused"
@@ -443,7 +471,7 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 	return conn, nil, reason
 }
 
-func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, string) {
+func (l *Listener) awaitLauncherResolver(deadline time.Time) (launcherResolver, string) {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
