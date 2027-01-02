@@ -559,7 +559,7 @@ func TestATaskThatNamesNoLeaseDropsAStepThatNoSendReached(t *testing.T) {
 func TestAMessageThatARelaunchSendsAgainTakesTheNewStartsGitHubLease(t *testing.T) {
 	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
 	c := queuedClaim()
-	c.Token, c.Role = "legion-LEGION-209-fuzzer", "fuzzer"
+	c.Token, c.Role = "legion-legion-legion-209-fuzzer", "fuzzer"
 	h := githubRoleHarnessOf(t, c, "implementer", broker, peer, func(context.Context, string, claim.Role) (string, error) {
 		return "the lease of a read", nil
 	})
