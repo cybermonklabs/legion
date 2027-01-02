@@ -14,7 +14,6 @@ import type {
   MessageRead,
   OpenAsk,
   OpenAsksResponse,
-  PostHistoryRead,
 } from "@legion/contracts";
 import {
   actorActText,
@@ -22,6 +21,7 @@ import {
   failedSendText,
   POST_HISTORY_PAGE_LIMIT,
 } from "@legion/contracts";
+import type { PostCorrectionsV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "../ask-answer";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
@@ -267,12 +267,12 @@ export function postHistorySummary(
   kind: "Comment" | "Message",
   ref: string,
   id: string,
-  read: PostHistoryRead
+  read: PostCorrectionsV2
 ): string {
-  const entries = read.entries ?? [];
+  const entries = read.items ?? [];
   const deleted = read.deleted_at != null;
   const oldest = entries.at(-1);
-  const route = `/api/v1/${kind === "Comment" ? "comments" : "messages"}/${id}/history`;
+  const route = `/api/v2/${kind === "Comment" ? "comments" : "messages"}/${id}/corrections`;
   return [
     `${kind} history: ${ref}`,
     ...(read.deleted_at == null ? [] : [deletedMark(read.deleted_at, read.deleted_by)]),
@@ -285,7 +285,7 @@ export function postHistorySummary(
     ...(entries.length < POST_HISTORY_PAGE_LIMIT || oldest === undefined
       ? []
       : [
-          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${route}?before=${oldest.edited_at} reads any older rows.`,
+          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${route}?before=${oldest.edited_at},${oldest.id} reads any older rows.`,
         ]),
   ].join("\n");
 }

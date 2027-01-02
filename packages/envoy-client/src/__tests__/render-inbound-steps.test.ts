@@ -977,7 +977,7 @@ describe("dispatchCutBody", () => {
         eventOf("comment.created", { id: "c-4", body: "First", body_truncated: true })
       )
     ).toEqual({
-      bodyNote: "the body is its first part only; read it whole with GET /api/v1/comments/c-4",
+      bodyNote: "the body is its first part only; read it whole with GET /api/v2/comments/c-4",
       cutItem: { resource: "comment", id: "c-4", issueKey: "DSP-1" },
     });
   });
@@ -989,7 +989,7 @@ describe("dispatchCutBody", () => {
       )
     ).toEqual({
       bodyNote:
-        "this event carries no body: it was too large for the bus; read it whole with GET /api/v1/messages/m-1",
+        "this event carries no body: it was too large for the bus; read it whole with GET /api/v2/messages/m-1",
       cutItem: { resource: "message", id: "m-1", issueKey: null },
     });
   });
@@ -1018,7 +1018,7 @@ describe("dispatchCutBody", () => {
         mark
       )
     ).toEqual({
-      bodyNote: "the body is its first part only; read it whole with GET /api/v1/comments/c-4",
+      bodyNote: "the body is its first part only; read it whole with GET /api/v2/comments/c-4",
       cutItem: { resource: "comment", id: "c-4", issueKey: "DSP-1" },
     });
   });
@@ -1126,7 +1126,7 @@ describe("dispatchEventCard", () => {
 
     expect(card.card.owner).toBe("CORE / spec");
     expect(card.bodyNote).toBe(
-      "the body is its first part only; read it whole with GET /api/v1/comments/c-4"
+      "the body is its first part only; read it whole with GET /api/v2/comments/c-4"
     );
     expect(card.cutItem).toEqual({ resource: "comment", id: "c-4", issueKey: null });
     expect(card.pictures).toEqual([shot]);
@@ -1414,7 +1414,7 @@ describe("inboundCardRecord", () => {
     expect(record).toMatchObject({
       re: "dispatch://DSP-1/message/message-1",
       dispatch: event.card,
-      body_note: "the body is its first part only; read it whole with GET /api/v1/messages/m-2",
+      body_note: "the body is its first part only; read it whole with GET /api/v2/messages/m-2",
     });
     expect(record).not.toHaveProperty("summary");
   });

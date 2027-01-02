@@ -164,8 +164,12 @@ test("a comment whose deliveries were not asked for has none, not an empty list"
 
 describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolved }) => {
   test("is the same comment from each read", async () => {
-    const thread = answering({ comment, replies: [reply], replaced_session: "ses_before" });
-    const list = answering([comment, reply]);
+    const thread = answering({
+      ...comment,
+      replies: [reply],
+      replaced_session: "ses_before",
+    });
+    const list = answering({ items: [comment, reply], total: 2 });
 
     expect(await thread.client.getComment(ID)).toEqual({
       comment: flat,
@@ -220,7 +224,7 @@ describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolve
       { reply_to: ID, body: "The first." },
       (method) =>
         method === "GET"
-          ? Response.json({ comment, replies: [] })
+          ? Response.json({ ...comment, replies: [] })
           : Response.json({ ...reply, author: actor, body: "The first." }, { status: 201 })
     );
 
@@ -256,7 +260,7 @@ describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolve
     };
     const { text } = await run("dispatch_resolve_comment", { comment: ID }, (method) =>
       method === "GET"
-        ? Response.json({ comment: decided, replies: [] })
+        ? Response.json({ ...decided, replies: [] })
         : Response.json({ code: "ALREADY_ACTIONED", error: "decided before" }, { status: 409 })
     );
 

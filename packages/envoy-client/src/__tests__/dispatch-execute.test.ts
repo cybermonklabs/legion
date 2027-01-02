@@ -376,8 +376,7 @@ async function createIssueWithComponents(
   return { result, requests };
 }
 
-const unsentThread = (id: string): Response =>
-  response({ message: { id, deliveries: [] }, replies: [] });
+const unsentThread = (id: string): Response => response({ id, deliveries: [], replies: [] });
 
 describe("executeDispatchTool", () => {
   test("prefills an omitted issue from LEGION_ISSUE using the cwd repository", async () => {
@@ -1447,17 +1446,15 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/messages/message-42") {
+      if (target.pathname === "/api/v2/messages/message-42") {
         return response({
-          message: {
-            id: "message-42",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "writer-1" },
-            body: `Plan.\n\n${long}`,
-            in_reply_to: null,
-            created_at: "2026-09-09T00:00:00Z",
-            reply_block: null,
-          },
+          id: "message-42",
+          issue_key: "DSP-42",
+          author: { kind: "session", id: "writer-1" },
+          body: `Plan.\n\n${long}`,
+          in_reply_to: null,
+          created_at: "2026-09-09T00:00:00Z",
+          reply_block: null,
           replies: [
             {
               id: "message-43",
@@ -1521,7 +1518,7 @@ describe("executeDispatchTool", () => {
         path: `${target.pathname}${target.search}`,
         body: init?.body === undefined ? undefined : JSON.parse(init.body as string),
       });
-      if (target.pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (target.pathname === `/api/v2/messages/${parent}`) return unsentThread(parent);
       if (target.pathname === `/api/v1/messages/${parent}/reply`) {
         return response({
           id: "reply-1",
@@ -1555,7 +1552,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(calls).toMatchObject([
-      { method: "GET", path: `/api/v1/messages/${parent}?session=ses_reader` },
+      { method: "GET", path: `/api/v2/messages/${parent}?session=ses_reader` },
       {
         method: "POST",
         path: `/api/v1/messages/${parent}/reply?follow_up=true`,
@@ -1650,7 +1647,7 @@ describe("executeDispatchTool", () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname === `/api/v2/messages/${parent}`) return unsentThread(parent);
       if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
@@ -1691,7 +1688,7 @@ describe("executeDispatchTool", () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname === `/api/v2/messages/${parent}`) return unsentThread(parent);
       if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
@@ -1729,15 +1726,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       paths.push(`${target.pathname}${target.search}`);
-      if (target.pathname !== `/api/v1/messages/${parent}`) throw new Error("unexpected request");
+      if (target.pathname !== `/api/v2/messages/${parent}`) throw new Error("unexpected request");
       return response({
-        message: {
-          id: parent,
-          issue_key: null,
-          author: { kind: "user", id: "sami" },
-          body: "Where is the dashboard?",
-          deliveries: [],
-        },
+        id: parent,
+        issue_key: null,
+        author: { kind: "user", id: "sami" },
+        body: "Where is the dashboard?",
+        deliveries: [],
         replies: [
           {
             id: "reply-1",
@@ -1771,7 +1766,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(paths).toEqual([`/api/v1/messages/${parent}?session=ses_reader`]);
+    expect(paths).toEqual([`/api/v2/messages/${parent}?session=ses_reader`]);
     expect(result.details).toMatchObject({ message: parent });
     expect(result.text).toContain(`${parent} · user sami`);
     expect(result.text).toContain("Body: Where is the dashboard?");
@@ -1858,9 +1853,7 @@ describe("executeDispatchTool", () => {
     );
   const directPostAnswering = (answered: () => Response) =>
     recordingDispatch((method) =>
-      method === "GET"
-        ? response({ comment: commentAt(NAMED_COMMENT, {}), replies: [] })
-        : answered()
+      method === "GET" ? response({ ...commentAt(NAMED_COMMENT, {}), replies: [] }) : answered()
     );
 
   test("dispatch comment sends the delivery it was given", async () => {
@@ -1981,7 +1974,7 @@ describe("executeDispatchTool", () => {
     const result = await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
 
     expect(dispatch.calls).toMatchObject([
-      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
+      { method: "GET", path: `/api/v2/comments/${NAMED_COMMENT}?session=ses_reader` },
       {
         method: "POST",
         path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
@@ -2129,7 +2122,7 @@ describe("executeDispatchTool", () => {
       const deliveries = attemptsTo(sessions);
       const dispatch = recordingDispatch((method) =>
         method === "GET"
-          ? response({ comment: commentAt(NAMED_COMMENT, {}, { deliveries }), replies: [] })
+          ? response({ ...commentAt(NAMED_COMMENT, {}, { deliveries }), replies: [] })
           : response(directAnswer("On it."), 201)
       );
 
@@ -2255,14 +2248,14 @@ describe("executeDispatchTool", () => {
   test("a bare --reply-to to an issue's comment posts on that issue, not on LEGION_ISSUE", async () => {
     const dispatch = recordingDispatch((method) =>
       method === "GET"
-        ? response({ comment: commentAt(NAMED_COMMENT, { issue_key: "DSP-42" }), replies: [] })
+        ? response({ ...commentAt(NAMED_COMMENT, { issue_key: "DSP-42" }), replies: [] })
         : response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201)
     );
 
     const result = await sessionCall("dispatch_comment", bareReply("Agreed."), dispatch.fetchImpl);
 
     expect(dispatch.calls).toMatchObject([
-      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
+      { method: "GET", path: `/api/v2/comments/${NAMED_COMMENT}?session=ses_reader` },
       {
         method: "POST",
         path: "/api/v2/issues/DSP-42/comments",
@@ -2289,15 +2282,15 @@ describe("executeDispatchTool", () => {
     const dispatch = recordingDispatch((method, path) =>
       method === "POST"
         ? response({ id: "comment-2", issue_key: null, ask_id: null }, 201)
-        : path.startsWith("/api/v1/comments/")
-          ? response({ comment: commentAt(NAMED_COMMENT, { artifact_id: "doc-1" }), replies: [] })
+        : path.startsWith("/api/v2/comments/")
+          ? response({ ...commentAt(NAMED_COMMENT, { artifact_id: "doc-1" }), replies: [] })
           : response(document)
     );
 
     const result = await sessionCall("dispatch_comment", bareReply("Agreed."), dispatch.fetchImpl);
 
     expect(dispatch.calls).toMatchObject([
-      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
+      { method: "GET", path: `/api/v2/comments/${NAMED_COMMENT}?session=ses_reader` },
       { method: "GET", path: "/api/v1/artifacts/doc-1" },
       {
         method: "POST",
@@ -2329,21 +2322,24 @@ describe("executeDispatchTool", () => {
         owner: { readonly issue_key?: string; readonly artifact_id?: string },
         named: string,
         twin: string
-      ) =>
-        response([
-          commentAt(OTHER_COMMENT, owner),
-          commentAt(named, owner),
-          commentAt(twin, owner, { body: "", deleted_at: "2026-12-21T01:00:00Z" }),
-        ]);
+      ) => [
+        commentAt(OTHER_COMMENT, owner),
+        commentAt(named, owner),
+        commentAt(twin, owner, { body: "", deleted_at: "2026-12-21T01:00:00Z" }),
+      ];
       switch (`${method} ${path}`) {
-        case "GET /api/v1/issues/DSP-42/comments":
-          return listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT);
-        case "GET /api/v1/artifacts/doc-1/comments":
-          return listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
-        case "GET /api/v1/artifacts/doc-2/comments":
-          return listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
-        case "GET /api/v1/issues/LEGION-3/comments":
-          return response([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]);
+        case "GET /api/v2/issues/DSP-42/comments?limit=200&offset=0":
+          return response(pageOf(listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT)));
+        case "GET /api/v2/artifacts/doc-1/comments?limit=200&offset=0":
+          return response(
+            pageOf(listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN))
+          );
+        case "GET /api/v2/artifacts/doc-2/comments?limit=200&offset=0":
+          return response(
+            pageOf(listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN))
+          );
+        case "GET /api/v2/issues/LEGION-3/comments?limit=200&offset=0":
+          return response(pageOf([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]));
         case "POST /api/v2/issues/LEGION-3/comments":
           return response({ id: "comment-2", issue_key: "LEGION-3", ask_id: null }, 201);
         case "GET /api/v1/projects/CORE/artifacts/runbook.md":
@@ -2472,7 +2468,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(dispatch.calls).toEqual([
-      { method: "GET", path: "/api/v1/issues/LEGION-3/comments" },
+      { method: "GET", path: "/api/v2/issues/LEGION-3/comments?limit=200&offset=0" },
       {
         method: "POST",
         path: "/api/v2/issues/LEGION-3/comments",
@@ -2616,22 +2612,22 @@ describe("executeDispatchTool", () => {
           return response(runbook);
         case "GET /api/v1/projects/CORE/artifacts/other":
           return response(other);
-        case "GET /api/v1/issues/ALP-8/comments":
-          return response([
-            commentAt("c0000000-0000-4000-8000-000000000001", { issue_key: "ALP-8" }),
-          ]);
-        case "GET /api/v1/issues/DSP-42/comments":
-          return response([
-            commentAt("c0000000-0000-4000-8000-000000000002", { issue_key: "DSP-42" }),
-          ]);
-        case "GET /api/v1/artifacts/doc-1/comments":
-          return response([
-            commentAt("c0000000-0000-4000-8000-000000000003", { artifact_id: "doc-1" }),
-          ]);
-        case "GET /api/v1/artifacts/doc-2/comments":
-          return response([
-            commentAt("c0000000-0000-4000-8000-000000000004", { artifact_id: "doc-2" }),
-          ]);
+        case "GET /api/v2/issues/ALP-8/comments?limit=200&offset=0":
+          return response(
+            pageOf([commentAt("c0000000-0000-4000-8000-000000000001", { issue_key: "ALP-8" })])
+          );
+        case "GET /api/v2/issues/DSP-42/comments?limit=200&offset=0":
+          return response(
+            pageOf([commentAt("c0000000-0000-4000-8000-000000000002", { issue_key: "DSP-42" })])
+          );
+        case "GET /api/v2/artifacts/doc-1/comments?limit=200&offset=0":
+          return response(
+            pageOf([commentAt("c0000000-0000-4000-8000-000000000003", { artifact_id: "doc-1" })])
+          );
+        case "GET /api/v2/artifacts/doc-2/comments?limit=200&offset=0":
+          return response(
+            pageOf([commentAt("c0000000-0000-4000-8000-000000000004", { artifact_id: "doc-2" })])
+          );
         case "POST /api/v2/issues/ALP-8/comments":
           return response({ ...posted, issue_key: "ALP-8" }, 201);
         case "POST /api/v2/artifacts/doc-1/comments":
@@ -2794,7 +2790,7 @@ describe("executeDispatchTool", () => {
     ).catch((error: unknown) => error);
 
     expect(dispatch.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      `GET /api/v1/comments/${NAMED_COMMENT}?session=ses_reader`,
+      `GET /api/v2/comments/${NAMED_COMMENT}?session=ses_reader`,
       `POST /api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
     ]);
     expect(failure).toMatchObject({ code: "REPLY_FORBIDDEN", status: 403 });
@@ -2816,7 +2812,7 @@ describe("executeDispatchTool", () => {
       ""
     ).catch((error: unknown) => error);
 
-    expect(dispatch.calls).toEqual([{ method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}` }]);
+    expect(dispatch.calls).toEqual([{ method: "GET", path: `/api/v2/comments/${NAMED_COMMENT}` }]);
     expect(messageFor(failure)).toBe(
       "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call names no session"
     );
@@ -2959,7 +2955,7 @@ describe("executeDispatchTool", () => {
   test("dispatch read --comment reads a direct conversation by its root as this session", async () => {
     const dispatch = recordingDispatch(() =>
       response({
-        comment: commentAt(NAMED_COMMENT, {}),
+        ...commentAt(NAMED_COMMENT, {}),
         replies: [directAnswer("Green since noon.")],
       })
     );
@@ -2971,7 +2967,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(dispatch.calls).toEqual([
-      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
+      { method: "GET", path: `/api/v2/comments/${NAMED_COMMENT}?session=ses_reader` },
     ]);
     expect(result.details).toEqual({ comment: NAMED_COMMENT });
     expect(result.text).toContain(`${NAMED_COMMENT} · user sami`);
@@ -2984,7 +2980,7 @@ describe("executeDispatchTool", () => {
     const dispatch = recordingDispatch((_method, path) =>
       path.startsWith(LINKS_PATH)
         ? response(emptyGraph("comment"))
-        : response({ comment: commentAt(NAMED_COMMENT, { issue_key: "DSP-42" }), replies: [] })
+        : response({ ...commentAt(NAMED_COMMENT, { issue_key: "DSP-42" }), replies: [] })
     );
 
     const result = await sessionCall(
@@ -3006,7 +3002,7 @@ describe("executeDispatchTool", () => {
       if (path.startsWith(LINKS_PATH)) return response(emptyGraph("comment"));
       return path.startsWith("/api/v1/artifacts/")
         ? response({ id: "doc-1", project: "DSP", slug: "plan", issue_key: null })
-        : response({ comment: commentAt(NAMED_COMMENT, { artifact_id: "doc-1" }), replies: [] });
+        : response({ ...commentAt(NAMED_COMMENT, { artifact_id: "doc-1" }), replies: [] });
     });
 
     const result = await sessionCall(
@@ -3056,7 +3052,7 @@ describe("executeDispatchTool", () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname === `/api/v2/messages/${parent}`) return unsentThread(parent);
       if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
@@ -8904,14 +8900,14 @@ describe("executeDispatchTool", () => {
     const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
       const target = new URL(String(url));
       if ((init?.method ?? "GET") !== "GET") writes.push(`${init?.method} ${target.pathname}`);
-      if (target.pathname === `/api/v1/comments/${commentID}`) {
-        return response({ comment: { id: commentID, issue_key: "OTHER-9" }, replies: [] });
+      if (target.pathname === `/api/v2/comments/${commentID}`) {
+        return response({ id: commentID, issue_key: "OTHER-9", replies: [] });
       }
       if (target.pathname === `/api/v1/asks/${askID}`) {
         return response({ ask: { id: askID, issue_key: "OTHER-9" }, replies: [], answers: [] });
       }
-      if (target.pathname === `/api/v1/messages/${messageID}`) {
-        return response({ message: { id: messageID, issue_key: "OTHER-9" }, replies: [] });
+      if (target.pathname === `/api/v2/messages/${messageID}`) {
+        return response({ id: messageID, issue_key: "OTHER-9", replies: [] });
       }
       if (target.pathname === "/api/v1/projects/CORE/artifacts/runbook-md") {
         return response({ id: "artifact-runbook", project: "CORE", slug: "runbook-md" });
@@ -8983,19 +8979,17 @@ describe("executeDispatchTool", () => {
       (async (url: RequestInfo | URL) => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v2/issues") return response(pageOf([{ key }]));
-        if (target.pathname === `/api/v1/comments/${commentID}`) {
+        if (target.pathname === `/api/v2/comments/${commentID}`) {
           return response({
-            comment: {
-              id: commentID,
-              issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "Agreed.",
-              anchor: null,
-              reply_to: null,
-              resolved: false,
-              suggestion: null,
-              created_at: "2026-09-09T00:00:00Z",
-            },
+            id: commentID,
+            issue_key: "DSP-42",
+            author: { kind: "user", id: "sami" },
+            body: "Agreed.",
+            anchor: null,
+            reply_to: null,
+            resolved: false,
+            suggestion: null,
+            created_at: "2026-09-09T00:00:00Z",
             replies: [],
           });
         }
@@ -9150,8 +9144,13 @@ describe("executeDispatchTool", () => {
       blocks: unknown[] = [],
       post: (path: string) => Response = (path) =>
         path.includes("/messages/")
-          ? response({ message: { deleted_at: null }, replies: [] })
-          : response({ comment: { deleted_at: null }, replies: [] }),
+          ? response({
+              id: path.split("/").at(-1),
+              issue_key: "CORE-1",
+              deleted_at: null,
+              replies: [],
+            })
+          : response({ deleted_at: null, replies: [] }),
       as_of?: string
     ) => {
       const requests: string[] = [];
@@ -9168,9 +9167,8 @@ describe("executeDispatchTool", () => {
           return response(blocks);
         }
         if (
-          target.pathname.startsWith("/api/v1/comments/") ||
-          target.pathname.startsWith("/api/v1/messages/") ||
-          /^\/api\/v1\/issues\/[^/]+\/messages\//.test(target.pathname)
+          target.pathname.startsWith("/api/v2/comments/") ||
+          target.pathname.startsWith("/api/v2/messages/")
         ) {
           return post(target.pathname);
         }
@@ -9771,10 +9769,8 @@ describe("executeDispatchTool", () => {
         const deleted = () => notFound(`no block "b2" in comment ${comment}`);
         const deletedPost = () =>
           response({
-            comment: {
-              deleted_at: "2026-11-15T04:00:00Z",
-              deleted_by: { kind: "user", id: "alice@example.com" },
-            },
+            deleted_at: "2026-11-15T04:00:00Z",
+            deleted_by: { kind: "user", id: "alice@example.com" },
             replies: [],
           });
         await expect(readBlock(block, deleted, deleted, [], deletedPost).result).rejects.toThrow(
@@ -9891,12 +9887,14 @@ describe("executeDispatchTool", () => {
         const reply = "33333333-3333-4333-8333-333333333333";
         const replyBlock = `dispatch://CORE-1/message/${reply}#b-b1`;
         const gone = () => notFound(`no block "b1" in message ${reply}`);
-        const marks = (deleted: readonly string[]) => (path: string) => {
-          const read = path.startsWith("/api/v1/messages/") ? root : reply;
-          return response({
-            message: { deleted_at: deleted.includes(read) ? "2026-11-15T09:00:00Z" : null },
-            replies: [],
+        const marks = (deleted: readonly string[]) => () => {
+          const post = (id: string, under: string | null) => ({
+            id,
+            issue_key: "CORE-1",
+            in_reply_to: under,
+            deleted_at: deleted.includes(id) ? "2026-11-15T09:00:00Z" : null,
           });
+          return response({ ...post(root, null), replies: [post(reply, root)] });
         };
 
         await expect(readBlock(replyBlock, gone, gone, [], marks([reply])).result).rejects.toThrow(
@@ -10203,7 +10201,7 @@ describe("executeDispatchTool", () => {
         return response({ markdown: "Version three" });
       }
       if (target.pathname === "/api/v2/artifacts/artifact-42/reviews") return response(pageOf([]));
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -10238,7 +10236,7 @@ describe("executeDispatchTool", () => {
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v1/artifacts/artifact-42",
       "/api/v1/artifacts/artifact-42/versions/3",
-      "/api/v1/issues/DSP-42/comments",
+      "/api/v2/issues/DSP-42/comments?limit=200&offset=0",
       "/api/v2/artifacts/artifact-42/reviews?limit=200&offset=0",
     ]);
   });
@@ -10297,71 +10295,77 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
         return response({ markdown: "# Spec", version: 4, token: "sha256:spec" });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") {
-        return response([
-          comment({
-            id: "c-root",
-            body: "Can this ship Friday?",
-            anchor: { artifact_id: "artifact-42", mark_id: "m-1", quote: "ship Friday" },
-            created_at: "2026-10-20T10:00:00Z",
-          }),
-          comment({
-            id: "c-resolved",
-            body: "Old nit.",
-            anchor: { artifact_id: "artifact-42", mark_id: "m-2", quote: "nit" },
-            resolved: true,
-            resolved_by: agent,
-            resolved_at: "2026-10-20T12:00:00Z",
-            created_at: "2026-10-20T10:30:00Z",
-          }),
-          comment({
-            id: "c-other-document",
-            body: "On another document.",
-            anchor: { artifact_id: "artifact-99", mark_id: "m-3", quote: "other" },
-            created_at: "2026-10-20T10:40:00Z",
-          }),
-          comment({ id: "c-issue", body: "An issue comment.", created_at: "2026-10-20T10:50:00Z" }),
-          comment({
-            id: "c-ask-reply",
-            body: "The 4.2 release, if QA passes.",
-            ask_id: "ask-open",
-            author: sami,
-            created_at: "2026-10-20T10:55:00Z",
-          }),
-          comment({
-            id: "c-ask-elsewhere-reply",
-            body: "Reply under the ask on another document.",
-            ask_id: "ask-elsewhere",
-            author: sami,
-            created_at: "2026-10-20T10:56:00Z",
-          }),
-          comment({
-            id: "c-resolved-ask-reply",
-            body: "Reply under a resolved ask.",
-            ask_id: "ask-resolved",
-            author: sami,
-            created_at: "2026-10-20T10:57:00Z",
-          }),
-          comment({
-            id: "c-reply-agent",
-            body: "Closing: shipped.",
-            reply_to: "c-root",
-            created_at: "2026-10-21T10:00:00Z",
-          }),
-          comment({
-            id: "c-resolved-reply",
-            body: "Fixed.",
-            reply_to: "c-resolved",
-            created_at: "2026-10-21T11:00:00Z",
-          }),
-          comment({
-            id: "c-reply-sami",
-            body: "Not yet: QA found a crash on resume.",
-            reply_to: "c-root",
-            author: sami,
-            created_at: "2026-10-22T10:00:00Z",
-          }),
-        ]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") {
+        return response(
+          pageOf([
+            comment({
+              id: "c-root",
+              body: "Can this ship Friday?",
+              anchor: { artifact_id: "artifact-42", mark_id: "m-1", quote: "ship Friday" },
+              created_at: "2026-10-20T10:00:00Z",
+            }),
+            comment({
+              id: "c-resolved",
+              body: "Old nit.",
+              anchor: { artifact_id: "artifact-42", mark_id: "m-2", quote: "nit" },
+              resolved: true,
+              resolved_by: agent,
+              resolved_at: "2026-10-20T12:00:00Z",
+              created_at: "2026-10-20T10:30:00Z",
+            }),
+            comment({
+              id: "c-other-document",
+              body: "On another document.",
+              anchor: { artifact_id: "artifact-99", mark_id: "m-3", quote: "other" },
+              created_at: "2026-10-20T10:40:00Z",
+            }),
+            comment({
+              id: "c-issue",
+              body: "An issue comment.",
+              created_at: "2026-10-20T10:50:00Z",
+            }),
+            comment({
+              id: "c-ask-reply",
+              body: "The 4.2 release, if QA passes.",
+              ask_id: "ask-open",
+              author: sami,
+              created_at: "2026-10-20T10:55:00Z",
+            }),
+            comment({
+              id: "c-ask-elsewhere-reply",
+              body: "Reply under the ask on another document.",
+              ask_id: "ask-elsewhere",
+              author: sami,
+              created_at: "2026-10-20T10:56:00Z",
+            }),
+            comment({
+              id: "c-resolved-ask-reply",
+              body: "Reply under a resolved ask.",
+              ask_id: "ask-resolved",
+              author: sami,
+              created_at: "2026-10-20T10:57:00Z",
+            }),
+            comment({
+              id: "c-reply-agent",
+              body: "Closing: shipped.",
+              reply_to: "c-root",
+              created_at: "2026-10-21T10:00:00Z",
+            }),
+            comment({
+              id: "c-resolved-reply",
+              body: "Fixed.",
+              reply_to: "c-resolved",
+              created_at: "2026-10-21T11:00:00Z",
+            }),
+            comment({
+              id: "c-reply-sami",
+              body: "Not yet: QA found a crash on resume.",
+              reply_to: "c-root",
+              author: sami,
+              created_at: "2026-10-22T10:00:00Z",
+            }),
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10405,7 +10409,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v1/artifacts/artifact-42/text",
-      "/api/v1/issues/DSP-42/comments",
+      "/api/v2/issues/DSP-42/comments?limit=200&offset=0",
     ]);
   });
 
@@ -10472,37 +10476,39 @@ describe("executeDispatchTool", () => {
           },
         ]);
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/comments") {
-        return response([
-          comment({
-            id: "c-root",
-            body: "Is step 3 still right?",
-            anchor: { artifact_id: "artifact-42", mark_id: "m-1", quote: "step 3" },
-            created_at: "2026-10-20T10:00:00Z",
-          }),
-          comment({
-            id: "c-reply",
-            body: "No: it now runs before step 2.",
-            reply_to: "c-root",
-            author: sami,
-            created_at: "2026-10-21T10:00:00Z",
-          }),
-          comment({
-            id: "c-answered-ask-reply",
-            body: "Settled: keep it.",
-            ask_id: "ask-answered",
-            anchor: { artifact_id: "artifact-42", quote: "settled" },
-            author: sami,
-            created_at: "2026-10-21T11:00:00Z",
-          }),
-          comment({
-            id: "c-ask-reply",
-            body: "Keep it, but trim the rollback section.",
-            ask_id: "ask-open",
-            author: sami,
-            created_at: "2026-10-21T12:00:00Z",
-          }),
-        ]);
+      if (target.pathname === "/api/v2/artifacts/artifact-42/comments") {
+        return response(
+          pageOf([
+            comment({
+              id: "c-root",
+              body: "Is step 3 still right?",
+              anchor: { artifact_id: "artifact-42", mark_id: "m-1", quote: "step 3" },
+              created_at: "2026-10-20T10:00:00Z",
+            }),
+            comment({
+              id: "c-reply",
+              body: "No: it now runs before step 2.",
+              reply_to: "c-root",
+              author: sami,
+              created_at: "2026-10-21T10:00:00Z",
+            }),
+            comment({
+              id: "c-answered-ask-reply",
+              body: "Settled: keep it.",
+              ask_id: "ask-answered",
+              anchor: { artifact_id: "artifact-42", quote: "settled" },
+              author: sami,
+              created_at: "2026-10-21T11:00:00Z",
+            }),
+            comment({
+              id: "c-ask-reply",
+              body: "Keep it, but trim the rollback section.",
+              ask_id: "ask-open",
+              author: sami,
+              created_at: "2026-10-21T12:00:00Z",
+            }),
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -10539,8 +10545,8 @@ describe("executeDispatchTool", () => {
       stored: { start: 0, end: 7 },
       details: { project: "CORE", document: "CORE/notes" },
     });
-    expect(requests.filter((request) => request.endsWith("/comments"))).toEqual([
-      "/api/v1/artifacts/artifact-42/comments",
+    expect(requests.filter((request) => request.includes("/comments?"))).toEqual([
+      "/api/v2/artifacts/artifact-42/comments?limit=200&offset=0",
     ]);
   });
 
@@ -10722,7 +10728,7 @@ describe("executeDispatchTool", () => {
         return response({ markdown: "# Plan\n\nVersion two." });
       }
       if (target.pathname === "/api/v2/artifacts/plan-9/reviews") return response(pageOf([]));
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
     const read = (version: number) =>
@@ -10754,7 +10760,7 @@ describe("executeDispatchTool", () => {
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v1/artifacts/plan-9",
       "/api/v1/artifacts/plan-9/versions/2",
-      "/api/v1/issues/DSP-42/comments",
+      "/api/v2/issues/DSP-42/comments?limit=200&offset=0",
       "/api/v2/artifacts/plan-9/reviews?limit=200&offset=0",
     ]);
   });
@@ -10794,7 +10800,7 @@ describe("executeDispatchTool", () => {
         start("asks");
         return asks.promise;
       }
-      if (target.pathname === "/api/v1/artifacts/artifact-42/comments") {
+      if (target.pathname === "/api/v2/artifacts/artifact-42/comments") {
         start("comments");
         return comments.promise;
       }
@@ -10818,7 +10824,7 @@ describe("executeDispatchTool", () => {
     } finally {
       document.resolve(response({ markdown: "# Notes", version: 1, token: "sha256:notes" }));
       asks.resolve(response([]));
-      comments.resolve(response([]));
+      comments.resolve(response(pageOf([])));
     }
 
     await expect(run).resolves.toEqual({
@@ -10902,7 +10908,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
         return response({ markdown: "# Garrett reply", version: 1 });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -10969,7 +10975,7 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
           return response({ markdown: "# Notes", version: 2 });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+        if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
         throw new Error(`unexpected request: ${target.pathname}`);
       };
 
@@ -11047,7 +11053,9 @@ describe("executeDispatchTool", () => {
           return response({ markdown: "# Old runbook", version: 2, token: "sha256:old-runbook" });
         }
         if (reads && request === `/api/v1/artifacts/${id}/asks`) return response([]);
-        if (reads && request === `/api/v1/artifacts/${id}/comments`) return response([]);
+        if (reads && target.pathname === `/api/v2/artifacts/${id}/comments`) {
+          return response(pageOf([]));
+        }
         throw new Error(`unexpected request: ${request}`);
       };
 
@@ -11113,7 +11121,7 @@ describe("executeDispatchTool", () => {
         }
         if (target.pathname === "/api/v2/artifacts/artifact-42/reviews")
           return response(pageOf([]));
-        if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+        if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
         throw new Error(`unexpected request: ${target.pathname}`);
       };
       return executeDispatchTool({
@@ -11426,7 +11434,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/target/text") {
         return response({ markdown: "# Right document", version: 1 });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -13995,7 +14003,7 @@ describe("executeDispatchTool", () => {
               ])
             );
           }
-          if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+          if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
           throw new Error(`unexpected request: ${target.pathname}`);
         };
         const result = await executeDispatchTool({
@@ -14086,7 +14094,7 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
           return response({ markdown: "# Plan", version: approval.latest_version });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+        if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
         throw new Error(`unexpected request: ${target.pathname}`);
       };
       const result = await executeDispatchTool({
@@ -14149,7 +14157,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
         return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       if (target.pathname === LINKS_PATH) return response(emptyGraph("artifact"));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -14249,8 +14257,8 @@ describe("executeDispatchTool", () => {
       ) {
         return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
-      if (target.pathname === "/api/v1/artifacts/artifact-91/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
+      if (target.pathname === "/api/v2/artifacts/artifact-91/comments") return response(pageOf([]));
       if (target.pathname === "/api/v1/artifacts/artifact-91/asks") return response([]);
       if (target.pathname === LINKS_PATH) return response(emptyGraph("artifact"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -14355,7 +14363,7 @@ describe("executeDispatchTool", () => {
         return response({ markdown: "# Plan\n\nFour.", version: 4 });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response(EMPTY_SUMMARY);
       }
@@ -14434,7 +14442,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
         return response({ markdown: "# Spec", version: 4 });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -14486,7 +14494,7 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
           return response({ markdown: "# Spec", version: 4 });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+        if (target.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
         throw new Error(`unexpected request: ${target.pathname}`);
       };
 
@@ -14573,7 +14581,7 @@ describe("executeDispatchTool", () => {
           ])
         );
       }
-      if (pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${pathname}`);
     };
     const read = (version?: number) =>
@@ -14794,7 +14802,7 @@ describe("executeDispatchTool", () => {
             )
           );
         }
-        if (pathname === "/api/v1/issues/DSP-42/comments") return answer([]);
+        if (pathname === "/api/v2/issues/DSP-42/comments") return answer(pageOf([]));
         throw new Error(`unexpected request: ${pathname}`);
       };
       const result = await executeDispatchTool({
@@ -14850,9 +14858,8 @@ describe("executeDispatchTool", () => {
       if (request.pathname.endsWith("/text")) {
         return response({ markdown: "# Garrett reply", version: 1 });
       }
-      if (request.pathname.endsWith("/asks") || request.pathname.endsWith("/comments")) {
-        return response([]);
-      }
+      if (request.pathname.endsWith("/asks")) return response([]);
+      if (request.pathname.endsWith("/comments")) return response(pageOf([]));
       throw new Error(`unexpected request: ${request.pathname}`);
     };
 
@@ -14927,7 +14934,7 @@ describe("executeDispatchTool", () => {
         return response({ markdown: "# Runbook", version: 1 });
       }
       if (pathname === "/api/v1/artifacts/artifact-42/asks") return response([]);
-      if (pathname === "/api/v1/artifacts/artifact-42/comments") {
+      if (pathname === "/api/v2/artifacts/artifact-42/comments") {
         return gatewayPage(404, "Not Found");
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -14948,8 +14955,8 @@ describe("executeDispatchTool", () => {
     );
 
     expect(failure).toStartWith(
-      "GET http://dispatch.test/api/v1/artifacts/artifact-42/comments answered 404 Not Found " +
-        "with a body that is not Dispatch's error JSON"
+      "GET http://dispatch.test/api/v2/artifacts/artifact-42/comments?limit=200&offset=0 answered " +
+        "404 Not Found with a body that is not Dispatch's error JSON"
     );
   });
 
@@ -14997,9 +15004,8 @@ describe("executeDispatchTool", () => {
             });
       }
       if (request.pathname.endsWith("/text")) return response({ markdown: "# Notes", version: 1 });
-      if (request.pathname.endsWith("/asks") || request.pathname.endsWith("/comments")) {
-        return response([]);
-      }
+      if (request.pathname.endsWith("/asks")) return response([]);
+      if (request.pathname.endsWith("/comments")) return response(pageOf([]));
       throw new Error(`unexpected request: ${request.pathname}`);
     };
 
@@ -15180,9 +15186,8 @@ describe("executeDispatchTool", () => {
       }
       const text = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/text$/);
       if (text?.[1] !== undefined) return response({ markdown: `# ${text[1]}`, version: 1 });
-      if (request.pathname.endsWith("/asks") || request.pathname.endsWith("/comments")) {
-        return response([]);
-      }
+      if (request.pathname.endsWith("/asks")) return response([]);
+      if (request.pathname.endsWith("/comments")) return response(pageOf([]));
       throw new Error(`unexpected request: ${request.pathname}`);
     };
     return (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -15209,7 +15214,7 @@ describe("executeDispatchTool", () => {
       }
       const text = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/text$/);
       if (text?.[1] !== undefined) return response({ markdown: `# ${text[1]}`, version: 1 });
-      if (request.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+      if (request.pathname === "/api/v2/issues/DSP-42/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${request.pathname}`);
     }) as typeof fetch;
   const readDocument = (args: Record<string, unknown>, fetchImpl: typeof fetch) =>
@@ -16420,7 +16425,7 @@ describe("executeDispatchTool", () => {
       if (request.pathname.endsWith("/comments")) {
         return init?.method === "POST"
           ? response({ id: "comment-42", issue_key: null, artifact_id: artifact.id })
-          : response([]);
+          : response(pageOf([]));
       }
       throw new Error(`unexpected request: ${request.pathname}`);
     };
@@ -16518,7 +16523,7 @@ describe("executeDispatchTool", () => {
         if (request.pathname.endsWith("/comments")) {
           return init?.method === "POST"
             ? response({ id: "comment-42", issue_key: null, artifact_id: artifact.id })
-            : response([]);
+            : response(pageOf([]));
         }
         if (request.pathname.endsWith("/edits")) return response({ applied: 1, version: null });
         throw new Error(`unexpected request: ${request.pathname}`);
@@ -16587,8 +16592,8 @@ describe("executeDispatchTool", () => {
       }
       if (request.pathname.endsWith("/text"))
         return response({ markdown: "# Runbook", version: 1 });
-      if (request.pathname.endsWith("/asks") || request.pathname.endsWith("/comments"))
-        return response([]);
+      if (request.pathname.endsWith("/asks")) return response([]);
+      if (request.pathname.endsWith("/comments")) return response(pageOf([]));
       throw new Error(`unexpected request: ${request.pathname}`);
     };
 
@@ -16609,7 +16614,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/projects/CORE/artifacts/runbook-md",
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/artifacts/artifact-42/asks",
-      "/api/v1/artifacts/artifact-42/comments",
+      "/api/v2/artifacts/artifact-42/comments",
     ]);
   });
 
@@ -19953,10 +19958,10 @@ describe("executeDispatchTool", () => {
       "DELETE",
       "a reference",
       "dispatch://DSP-42/comment/cccccccc-0000-4000-8000-000000000042",
-      ["GET /api/v1/comments/cccccccc-0000-4000-8000-000000000042"],
+      ["GET /api/v2/comments/cccccccc-0000-4000-8000-000000000042"],
     ],
-    ["dispatch_unfollow", "DELETE", "a bare prefix", "cccccccc", ["GET /api/v1/comments/cccccccc"]],
-    ["dispatch_follow", "PUT", "a bare prefix", "cccccccc", ["GET /api/v1/comments/cccccccc"]],
+    ["dispatch_unfollow", "DELETE", "a bare prefix", "cccccccc", ["GET /api/v2/comments/cccccccc"]],
+    ["dispatch_follow", "PUT", "a bare prefix", "cccccccc", ["GET /api/v2/comments/cccccccc"]],
   ] as const)(
     "%s --comment sends %s to the thread's followers route under the whole id, naming the calling session in the path and the body (%s)",
     async (tool, method, _named, comment, reads) => {
@@ -19970,10 +19975,10 @@ describe("executeDispatchTool", () => {
           body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
         });
         if (
-          pathname === `/api/v1/comments/${commentUuid}` ||
-          pathname === "/api/v1/comments/cccccccc"
+          pathname === `/api/v2/comments/${commentUuid}` ||
+          pathname === "/api/v2/comments/cccccccc"
         ) {
-          return response({ comment: { id: commentUuid, issue_key: "DSP-42" }, replies: [] });
+          return response({ id: commentUuid, issue_key: "DSP-42", replies: [] });
         }
         if (pathname === `/api/v2/comments/${commentUuid}/followers/session-7`) {
           return tool === "dispatch_follow"
@@ -20433,9 +20438,9 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === `/api/v1/comments/${replyId}`) {
+      if (target.pathname === `/api/v2/comments/${replyId}`) {
         return response({
-          comment: comment(replyId, "Yes", {
+          ...comment(replyId, "Yes", {
             node,
             ref,
             block_id: "b2",
@@ -20506,8 +20511,8 @@ describe("executeDispatchTool", () => {
       ...fields,
     });
     const answers: Record<string, unknown> = {
-      [`/api/v1/comments/${id}`]: {
-        comment: post({
+      [`/api/v2/comments/${id}`]: {
+        ...post({
           id,
           deliveries: [
             failed({ target: "session:s1", error: "no live session s1", ...times }),
@@ -20531,8 +20536,8 @@ describe("executeDispatchTool", () => {
           }),
         ],
       },
-      [`/api/v1/issues/DSP-1/messages/${id}`]: {
-        message: post({
+      [`/api/v2/messages/${id}`]: {
+        ...post({
           id,
           target: "session:s1",
           deliveries: [
@@ -20542,8 +20547,8 @@ describe("executeDispatchTool", () => {
         }),
         replies: [],
       },
-      [`/api/v1/messages/${id}`]: {
-        message: post({
+      [`/api/v2/messages/${id}?session=s1`]: {
+        ...post({
           id,
           issue_key: null,
           target: "role:reviewer",
@@ -20576,7 +20581,8 @@ describe("executeDispatchTool", () => {
         env: {},
         exec: repoExec("owner/repo"),
         fetchImpl: (async (url: RequestInfo | URL): Promise<Response> => {
-          const answer = answers[new URL(String(url)).pathname];
+          const { pathname, search } = new URL(String(url));
+          const answer = answers[pathname + search] ?? answers[pathname];
           if (answer === undefined) throw new Error(`unexpected request: ${url}`);
           return response(answer);
         }) as typeof fetch,
@@ -20641,9 +20647,9 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === `/api/v1/comments/${replyId}`) {
+      if (target.pathname === `/api/v2/comments/${replyId}`) {
         return response({
-          comment: comment(replyId, "Yes", {
+          ...comment(replyId, "Yes", {
             node: `comment/${deleted}#b2`,
             ref: `dispatch://DSP-1/comment/${deleted}#b-b2`,
             block_id: "b2",
@@ -20726,17 +20732,17 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === `/api/v1/comments/${replyId}`) {
+      if (target.pathname === `/api/v2/comments/${replyId}`) {
         return response({
-          comment: comment(replyId, "Yes", quote(false, true)),
+          ...comment(replyId, "Yes", quote(false, true)),
           replies: [
             comment("comment-3", "Still yes", quote(true, true)),
             comment("comment-4", "Agreed", quote(false, false)),
           ],
         });
       }
-      if (target.pathname === `/api/v1/issues/DSP-1/messages/${replyId}`) {
-        return response({ message: message(replyId, "Noted.", quote(false, true)), replies: [] });
+      if (target.pathname === `/api/v2/messages/${replyId}`) {
+        return response({ ...message(replyId, "Noted.", quote(false, true)), replies: [] });
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("comment"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -20821,14 +20827,14 @@ describe("executeDispatchTool", () => {
     const graph = (edges: GraphEdge[]) => linksAnswer({ node: node("node"), edges });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === `/api/v1/comments/${root}`) {
+      if (target.pathname === `/api/v2/comments/${root}`) {
         return response({
-          comment: comment(root, "Root.", null),
+          ...comment(root, "Root.", null),
           replies: [comment(middle, "Middle.", root), comment(leaf, "Leaf.", middle)],
         });
       }
-      if (target.pathname === `/api/v1/comments/${leaf}`) {
-        return response({ comment: comment(leaf, "Leaf.", middle), replies: [] });
+      if (target.pathname === `/api/v2/comments/${leaf}`) {
+        return response({ ...comment(leaf, "Leaf.", middle), replies: [] });
       }
       if (target.pathname === LINKS_PATH) {
         if (target.searchParams.get("to") === ref(root)) {
@@ -20926,20 +20932,18 @@ describe("executeDispatchTool", () => {
     ];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === `/api/v1/comments/${reply}`) {
+      if (target.pathname === `/api/v2/comments/${reply}`) {
         return response({
-          comment: {
-            id: reply,
-            issue_key: "DSP-1",
-            author: { kind: "user", id: "alice" },
-            body: "A reply under the withdrawn root.",
-            anchor: null,
-            reply_to: withdrawn,
-            answers: null,
-            resolved: false,
-            suggestion: null,
-            created_at: "2026-09-09T02:00:00Z",
-          },
+          id: reply,
+          issue_key: "DSP-1",
+          author: { kind: "user", id: "alice" },
+          body: "A reply under the withdrawn root.",
+          anchor: null,
+          reply_to: withdrawn,
+          answers: null,
+          resolved: false,
+          suggestion: null,
+          created_at: "2026-09-09T02:00:00Z",
           replies: [],
         });
       }
@@ -21004,20 +21008,18 @@ describe("executeDispatchTool", () => {
     ];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === `/api/v1/comments/${reply}`) {
+      if (target.pathname === `/api/v2/comments/${reply}`) {
         return response({
-          comment: {
-            id: reply,
-            issue_key: "DSP-1",
-            author: { kind: "user", id: "alice" },
-            body: "A reply citing three comments.",
-            anchor: null,
-            reply_to: null,
-            answers: null,
-            resolved: false,
-            suggestion: null,
-            created_at: "2026-09-09T03:00:00Z",
-          },
+          id: reply,
+          issue_key: "DSP-1",
+          author: { kind: "user", id: "alice" },
+          body: "A reply citing three comments.",
+          anchor: null,
+          reply_to: null,
+          answers: null,
+          resolved: false,
+          suggestion: null,
+          created_at: "2026-09-09T03:00:00Z",
           replies: [],
         });
       }
@@ -21056,25 +21058,23 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/comments/cccccccc-0000-4000-8000-000000000042") {
+      if (target.pathname === "/api/v2/comments/cccccccc-0000-4000-8000-000000000042") {
         return response({
-          comment: {
-            id: "cccccccc-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "reviewer-1" },
-            body: "Please revise this.",
-            anchor: {
-              artifact_id: "artifact-42",
-              mark_id: "m-1",
-              version: 1,
-              quote: "Initial wording",
-              orphaned: false,
-            },
-            reply_to: null,
-            resolved: false,
-            suggestion: null,
-            created_at: "2026-09-09T00:00:00Z",
+          id: "cccccccc-0000-4000-8000-000000000042",
+          issue_key: "DSP-42",
+          author: { kind: "session", id: "reviewer-1" },
+          body: "Please revise this.",
+          anchor: {
+            artifact_id: "artifact-42",
+            mark_id: "m-1",
+            version: 1,
+            quote: "Initial wording",
+            orphaned: false,
           },
+          reply_to: null,
+          resolved: false,
+          suggestion: null,
+          created_at: "2026-09-09T00:00:00Z",
           replies: [
             {
               id: "comment-43",
@@ -21130,7 +21130,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/comments/cccccccc-0000-4000-8000-000000000042",
+      "/api/v2/comments/cccccccc-0000-4000-8000-000000000042",
       "/api/v2/references?to=dispatch%3A%2F%2FDSP-42%2Fcomment%2Fcccccccc-0000-4000-8000-000000000042&limit=200",
       "/api/v2/references?from=dispatch%3A%2F%2FDSP-42%2Fcomment%2Fcccccccc-0000-4000-8000-000000000042&limit=200",
     ]);
@@ -21142,19 +21142,17 @@ describe("executeDispatchTool", () => {
     const readComment = async (node: Record<string, unknown>) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === `/api/v1/comments/${commentId}`) {
+        if (target.pathname === `/api/v2/comments/${commentId}`) {
           return response({
-            comment: {
-              id: commentId,
-              issue_key: "DSP-1",
-              author: { kind: "session", id: "s1" },
-              body: "Ship it.",
-              anchor: null,
-              reply_to: null,
-              resolved: false,
-              suggestion: null,
-              created_at: "2026-10-24T10:00:00Z",
-            },
+            id: commentId,
+            issue_key: "DSP-1",
+            author: { kind: "session", id: "s1" },
+            body: "Ship it.",
+            anchor: null,
+            reply_to: null,
+            resolved: false,
+            suggestion: null,
+            created_at: "2026-10-24T10:00:00Z",
             replies: [],
           });
         }
@@ -21565,27 +21563,25 @@ describe("executeDispatchTool", () => {
   test("prints where an anchored comment's block stands after its quote", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/comments/cccccccc-0000-4000-8000-000000000042") {
+      if (target.pathname === "/api/v2/comments/cccccccc-0000-4000-8000-000000000042") {
         return response({
-          comment: {
-            id: "cccccccc-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "user", id: "sami" },
-            body: "I want this done today",
-            anchor: {
-              artifact_id: "artifact-42",
-              block_id: "p-5-2",
-              mark_id: "m-1",
-              version: 1,
-              quote: "Today, Oct 1",
-              orphaned: false,
-            },
-            anchor_block: anchoredCell,
-            reply_to: null,
-            resolved: false,
-            suggestion: null,
-            created_at: "2026-09-09T00:00:00Z",
+          id: "cccccccc-0000-4000-8000-000000000042",
+          issue_key: "DSP-42",
+          author: { kind: "user", id: "sami" },
+          body: "I want this done today",
+          anchor: {
+            artifact_id: "artifact-42",
+            block_id: "p-5-2",
+            mark_id: "m-1",
+            version: 1,
+            quote: "Today, Oct 1",
+            orphaned: false,
           },
+          anchor_block: anchoredCell,
+          reply_to: null,
+          resolved: false,
+          suggestion: null,
+          created_at: "2026-09-09T00:00:00Z",
           replies: [],
         });
       }
@@ -21762,20 +21758,18 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/comments/cccccccc-0000-4000-8000-000000000042") {
+      if (target.pathname === "/api/v2/comments/cccccccc-0000-4000-8000-000000000042") {
         return response({
-          comment: {
-            id: "cccccccc-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "user", id: "sami" },
-            body: "I want this done today",
-            anchor,
-            anchor_block_error: "DOC_SERVICE_UNAVAILABLE",
-            reply_to: null,
-            resolved: false,
-            suggestion: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
+          id: "cccccccc-0000-4000-8000-000000000042",
+          issue_key: "DSP-42",
+          author: { kind: "user", id: "sami" },
+          body: "I want this done today",
+          anchor,
+          anchor_block_error: "DOC_SERVICE_UNAVAILABLE",
+          reply_to: null,
+          resolved: false,
+          suggestion: null,
+          created_at: "2026-09-09T00:00:00Z",
           replies: [],
         });
       }
@@ -21841,16 +21835,14 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42/messages/message-42") {
+      if (target.pathname === "/api/v2/messages/message-42") {
         return response({
-          message: {
-            id: "message-42",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "writer-1" },
-            body: "Ship the build tonight.",
-            in_reply_to: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
+          id: "message-42",
+          issue_key: "DSP-42",
+          author: { kind: "session", id: "writer-1" },
+          body: "Ship the build tonight.",
+          in_reply_to: null,
+          created_at: "2026-09-09T00:00:00Z",
           replies: [
             {
               id: "message-43",
@@ -21895,7 +21887,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42/messages/message-42",
+      "/api/v2/messages/message-42",
       "/api/v2/references?to=dispatch%3A%2F%2FDSP-42%2Fmessage%2Fmessage-42&limit=200",
       "/api/v2/references?from=dispatch%3A%2F%2FDSP-42%2Fmessage%2Fmessage-42&limit=200",
     ]);
@@ -21904,23 +21896,21 @@ describe("executeDispatchTool", () => {
   test("a comment thread a service token wrote names the service account on both actor lines", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/comments/cccccccc-0000-4000-8000-000000000042") {
+      if (target.pathname === "/api/v2/comments/cccccccc-0000-4000-8000-000000000042") {
         return response({
-          comment: {
-            id: "cccccccc-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: {
-              kind: "session",
-              id: "reviewer-1",
-              service: "system:serviceaccount:legion:legion-worker",
-            },
-            body: "Please revise this.",
-            anchor: null,
-            reply_to: null,
-            resolved: false,
-            suggestion: null,
-            created_at: "2026-09-09T00:00:00Z",
+          id: "cccccccc-0000-4000-8000-000000000042",
+          issue_key: "DSP-42",
+          author: {
+            kind: "session",
+            id: "reviewer-1",
+            service: "system:serviceaccount:legion:legion-worker",
           },
+          body: "Please revise this.",
+          anchor: null,
+          reply_to: null,
+          resolved: false,
+          suggestion: null,
+          created_at: "2026-09-09T00:00:00Z",
           replies: [
             {
               id: "comment-43",
@@ -21967,20 +21957,18 @@ describe("executeDispatchTool", () => {
   test("a message thread a service token wrote names the service account on both actor lines", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/messages/message-42") {
+      if (target.pathname === "/api/v2/messages/message-42") {
         return response({
-          message: {
-            id: "message-42",
-            issue_key: "DSP-42",
-            author: {
-              kind: "session",
-              id: "writer-1",
-              service: "system:serviceaccount:legion:legion-worker",
-            },
-            body: "Ship the build tonight.",
-            in_reply_to: null,
-            created_at: "2026-09-09T00:00:00Z",
+          id: "message-42",
+          issue_key: "DSP-42",
+          author: {
+            kind: "session",
+            id: "writer-1",
+            service: "system:serviceaccount:legion:legion-worker",
           },
+          body: "Ship the build tonight.",
+          in_reply_to: null,
+          created_at: "2026-09-09T00:00:00Z",
           replies: [
             {
               id: "message-43",
@@ -24461,6 +24449,7 @@ describe("executeDispatchTool", () => {
           return response({ id: "doc-1", project: "CORE", slug: "runbook", name: "runbook.md" });
         }
         if (path === paths.at(-1)) return response({ markdown: "# v", version: { number: 1 } });
+        if (path.endsWith("/comments")) return response(pageOf([]));
         return response([]);
       };
       const result = await executeDispatchTool({
@@ -24496,14 +24485,12 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (path === `/api/v1/issues/DSP-42/messages/${message}`) {
+      if (path === `/api/v2/messages/${message}`) {
         return response({
-          message: {
-            id: message,
-            issue_key: "DSP-42",
-            author: { kind: "user", id: "sami" },
-            body: "Hi",
-          },
+          id: message,
+          issue_key: "DSP-42",
+          author: { kind: "user", id: "sami" },
+          body: "Hi",
           replies: [],
         });
       }
@@ -24535,7 +24522,7 @@ describe("executeDispatchTool", () => {
     expect((await read(`http://dispatch.test/issues/DSP-42/messages/${message}`)).text).toContain(
       "Body: Hi"
     );
-    expect(requested).toContain(`/api/v1/issues/DSP-42/messages/${message}`);
+    expect(requested).toContain(`/api/v2/messages/${message}`);
   });
 
   test("maps the SPA's decisions page to the issue's Decisions reference", () => {
@@ -24759,7 +24746,7 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (target.pathname === "/api/v1/issues/ACME-10/comments") {
+      if (target.pathname === "/api/v2/issues/ACME-10/comments") {
         const comment = (fields: Record<string, unknown>) => ({
           issue_key: "ACME-10",
           reply_to: null,
@@ -24767,38 +24754,40 @@ describe("executeDispatchTool", () => {
           ask_id: null,
           ...fields,
         });
-        return response([
-          comment({
-            id: "c-1",
-            author: { kind: "user", id: "alice" },
-            body: "Split the export in two: CSV first.",
-            anchor: { quote: "CSV and PDF export" },
-            created_at: "2026-11-20T09:00:00Z",
-          }),
-          comment({
-            id: "c-2",
-            author: { kind: "session", id: "session-7" },
-            body: "Agreed.",
-            reply_to: "c-1",
-            answers: "c-1",
-            created_at: "2026-11-20T10:00:00Z",
-          }),
-          comment({
-            id: "c-3",
-            author: { kind: "user", id: "alice" },
-            body: "CSV ships first, then.",
-            reply_to: "c-1",
-            answers: "c-2",
-            created_at: "2026-11-20T11:00:00Z",
-          }),
-          comment({
-            id: "c-4",
-            author: { kind: "user", id: "bob" },
-            body: "Yes, split it.",
-            ask_id: "a-1",
-            created_at: "2026-11-20T12:00:00Z",
-          }),
-        ]);
+        return response(
+          pageOf([
+            comment({
+              id: "c-1",
+              author: { kind: "user", id: "alice" },
+              body: "Split the export in two: CSV first.",
+              anchor: { quote: "CSV and PDF export" },
+              created_at: "2026-11-20T09:00:00Z",
+            }),
+            comment({
+              id: "c-2",
+              author: { kind: "session", id: "session-7" },
+              body: "Agreed.",
+              reply_to: "c-1",
+              answers: "c-1",
+              created_at: "2026-11-20T10:00:00Z",
+            }),
+            comment({
+              id: "c-3",
+              author: { kind: "user", id: "alice" },
+              body: "CSV ships first, then.",
+              reply_to: "c-1",
+              answers: "c-2",
+              created_at: "2026-11-20T11:00:00Z",
+            }),
+            comment({
+              id: "c-4",
+              author: { kind: "user", id: "bob" },
+              body: "Yes, split it.",
+              ask_id: "a-1",
+              created_at: "2026-11-20T12:00:00Z",
+            }),
+          ])
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -24815,8 +24804,8 @@ describe("executeDispatchTool", () => {
     });
 
     expect([...requested].sort()).toEqual([
-      "/api/v1/issues/ACME-10/comments",
       "/api/v2/issues/ACME-10",
+      "/api/v2/issues/ACME-10/comments",
     ]);
     expect(result).toEqual({
       text: [
@@ -24845,7 +24834,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/issues/ACME-404") {
         return response({ code: "ISSUE_NOT_FOUND", error: "no issue ACME-404" }, 404);
       }
-      if (target.pathname === "/api/v1/issues/ACME-404/comments") return response([]);
+      if (target.pathname === "/api/v2/issues/ACME-404/comments") return response(pageOf([]));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -24996,8 +24985,8 @@ test("resolves a review comment as the calling session from a dispatch:// commen
       pathname,
       body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
     });
-    if (pathname === `/api/v1/comments/${commentUuid}`) {
-      return response({ comment: { id: commentUuid, issue_key: "DSP-42" }, replies: [] });
+    if (pathname === `/api/v2/comments/${commentUuid}`) {
+      return response({ id: commentUuid, issue_key: "DSP-42", replies: [] });
     }
     if (pathname !== `/api/v2/comments/${commentUuid}/state`) {
       throw new Error(`unexpected request: ${pathname}`);
@@ -25038,7 +25027,7 @@ test("resolves a review comment as the calling session from a dispatch:// commen
     details: { issue: "DSP-42", comment: commentUuid },
   });
   expect(requests).toEqual([
-    { method: "GET", pathname: `/api/v1/comments/${commentUuid}`, body: undefined },
+    { method: "GET", pathname: `/api/v2/comments/${commentUuid}`, body: undefined },
     {
       method: "PUT",
       pathname: `/api/v2/comments/${commentUuid}/state`,
@@ -25131,16 +25120,16 @@ test("resolving a comment through a project-document reference resolves a short 
         slug: "design-notes",
       });
     }
-    if (pathname === "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3/comments") {
-      return response([{ id: commentUuid }, { id: "dddddddd-0000-4000-8000-000000000001" }]);
+    if (pathname === "/api/v2/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3/comments") {
+      return response(
+        pageOf([{ id: commentUuid }, { id: "dddddddd-0000-4000-8000-000000000001" }])
+      );
     }
-    if (pathname === `/api/v1/comments/${commentUuid}`) {
+    if (pathname === `/api/v2/comments/${commentUuid}`) {
       return response({
-        comment: {
-          id: commentUuid,
-          issue_key: null,
-          artifact_id: "a4cf7999-cab2-4326-939d-cb1e76733cc3",
-        },
+        id: commentUuid,
+        issue_key: null,
+        artifact_id: "a4cf7999-cab2-4326-939d-cb1e76733cc3",
         replies: [],
       });
     }
@@ -25335,13 +25324,12 @@ test("edits a comment through its reference and claims nothing of the body it re
       body: "corrected text",
     },
     (pathname, method) => {
-      if (method === "GET" && pathname === `/api/v1/comments/${correctedComment}`) {
-        return { comment: commentRow({ body: "first text" }), replies: [] };
+      if (pathname !== `/api/v2/comments/${correctedComment}`) {
+        throw new Error(`unexpected request: ${method} ${pathname}`);
       }
-      if (method === "PATCH" && pathname === `/api/v2/comments/${correctedComment}`) {
-        return commentRow({ edited_at: "2026-11-11T09:00:00Z" });
-      }
-      throw new Error(`unexpected request: ${method} ${pathname}`);
+      return method === "GET"
+        ? { ...commentRow({ body: "first text" }), replies: [] }
+        : commentRow({ edited_at: "2026-11-11T09:00:00Z" });
     }
   );
 
@@ -25350,7 +25338,7 @@ test("edits a comment through its reference and claims nothing of the body it re
     details: { issue: "DSP-42", comment: correctedComment },
   });
   expect(requests).toEqual([
-    { method: "GET", pathname: `/api/v1/comments/${correctedComment}`, body: undefined },
+    { method: "GET", pathname: `/api/v2/comments/${correctedComment}`, body: undefined },
     {
       method: "PATCH",
       pathname: `/api/v2/comments/${correctedComment}`,
@@ -25406,11 +25394,11 @@ test("edits an issue message through its reference and claims nothing of the bod
       body: "corrected text",
     },
     (pathname, method) => {
-      if (pathname !== `/api/${method === "GET" ? "v1" : "v2"}/messages/${correctedMessage}`) {
+      if (pathname !== `/api/v2/messages/${correctedMessage}`) {
         throw new Error(`unexpected request: ${pathname}`);
       }
       return method === "GET"
-        ? { message: messageRow(), replies: [] }
+        ? { ...messageRow(), replies: [] }
         : messageRow({ edited_at: "2026-11-11T09:00:00Z" });
     }
   );
@@ -25420,7 +25408,7 @@ test("edits an issue message through its reference and claims nothing of the bod
     details: { issue: "DSP-42", message: correctedMessage },
   });
   expect(requests).toEqual([
-    { method: "GET", pathname: `/api/v1/messages/${correctedMessage}`, body: undefined },
+    { method: "GET", pathname: `/api/v2/messages/${correctedMessage}`, body: undefined },
     {
       method: "PATCH",
       pathname: `/api/v2/messages/${correctedMessage}`,
@@ -25555,16 +25543,16 @@ test("dispatch read --history lists each replaced body newest first with its act
     "dispatch_read",
     { ref: `dispatch://DSP-42/comment/${correctedComment}`, history: true },
     (pathname) => {
-      if (pathname === `/api/v1/comments/${correctedComment}`) {
-        return { comment: commentRow(), replies: [] };
+      if (pathname === `/api/v2/comments/${correctedComment}`) {
+        return { ...commentRow(), replies: [] };
       }
-      if (pathname === `/api/v1/comments/${correctedComment}/history`) {
+      if (pathname === `/api/v2/comments/${correctedComment}/corrections`) {
         return {
           deleted_at: null,
           deleted_by: null,
-          entries: [
-            { body: "second text", edited_by: sessionA, edited_at: "2026-11-11T09:00:00Z" },
-            { body: "first text", edited_by: sessionA, edited_at: "2026-11-11T08:30:00Z" },
+          items: [
+            { id: 9, body: "second text", edited_by: sessionA, edited_at: "2026-11-11T09:00:00Z" },
+            { id: 8, body: "first text", edited_by: sessionA, edited_at: "2026-11-11T08:30:00Z" },
           ],
         };
       }
@@ -25583,8 +25571,8 @@ test("dispatch read --history lists each replaced body newest first with its act
     details: { issue: "DSP-42", comment: correctedComment },
   });
   expect(requests.map((request) => request.pathname)).toEqual([
-    `/api/v1/comments/${correctedComment}`,
-    `/api/v1/comments/${correctedComment}/history`,
+    `/api/v2/comments/${correctedComment}`,
+    `/api/v2/comments/${correctedComment}/corrections`,
   ]);
 });
 
@@ -25593,9 +25581,9 @@ test("the history of a deleted message carries the mark, the times and no body",
     "dispatch_read",
     { ref: `dispatch://DSP-42/message/${correctedMessage}`, history: true },
     (pathname) => {
-      if (pathname === `/api/v1/messages/${correctedMessage}`) {
+      if (pathname === `/api/v2/messages/${correctedMessage}`) {
         return {
-          message: messageRow({
+          ...messageRow({
             body: "",
             deleted_at: "2026-11-11T10:00:00Z",
             deleted_by: sessionA,
@@ -25603,11 +25591,11 @@ test("the history of a deleted message carries the mark, the times and no body",
           replies: [],
         };
       }
-      if (pathname === `/api/v1/messages/${correctedMessage}/history`) {
+      if (pathname === `/api/v2/messages/${correctedMessage}/corrections`) {
         return {
           deleted_at: "2026-11-11T10:00:00Z",
           deleted_by: sessionA,
-          entries: [{ body: "", edited_by: sessionA, edited_at: "2026-11-11T09:00:00Z" }],
+          items: [{ id: 7, body: "", edited_by: sessionA, edited_at: "2026-11-11T09:00:00Z" }],
         };
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -25623,10 +25611,10 @@ test("the history of a deleted message carries the mark, the times and no body",
     details: { issue: "DSP-42", message: correctedMessage },
   });
   expect(requests).toEqual([
-    { method: "GET", pathname: `/api/v1/messages/${correctedMessage}`, body: undefined },
+    { method: "GET", pathname: `/api/v2/messages/${correctedMessage}`, body: undefined },
     {
       method: "GET",
-      pathname: `/api/v1/messages/${correctedMessage}/history`,
+      pathname: `/api/v2/messages/${correctedMessage}/corrections`,
       body: undefined,
     },
   ]);
@@ -25638,9 +25626,9 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
     "dispatch_read",
     { ref: `dispatch://DSP-42/comment/${correctedComment}`, history: true },
     (pathname) =>
-      pathname === `/api/v1/comments/${correctedComment}`
-        ? { comment: commentRow(), replies: [] }
-        : { deleted_at: null, deleted_by: null, entries: [] }
+      pathname === `/api/v2/comments/${correctedComment}`
+        ? { ...commentRow(), replies: [] }
+        : { deleted_at: null, deleted_by: null, items: [] }
   );
 
   expect(result.text).toBe(
@@ -25682,12 +25670,13 @@ test("dispatch read --history of a full page ends with the route that reads the 
       "dispatch_read",
       { ref: `dispatch://DSP-42/${kind}/${id}`, history: true },
       (pathname) => {
-        if (pathname === `/api/v1/comments/${id}`) return { comment: commentRow(), replies: [] };
-        if (pathname === `/api/v1/messages/${id}`) return { message: messageRow(), replies: [] };
+        if (pathname === `/api/v2/comments/${id}`) return { ...commentRow(), replies: [] };
+        if (pathname === `/api/v2/messages/${id}`) return { ...messageRow(), replies: [] };
         return {
           deleted_at: null,
           deleted_by: null,
-          entries: Array.from({ length: count }, (_, index) => ({
+          items: Array.from({ length: count }, (_, index) => ({
+            id: count - index,
             body: `text ${count - index}`,
             edited_by: sessionA,
             edited_at: editedAt(index),
@@ -25704,10 +25693,10 @@ test("dispatch read --history of a full page ends with the route that reads the 
   expect(full.slice(-3)).toEqual([
     `${editedAt(page - 1)} · session session-42`,
     "Body: text 1",
-    `This is the newest page, and a page holds ${page} rows: GET /api/v1/comments/${correctedComment}/history?before=${editedAt(page - 1)} reads any older rows.`,
+    `This is the newest page, and a page holds ${page} rows: GET /api/v2/comments/${correctedComment}/corrections?before=${editedAt(page - 1)},1 reads any older rows.`,
   ]);
   expect((await read("message", correctedMessage, page)).at(-1)).toBe(
-    `This is the newest page, and a page holds ${page} rows: GET /api/v1/messages/${correctedMessage}/history?before=${editedAt(page - 1)} reads any older rows.`
+    `This is the newest page, and a page holds ${page} rows: GET /api/v2/messages/${correctedMessage}/corrections?before=${editedAt(page - 1)},1 reads any older rows.`
   );
 
   const short = await read("comment", correctedComment, page - 1);
@@ -25793,6 +25782,9 @@ test("an edit an older build takes does not say Dispatch keeps the body it repla
     "dispatch_edit_comment",
     { comment: `dispatch://DSP-42/comment/${correctedComment}`, body: "corrected text" },
     (pathname, method) => {
+      if (pathname !== `/api/v2/comments/${correctedComment}`) {
+        throw new Error(`unexpected request: ${method} ${pathname}`);
+      }
       const {
         deleted_at: _at,
         deleted_by: _by,
@@ -25800,11 +25792,9 @@ test("an edit an older build takes does not say Dispatch keeps the body it repla
       } = commentRow({
         edited_at: "2026-11-15T21:00:00Z",
       });
-      if (method === "GET" && pathname === `/api/v1/comments/${correctedComment}`) {
-        return { comment: { ...older, body: "first text", edited_at: null }, replies: [] };
-      }
-      if (method === "PATCH" && pathname === `/api/v2/comments/${correctedComment}`) return older;
-      throw new Error(`unexpected request: ${method} ${pathname}`);
+      return method === "GET"
+        ? { ...older, body: "first text", edited_at: null, replies: [] }
+        : older;
     }
   );
 
@@ -25941,9 +25931,9 @@ const commentReadFixture =
     if (
       commentRead === "not found" &&
       method === "GET" &&
-      pathname.startsWith("/api/v1/comments/")
+      pathname.startsWith("/api/v2/comments/")
     ) {
-      return response({ code: "NOT_FOUND", error: "not found" }, 404);
+      return response({ code: "COMMENT_NOT_FOUND", error: "no comment has that id" }, 404);
     }
     return noRouteAnswer(method, pathname);
   };
@@ -25994,14 +25984,14 @@ const decidedSuggestion = (accepted: boolean, resolved = true) => {
       const error = "suggestion has already been actioned";
       return response({ status: 409, code: "ALREADY_ACTIONED", error }, 409);
     }
-    if (method === "GET" && pathname === `/api/v1/comments/${correctedComment}`) {
+    if (method === "GET" && pathname === `/api/v2/comments/${correctedComment}`) {
       const comment = commentRow({
         resolved,
         resolved_by: resolved ? { kind: "user", id: "bob" } : null,
         resolved_at: resolved ? "2026-11-11T09:00:00Z" : null,
         suggestion: { replace_with: "better text", accepted },
       });
-      return response({ comment, replies: [] });
+      return response({ ...comment, replies: [] });
     }
     return noRouteAnswer(method, pathname);
   };
@@ -26032,7 +26022,7 @@ test.each([
     );
     expect(requests).toEqual([
       `PUT /api/v2/comments/${correctedComment}/state`,
-      `GET /api/v1/comments/${correctedComment}`,
+      `GET /api/v2/comments/${correctedComment}`,
     ]);
   }
 );
@@ -26320,8 +26310,8 @@ for (const [tool, args, kind, listed] of [
           : ownerReadFailures.gateway.answer();
       }
       if (pathname === "/api/v1/artifacts/artifact-1/asks") return response([]);
-      if (pathname === "/api/v1/artifacts/artifact-1/comments") {
-        return response(listed.map((fields) => commentRow(fields)));
+      if (pathname === "/api/v2/artifacts/artifact-1/comments") {
+        return response(pageOf(listed.map((fields) => commentRow(fields))));
       }
       return response({ code: "NOT_FOUND", error: "not found" }, 404);
     };
@@ -26341,7 +26331,7 @@ for (const kind of ["ask", "comment"] as const) {
     const bySlug = `dispatch://CORE/artifact/runbook-md/${kind}/${id}`;
     const item =
       kind === "comment"
-        ? { comment: commentRow({ id, issue_key: null, artifact_id: "artifact-1" }), replies: [] }
+        ? { ...commentRow({ id, issue_key: null, artifact_id: "artifact-1" }), replies: [] }
         : {
             ask: {
               id,
@@ -26372,7 +26362,9 @@ for (const kind of ["ask", "comment"] as const) {
             slug: "runbook-md",
           });
         }
-        if (pathname === `/api/v1/${kind}s/${id}`) return response(item);
+        if (pathname === `/api/${kind === "comment" ? "v2" : "v1"}/${kind}s/${id}`) {
+          return response(item);
+        }
         if (pathname === LINKS_PATH) {
           return (searchParams.get("to") ?? searchParams.get("from")) === bySlug
             ? response(emptyGraph(kind))
@@ -26461,14 +26453,18 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
           ? response({ key: "CORE-1", title: "An issue", status: "todo" })
           : response({ code: "ISSUE_NOT_FOUND", error: "not found" }, 404);
       }
-      const comment = pathname === `/api/v1/comments/${post}`;
-      if (method === "GET" && (comment || pathname === `/api/v1/messages/${post}`)) {
+      const comment = pathname === `/api/v2/comments/${post}`;
+      if (method === "GET" && (comment || pathname === `/api/v2/messages/${post}`)) {
         if (postRead === "not found") {
-          return response({ code: "NOT_FOUND", error: "not found" }, 404);
+          const kind = comment ? "comment" : "message";
+          return response(
+            { code: `${kind.toUpperCase()}_NOT_FOUND`, error: `no ${kind} has the id ${post}` },
+            404
+          );
         }
         return comment
-          ? response({ comment: commentRow({ id: post, issue_key: issueKey }), replies: [] })
-          : response({ message: messageRow({ id: post, issue_key: issueKey }), replies: [] });
+          ? response({ ...commentRow({ id: post, issue_key: issueKey }), replies: [] })
+          : response({ ...messageRow({ id: post, issue_key: issueKey }), replies: [] });
       }
       return noRouteAnswer(method, pathname);
     };
@@ -26644,6 +26640,27 @@ for (const [kind, code] of [
   });
 }
 
+test("dispatch_read of the comments of a missing issue prints the refusal of the issue, whichever comes first", async () => {
+  let commentsAnswered = () => {};
+  const answered = new Promise<void>((resolve) => {
+    commentsAnswered = resolve;
+  });
+  const error = await runWithFixture(
+    "dispatch_read",
+    { ref: "dispatch://NOPE-9/comments" },
+    async (url) => {
+      if (new URL(String(url)).pathname === "/api/v2/issues/NOPE-9/comments") {
+        setTimeout(commentsAnswered, 20);
+        return response({ code: "ISSUE_NOT_FOUND", error: "no issue NOPE-9" }, 404);
+      }
+      await answered;
+      return response({ code: "NOT_FOUND", error: "not found" }, 404);
+    }
+  );
+
+  expect(messageFor(error)).toBe("NOT_FOUND: not found");
+});
+
 test("dispatch_read of a comment on a project document keeps the server's own words on ISSUE_NOT_FOUND", async () => {
   const error = await runWithFixture(
     "dispatch_read",
@@ -26695,8 +26712,8 @@ test("dispatch read --history against a Dispatch without the route says that ser
       "dispatch_read",
       { ref: `dispatch://DSP-42/comment/${correctedComment}`, history: true },
       (pathname) =>
-        pathname === `/api/v1/comments/${correctedComment}`
-          ? { comment: commentRow(), replies: [] }
+        pathname === `/api/v2/comments/${correctedComment}`
+          ? { ...commentRow(), replies: [] }
           : undefined
     )
   ).rejects.toThrow(OLDER_DISPATCH);
@@ -26706,8 +26723,8 @@ test("dispatch read --history against a Dispatch without the route says that ser
       "dispatch_read",
       { ref: `dispatch://DSP-42/message/${correctedMessage}`, history: true },
       (pathname) =>
-        pathname === `/api/v1/messages/${correctedMessage}`
-          ? { message: messageRow(), replies: [] }
+        pathname === `/api/v2/messages/${correctedMessage}`
+          ? { ...messageRow(), replies: [] }
           : undefined
     )
   ).rejects.toThrow(OLDER_DISPATCH);
@@ -26718,9 +26735,9 @@ test("a comment read prints the time of an edit above the body it now holds", as
     "dispatch_read",
     { ref: `dispatch://DSP-42/comment/${correctedComment}` },
     (pathname) => {
-      if (pathname === `/api/v1/comments/${correctedComment}`) {
+      if (pathname === `/api/v2/comments/${correctedComment}`) {
         return {
-          comment: commentRow({ edited_at: "2026-11-11T09:00:00Z" }),
+          ...commentRow({ edited_at: "2026-11-11T09:00:00Z" }),
           replies: [],
         };
       }
@@ -26743,9 +26760,9 @@ test("a comment read prints a deleted post with its deleting actor and no body, 
     "dispatch_read",
     { ref: `dispatch://DSP-42/comment/${correctedComment}` },
     (pathname) => {
-      if (pathname === `/api/v1/comments/${correctedComment}`) {
+      if (pathname === `/api/v2/comments/${correctedComment}`) {
         return {
-          comment: commentRow({
+          ...commentRow({
             body: "",
             edited_at: "2026-11-11T09:00:00Z",
             deleted_at: "2026-11-11T10:00:00Z",
@@ -26782,9 +26799,9 @@ test("a message read prints the time of an edit above the body the message and i
     "dispatch_read",
     { ref: `dispatch://DSP-42/message/${correctedMessage}` },
     (pathname) => {
-      if (pathname === `/api/v1/issues/DSP-42/messages/${correctedMessage}`) {
+      if (pathname === `/api/v2/messages/${correctedMessage}`) {
         return {
-          message: messageRow({ edited_at: "2026-11-11T09:00:00Z" }),
+          ...messageRow({ edited_at: "2026-11-11T09:00:00Z" }),
           replies: [
             messageRow({
               id: reply,
@@ -26819,9 +26836,9 @@ test("a message read prints a deleted message and a deleted reply with the delet
     "dispatch_read",
     { ref: `dispatch://DSP-42/message/${correctedMessage}` },
     (pathname) => {
-      if (pathname === `/api/v1/issues/DSP-42/messages/${correctedMessage}`) {
+      if (pathname === `/api/v2/messages/${correctedMessage}`) {
         return {
-          message: messageRow({
+          ...messageRow({
             body: "",
             edited_at: "2026-11-11T09:00:00Z",
             deleted_at: "2026-11-11T10:00:00Z",
@@ -26877,23 +26894,25 @@ test("a document's anchored thread prints a deleted comment with no body", async
     if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
       return response({ markdown: "# Spec", version: 4, token: "sha256:spec" });
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/comments") {
-      return response([
-        commentRow({
-          body: "",
-          anchor: { artifact_id: "artifact-42", quote: "ship Friday" },
-          deleted_at: "2026-11-11T10:00:00Z",
-          deleted_by: sessionA,
-        }),
-        commentRow({
-          id: "cccccccc-0000-4000-8000-000000000052",
-          reply_to: correctedComment,
-          body: "",
-          deleted_at: "2026-11-11T10:05:00Z",
-          deleted_by: sessionA,
-          created_at: "2026-11-11T09:00:00Z",
-        }),
-      ]);
+    if (target.pathname === "/api/v2/issues/DSP-42/comments") {
+      return response(
+        pageOf([
+          commentRow({
+            body: "",
+            anchor: { artifact_id: "artifact-42", quote: "ship Friday" },
+            deleted_at: "2026-11-11T10:00:00Z",
+            deleted_by: sessionA,
+          }),
+          commentRow({
+            id: "cccccccc-0000-4000-8000-000000000052",
+            reply_to: correctedComment,
+            body: "",
+            deleted_at: "2026-11-11T10:05:00Z",
+            deleted_by: sessionA,
+            created_at: "2026-11-11T09:00:00Z",
+          }),
+        ])
+      );
     }
     throw new Error(`unexpected request: ${target.pathname}`);
   };

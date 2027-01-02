@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  `dispatch read` and the plugins call Dispatch's `/api/v2` to read a comment, a message, the
+  comments of an issue or of a document, an issue's conversation and the earlier bodies of a comment
+  or a message. The commands print what they printed before, with these differences. A comment named
+  by its first characters under an issue that does not exist is refused with `ISSUE_NOT_FOUND` and
+  exit code 1; before, that was a usage error with exit code 2. A message named under an issue that
+  does not exist, or that the caller cannot see, is refused with the code `NOT_FOUND`; before, the
+  code was `ISSUE_NOT_FOUND`. The first characters of a message's id, at least 8 as before, are
+  looked up among every message that the caller can read, so two messages that begin alike in
+  different issues are refused with both ids. A message of another issue is still not found. The
+  last line of a full `--history` page, and the note under a delivered body that was cut, name the
+  `/api/v2` address that gives the rest.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10465

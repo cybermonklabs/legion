@@ -71,7 +71,6 @@ import type {
   MessageReplyInput,
   MessageReplyResult,
   OpenAsksResponse,
-  PostHistoryRead,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
@@ -115,6 +114,7 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
+  isIdPrefix,
   isIssueCloseRefusal,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
@@ -159,6 +159,7 @@ import {
   type IssueTreeRead,
   type MeInbox,
   type MergeBotStagingsV2,
+  type MessageThreadV2,
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
@@ -171,6 +172,7 @@ import {
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
   type PageOfReferenceRowV2,
+  type PostCorrectionsV2,
   type PrioritiesV2,
   type ProjectV2,
   type paths,
@@ -217,6 +219,14 @@ import {
 import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
+import {
+  type CommentThreadAnswer,
+  commentReadOf,
+  leavesOut,
+  type MessageThreadAnswer,
+  messageReadOf,
+  namedMessage,
+} from "./post-threads";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { normalizeUUID } from "./uuid";
@@ -1318,12 +1328,24 @@ function missingIssueRefusal(issue: string, error: string): RefusalWording {
   };
 }
 
-function missingMessageRefusals(id: string): readonly RefusalWording[] {
+const DIRECT_THREAD_WITHOUT_SESSION =
+  "a direct conversation is read as a session in it: name yours in ?session=";
+
+function missingMessageRefusals(
+  id: string,
+  words: readonly string[] = ["no message has the id "]
+): readonly RefusalWording[] {
   return [
-    {
-      answered: { code: "MESSAGE_NOT_FOUND", error: `no message has the id ${id}` },
-      printed: { code: "NOT_FOUND", error: "not found" },
-    },
+    ...words.map((errorHolds) => ({
+      answered: { code: "MESSAGE_NOT_FOUND", errorHolds },
+      printed:
+        normalizeUUID(id) === undefined
+          ? {
+              code: "MESSAGE_ID_INPUT",
+              error: "message id must be a whole uuid or a unique prefix of 8 characters or more",
+            }
+          : { code: "NOT_FOUND", error: "not found" },
+    })),
     { answered: { code: "MESSAGE_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
   ];
 }
@@ -2796,12 +2818,7 @@ export class DispatchClient {
   }
 
   async getArtifactComments(id: string, read: AsOfRead = {}): Promise<Comment[]> {
-    const comments = await this.#read<Comment[]>(
-      ["api", "v1", "artifacts", id, "comments"],
-      undefined,
-      read
-    );
-    return comments.map(commentOf);
+    return this.#commentsAt(["api", "v2", "artifacts", id, "comments"], read);
   }
 
   async artifactComment(
@@ -2920,18 +2937,53 @@ export class DispatchClient {
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "messages", id],
-      undefined,
-      read
+    const key = await this.#resolveIssue(issue, read);
+    const missing = new DispatchServiceError(
+      "NOT_FOUND",
+      404,
+      isIdPrefix(id) ? `no message whose id starts with "${id}"` : "not found"
     );
+    const leftOut: string[] = [];
+    const thread = await this.#messageThread(
+      id,
+      undefined,
+      {
+        asOf: read.asOf,
+        answeredAt: (cut) => read.answeredAt?.(cut),
+        absent: (pointers) => void leftOut.push(...pointers),
+      },
+      missingMessageRefusals(id, ["no message has the id ", "message not found"])
+    ).catch((error: unknown) => {
+      const isDirect =
+        error instanceof DispatchServiceError &&
+        error.code === "SESSION_REQUIRED" &&
+        error.message === DIRECT_THREAD_WITHOUT_SESSION;
+      throw isDirect ? missing : error;
+    });
+    const named = namedMessage(thread, id);
+    if (named?.message.issue_key !== key) throw missing;
+    const absent = leftOut.filter((pointer) => leavesOut(named, pointer));
+    if (absent.length > 0) read.absent?.(absent);
+    return named;
   }
 
   async getMessageThread(id: string, session?: string, read: AsOfRead = {}): Promise<MessageRead> {
-    return this.#read(
-      ["api", "v1", "messages", id],
-      session === undefined ? undefined : { session },
-      read
+    return this.#messageThread(id, session, read, missingMessageRefusals(id));
+  }
+
+  async #messageThread(
+    id: string,
+    session: string | undefined,
+    read: AsOfRead,
+    refusals: readonly RefusalWording[]
+  ): Promise<MessageRead> {
+    return messageReadOf(
+      await this.#readPost<MessageThreadAnswer>(
+        ["api", "v2", "messages", id],
+        session === undefined ? undefined : { session },
+        read,
+        refusals
+      )
     );
   }
 
@@ -2958,19 +3010,36 @@ export class DispatchClient {
     id: string,
     session?: string,
     read: AsOfRead = {}
-  ): Promise<PostHistoryRead> {
-    return this.#read(
-      ["api", "v1", "messages", id, "history"],
+  ): Promise<PostCorrectionsV2> {
+    return this.#readPost(
+      ["api", "v2", "messages", id, "corrections"],
       session === undefined ? undefined : { session },
-      read
+      read,
+      missingMessageRefusals(id)
     );
   }
 
   async issueMessages(issue: string, read: AsOfRead = {}): Promise<MessageRead[]> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "messages"],
-      undefined,
+    const key = await this.#resolveIssue(issue, read);
+    const threads = await this.#everyPost<MessageThreadV2>(
+      ["api", "v2", "issues", key, "messages"],
       read
+    );
+    return threads.map(messageReadOf);
+  }
+
+  async #commentsAt(path: readonly string[], read: AsOfRead): Promise<Comment[]> {
+    return (await this.#everyPost<Comment>(path, read)).map(commentOf);
+  }
+
+  async #everyPost<Post extends { readonly id: string }>(
+    path: readonly string[],
+    read: AsOfRead
+  ): Promise<Post[]> {
+    return everyRow<Post>(
+      (page) => this.#read(path, page, read),
+      ({ id }) => id,
+      listMoved(path)
     );
   }
 
@@ -3408,21 +3477,19 @@ export class DispatchClient {
       ...(delivery === undefined
         ? {}
         : {
-            delivery_session: delivery.session,
+            session: delivery.session,
             delivery_target: delivery.target,
             delivery_attempt: delivery.attempt,
           }),
     };
-    const thread = await this.#read<CommentRead>(
-      ["api", "v1", "comments", id],
-      Object.keys(query).length === 0 ? undefined : query,
-      read
+    return commentReadOf(
+      await this.#readPost<CommentThreadAnswer>(
+        ["api", "v2", "comments", id],
+        Object.keys(query).length === 0 ? undefined : query,
+        read,
+        missingCommentRefusals(id)
+      )
     );
-    return {
-      ...thread,
-      comment: commentOf(thread.comment),
-      replies: thread.replies?.map(commentOf) ?? null,
-    };
   }
 
   async resolveComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
@@ -3467,17 +3534,18 @@ export class DispatchClient {
     );
   }
 
-  async commentHistory(id: string, read: AsOfRead = {}): Promise<PostHistoryRead> {
-    return this.#read(["api", "v1", "comments", id, "history"], undefined, read);
+  async commentHistory(id: string, read: AsOfRead = {}): Promise<PostCorrectionsV2> {
+    return this.#readPost(
+      ["api", "v2", "comments", id, "corrections"],
+      undefined,
+      read,
+      missingCommentRefusals(id)
+    );
   }
 
   async getComments(issue: string, read: AsOfRead = {}): Promise<Comment[]> {
-    const comments = await this.#read<Comment[]>(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "comments"],
-      undefined,
-      read
-    );
-    return comments.map(commentOf);
+    const key = await this.#resolveIssue(issue, read);
+    return this.#commentsAt(["api", "v2", "issues", key, "comments"], read);
   }
 
   async mergedWorkflowPull(
@@ -4080,6 +4148,15 @@ export class DispatchClient {
     );
   }
 
+  async #readPost<T>(
+    path: readonly string[],
+    query: object | undefined,
+    read: AsOfRead,
+    refusals: readonly RefusalWording[]
+  ): Promise<T> {
+    return await this.#json<T>("GET", path, undefined, query, undefined, read, undefined, refusals);
+  }
+
   async #json<T>(
     request: JsonRequest,
     path: readonly string[],
@@ -4087,7 +4164,8 @@ export class DispatchClient {
     query?: object,
     signal?: AbortSignal,
     read: RequestRead = {},
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    refusals?: readonly RefusalWording[]
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
@@ -4106,7 +4184,7 @@ export class DispatchClient {
         repeat
       );
       return this.#answerAtCut(url, response, read, () =>
-        this.#response<T>(method, url, response, writes)
+        this.#response<T>(method, url, response, writes, refusals)
       );
     };
     return read.noRouteStands ? attempt() : this.#noRoute(attempt, signal);
@@ -5167,7 +5245,13 @@ export class DispatchClient {
     return url.toString();
   }
 
-  async #response<T>(method: string, url: string, response: Response, writes: boolean): Promise<T> {
+  async #response<T>(
+    method: string,
+    url: string,
+    response: Response,
+    writes: boolean,
+    refusals?: readonly RefusalWording[]
+  ): Promise<T> {
     if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
@@ -5185,7 +5269,8 @@ export class DispatchClient {
         text,
         json: parsedJson(response, text, this.#sent.with(this.token), { unkeyedWrite: writes }),
       },
-      writes
+      writes,
+      refusals
     );
   }
 

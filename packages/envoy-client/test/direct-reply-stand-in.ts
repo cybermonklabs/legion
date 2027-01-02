@@ -5,8 +5,8 @@ import { keyedLayer } from "./keyed-layer";
 
 export const DIRECT_POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 
-const POST = `/api/v1/comments/${DIRECT_POST}`;
-const REPLIES = `${POST}/direct-replies`;
+const POST = `/api/v2/comments/${DIRECT_POST}`;
+const REPLIES = `/api/v1/comments/${DIRECT_POST}/direct-replies`;
 const TAKE = `/api/v2/comments/${DIRECT_POST}/deliveries/1/state`;
 const MESSAGE = `/api/v1/messages/${DIRECT_POST}`;
 
@@ -105,13 +105,11 @@ export function directReplyStandIn(
         }
         if (pathname === POST) {
           return Response.json({
-            comment: {
-              id: DIRECT_POST,
-              issue_key: null,
-              artifact_id: null,
-              body: storedBody,
-              deliveries: taken === undefined ? [] : [taken],
-            },
+            id: DIRECT_POST,
+            issue_key: null,
+            artifact_id: null,
+            body: storedBody,
+            deliveries: taken === undefined ? [] : [taken],
             replies: [],
           });
         }

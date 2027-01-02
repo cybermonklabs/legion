@@ -492,15 +492,14 @@ async function startSession(
         attempt: Number(take[2]),
       });
     }
-    const read = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)$/);
+    const read = url.pathname.match(/^\/api\/v2\/messages\/([^/]+)$/);
     if (read !== null && request.method === "GET") {
       const messageID = read[1] as string;
       return Response.json({
-        message: {
-          id: messageID,
-          body: sends.get(messageID)?.body ?? "",
-          deliveries: [{ attempt: 1, session_id: sid, state: "sent", reply_id: null }],
-        },
+        id: messageID,
+        issue_key: null,
+        body: sends.get(messageID)?.body ?? "",
+        deliveries: [{ attempt: 1, session_id: sid, state: "sent", reply_id: null }],
         replies: [],
       });
     }

@@ -236,8 +236,8 @@ const server = Bun.serve({
           onlyAsked(details(issue), ["artifacts", "children", "open_asks"], searchParams)
         );
       }
-      if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
-        return Response.json({ comment: systemComment, replies: [] });
+      if (pathname === `/api/v2/comments/${COMMENT_ID}`) {
+        return Response.json({ ...systemComment, replies: [] });
       }
       if (pathname === "/api/v2/references") {
         return Response.json({ node: { kind: "comment", id: COMMENT_ID }, items: [], total: 0 });

@@ -320,7 +320,9 @@ function answerFor(
     if (segments[1] === "v2" && rest === "comments" && method === "POST") {
       return response(commentBody(), 201);
     }
-    if (rest === "comments") return response([]);
+    if (segments[1] === "v2" && rest === "comments") {
+      return response({ items: [], total: 0, limit: 200, offset: 0 });
+    }
     if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(messageBody(), 201);
     }

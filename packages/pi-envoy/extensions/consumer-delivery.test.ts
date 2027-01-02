@@ -1008,13 +1008,11 @@ describe("consumer delivery", () => {
         dispatch: (url) =>
           url.pathname.endsWith(`/messages/${message}`)
             ? response({
-                message: {
-                  id: message,
-                  body: "Delivery aside refusal-startup",
-                  author: { kind: "user", id: "alice" },
-                  deleted_at: null,
-                  deliveries: [{ session_id: SESSION, attempt: 1, delivery: "aside" }],
-                },
+                id: message,
+                body: "Delivery aside refusal-startup",
+                author: { kind: "user", id: "alice" },
+                deleted_at: null,
+                deliveries: [{ session_id: SESSION, attempt: 1, delivery: "aside" }],
                 replies: [],
               })
             : undefined,
@@ -1051,7 +1049,8 @@ describe("consumer delivery", () => {
           if (!url.pathname.includes("/messages/")) return undefined;
           live = "ses_refusal_claim_elsewhere";
           return response({
-            message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+            body: "Can this ship?",
+            id: "11111111-1111-4111-8111-111111111111",
             replies: [],
           });
         },

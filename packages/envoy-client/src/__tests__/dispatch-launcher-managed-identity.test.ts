@@ -65,14 +65,13 @@ async function readMessage(dir: string, extra: Record<string, string>) {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
-        message: {
-          id: MESSAGE_ID,
-          issue_key: null,
-          body: "answer",
-          blocks: [],
-          author: { kind: "session", id: "s" },
-          created_at: "2026-01-01T00:00:00Z",
-        },
+        id: MESSAGE_ID,
+        issue_key: null,
+        body: "answer",
+        blocks: [],
+        author: { kind: "session", id: "s" },
+        created_at: "2026-01-01T00:00:00Z",
+        replies: [],
       })
     );
   });
@@ -100,7 +99,7 @@ for (const [name, host] of hosts) {
     });
     expect(received).toEqual([
       "/api/v1/whoami",
-      `/api/v1/messages/${MESSAGE_ID}?session=launcher-session`,
+      `/api/v2/messages/${MESSAGE_ID}?session=launcher-session`,
     ]);
     expect(code).toBe(0);
   });
@@ -114,7 +113,7 @@ test("standalone Claude Code keeps the native session", async () => {
   });
   expect(received).toEqual([
     "/api/v1/whoami",
-    `/api/v1/messages/${MESSAGE_ID}?session=native-session`,
+    `/api/v2/messages/${MESSAGE_ID}?session=native-session`,
   ]);
   expect(code).toBe(0);
 });

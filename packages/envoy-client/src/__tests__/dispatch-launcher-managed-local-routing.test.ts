@@ -66,19 +66,17 @@ describe("managed command routing", () => {
         fetch(request) {
           const url = new URL(request.url);
           const path = url.pathname;
-          if (path === `/api/v1/messages/${MESSAGE_ID}`) {
+          if (path === `/api/v2/messages/${MESSAGE_ID}`) {
             sessions.push(url.searchParams.get("session"));
             return Response.json({
-              message: {
-                id: MESSAGE_ID,
-                issue_key: null,
-                author: { kind: "human", id: "h" },
-                body: `![shot.png](${picture})`,
-                target: null,
-                in_reply_to: null,
-                deliveries: [],
-                created_at: "2026-10-08T00:00:00Z",
-              },
+              id: MESSAGE_ID,
+              issue_key: null,
+              author: { kind: "human", id: "h" },
+              body: `![shot.png](${picture})`,
+              target: null,
+              in_reply_to: null,
+              deliveries: [],
+              created_at: "2026-10-08T00:00:00Z",
               replies: [],
             });
           }

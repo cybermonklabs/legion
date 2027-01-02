@@ -631,7 +631,7 @@ describe("DispatchClient", () => {
           201
         )
       ),
-      jsonResponse([]),
+      jsonResponse({ items: [], total: 0, limit: 200, offset: 0 }),
       jsonResponse(
         routeAnswer("POST /api/v2/artifacts/{id}/comments", {
           artifact_id: "artifact-1",
@@ -683,7 +683,7 @@ describe("DispatchClient", () => {
       "/api/v1/projects/CORE/artifacts/runbook-md",
       "/api/v1/artifacts/artifact-1/asks",
       "/api/v2/artifacts/artifact-1/asks",
-      "/api/v1/artifacts/artifact-1/comments",
+      "/api/v2/artifacts/artifact-1/comments?limit=200&offset=0",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
@@ -970,7 +970,7 @@ describe("DispatchClient", () => {
       read(),
       jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
-      jsonResponse([]),
+      jsonResponse({ items: [], total: 0, limit: 200, offset: 0 }),
       jsonResponse({ last_seq: 4 }),
       jsonResponse([]),
     ]);
@@ -1022,7 +1022,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/versions/2",
       "/api/v2/artifacts/artifact-1/edits",
       "/api/v1/asks/ask-1",
-      "/api/v1/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments?limit=200&offset=0",
       "/api/v2/issues/DSP-1?exclude=artifacts",
       "/api/v1/issues/DSP-1/events?after=0&limit=10",
     ]);
@@ -2006,17 +2006,15 @@ describe("DispatchClient", () => {
   test("maps comment reply-chain reads to the API", async () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({
-        comment: {
-          id: "comment-1",
-          issue_key: "DSP-1",
-          author: actor,
-          body: "Root comment",
-          anchor: null,
-          reply_to: null,
-          resolved: false,
-          suggestion: null,
-          created_at: "2026-09-09T00:00:00Z",
-        },
+        id: "comment-1",
+        issue_key: "DSP-1",
+        author: actor,
+        body: "Root comment",
+        anchor: null,
+        reply_to: null,
+        resolved: false,
+        suggestion: null,
+        created_at: "2026-09-09T00:00:00Z",
         replies: [
           {
             id: "comment-2",
@@ -2041,7 +2039,7 @@ describe("DispatchClient", () => {
     await client.getComment("comment-1");
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v1/comments/comment-1"]);
+    ).toEqual(["/api/v2/comments/comment-1"]);
   });
 });
 

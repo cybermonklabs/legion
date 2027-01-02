@@ -449,10 +449,12 @@ export async function readCommand(
     };
   }
   if (ownerArguments.ref?.kind === "comments") {
-    const [owner, comments] = await Promise.all([
+    const reading = client.getComments(issueKey, cut);
+    const [owner] = await Promise.all([
       client.getIssue(issueKey, [], cut),
-      client.getComments(issueKey, cut),
+      Promise.allSettled([reading]),
     ]);
+    const comments = await reading;
     const pictures = await picturesOf(datedBodies(comments));
     return {
       text: [commentsSummary(owner.key, comments, cut?.asOf), ...pictures.lines].join("\n"),

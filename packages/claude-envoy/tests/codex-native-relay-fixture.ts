@@ -378,8 +378,8 @@ async function checkManagedLifecycle(
   let holdPrompt: string | undefined
   let providerFailure: unknown
   const claimToken = "legion-fixture-managed-codex-implementer"
-  const messageRoute = `/api/v1/messages/${fixtureMessage}`
-  const acceptRoute = `${messageRoute}/deliveries/1/accept`
+  const messageRoute = `/api/v2/messages/${fixtureMessage}`
+  const acceptRoute = `/api/v1/messages/${fixtureMessage}/deliveries/1/accept`
   const acceptCrash =
     variant ===
     "committed Dispatch accept waits out an outage of Dispatch, then recovers its retained body before handoff journaling"
@@ -764,16 +764,15 @@ async function checkManagedLifecycle(
             )
           }
           return Response.json({
-            message: {
-              id: fixtureMessage,
-              body: queuedOrdinary,
-              deliveries: accepted.map(() => ({
-                attempt: 1,
-                session_id: threadId,
-                state: "sent",
-                accepted_at: acceptedAt,
-              })),
-            },
+            id: fixtureMessage,
+            issue_key: null,
+            body: queuedOrdinary,
+            deliveries: accepted.map(() => ({
+              attempt: 1,
+              session_id: threadId,
+              state: "sent",
+              accepted_at: acceptedAt,
+            })),
             replies: [],
           })
         case retryRoute: {

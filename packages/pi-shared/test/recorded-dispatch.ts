@@ -192,14 +192,15 @@ export class RecordedDispatch {
       edited_at: null,
       id,
       issue_key: null,
+      replies: [],
       reply_block: null,
     };
-    return latest.resource === "comment"
-      ? Response.json({ comment: { ...post, artifact_id: null }, replies: [] }, { headers })
-      : Response.json(
-          { message: { ...post, in_reply_to: null, target: latest.target }, replies: [] },
-          { headers }
-        );
+    return Response.json(
+      latest.resource === "comment"
+        ? { ...post, artifact_id: null }
+        : { ...post, in_reply_to: null, target: latest.target },
+      { headers }
+    );
   }
 
   #reply(
@@ -245,7 +246,9 @@ export class RecordedDispatch {
       const reply = (): Response => this.#reply(url.pathname, id, body, key, headers);
       return this.repliesWaitFor?.then(reply) ?? reply();
     }
-    if (path[2] === undefined) return this.#read(id, headers);
+    if (path[2] === undefined && url.pathname.startsWith("/api/v2/")) {
+      return this.#read(id, headers);
+    }
     return Response.json({ code: "NOT_FOUND", error: "no message" }, { status: 404, headers });
   }
 }

@@ -442,8 +442,8 @@ const server = Bun.serve({
     if (pathname === "/api/v1/artifacts/doc-5/text") {
       return Response.json({ markdown: storedCode, version: 1, token: "sha256:code" });
     }
-    if (pathname === "/api/v1/issues/DSP-5/comments") {
-      return Response.json([]);
+    if (pathname === "/api/v2/issues/DSP-5/comments") {
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
     }
     if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       return Response.json({
@@ -575,18 +575,16 @@ const server = Bun.serve({
     if (pathname === "/api/v1/artifacts/pic-1/versions/1") {
       return new Response(PNG, { headers: { "Content-Type": "image/png" } });
     }
-    if (pathname === `/api/v1/messages/${LONG_THREAD}`) {
+    if (pathname === `/api/v2/messages/${LONG_THREAD}`) {
       return Response.json({
-        message: {
-          id: LONG_THREAD,
-          issue_key: null,
-          author: human,
-          body: "![shot.png](dispatch://agent/ses-pic/artifact/shot-png@v1)",
-          target: null,
-          in_reply_to: null,
-          deliveries: [],
-          created_at: "2026-10-08T00:00:00Z",
-        },
+        id: LONG_THREAD,
+        issue_key: null,
+        author: human,
+        body: "![shot.png](dispatch://agent/ses-pic/artifact/shot-png@v1)",
+        target: null,
+        in_reply_to: null,
+        deliveries: [],
+        created_at: "2026-10-08T00:00:00Z",
         replies: [
           {
             id: "22222222-2222-4222-8222-222222222222",
