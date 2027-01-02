@@ -57,10 +57,11 @@ export const generationMembers = (generation: SurfaceStepContext["generation"]) 
 /**
  * The ID the scoped merge facts read is asked for, for an experiment of the read model: the one
  * place that chooses it. It is the experiment's ID, unchanged, when every member session of the
- * experiment carries the launcher's evidence `experiment_path` and the ID matches the launcher's
- * rule `^[a-z][a-z0-9-]{1,29}$`. Any other experiment, such as one named by a repository path, a
- * trial folder or mixed evidence, has none, and `reason` says why: it has no launcher label, or
- * its ID does not match the rule. The read resolves the run key; nothing here computes one.
+ * experiment carries the launcher's evidence, `experiment_path` or `experiment_tag`, and the ID
+ * matches the launcher's rule `^[a-z][a-z0-9-]{1,29}$`. Any other experiment, such as one named
+ * by a repository path, a trial folder or mixed evidence, has none, and `reason` says why: it has
+ * no launcher label, or its ID does not match the rule. The read resolves the run key; nothing
+ * here computes one.
  * `members` selects the membership rows it judges: the published ones unless a refresh step gives
  * the generation's own (`SurfaceStepContext.generation.experimentMemberships`).
  */
@@ -74,7 +75,8 @@ export function experimentIdOf(
       `SELECT count(*) AS sessions,
          sum(CASE WHEN json_valid(evidence) THEN
            CASE WHEN json_array_length(evidence) > 0 AND NOT EXISTS (
-             SELECT 1 FROM json_each(evidence) WHERE value IS NOT 'experiment_path'
+             SELECT 1 FROM json_each(evidence)
+             WHERE value IS NOT 'experiment_path' AND value IS NOT 'experiment_tag'
            ) THEN 1 ELSE 0 END
          ELSE 0 END) AS launched
        FROM (${members}) WHERE experiment_id = ?`
@@ -83,7 +85,7 @@ export function experimentIdOf(
   if (!sessions || sessions.sessions === 0 || sessions.launched !== sessions.sessions)
     return {
       experimentId: null,
-      reason: `${id} has no launcher label: not every member session carries the launcher's experiment_path evidence`,
+      reason: `${id} has no launcher label: not every member session carries the launcher's experiment_path or experiment_tag evidence`,
     };
   if (!experimentIdForm.test(id))
     return {

@@ -155,11 +155,16 @@ function compactions(members: string, sessions: string) {
 
 // The classifier's cuts select candidates, not the live input rows it reads. A
 // later or unproven write means the retained result cannot certify this observation.
+// The join takes only the member batches' rows from both tables, by their (host, batch) key, so
+// its right side does not grow with the loads history when the store keeps the join order as
+// written. Both conditions sit on the join, where the store builds one set for them; a condition
+// inside either side would read the hosts' batches again for a set of its own. The left side
+// also holds other sessions of those batches, which no selected state row joins.
 function intervalRevisions(selected: string, scanned = "") {
   return `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
     member_batches AS (
-      SELECT host, batch, session_id FROM events.session_batches
+      SELECT host, batch FROM events.session_batches
       WHERE ${scanned}(host, session_id) IN ${selected}
     ), committed AS (
       SELECT host, batch, toInt64(_block_number) AS block, toNullable(loaded_at) AS loaded_at
@@ -168,7 +173,9 @@ function intervalRevisions(selected: string, scanned = "") {
       SELECT b.host AS host, b.session_id AS session_id, max(l.block) AS latest_block,
         count() AS batch_count,
         countIf(isNull(l.loaded_at) OR l.loaded_at >= ${observed}) AS unproven_batches
-      FROM member_batches AS b LEFT JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
+      FROM events.session_batches AS b LEFT JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
+        AND (l.host, l.batch) IN (SELECT host, batch FROM member_batches)
+      WHERE (b.host, b.batch) IN (SELECT host, batch FROM member_batches)
       GROUP BY b.host, b.session_id
     ), latest_invalidation AS (
       SELECT host, session_id, maxOrNull(toInt64(_block_number)) AS latest_block,
@@ -310,8 +317,9 @@ function recoverableWork(withIntervals: boolean) {
       FROM transcripts.loads WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed}
       GROUP BY host
     ), member_batches AS (
-      SELECT DISTINCT host, session_id, batch FROM events.session_batches
+      SELECT host, session_id, batch FROM events.session_batches
       WHERE (host, session_id) IN ${pairs}
+      GROUP BY host, session_id, batch
     ), session_commits AS (
       SELECT b.host AS host, b.session_id AS session_id,
         groupArray((toInt64(l._block_number), l.loaded_at)) AS commits

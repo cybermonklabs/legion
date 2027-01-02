@@ -161,41 +161,63 @@ function readerOf(view: string): StoreReader {
   };
 }
 
+// Each statement is one request, and under load a case's time is mostly the requests it waits for
+// in turn. So the tables are made at once, and then the view and every table's rows at once: two
+// waits for a stand-in, whatever it holds.
 async function standUp(
   objects: Objects,
   publications: readonly Publication[],
   launches: readonly Launch[]
 ) {
-  for (const table of standinTables(objects).split(";")) await statement(table);
-  await statement(standinView(objects));
-  for (const launch of launches)
-    await statement(`INSERT INTO ${objects.launches} VALUES ('${launch.project ?? project}',
-      '${launch.experimentId ?? experiment}', '${launch.runKey ?? runKey}', 'proofs')`);
-  for (const publication of publications) {
-    const key = publication.runKey ?? runKey;
-    const repositoryId = publication.repositoryId ?? 4001;
-    await statement(`INSERT INTO ${objects.coverage} VALUES ('${key}', ${repositoryId},
+  await Promise.all(standinTables(objects).split(";").map(statement));
+  await Promise.all([statement(standinView(objects)), insert(objects, publications, launches)]);
+}
+
+/** Writes the rows of the publications and launches into a stand-in's tables, one request each. */
+async function insert(
+  objects: Objects,
+  publications: readonly Publication[],
+  launches: readonly Launch[]
+) {
+  const launchRows = launches.map(
+    (launch) => `('${launch.project ?? project}', '${launch.experimentId ?? experiment}',
+      '${launch.runKey ?? runKey}', 'proofs')`
+  );
+  const coverageRows = publications.map(
+    (publication) => `('${publication.runKey ?? runKey}', ${publication.repositoryId ?? 4001},
       '${repo}', '1', '${publication.version}', ${publication.committed ? 1 : 0},
       ${sqlTime(publication.coveredFrom ?? "2026-12-19T00:00:00Z")},
       ${sqlTime(publication.coveredUntil ?? "2026-12-27T06:00:00Z")}, NULL,
       ${sqlTime(publication.runAt)}, '${publication.state ?? "complete"}',
-      '${publication.reason ?? ""}')`);
-    for (const merge of publication.merges ?? []) {
+      '${publication.reason ?? ""}')`
+  );
+  const proofRows = publications.flatMap((publication) =>
+    (publication.merges ?? []).map((merge) => {
       const before = merge.before ?? 1;
       const after = merge.after ?? 0;
       const complete = merge.fileReason === undefined;
       const declarations = complete
         ? `[('before', 'theorem', 'Sample.proof', ${before}), ('after', 'theorem', 'Sample.proof', ${after})]`
         : "[]";
-      await statement(`INSERT INTO ${objects.proofs} VALUES ('${key}', ${repositoryId},
+      return `('${publication.runKey ?? runKey}', ${publication.repositoryId ?? 4001},
         '${repo}', '1', '${merge.sha}', '${merge.sha}^', 'matched', ${merge.pr ?? "NULL"},
         ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)}, NULL,
         '${merge.evidence ?? "declarations_complete"}',
         [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', ${complete ? before : "NULL"},
           ${complete ? after : "NULL"}, ${complete ? 1 : 0}, ${declarations}, '${merge.fileReason ?? ""}')],
-        ${sqlTime(publication.runAt)}, '${publication.version}')`);
-    }
-  }
+        ${sqlTime(publication.runAt)}, '${publication.version}')`;
+    })
+  );
+  const inserts: [string, string[]][] = [
+    [objects.launches, launchRows],
+    [objects.coverage, coverageRows],
+    [objects.proofs, proofRows],
+  ];
+  await Promise.all(
+    inserts
+      .filter(([, rows]) => rows.length > 0)
+      .map(([table, rows]) => statement(`INSERT INTO ${table} VALUES ${rows.join(",\n")}`))
+  );
 }
 
 async function published(
@@ -213,6 +235,13 @@ async function published(
   setups.push(setup);
   await setup;
   return { ...objects, store: readerOf(objects.view) };
+}
+
+/** Publishes more into a stand-in, as a later run of the pipeline does. */
+async function republished(standin: Standin, publications: readonly Publication[]) {
+  const setup = insert(standin, publications, []);
+  setups.push(setup);
+  await setup;
 }
 
 const viaStore = (
@@ -268,11 +297,20 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     };
     const first = { ...merge, fileReason: "unsupported_lean_header" };
     const second = { ...merge, fileReason: "rocq_not_read" };
-    const read = async (version: string, runAt: string, merges: StandinMerge[]) =>
-      viaStore(await published([{ version, runAt, committed: true, merges }]), db);
-    const initial = await read("v1", "2026-12-27T01:00:00Z", [first]);
-    const repeated = await read("v2", "2026-12-27T02:00:00Z", [second, first]);
-    const updated = await read("v3", "2026-12-27T03:00:00Z", [second]);
+    // One stand-in takes each later publication, as the pipeline's later runs add theirs; the
+    // latest whole one gives the merge's files (the case above).
+    const standin = await published([
+      { version: "v1", runAt: "2026-12-27T01:00:00Z", committed: true, merges: [first] },
+    ]);
+    const initial = await viaStore(standin, db);
+    await republished(standin, [
+      { version: "v2", runAt: "2026-12-27T02:00:00Z", committed: true, merges: [second, first] },
+    ]);
+    const repeated = await viaStore(standin, db);
+    await republished(standin, [
+      { version: "v3", runAt: "2026-12-27T03:00:00Z", committed: true, merges: [second] },
+    ]);
+    const updated = await viaStore(standin, db);
     for (const result of [initial, repeated, updated]) {
       expect(counts(result)).toEqual({ merges: 1, proofs: null, unknown: 1 });
       expect(result.pulls.map(({ kind }) => kind)).toEqual(["unknown"]);
