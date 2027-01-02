@@ -850,6 +850,7 @@ You give these inputs:
 | The prefix of scratch instances' names, and production's database address, which is refused | `--instance-prefix`, `--prod-address` |
 | The deployment's scratch-instance tool | `--tool-configmap`, `--tool-key`, `--scratch-sql-image` |
 | The name part of the clone made before the load, and when the sweeper deletes it | `--earlier-part`, `--delete-after` |
+| In place of that clone: the standing instance that `--instance` was cloned from, which nothing has written to since. The run starts it, reads it with the login that the clone took from it, and never deletes it | `--earlier-instance` |
 | The Auth Proxy's image, ServiceAccount and Admin API address, and the runner's compute class | `--sql-proxy-*`, `--runner-compute-class` |
 | The build under test and the layout of its servers: production's is three web servers and two workers | `--dispatch-commit`, `--layout split --api-replicas 3 --worker-replicas 2` |
 | The saved mix, its hour, and the multiples that bring it to the rate to prove | `--mix`, `--mix-hour`, `--rate-multiple`, `--session-multiple` |
@@ -896,7 +897,7 @@ The result counts the uploads to an issue as one route, whatever their form (a f
    So in a Job (`cluster.sh run-job`), set `--active-deadline-seconds` above the sum of these limits, and leave room for the shorter steps between them:
 
    - 6,360 s for `--make-regional`, or 9,960 s to start an instance that is regional
-   - 9,960 s for each try of the clone, at most 3 tries, 300 s apart, and 9,960 s after each of the first two that fails, for deleting the instance that it left
+   - 9,960 s for each try of the clone, at most 3 tries, 300 s apart, and 9,960 s after each of the first two that fails, for deleting the instance that it left; with `--earlier-instance`, 9,960 s for starting it instead
    - the time that `up` takes
    - 1,800 s for reading the rows that migrate looks up into memory, 4,800 s for the migrate Job, 2,400 s for finishing the seed on the copy, and 2,760 s for each rollout of a Deployment
    - 1,900 s for counting the copy's vectors before the load, and 1,900 s after it

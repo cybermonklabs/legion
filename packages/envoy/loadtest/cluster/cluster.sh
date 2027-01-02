@@ -1842,7 +1842,7 @@
 #       calibrate.json records sql_proxy as shape.json does; the seed and the SQL pod stay direct.
 #       In a run-job Job, prepare, derive, shape and calibrate each run up's own checks of their
 #       flags before the tool's first create or clone, so flags up refuses make no instance.
-#   cluster.sh failover --namespace NS --instance NAME --earlier-part PART --delete-after TIME
+#   cluster.sh failover --namespace NS --instance NAME (--earlier-part PART --delete-after TIME | --earlier-instance NAME)
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --reuse-copy copy.json --private-projects none --public-projects FILE
 #                  --harness-commit SHA --intake-merge SHA|none --intake-requirement TEXT
@@ -1855,7 +1855,9 @@
 #       A failover of the scratch Cloud SQL instance NAME, which holds the finished copy of copy.json,
 #       under the replay of a saved mix; the README's "Failover run" gives the steps. It starts NAME, which
 #       must be regional, or makes it so with --make-regional, for at most 3600 s; clones it as PART,
-#       the control that holds none of the run's writes; runs up on NAME; and starts the replay with
+#       the control that holds none of the run's writes, or takes as that control the standing instance of
+#       --earlier-instance, which NAME was cloned from: it starts that one and never deletes it. It
+#       runs up on NAME; and starts the replay with
 #       loadgen failover, which writes down each write it sends, asks for the tool's failover
 #       --failover-lead after the replay's warm-up, waits at most --failover-wait for the
 #       operation's end and each web server's return, drives on for --failover-tail, ends the replay's

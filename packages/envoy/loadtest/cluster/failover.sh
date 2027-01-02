@@ -9,14 +9,14 @@ FAILOVER_WEBS=3 FAILOVER_WORKERS=2
 FAILOVER_FILES=(failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz people.jsonl.gz failover-run.log.gz)
 
 cmd_failover() {
-  local inst part delete_after reuse f total mean
+  local inst part control delete_after reuse f total mean
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS instance earlier-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement production-flags $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
+  parse "$UP_VALUE_FLAGS instance earlier-part earlier-instance delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement production-flags $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
     "$UP_BOOLEAN_FLAGS make-regional drop-neighbours keep-earlier" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
-  inst=${OPT[instance]:-} part=${OPT[earlier-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-}
+  inst=${OPT[instance]:-} part=${OPT[earlier-part]:-} control=${OPT[earlier-instance]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-}
   scratch_target_opts failover
   scratch_tool_opts failover
   production_flags_opts failover optional
@@ -24,11 +24,19 @@ cmd_failover() {
   [ "$SQL_PROXY" != null ] ||
     die "failover: --sql-proxy-image, --sql-proxy-service-account and --sql-proxy-admin-address are required: the servers and the load reach the instance through the Auth Proxy, as production's servers do"
   [ -n "$inst" ] || die "failover: --instance NAME is required: the full name of the scratch instance that holds the copy, which fails over"
-  [ -n "$part" ] ||
-    die "failover: --earlier-part PART is required: the part of the name of the clone made before the load, where the control must find no later write"
-  [ -n "$delete_after" ] ||
+  [ -n "$part$control" ] ||
+    die "failover: --earlier-part PART or --earlier-instance NAME is required: the part of the name of the clone made before the load, or the standing instance that --instance was cloned from, where the control must find no later write"
+  [ -z "$control" ] || for f in earlier-part delete-after keep-earlier; do
+    [ -z "${OPT[$f]:-}" ] || die "failover: takes no --$f beside --earlier-instance: no clone is made, and $control is never deleted"
+  done
+  [ "$control" != "$inst" ] || die "failover: --earlier-instance $control is the instance that fails over, which will hold the run's writes"
+  [ -n "$control$delete_after" ] ||
     die "failover: --delete-after <time> is required: when the deployment's sweeper deletes that clone (UTC YYYY-MM-DDTHH:MM:SSZ, at most $SCRATCH_DELETE_AFTER_MAX_HOURS hours ahead)"
-  scratch_sql_check failover clone "$inst" "$part" "$delete_after"
+  if [ -z "$control" ]; then
+    scratch_sql_check failover clone "$inst" "$part" "$delete_after"
+  else
+    for f in "$inst" "$control"; do scratch_sql_check failover start "$f"; done
+  fi
   [ -f "$reuse" ] || die "failover: --reuse-copy '$reuse' is not a file: the copy.json of the copy that the instance holds"
   private_projects_check failover
   public_projects_check failover "${OPT[public-projects]:-}" "$reuse" "$inst"
@@ -71,11 +79,11 @@ cmd_failover() {
   OPT[keep-instance]=${OPT[keep-earlier]:-}
   trap scratch_delete_exit EXIT
   exit_on_signal
-  failover_run "$inst" "$part" "$delete_after" "$reuse"
+  failover_run "$inst" "$part" "$control" "$delete_after" "$reuse"
 }
 
 failover_run() {
-  local inst=$1 part=$2 delete_after=$3 reuse=$4 file verdict=""
+  local inst=$1 part=$2 control=$3 delete_after=$4 reuse=$5 file verdict=""
   if [ -n "${OPT[make-regional]:-}" ]; then
     note "failover: making $inst regional (--make-regional), for at most $FAILOVER_REGIONAL_SECONDS s: Cloud SQL copies the whole disk to the standby's zone"
     SCRATCH_SQL_WAIT_SECONDS=$FAILOVER_REGIONAL_SECONDS scratch_sql_run set "$inst" --regional --insights
@@ -88,12 +96,17 @@ failover_run() {
   scratch_log_flags "$inst"
   [ -n "${OPT[make-regional]:-}" ] || scratch_sql_run set "$inst" --insights
   scratch_insights "$inst" on
-  scratch_clone "$inst" "$part" "$delete_after"
-  SCRATCH_DELETE=$SCRATCH_SQL_NAME FAILOVER_EARLIER=$SCRATCH_SQL_NAME
-  scratch_log_flags "$SCRATCH_SQL_NAME"
-  scratch_insights "$SCRATCH_SQL_NAME" off
-  FAILOVER_EARLIER_ADDRESS=$(jq -er .address "$SCRATCH_SQL_DIR/instance-$SCRATCH_SQL_NAME.json") && valid ip "$FAILOVER_EARLIER_ADDRESS" ||
-    die "failover: the tool names no address of the clone $SCRATCH_SQL_NAME"
+  if [ -n "$control" ]; then
+    scratch_sql_run start "$control"
+  else
+    scratch_clone "$inst" "$part" "$delete_after"
+    control=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
+  fi
+  FAILOVER_EARLIER=$control
+  scratch_log_flags "$control"
+  scratch_insights "$control" off
+  FAILOVER_EARLIER_ADDRESS=$(jq -er .address "$SCRATCH_SQL_DIR/instance-$control.json") && valid ip "$FAILOVER_EARLIER_ADDRESS" ||
+    die "failover: the tool names no address of the control $control"
   scratch_up "$inst"
   reuse_copy_run "$reuse"
   [ -z "${OPT[drop-neighbours]:-}" ] || shape_drop_neighbours
