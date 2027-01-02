@@ -67,6 +67,11 @@ const webkitPhoneRows = [
   /at 3[69]0 px the head of an (?:answered|open) question's thread stands still/,
   /at 390 px the request, conversation and Approve of an approval of two documents stay/,
   /at 390 px an approval's text stays where it is first drawn when Next change comes/,
+  /a spec document with Mermaid diagrams and a table moves none of its blocks after their first paint/,
+  /a tall diagram opens to its full height and closes again only on the reader's press/,
+  /a block link below the diagrams lands on its block once and the block stays there/,
+  /the browser's find shows words inside and below the diagrams/,
+  /a reader's press or selection inside a closed diagram moves neither the page nor any box/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
@@ -198,6 +203,7 @@ const parallelProjects = [
     testMatch: [
       /\/(?:agent-view|agent-view-settings|phone|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
+      /\/document-first-paint\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,
     use: { ...devices["iPhone 13"] },
