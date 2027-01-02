@@ -28,7 +28,7 @@ import { TextAskCard } from "./features/refs/markdown-cards";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { resetQuotes } from "./features/threads/quote-reply";
-import "./features/writes/kinds";
+import "./writes.generated";
 import { writesOf } from "./features/writes/useWrites";
 import { identifyBrowserUser } from "./lib/browser-timings";
 import { ShellSkeleton } from "./loading-frames";
