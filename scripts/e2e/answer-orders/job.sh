@@ -87,6 +87,7 @@ else
   fi
 fi
 cp "$dir/answer-orders-manifest.json" "$run/"
+for kept in plugins.json stock-members.txt; do if [[ -f $dir/$kept ]]; then cp "$dir/$kept" "$run/"; fi; done
 
 copy() { # MATRIX BINARIES EVIDENCE [driver options]
   local matrix=$1 binaries=$2 evidence=$3 settings=()
@@ -118,9 +119,14 @@ case $MODE in
   route)
     # Two legs. The built pair proves the Job, the driver, Dispatch, its database and the stand-in
     # whatever the stock pair does; the stock pair then shows whether stock legiond starts in the copy.
+    # build.sh installed the stock plugins over DIR/legion and kept the built ones in DIR/built/plugins.
     pair=$work/built-pair
     cp -al "$dir" "$pair" && rm "$pair/legion/bin/legion" "$pair/legion/bin/legiond" &&
-      cp -p "$dir/built/legion" "$dir/built/legiond" "$pair/legion/bin/"
+      cp -p "$dir/built/legion" "$dir/built/legiond" "$pair/legion/bin/" || { say "the built pair could not be laid out"; exit 2; }
+    for plugin in "$dir"/built/plugins/*/; do
+      name=$(basename "$plugin")
+      rm -rf "${pair:?}/legion/$name" && cp -R "$plugin" "$pair/legion/$name" || { say "the built plugin $name could not be restored"; exit 2; }
+    done
     copy route "$pair" "$run/evidence/route-built-pair" --synthetic
     built_code=$?
     ROUTE_SETTINGS=scripts/e2e/answer-orders/stock-route-settings.yaml copy route "$dir" "$run/evidence/route-stock-pair" --synthetic

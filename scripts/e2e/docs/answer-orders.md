@@ -22,10 +22,22 @@ Each matrix writes its own evidence directory and is recorded on its own.
 
 A `stock-interoperability` record says "stock writer interoperability, fixture inventories; not
 release qualification". `route` only proves that the Job can build, start and return a copy; every
-file it writes says `"synthetic": true`. It runs a duplicate control first: the stand-in posts one
-unkeyed reply twice to an origin of its own (`message/duplicate-control`), and the count check must
-see 2 stored replies and refuse them. Only then does the clean leg's count of 1
-(`message/engine-held`) show that the check can see a duplicate.
+file it writes says `"synthetic": true`. It runs a duplicate control first. Dispatch keeps one reply
+for each delivery attempt and gives a repeat to the same attempt the reply it already holds, so the
+control (`message/duplicate-control`) makes two real top-level replies under one origin: the stand-in
+answers attempt 1, the person asks for a second delivery attempt of the same message to the same
+recipient, and the stand-in answers that attempt. The count check must see 2 stored replies and
+refuse them. Only then does the clean leg's count of 1 (`message/engine-held`) show that the check
+can see a duplicate.
+
+The stock pair runs with the plugins of its own commit. `build.sh --stock-archive` packs pi-envoy,
+pi-legion, pi-dispatch and claude-envoy from 60b21e0b as that commit's worker image packs them, and
+stops unless the contract that pi-legion then declares (`scripts/daemon-contract.sh` at 60b21e0b)
+is the one the stock `legion version --contracts` prints. The stock modes install them over
+`/opt/legion`; the route's built-pair leg gets back the built ones, which `DIR/built/plugins` keeps.
+`plugins.json` names what each plugin declares, and `stock-members.txt` lists the archive. The other
+programs of `/opt/legion/bin` (legion-harness, legion-toolwrap, agent-secrets, legion-carry) are
+built from the checkout for every pair; the manifest gives their digests.
 
 ## Cells
 

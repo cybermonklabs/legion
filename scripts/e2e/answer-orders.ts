@@ -53,9 +53,12 @@ function provenance() {
  * the synthetic stand-in and return the evidence. Nothing here is a result. Each step's outcome is
  * kept, and the trace is written whatever step fails.
  *
- * The duplicate control runs first: the stand-in posts the same unkeyed reply twice to an origin of
- * its own, and the route's count check must see 2 stored replies and refuse them. Only then does a
- * clean leg's count of 1 mean that the check can see a duplicate. */
+ * The duplicate control runs first. Dispatch keeps one reply for each delivery attempt (a repeat to
+ * an attempt that holds a reply gets that reply back), so the control makes two real top-level
+ * replies under one origin: one to attempt 1, then, after a second delivery attempt of the same
+ * message to the same recipient, one to attempt 2, with the same route and no follow-up. The route's
+ * count check must see 2 stored replies and refuse them. Only then does a clean leg's count of 1
+ * mean that the check can see a duplicate. */
 async function route(): Promise<number> {
   const record: Record<string, unknown> = { schema: "answer-orders/v1", synthetic: true, matrix: "route", began: now() };
   const steps: Record<string, unknown>[] = [];
@@ -85,15 +88,54 @@ async function route(): Promise<number> {
     if (count !== 1) throw new Error(`Dispatch stored ${count} replies to the origin, want 1`);
     return count;
   };
+  const deliveriesOf = async (origin: string) =>
+    JSON.parse(
+      (await query(
+        sys,
+        `select coalesce(json_agg(json_build_object('attempt', attempt, 'session', session_id, 'state', state, 'delivery', delivery) order by attempt), '[]') from message_deliveries where message_id = '${origin.replace(/'/g, "''")}'`
+      )) || "[]"
+    );
+
+  type Posted = { status: number; response: unknown };
+  /** One unkeyed top-level reply by the stand-in, as `session`, to one delivery attempt. */
+  const post = async (directory: string, origin: string, session: string, attempt: number, body: string): Promise<Posted> => {
+    const out = join(directory, `synthetic-writer-attempt-${attempt}.json`);
+    const ran = await run([
+      "bun",
+      join(here, "synthetic-writer.ts"),
+      "--dispatch",
+      sys.dispatch.url,
+      "--token-file",
+      sys.dispatch.token_file,
+      "--origin",
+      JSON.stringify({ recipient: `session:${session}`, delivery: `${origin}:steer`, route: "dispatch.message_reply", origin }),
+      "--attempt",
+      `${attempt}`,
+      "--session",
+      session,
+      "--body",
+      body,
+      "--no-key",
+      "--out",
+      out,
+    ]);
+    if (ran.code !== 0) throw new Error(`the stand-in exited ${ran.code}: ${ran.err.slice(0, 2000)}`);
+    const posted: Posted | undefined = JSON.parse(readFileSync(out, "utf8")).posts?.[0];
+    if (!posted || posted.status < 200 || posted.status > 299)
+      throw new Error(`Dispatch answered the stand-in's post to attempt ${attempt} with ${posted?.status}: ${String(JSON.stringify(posted?.response)).slice(0, 2000)}`);
+    return posted;
+  };
+  const replyId = (posted: Posted | undefined) => text(posted?.response, "id");
 
   /** One origin: a message to a session no agent holds, whose first delivery attempt names that
    * session, so the stand-in may answer it as that session (the legacy unkeyed path; MODE route runs
-   * Dispatch with no answer-key overlay). The stand-in posts `times` times. */
-  const leg = async (name: string, times: number) => {
+   * Dispatch with no answer-key overlay). With `attempts` 2, a second delivery attempt of the same
+   * message to the same recipient gets a reply of its own. */
+  const leg = async (name: string, attempts: 1 | 2) => {
     const directory = join(evidence as string, "message", name);
     mkdirSync(directory, { recursive: true });
     const session = crypto.randomUUID();
-    const legRecord: Record<string, unknown> = { session, times };
+    const legRecord: Record<string, unknown> = { session, attempts };
     const message = key
       ? await step(`${name}: message`, () =>
           must(
@@ -109,50 +151,33 @@ async function route(): Promise<number> {
     const origin = text(message, "id");
     legRecord.origin = origin || null;
     if (!origin) return { directory, origin: "", legRecord, count: undefined as number | undefined };
-    legRecord.deliveries = await step(`${name}: deliveries`, async () =>
-      JSON.parse(
-        (await query(
-          sys,
-          `select coalesce(json_agg(json_build_object('attempt', attempt, 'session', session_id, 'state', state, 'delivery', delivery) order by attempt), '[]') from message_deliveries where message_id = '${origin.replace(/'/g, "''")}'`
-        )) || "[]"
-      )
-    );
-    const out = join(directory, "synthetic-writer.json");
-    legRecord.posts = await step(`${name}: stand-in posts`, async () => {
-      const post = await run([
-        "bun",
-        join(here, "synthetic-writer.ts"),
-        "--dispatch",
-        sys.dispatch.url,
-        "--token-file",
-        sys.dispatch.token_file,
-        "--origin",
-        JSON.stringify({ recipient: `session:${session}`, delivery: `${origin}:steer`, route: "dispatch.message_reply", origin }),
-        "--attempt",
-        "1",
-        "--session",
-        session,
-        "--body",
-        `SYNTHETIC route reply (${name})`,
-        "--no-key",
-        "--times",
-        `${times}`,
-        "--out",
-        out,
-      ]);
-      if (post.code !== 0) throw new Error(`the stand-in exited ${post.code}: ${post.err.slice(0, 2000)}`);
-      const posted: { status: number; response: unknown }[] = JSON.parse(readFileSync(out, "utf8")).posts ?? [];
-      const statuses = posted.map((each) => each.status);
-      if (statuses.length !== times || statuses.some((status) => status < 200 || status > 299))
-        throw new Error(`Dispatch answered the stand-in's ${times} posts with ${JSON.stringify(statuses)}: ${String(posted.find((each) => each.status > 299)?.response).slice(0, 2000)}`);
-      return statuses;
-    });
+    const first = await step(`${name}: reply to attempt 1`, () => post(directory, origin, session, 1, `SYNTHETIC route reply (${name}, attempt 1)`));
+    legRecord.attempt_1 = first ?? null;
+    if (attempts === 2 && first) {
+      const retry = await step(`${name}: second delivery attempt`, async () => {
+        const made = await must(asPerson(sys, "POST", `/api/v1/messages/${encodeURIComponent(origin)}/deliveries`, { delivery: "steer" }), "the second delivery attempt");
+        const attempt = made.attempt;
+        if (typeof attempt !== "number" || attempt < 2) throw new Error(`the retry made attempt ${JSON.stringify(attempt)}, want 2 or more: ${JSON.stringify(made).slice(0, 2000)}`);
+        return { attempt, session: made.session_id ?? null, state: made.state ?? null };
+      });
+      legRecord.retry = retry ?? null;
+      if (retry) {
+        const second = await step(`${name}: reply to attempt ${retry.attempt}`, async () => {
+          const posted = await post(directory, origin, session, retry.attempt, `SYNTHETIC route reply (${name}, attempt ${retry.attempt})`);
+          if ((posted.response as { duplicate?: unknown } | null)?.duplicate === true || replyId(posted) === replyId(first))
+            throw new Error(`Dispatch answered the reply to attempt ${retry.attempt} with the first reply ${replyId(first)}: not a second top-level reply`);
+          return posted;
+        });
+        legRecord.attempt_2 = second ?? null;
+      }
+    }
+    legRecord.deliveries = await step(`${name}: deliveries`, () => deliveriesOf(origin));
     const count = await step(`${name}: stored replies read`, () => storedReplies(origin));
     legRecord.stored = count ?? null;
     return { directory, origin, legRecord, count };
   };
 
-  // The duplicate control: two posts, and the count check must refuse the 2 stored replies.
+  // The duplicate control: two top-level replies under one origin, and the count check must refuse them.
   const duplicate = await leg("duplicate-control", 2);
   record.duplicate_control = duplicate.legRecord;
   await step("duplicate control: the count check refuses a duplicate", async () => {
