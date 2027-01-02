@@ -24,7 +24,10 @@ filegroup(
 filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # gazelle:build_tags basebuild
@@ -37,7 +40,10 @@ go_library(
         exclude = ["*_test.go"],
     ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
