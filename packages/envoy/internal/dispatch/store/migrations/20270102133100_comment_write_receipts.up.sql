@@ -1,4 +1,4 @@
--- 20270102063941_comment_write_receipts.up.sql: the receipt a receiving session gives that a person's
+-- 20270102133100_comment_write_receipts.up.sql: the receipt a receiving session gives that a person's
 -- Send it took is saved in its conversation, or not.
 --
 -- write_receipt is null where no receipt was promised or given: a take from a host or a plugin that

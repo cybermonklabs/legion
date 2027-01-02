@@ -402,11 +402,6 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome_at end as command_outcome_at,
 		d.queues_unknown_session as queues_unknown_session,
 		d.owner, d.parties,
-		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt
-			when d.write_receipt_promised_at <= ` + cut + ` then 'pending' end as write_receipt,
-		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt_at
-			when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_at,
-		case when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_promised_at,
 		case when d.send_queued_at <= ` + cut + ` then d.send_event_id end as send_event_id,
 		case when d.send_queued_at <= ` + cut + ` then d.send_event_owner end as send_event_owner,
 		case when d.send_queued_at <= ` + cut + ` then d.send_event_seq end as send_event_seq,
@@ -421,7 +416,12 @@ func commentDeliveriesShadow(cut string) string {
 		case when d.send_ended_at <= ` + cut + ` then d.send_ended_at end as send_ended_at,
 		case when d.send_ended_at <= ` + cut + ` then d.send_outcome end as send_outcome,
 		case when d.send_ended_at <= ` + cut + ` then d.send_receipt_event_id end as send_receipt_event_id,
-		null::jsonb as send_ended_envelopes
+		null::jsonb as send_ended_envelopes,
+		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt
+			when d.write_receipt_promised_at <= ` + cut + ` then 'pending' end as write_receipt,
+		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt_at
+			when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_at,
+		case when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_promised_at
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

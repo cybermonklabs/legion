@@ -1,4 +1,4 @@
--- 20270102063943_comment_written_event_keys.up.sql: a session's write receipt of a comment is for who reads the comment.
+-- 20270102133120_comment_written_event_keys.up.sql: a session's write receipt of a comment is for who reads the comment.
 -- The event comment.written takes the keys of its comment and of that delivery, as comment.accepted does.
 -- This replaces the stamp function and takes no locks on tables.
 create or replace function public.events_row_security_stamp() returns trigger

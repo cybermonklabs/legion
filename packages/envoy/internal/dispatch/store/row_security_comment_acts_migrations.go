@@ -97,7 +97,7 @@ func RowSecurityCommentActTablesSQL() (string, error) {
 		columns.String() + readerColumnGrantsSQL(grants.String()) + changed + policies.String(), nil
 }
 
-const commentWrittenEventsMigration = "20270102063943_comment_written_event_keys"
+const commentWrittenEventsMigration = "20270102133120_comment_written_event_keys"
 
 const commentWrittenEventsHead = "-- " + commentWrittenEventsMigration + ".up.sql: a session's write receipt of a comment is for who reads the comment.\n" +
 	"-- The event comment.written takes the keys of its comment and of that delivery, as comment.accepted does.\n" +
