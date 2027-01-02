@@ -52,7 +52,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 		{"issue and document events", w.writeItemEvents},
 		{"asks", w.writeEvalAsks},
 		{"comments", w.writeComments},
-		{"messages", w.writeMessages},
+		{"issue messages", w.writeMessages},
 		{"event order", w.orderEvents},
 		{"counters", w.settleCounters},
 	}
@@ -192,6 +192,10 @@ func (w *seedWriter) earliest() time.Time {
 	return first
 }
 
+func (w *seedWriter) writeNodes(ctx context.Context, nodes ...graphstore.Node) error {
+	return graphstore.Write(ctx, w.tx, nodes, nil)
+}
+
 func (w *seedWriter) writeIssues(ctx context.Context) error {
 	written := map[string]bool{}
 	ranked := ""
@@ -234,6 +238,10 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 			labels := issue.Labels
 			if labels == nil {
 				labels = []string{}
+			}
+			if err := w.writeNodes(ctx, graphstore.IssueNode(issue.Key, project, w.actor(w.creator()), issue.CreatedAt),
+				graphstore.ArtifactNode(issue.Key+"/spec", project, "", w.actor(w.creator()), issue.CreatedAt)); err != nil {
+				return fmt.Errorf("the nodes of issue %s and its spec: %w", issue.Key, err)
 			}
 			if _, err := w.tx.Exec(ctx, `
 				insert into issues (key, project_key, number, title, status, labels, parent_key, route, created_by,
@@ -308,7 +316,7 @@ func (w *seedWriter) writeLinks(ctx context.Context) error {
 		case LinkRelates:
 			comment := relatesComment(link)
 			comment.Author, comment.CreatedAt = w.creator(), at
-			if err := w.writeComment(ctx, comment); err != nil {
+			if err := w.writeComment(ctx, ItemID("comment", comment.ID), comment, ""); err != nil {
 				return fmt.Errorf("%s relating to %s: %w", link.From, link.To, err)
 			}
 		default:
@@ -355,6 +363,9 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 		kind := "doc"
 		if artifact.Kind == ArtifactFile {
 			kind = "file"
+		}
+		if err := w.writeNodes(ctx, graphstore.ArtifactNode(artifact.Owner+"/"+artifact.Slug, project, "", w.actor(w.creator()), artifact.CreatedAt)); err != nil {
+			return fmt.Errorf("the node of %s/%s: %w", artifact.Owner, artifact.Slug, err)
 		}
 		if _, err := w.tx.Exec(ctx, `
 			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
@@ -470,6 +481,15 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 			value := string(encoded)
 			answerJSON = &value
 		}
+		project, _, _ := strings.Cut(ask.Owner, "/artifact/")
+		if where.issue != nil {
+			if project, _, err = issueNumber(ask.Owner); err != nil {
+				return fmt.Errorf("ask %s: %w", ask.ID, err)
+			}
+		}
+		if err := w.writeNodes(ctx, graphstore.AskNode(id, project, nil, author, ask.CreatedAt)); err != nil {
+			return fmt.Errorf("the node of ask %s: %w", ask.ID, err)
+		}
 		if _, err := w.tx.Exec(ctx, `
 			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, state, answer, created_at, kind)
 			values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7, $8::jsonb, $9, 'question')
@@ -557,15 +577,14 @@ func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, p
 
 func (w *seedWriter) writeComments(ctx context.Context) error {
 	for _, comment := range w.seed.Comments {
-		if err := w.writeComment(ctx, comment); err != nil {
+		if err := w.writeComment(ctx, ItemID("comment", comment.ID), comment, ""); err != nil {
 			return fmt.Errorf("comment %s: %w", comment.ID, err)
 		}
 	}
 	return nil
 }
 
-func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
-	id := ItemID("comment", comment.ID)
+func (w *seedWriter) writeComment(ctx context.Context, id string, comment Comment, target string) error {
 	where := ownerOf(comment.Owner)
 	actor := w.actor(comment.Author)
 	author, err := w.actorJSON(comment.Author)
@@ -603,11 +622,20 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	if err := w.indexItem(ctx, refs.ItemComment, id, comment.Body, comment.CreatedAt); err != nil {
 		return err
 	}
+	var mentions []model.Mention
+	if target != "" {
+		if _, err := w.tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'btw')
+		`, id, target); err != nil {
+			return fmt.Errorf("its mention of %s: %w", target, err)
+		}
+		mentions = []model.Mention{{Target: target, Delivery: "btw"}}
+	}
 	body, truncated := model.EventBody(comment.Body)
 	created := model.CommentEventPayload{
 		Comment: model.Comment{
 			ID: id, IssueKey: where.issue, ArtifactID: where.artifact, Author: w.actor(comment.Author),
-			Body: body, CreatedAt: comment.CreatedAt,
+			Body: body, CreatedAt: comment.CreatedAt, Mentions: mentions,
 		},
 		BodyTruncated: truncated,
 	}
@@ -631,34 +659,9 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 
 func (w *seedWriter) writeMessages(ctx context.Context) error {
 	for _, message := range w.seed.Messages {
-		id := ItemID("message", message.ID)
-		author, err := w.actorJSON(message.Author)
-		if err != nil {
-			return err
-		}
-		target := nullable(sessionRoute(message.To))
-		if _, err := w.tx.Exec(ctx, `
-			insert into messages (id, issue_key, author, body, target, created_at) values ($1, $2, $3::jsonb, $4, $5, $6)
-		`, id, message.Issue, author, message.Body, target, message.CreatedAt); err != nil {
+		comment := Comment{ID: message.ID, Owner: message.Issue, Author: message.Author, Body: message.Body, CreatedAt: message.CreatedAt}
+		if err := w.writeComment(ctx, ItemID("message", message.ID), comment, sessionRoute(message.To)); err != nil {
 			return fmt.Errorf("message %s: %w", message.ID, err)
-		}
-		if err := w.indexItem(ctx, refs.ItemMessage, id, message.Body, message.CreatedAt); err != nil {
-			return fmt.Errorf("message %s: %w", message.ID, err)
-		}
-		body, truncated := model.EventBody(message.Body)
-		issue := message.Issue
-		payload, err := json.Marshal(model.MessageEventPayload{
-			Message: model.Message{
-				ID: id, IssueKey: &issue, Author: w.actor(message.Author), Body: body, Target: target,
-				CreatedAt: message.CreatedAt,
-			},
-			BodyTruncated: truncated,
-		})
-		if err != nil {
-			return err
-		}
-		if err := w.writeEvent(ctx, owner{issue: &issue}, "message.created", author, string(payload), message.CreatedAt); err != nil {
-			return fmt.Errorf("message %s's event: %w", message.ID, err)
 		}
 	}
 	return nil

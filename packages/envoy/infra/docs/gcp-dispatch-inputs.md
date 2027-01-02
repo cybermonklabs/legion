@@ -604,7 +604,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), which the server divides into a request pool of 4 (`store.requestPartSize`) and a system pool of 38, the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (140), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), which the server divides into a request pool of 4 (`store.requestPartSize`) and a system pool of 38, the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (50), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 11 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 5: 2 for the request pool and 3 for the system pool.
@@ -904,15 +904,15 @@ The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch connections in this step-off baseline are the migration runner's lock watch (1), each migration run's shared-key session (3, one for each new or surge pod), the backend of each concurrent index build that runs on after its worker process stopped (4: the search index build and the owed index build, each kept to one at a time by the advisory key its backend holds, and two meaning graph builds for each CPU of `meaningGraphBuildCpus`, 1 by default), `versions` (1) and the operator's read login (2), which are 11 together.
 With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
 Each shared-key session has a 60-second idle timeout renewed every 20 seconds and ends when the run finishes.
-Also count two Jobs, each while declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
-Each migrates the database before it runs, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 53, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+Also count the Job `backfill-files` while it is declared, during a file move or restore.
+It migrates the database before it runs, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 53, though its loop holds about 2 of the pool.
 
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
 `lens-kind-add` can open only the shared pool and the lanes and migrates nothing, so declare it with `connections: 50`, though it holds one connection for its one transaction.
-These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
+These operators are not included in the baseline below; declare them before running them and make the account fit, as for the `backfill-files` Job.
 
 The instance's budget is 800 less 171 less 3, 626.
-With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 626, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+With no `backfill-files` Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 626, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml
@@ -929,9 +929,9 @@ connectionBudget:
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 53 }` or `- { kind: backfill-graph-store, count: 1, connections: 53 }` adds 53 to the account, and with both 106; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
+With that Job declared, `- { kind: backfill-files, count: 1, connections: 53 }` adds 53 to the account; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 171 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 53 on top;
+So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with the declared Job's 53 on top;
 or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments), setting `shared` to the `requests` pool's peak (the server's system pool) that a measurement under the deployment's own load reads, plus the 4 connections of the request pool (`store.requestPartSize`), or 2 in an entry that runs `worker` alone, and plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
 Keeping the daemons' pools within the 171 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.

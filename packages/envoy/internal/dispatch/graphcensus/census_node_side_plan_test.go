@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 
@@ -52,9 +51,7 @@ func TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze `+strings.Join(tables, ", ")); err != nil {
 		t.Fatalf("analyze the tables the census reads before any block has a node: %v", err)
 	}
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill: %v", err)
-	}
+	writeBlockNodes(t, database, document)
 
 	var named, nodes int
 	var nullFraction float64
@@ -67,7 +64,7 @@ func TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics(t *testing.T) {
 		t.Fatalf("read the state the census plan is read in: %v", err)
 	}
 	if named != censusNodeSideBlocks || nodes != censusNodeSideBlocks || nullFraction != 1 {
-		t.Fatalf("after the backfill %d rows name a block node, %d block nodes exist and the statistics of document_blocks.node_kind hold a null fraction of %v; want %d, %d and 1, so this test would read the plans under other statistics than the ones it holds the statement to",
+		t.Fatalf("%d rows name a block node, %d block nodes exist and the statistics of document_blocks.node_kind hold a null fraction of %v; want %d, %d and 1, so this test would read the plans under other statistics than the ones it holds the statement to",
 			named, nodes, nullFraction, censusNodeSideBlocks, censusNodeSideBlocks)
 	}
 

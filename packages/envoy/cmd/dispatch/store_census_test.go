@@ -81,7 +81,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,
 	})
 	now.waitHealthy(t)
-	runBackfill(t, databaseURL)
 	waitForTheBlockIndex(t, databaseURL)
 	addressTheWriterRole(t, now, databaseURL)
 	addressALongRole(t, now)
@@ -437,21 +436,12 @@ func requireInventoryCarriesEveryKind(t *testing.T, inventory []inventoryRow) {
 	}
 }
 
-func runBackfill(t *testing.T, databaseURL string) {
-	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "backfill-graph-store")
-	t.Logf("backfill-graph-store:\n%s", out)
-	if code != 0 {
-		t.Fatalf("backfill-graph-store exited %d", code)
-	}
-}
-
 func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	conn := censusConnect(t, ctx, databaseURL)
 	reads := 0
-	testwait.Until(t, "the reconciliation to drain the owed mark the backfill left and index every document a null version owes", func() (string, bool) {
+	testwait.Until(t, "the reconciliation to drain every owed mark and index every document a null version owes", func() (string, bool) {
 		reads++
 		var owed int
 		if err := conn.QueryRow(ctx,
@@ -460,7 +450,7 @@ func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 		}
 		return fmt.Sprintf("%d document(s) still owed a block index", owed), owed == 0
 	})
-	t.Logf("the reconciliation drained the owed mark after %d read(s)", reads)
+	t.Logf("the reconciliation drained every owed mark after %d read(s)", reads)
 }
 
 func addressTheRole(t *testing.T, server *dispatchProcess, issue, role string) {
@@ -473,7 +463,7 @@ func addressTheRole(t *testing.T, server *dispatchProcess, issue, role string) {
 func addressTheWriterRole(t *testing.T, server *dispatchProcess, databaseURL string) {
 	t.Helper()
 	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role only this build writes",
-		"# Writer role\n\nAn issue this build routes, after the backfill, to a role no older build addressed.\n")
+		"# Writer role\n\nAn issue this build routes to a role no older build addressed.\n")
 	addressTheRole(t, server, issue, censusWriterRole)
 	route := "role:" + censusWriterRole
 	requireTheRoute(t, server, issue, route)
@@ -650,7 +640,7 @@ func storeAgainstInventory(t *testing.T, ctx context.Context, databaseURL string
 		} else {
 			read.unauthored++
 			if node.authoredBy != "" {
-				t.Errorf("comparison 1: the node of %s %s is authored_by %s, but the row records no author: the backfill writes that node's tuples as the system actor and names no author for it",
+				t.Errorf("comparison 1: the node of %s %s is authored_by %s, but the row records no author",
 					row.Kind, row.Identity, node.authoredBy)
 			}
 		}

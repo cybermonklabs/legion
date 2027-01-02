@@ -25,7 +25,6 @@ func TestTheProjectCensusNamesALiveNodeWhoseRowIsGone(t *testing.T) {
 			graphstore.IssueNode("ORPH-1", "ORPH", alice, now),
 			graphstore.ArtifactNode("ORPH-1/notes-md", "ORPH", "", alice, now),
 			graphstore.AskNode("33333333-3333-4333-8333-000000000001", "ORPH", nil, alice, now),
-			graphstore.MessageNode("33333333-3333-4333-8333-000000000002", "ORPH", nil, alice, now),
 			gone,
 		}, nil)
 	}); err != nil {
@@ -38,25 +37,24 @@ func TestTheProjectCensusNamesALiveNodeWhoseRowIsGone(t *testing.T) {
 	}
 	for _, kind := range census {
 		want := int64(0)
-		if slices.Contains([]string{graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage}, kind.Kind) {
+		if slices.Contains([]string{graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk}, kind.Kind) {
 			want = 1
 		}
 		if kind.Orphaned != want || kind.Findings() != want {
 			t.Errorf("the census reads %+v for %s, want orphaned=%d and that many findings", kind, kind.Kind, want)
 		}
 	}
-	incomplete, err := ProjectComplete(ctx, database.Pool)
+	incomplete, err := ProjectIncomplete(ctx, database.Pool, nil)
 	if err != nil {
 		t.Fatalf("read the incomplete nodes: %v", err)
 	}
 	want := []string{
-		"artifact ORPH-1/notes-md: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
-		"ask 33333333-3333-4333-8333-000000000001: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
-		"issue ORPH-1: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
-		"message 33333333-3333-4333-8333-000000000002: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone",
+		"artifact ORPH-1/notes-md: orphaned" + orphanedCure,
+		"ask 33333333-3333-4333-8333-000000000001: orphaned" + orphanedCure,
+		"issue ORPH-1: orphaned" + orphanedCure,
 	}
 	if !slices.Equal(incomplete, want) {
-		t.Errorf("ProjectComplete answers %v, want %v: the four live nodes no row stands behind, each with no in-band cure, and not the gone one", incomplete, want)
+		t.Errorf("ProjectIncomplete answers %v, want %v: the three live nodes no row stands behind, and not the gone one", incomplete, want)
 	}
 }
 
@@ -72,11 +70,11 @@ func TestAnOrphanedNodesLineNamesItsAddressWhole(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the conversation file's node no row stands behind: %v", err)
 	}
-	incomplete, err := ProjectComplete(ctx, database.Pool)
+	incomplete, err := ProjectIncomplete(ctx, database.Pool, nil)
 	if err != nil {
 		t.Fatalf("read the incomplete nodes: %v", err)
 	}
-	if want := []string{"artifact " + ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone"}; !slices.Equal(incomplete, want) {
-		t.Errorf("ProjectComplete answers %q, want %q", incomplete, want)
+	if want := []string{"artifact " + ref + ": orphaned" + orphanedCure}; !slices.Equal(incomplete, want) {
+		t.Errorf("ProjectIncomplete answers %q, want %q", incomplete, want)
 	}
 }

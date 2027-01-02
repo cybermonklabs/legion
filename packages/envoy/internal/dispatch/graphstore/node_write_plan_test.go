@@ -76,7 +76,7 @@ func TestTheNodeWritesAppendReadsThePreviousCauseOfEachNodeOnce(t *testing.T) {
 			controls: []appendControl{markedBefore},
 		},
 		{
-			name: "a write with its cause in hand, as the backfill and the seed write",
+			name: "a write with its cause in hand, as the seed writes",
 			write: func(b *store.WriteBatch) error {
 				QueueWrite(b, inHand, inHandTuples)
 				return nil

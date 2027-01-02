@@ -103,31 +103,6 @@ func TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike(t *testing.T) {
 	stores.requireOnePast(t)
 }
 
-// So are the blocks of a document that each build finds without nodes and fills.
-func TestTwoBuildsAnswerBlocksThatABackfillGivesTheirNodesAlike(t *testing.T) {
-	t.Parallel()
-	stores := openTupleStores(t)
-	stores.writeDocuments(t, func(held *tupleStore) {
-		held.upload(t, held.issues[1], "older.md", ":::requirement{#o1}\nA block that a build before the store wrote.\n:::\n")
-	})
-	stores.step(t, "each build fills the blocks of a document that it finds without nodes", func(held *tupleStore) {
-		held.release = holdExcerptWorkerLeases(t, "the store of the "+held.name, held.builds.database, held.process)
-		for _, statement := range []string{
-			`delete from graph_tuples t using artifacts a where a.id = $1::uuid and t.from_kind = 'block' and split_part(t.from_id, '#', 1) = a.ref_key`,
-			`delete from graph_tuples t using artifacts a where a.id = $1::uuid and t.to_kind = 'block' and split_part(t.to_id, '#', 1) = a.ref_key`,
-			`update document_blocks set node_kind = null, node_address = null, parent_block_id = null where artifact_id = $1::uuid`,
-			`delete from graph_nodes n using artifacts a where a.id = $1::uuid and n.kind = 'block' and split_part(n.id, '#', 1) = a.ref_key`,
-		} {
-			migrateSQL(t, held.builds.database, statement, held.document(t, "older.md").id)
-		}
-		runCurrentCommand(t, held.builds, []int{0}, "backfill-graph-store")
-	})
-	stores.settledStep(t, "the index places those blocks", func(held *tupleStore) { held.release() })
-	stores[1].requireOnlyWhatAnotherRowHoldsIsMissing(t)
-	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
-	stores.requireOnePast(t)
-}
-
 const (
 	tupleInner   = "\n:::callout{#inner kind=\"note\" title=\"\"}\nThe block that stands in another from the first.\n:::\n"
 	tupleSubject = "\n:::callout{#subject kind=\"note\" title=\"\"}\nThe block that moves.\n:::\n"
