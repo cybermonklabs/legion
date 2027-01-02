@@ -10,6 +10,11 @@ import {
 
 export const activityResolutionMs = 60_000;
 export const timelineCompactionsParam = "compactions";
+export const timelineFinishedParam = "finished";
+export const finishedIssueStatus = "done";
+export const markerFilterParam = "filter";
+export const markerFilters = ["all", "comments", "status", "asks"] as const;
+export type MarkerFilter = (typeof markerFilters)[number];
 
 const countFormat = new Intl.NumberFormat();
 
@@ -204,9 +209,19 @@ export const sessionRowSchema = z.strictObject({
   partialWorkSessions: count.max(1),
   workBeingMeasuredAgain: z.literal(true).optional(),
   cutCoverage: sessionCutCoverageSchema.optional(),
+  compactions: z.array(count.max(167)).optional(),
 });
 /** A marker label holds at most this many characters (Unicode code points). */
 export const markerLabelCharacters = 600;
+export const markerAuthorSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person"), name: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    host: z.string().min(1).nullable(),
+    sessionId: z.string().min(1),
+    role: z.string().min(1).nullable(),
+  }),
+]);
 export const markerSchema = z.strictObject({
   id: z.string().min(1),
   at: timestampSchema,
@@ -215,6 +230,7 @@ export const markerSchema = z.strictObject({
   href: sourceLink,
   // Present when the source label was longer than `markerLabelCharacters` and was cut.
   truncated: z.literal(true).optional(),
+  author: markerAuthorSchema.nullable(),
 });
 export const entrySchema = z.strictObject({
   id: z.string().min(1),
@@ -244,6 +260,7 @@ export const timelineSchema = summarySchema
     issues: pageSchema(issueRowSchema),
     experiments: pageSchema(experimentRowSchema).optional(),
     recordedCompactions: count.optional(),
+    finishedIssues: count.optional(),
   })
   .refine(({ density, issues, experiments, receipt }) => {
     if (
@@ -317,12 +334,24 @@ export const transcriptSchema = z.strictObject({
   receipt: receiptSchema,
   entries: pageSchema(entrySchema),
 });
+export const subagentsSchema = z
+  .strictObject({
+    receipt: receiptSchema,
+    buckets: buckets.nullable(),
+    sessions: count.nullable(),
+    reason: z.string().min(1).optional(),
+  })
+  .refine(
+    ({ buckets, sessions, reason }) =>
+      (buckets === null) === (sessions === null) && (buckets === null) === (reason !== undefined)
+  );
 
 export type IssueRow = z.infer<typeof issueRowSchema>;
 export type ExperimentRow = z.infer<typeof experimentRowSchema>;
 export type RoleRow = z.infer<typeof roleRowSchema>;
 export type SessionRow = z.infer<typeof sessionRowSchema>;
 export type Marker = z.infer<typeof markerSchema>;
+export type MarkerAuthor = z.infer<typeof markerAuthorSchema>;
 export type Entry = z.infer<typeof entrySchema>;
 export type Summary = z.infer<typeof summarySchema>;
 export type Timeline = z.infer<typeof timelineSchema>;
@@ -331,3 +360,4 @@ export type Roles = z.infer<typeof rolesSchema>;
 export type Sessions = z.infer<typeof sessionsSchema>;
 export type Markers = z.infer<typeof markersSchema>;
 export type Transcript = z.infer<typeof transcriptSchema>;
+export type Subagents = z.infer<typeof subagentsSchema>;
