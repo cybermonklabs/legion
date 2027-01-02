@@ -28,7 +28,7 @@ func stockModule() (app.Module, *routing.Set, routing.Operation[scratchops.ReadP
 	set := routing.NewSet("stock", routing.Policy{})
 	read := scratchops.ReadPaint
 	read.Huma.Path, read.Policy.Versions = stockPath, routing.OnlyInternal
-	read.Policy.Internal = routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon, routing.MergeBotCheck}}
+	read.Policy.Programs = []routing.Program{routing.LegionDaemon, routing.MergeBotCheck}
 	read = routing.Declare(set, read)
 	binding := routing.Bind(read, func(_ context.Context, in *scratchops.ReadPaintInput) (*scratchops.PaintOutput, error) {
 		return &scratchops.PaintOutput{Body: scratchops.Paint{Name: in.Name, Version: in.Version()}}, nil
@@ -156,7 +156,7 @@ func TestAModuleServesOneReadAtEachRoot(t *testing.T) {
 	public, internal := scratchops.ReadPaint, scratchops.ReadPaint
 	public.Huma.Path, public.Policy.Versions = stockPath, routing.OnlyV2
 	internal.Huma.Path, internal.Policy.Versions = stockPath, routing.OnlyInternal
-	internal.Policy.Internal = routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}}
+	internal.Policy.Programs = []routing.Program{routing.LegionDaemon}
 	internal.Policy.Caller = routing.Caller{Kind: routing.CallerAdmin}
 	read := func(_ context.Context, in *scratchops.ReadPaintInput) (*scratchops.PaintOutput, error) {
 		return &scratchops.PaintOutput{Body: scratchops.Paint{Name: in.Name}}, nil
