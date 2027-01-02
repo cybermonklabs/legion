@@ -282,6 +282,7 @@ import {
   type OpenAsk,
   type OpenAsks,
   openAskAge,
+  orLeftOut,
   sanitizeAskQuestionHead,
 } from "@legion/envoy-client/stale-asks";
 import {
@@ -862,7 +863,8 @@ const ASK_SELF_CHECK_PROMPT = (
           ...asks
             .slice(0, askLimit)
             .map(
-              (ask) => `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(ask.question)}`
+              (ask) =>
+                `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(orLeftOut(ask.question, undefined))}`
             ),
           ...(asks.length > askLimit ? [`+${asks.length - askLimit} more`] : []),
         ].join("\n");

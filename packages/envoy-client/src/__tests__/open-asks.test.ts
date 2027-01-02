@@ -53,7 +53,7 @@ function dispatchOf(answer: (url: URL, request: number) => Response) {
   return { client, queries: () => calls.map(({ url }) => Object.fromEntries(url.searchParams)) };
 }
 
-function pageAfter(asks: readonly AskRow[], url: URL): Response {
+function pageAfter(asks: readonly AskRow[], url: URL, members: object = {}): Response {
   if (url.searchParams.has("offset")) {
     return Response.json(
       { code: "INVALID_INPUT", error: "offset: this list takes page_token", input: "offset" },
@@ -70,6 +70,7 @@ function pageAfter(asks: readonly AskRow[], url: URL): Response {
       ...askListAnswer(page, { searchParams: new URLSearchParams({ limit: "200" }) }, AS_OF),
       total: asks.length,
       next: page.length < rest.length ? following.pathname + following.search : null,
+      ...members,
     },
     { headers: { [DISPATCH_AS_OF_HEADER]: AS_OF } }
   );
@@ -116,20 +117,36 @@ for (const [name, answered] of [
       );
     }
   });
+}
 
-  test(`a server that names the next page is read by it, without offset, when ${name} answered between two pages`, async () => {
-    const { client, queries } = dispatchOf((url, request) =>
-      pageAfter(request === 1 ? before : stayed, url)
+test("a server that names the next page is read by it, without offset, and loses no ask that stays open", async () => {
+  const before = rows(1, 236);
+  const stayed = without(before, rows(195, 206));
+  const { client, queries } = dispatchOf((url, request) =>
+    pageAfter(request === 1 ? before : stayed, url)
+  );
+
+  const { asks } = await client.openAsksForProject("CORE");
+
+  expect(idsOf(asks)).toEqual(idsOf(without(before, rows(201, 206))));
+  expect(queries()).toEqual([ASKED, { ...ASKED, page_token: "ask-0200" }]);
+});
+
+test.each([
+  ["a first page without items", 1, { items: undefined }, "Dispatch returned an invalid list."],
+  ["a later page without items", 2, { items: undefined }, "Dispatch returned an invalid list."],
+  ["a later page that names no next", 2, { next: undefined }, "Dispatch returned an invalid list."],
+  ["a last page that leaves rows out", 2, { items: rows(201, 235) }, LIST_KEPT_CHANGING],
+])(
+  "%s is refused, and not read as the end of the open asks",
+  async (_page, at, members, refusal) => {
+    const { client } = dispatchOf((url, request) =>
+      pageAfter(rows(1, 236), url, request === at ? members : {})
     );
 
-    const { asks } = await client.openAsksForProject("CORE");
-
-    const read = idsOf(asks);
-    expect(read.filter((id) => idsOf(stayed).includes(id))).toEqual(idsOf(stayed));
-    expect(new Set(read).size).toBe(read.length);
-    expect(queries()).toEqual([ASKED, { ...ASKED, page_token: "ask-0200" }]);
-  });
-}
+    await expect(client.openAsksForProject("CORE")).rejects.toThrow(refusal);
+  }
+);
 
 test("the pages are asked for in an order that no write changes, so an ask that rises between them is not lost", async () => {
   const risen = row(220, { resolved_priority: 1 });

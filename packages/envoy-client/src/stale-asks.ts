@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OpenAsk, OpenAsks } from "./ask-reads";
-import { leftOutWords } from "./dispatch-commands/as-of";
+import { orLeftOut } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { openAskAge } from "./dispatch-commands/render-item";
 import { ownerTitle } from "./dispatch-owner";
@@ -9,6 +9,7 @@ import { writeAtomically } from "./dispatch-session-directory";
 import type { EnvoyHarness } from "./envoy-config";
 
 export type { OpenAsk, OpenAsks } from "./ask-reads";
+export { orLeftOut } from "./dispatch-commands/as-of";
 export { openAskAge } from "./dispatch-commands/render-item";
 
 export const STALE_ASK_HOURS_VARIABLE = "ENVOY_STALE_ASK_HOURS";
@@ -25,10 +26,7 @@ const QUESTION_CHARS = 120;
 
 const LINE_SEPARATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
 
-export function sanitizeAskQuestionHead(
-  question: string = leftOutWords(undefined),
-  maxChars = QUESTION_CHARS
-): string {
+export function sanitizeAskQuestionHead(question: string, maxChars = QUESTION_CHARS): string {
   const firstLineEnd = question.search(LINE_SEPARATOR);
   const firstLine = firstLineEnd === -1 ? question : question.slice(0, firstLineEnd);
   let normalized: string[] | undefined;
@@ -241,7 +239,7 @@ function askLine(
     ask.kind === "approval" ? "approval" : "question",
     ask.waiting_on === "agent" ? "waiting on agent" : "waiting on human",
     ...(owner === "" ? [] : [owner]),
-    `"${sanitizeAskQuestionHead(ask.question, QUESTION_CHARS)}"`,
+    `"${sanitizeAskQuestionHead(orLeftOut(ask.question, undefined), QUESTION_CHARS)}"`,
     `ask ${ask.id}`,
     linkFor(ask.ref, linkBase),
   ];

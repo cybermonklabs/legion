@@ -12,20 +12,20 @@ export function askReadOf({ thread, ...ask }: AskV2 & { readonly thread: AskThre
 }
 
 export interface OpenAsk {
-  readonly id: string;
-  readonly ref: string;
-  readonly question?: string | undefined;
-  readonly kind: string;
-  readonly urgency?: string | undefined;
-  readonly created_at: string;
+  readonly id: AskV2["id"];
+  readonly ref: AskV2["ref"];
+  readonly question?: AskV2["question"];
+  readonly kind: AskV2["kind"];
+  readonly urgency?: AskV2["urgency"];
+  readonly created_at: AskV2["created_at"];
   readonly age_seconds: number;
-  readonly priority: number | null;
-  readonly resolved_priority: number | null;
-  readonly priority_from: string | null;
+  readonly priority: AskV2["priority"];
+  readonly resolved_priority: AskV2["resolved_priority"];
+  readonly priority_from: AskV2["priority_from"];
   readonly owner: OpenAskOwner;
   readonly last_reply: AskV2["last_reply"];
-  readonly waiting_on?: string | undefined;
-  readonly waiting_on_person?: string | undefined;
+  readonly waiting_on?: AskV2["waiting_on"];
+  readonly waiting_on_person?: AskV2["waiting_on_person"];
 }
 
 export interface OpenAsks {
@@ -65,13 +65,17 @@ export function openAsksOf(rows: readonly AskV2[], asOf: string): OpenAsks {
   return { as_of: asOf, count: asks.length, asks };
 }
 
-const PRINTED_OF_OPEN_ASK = /\/(?:question|waiting_on_person)$/;
+const PRINTED_OF_OPEN_ASK: readonly (keyof OpenAsk)[] = ["question", "waiting_on_person"];
 
 export function openAsksRead(read: AsOfRead): AsOfRead {
   return {
     asOf: read.asOf,
     answeredAt: (cut) => read.answeredAt?.(cut),
     absent: (pointers) =>
-      read.absent?.(pointers.filter((pointer) => PRINTED_OF_OPEN_ASK.test(pointer))),
+      read.absent?.(
+        pointers.filter((pointer) =>
+          PRINTED_OF_OPEN_ASK.some((member) => pointer.endsWith(`/${member}`))
+        )
+      ),
   };
 }
