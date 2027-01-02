@@ -3794,7 +3794,7 @@ wait_block_index() {
     fi
     counts="(select count(*) from document_block_versions where version is null$skip)"
   fi
-  if pg_has_table "$db" refs_forms_owed; then counts="${counts:+$counts+}(select count(*) from refs_forms_owed where kind <> 'artifact')"; fi
+  if pg_has_table "$db" refs_forms_owed; then counts="${counts:+$counts+}(select count(*) from refs_forms_owed where kind not in ('artifact', 'message'))"; fi
   if [ -z "$counts" ]; then
     note "database $db has no block-index backfill tables"
     return 0

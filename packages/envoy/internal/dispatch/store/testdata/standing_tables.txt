@@ -31,6 +31,7 @@ backlink_count_epochs
 backlink_counts
 backlink_marks
 backlink_pending
+block_grammar_owed
 block_index_event_cursors
 block_refs
 branch_commits
@@ -324,7 +325,15 @@ reference_excerpt_backoff
 reference_excerpt_freshness
 reference_excerpt_owed
 refs
+refs_decisions_forms_owed
+refs_decisions_forms_seed_owed
 refs_forms_owed
+refs_grammar_owed
+refs_one_source_owed
+refs_one_source_seed_cursor
+refs_one_source_seed_owed
+refs_result_forms_owed
+refs_store_forms_owed
 related_checks
 release_pass_receipts
 repo_projects

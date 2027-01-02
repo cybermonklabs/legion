@@ -64,7 +64,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		}
 		var queues, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
-			not exists(select from refs_forms_owed) and not exists(select from search_items_queue),
+			not exists(select from refs_forms_owed where kind <> 'message') and not exists(select from search_items_queue),
 			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&queues, &tree); err != nil {
 			return err
 		}
@@ -93,7 +93,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(`+refs.OwedBlockIndexDebts+`),
 			not exists(select from comment_block_state where owed_at is not null)
-			and not exists(select from message_block_state where owed_at is not null)
 			and not exists(select from ask_block_state where owed_at is not null),
 			not exists(select from doc_settlements_pending)`, refs.BlockIndexMarkingRule).Scan(
 			&documentsEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
@@ -107,7 +106,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		}
 		probes["document_windows_empty"] = len(documents) == 0
 		ready = ready && len(documents) == 0
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, h.DB.Pool, kind, "", 1)
 			if err != nil {
 				return err

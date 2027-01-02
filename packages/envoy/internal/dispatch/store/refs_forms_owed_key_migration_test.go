@@ -23,7 +23,7 @@ func TestAWriteOwesItsTextBesideTheRowOfALaterRule(t *testing.T) {
 		t.Helper()
 		for _, test := range queueWrites {
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				for entry := range strings.FieldsSeq(test.stored) {
+				for entry := range strings.FieldsSeq(storedByTheSet(test.stored, test.bridged)) {
 					kind, id, _ := strings.Cut(strings.TrimPrefix(entry, "forms:"), ":")
 					queueExec(t, tx, `insert into refs_forms_owed (kind, id, rule) values ('`+kind+`', '@`+id+`', 2)`)
 				}

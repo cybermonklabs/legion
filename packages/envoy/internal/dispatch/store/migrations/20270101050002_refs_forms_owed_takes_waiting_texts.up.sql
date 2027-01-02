@@ -40,19 +40,23 @@ begin
   select (select count(*) from waiting), (select count(*) from copied) into v_waiting, v_copied;
 
   -- A server that stopped before its seed of refs_one_source_seed_owed ended can hold texts that no queue
-  -- names. Nothing seeds that queue from now on, so each text of a kind the seed did not finish is owed.
+  -- names. Nothing seeds that queue from now on, so each text of a kind the seed did not finish is owed. A
+  -- message is read as the comment with its id: the comments that stand are owed here, and a message whose
+  -- comment the copy of the posts has not made yet hands its own row over when it is made.
   insert into refs_forms_owed (kind, id)
   select text.kind, text.id from (
-    select 'ask' as kind, id from asks
+    select 'ask' as seeded, 'ask' as kind, id from asks
     union all
-    select 'comment', id from comments
+    select 'comment', 'comment', id from comments
     union all
-    select 'message', id from messages where issue_key is not null
+    select 'message', 'message', id from messages where issue_key is not null
     union all
-    select 'artifact', a.id from artifacts a
+    select 'message', 'comment', id from comments where moved
+    union all
+    select 'artifact', 'artifact', a.id from artifacts a
     where exists (select from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
   ) text
-  where text.kind = any (array(select seed.kind from refs_one_source_seed_cursor seed where seed.done_at is null))
+  where text.seeded = any (array(select seed.kind from refs_one_source_seed_cursor seed where seed.done_at is null))
   on conflict do nothing;
   get diagnostics v_unseeded = row_count;
 

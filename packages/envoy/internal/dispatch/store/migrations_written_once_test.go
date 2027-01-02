@@ -93,6 +93,7 @@ var writtenAgain = map[string]string{
 	"function issue_filings_row_security_stamp":                      "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function check_results_row_security_propagate":                  "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
 	"function check_states_owe_merge_basis":                          "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
+	"function user_agent_comment_thread_dismissed_clear":             "the first one does the same while no message is mirrored, and the later one stands before the bridge mirrors any",
 	"function dispatch_viewer_parties":                               "the first one gives fewer names of a reader, and no row keeps what it answered",
 	"function dispatch_viewer_projects":                              "the first one gives a reader no mark for the rows of every project, and a row keeps only whether the list holds the project of its writer's session, which the mark never is",
 	"function messages_row_security_stamp":                           "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
@@ -130,7 +131,7 @@ var writtenAgainBy = map[string]string{
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
-	"20270102040000_refs_forms_owe_by_any_key.up.sql":       "the first forms owe the same texts by a statement that names the key of refs_forms_owed, which 20270102040001 makes wider",
+	"20270102040000_refs_forms_owe_by_any_key.up.sql":       "the first forms owe the same texts by a statement that names the key of refs_forms_owed, which 20270102040001 makes wider, and the first copy of a message reads the queues that the files after this one drop",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
@@ -227,6 +228,10 @@ var writesOverOlderForms = []string{
 	"20261229080701_delivery_relationships.up.sql",
 	"20261230050800_ci_status_gap_proof.up.sql",
 	"20261230123000_ci_repair_gap_reads.up.sql",
+	"20261230200014_comments_search_owned.up.sql",
+	"20261230200021_owed_records_mirroring_guard.up.sql",
+	"20261230200022_thread_records_mirroring_guard.up.sql",
+	"20261230200104_message_bridge.up.sql",
 	"20261230225000_embedding_window_restore.up.sql",
 	"20261230232000_search_upkeep_switch_functions.up.sql",
 	"20261230233511_merge_window_current_lists_owed_moves.up.sql",

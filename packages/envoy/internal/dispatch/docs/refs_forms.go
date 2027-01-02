@@ -91,7 +91,7 @@ func (s *Service) reconcileRefsForms(ctx context.Context, after refs.Owed, liveA
 rows:
 	for index, source := range owed {
 		switch source.Kind {
-		case "comment", "ask", "message":
+		case "comment", "ask":
 			indexed, err := s.reindexOwed(ctx, source)
 			switch {
 			case ctx.Err() != nil:
