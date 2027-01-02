@@ -26,6 +26,7 @@ import {
   sectionEnd,
 } from "./outliner-structure";
 import { BUILD_BATCH_META, domObserverOf } from "./progressive-build";
+import { selectedRows, setRowSelection } from "./row-selection";
 
 interface FoldRange {
   from: number;
@@ -36,13 +37,25 @@ interface FoldState {
   folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
   ends: ReadonlyMap<number, number>;
   decorations: FoldDecorations;
+  pending: ReadonlySet<string>;
 }
 
 export type CapturedFolds = ReadonlyMap<string, ReadonlySet<string> | undefined>;
 
-type FoldChange = { toggle: number } | { reveal: number } | { restore: FoldState["folds"] };
+export interface OutlineFoldStore {
+  read(): ReadonlySet<string>;
+  keep(folded: readonly string[], opened: readonly string[]): void;
+}
+
+type FoldChange =
+  | { toggle: number }
+  | { reveal: number }
+  | { restore: FoldState["folds"]; pending?: ReadonlySet<string> }
+  | { finish: true };
+const noPendingFolds: ReadonlySet<string> = new Set();
 export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
 const guardedSyncViews = new WeakSet<Plugin>();
+const readerFoldStores = new WeakMap<EditorView, OutlineFoldStore>();
 
 function firstFoldedChild(node: Node, outlined: boolean): number | undefined {
   if (outlined) return ownsOutlineRows(node) ? firstChildRow(node) : undefined;
@@ -159,6 +172,21 @@ function changedInside(
   return has.length !== had.length || has.some((id) => !known.has(id));
 }
 
+function onlyHeadingLevelsChanged(before: Node, after: Node): boolean {
+  if (before === after) return true;
+  if (before.type.name === "heading" && before.type === after.type) {
+    return before.type
+      .create({ ...before.attrs, level: after.attrs.level }, before.content, before.marks)
+      .eq(after);
+  }
+  if (before.isLeaf) return before.eq(after);
+  if (!before.sameMarkup(after) || before.childCount !== after.childCount) return false;
+  for (let index = 0; index < before.childCount; index++) {
+    if (!onlyHeadingLevelsChanged(before.child(index), after.child(index))) return false;
+  }
+  return true;
+}
+
 const hiddenAttrs = { hidden: "until-found", [OUTLINE_HIDDEN_ATTR]: "" };
 
 type DecorationTree = readonly (number | DecorationSet)[];
@@ -268,11 +296,7 @@ function foldDecorations(doc: Node, hidden: readonly (readonly OutlineNode[])[])
   return new FoldDecorations(top.sort(byPosition), DecorationSet.create(doc, deeper));
 }
 
-function mapUnchangedFolds(
-  tr: Transaction,
-  previous: FoldState,
-  before: Node
-): FoldState | undefined {
+function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldState | undefined {
   const after = tr.doc;
   let kept = previous;
   const from = tr.docChanged ? before.content.findDiffStart(after.content) : null;
@@ -356,14 +380,40 @@ export function captureFolds(state: EditorState): CapturedFolds {
   return captured;
 }
 
-function sectionBlockIds(doc: Node, pos: number): ReadonlySet<string> | undefined {
+function sectionBlockIds(
+  doc: Node,
+  pos: number,
+  requireIds = false
+): ReadonlySet<string> | undefined {
   if (doc.nodeAt(pos)?.type.name !== "heading") return undefined;
   const ids = new Set<string>();
   for (const { node } of sectionBlocks(doc, pos)) {
     const id = blockIdOf(node);
     if (id) ids.add(id);
+    else if (requireIds) return undefined;
   }
   return ids;
+}
+
+function addReaderFolds(
+  doc: Node,
+  from: number,
+  held: ReadonlySet<string>,
+  folds: Map<number, ReadonlySet<string> | undefined>
+): ReadonlySet<string> {
+  let pending: Set<string> | undefined;
+  doc.nodesBetween(from, doc.content.size, (node, pos) => {
+    const id = blockIdOf(node);
+    if (id && (pending ?? held).has(id) && canFold(doc, pos, true)) {
+      const holds = sectionBlockIds(doc, pos, true);
+      if (node.type.name === "heading" && holds === undefined) return true;
+      folds.set(pos, holds);
+      pending ??= new Set(held);
+      pending.delete(id);
+    }
+    return (pending ?? held).size > 0;
+  });
+  return pending ?? held;
 }
 
 function selectionTouchesFold(selection: Selection, { from, to }: FoldRange): boolean {
@@ -406,6 +456,46 @@ function selectionOnFold(
   );
 }
 
+export function attachReaderFolds(
+  view: EditorView,
+  store: OutlineFoldStore,
+  held: ReadonlySet<string>
+): () => void {
+  readerFoldStores.set(view, store);
+  if (held.size > 0) {
+    const tr = view.state.tr;
+    const restore = new Map<number, ReadonlySet<string> | undefined>();
+    const pending = addReaderFolds(tr.doc, 0, held, restore);
+    for (const pos of restore.keys()) {
+      const node = tr.doc.nodeAt(pos);
+      const range = foldRange(tr.doc, pos, true);
+      if (node && range && selectionTouchesFold(tr.selection, range)) {
+        const hidden = foldDecorations(
+          tr.doc,
+          [...restore].map(([at, holds]) => hiddenBlocks(tr.doc, at, holds, true))
+        );
+        tr.setSelection(selectionOnFold(tr.doc, pos, node, false, (at) => hidden.hides(at)));
+        break;
+      }
+    }
+    view.dispatch(
+      tr
+        .setMeta(outlineFoldsKey, { restore, pending } satisfies FoldChange)
+        .setMeta("addToHistory", false)
+    );
+  }
+  return () => {
+    if (view.isDestroyed || held.size === 0) return;
+    if (outlineFoldsKey.getState(view.state)?.pending.size) {
+      view.dispatch(
+        view.state.tr
+          .setMeta(outlineFoldsKey, { finish: true } satisfies FoldChange)
+          .setMeta("addToHistory", false)
+      );
+    }
+  };
+}
+
 export function restoreFolds(view: EditorView, captured: CapturedFolds): void {
   if (captured.size === 0) return;
   const restore = new Map<number, ReadonlySet<string> | undefined>();
@@ -422,6 +512,49 @@ function setFolds(view: EditorView, restore: FoldState["folds"]): void {
       .setMeta(outlineFoldsKey, { restore } satisfies FoldChange)
       .setMeta("addToHistory", false)
   );
+}
+
+export function changeRowFolds(
+  view: EditorView,
+  positions: readonly number[],
+  folded: boolean,
+  clear = false
+): void {
+  const { state } = view;
+  const previous = outlineFoldsKey.getState(state);
+  if (!previous) return;
+  const store = readerFoldStores.get(view);
+  if (clear) {
+    const opened = store ? [...store.read()] : [];
+    view.dispatch(
+      state.tr
+        .setMeta(outlineFoldsKey, {
+          restore: new Map(),
+          pending: noPendingFolds,
+        } satisfies FoldChange)
+        .setMeta("addToHistory", false)
+    );
+    if (opened.length) store?.keep([], opened);
+    return;
+  }
+  const restore = new Map(previous.folds);
+  for (const pos of positions) {
+    if (!folded) restore.delete(pos);
+    else if (!restore.has(pos) && canFold(state.doc, pos, true))
+      restore.set(pos, sectionBlockIds(state.doc, pos));
+  }
+  if (restore.size !== previous.folds.size) setFolds(view, restore);
+  if (!store) return;
+  const saved = store.read();
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const pos of positions) {
+    if (folded && !restore.has(pos)) continue;
+    const node = state.doc.nodeAt(pos);
+    const id = node && blockIdOf(node);
+    if (id && saved.has(id) !== folded) (folded ? added : removed).push(id);
+  }
+  if (added.length || removed.length) store.keep(added, removed);
 }
 
 export function revealFoldsAt(view: EditorView, element: Element): void {
@@ -476,6 +609,10 @@ export function toggleFold(
   view.dispatch(
     tr.setMeta(outlineFoldsKey, { toggle: pos } satisfies FoldChange).setMeta("addToHistory", false)
   );
+  const id = node && blockIdOf(node);
+  const folded = outlineFoldsKey.getState(view.state)?.folds.has(pos) ?? false;
+  if (id && wasFolded !== folded)
+    readerFoldStores.get(view)?.keep(folded ? [id] : [], folded ? [] : [id]);
   return true;
 }
 
@@ -520,20 +657,25 @@ export const outlinerFoldsPlugin = $prose(
           folds: new Map(),
           ends: new Map(),
           decorations: noHiddenBlocks,
+          pending: noPendingFolds,
         }),
         apply(tr, previous, oldState) {
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
           const batch = !change && tr.getMeta(BUILD_BATCH_META) === true;
-          if (previous.folds.size === 0 && !change) return previous;
+          const finishing = change !== undefined && "finish" in change;
+          const retryPending = previous.pending.size > 0 && (tr.docChanged || finishing);
+          if (previous.folds.size === 0 && !change && !retryPending) return previous;
           const grown = batch ? grownByBatch(tr, previous.folds, oldState.doc) : undefined;
-          if (batch && !grown) return previous;
+          if (batch && !grown && !retryPending) return previous;
           const carried =
-            change || batch ? undefined : mapUnchangedFolds(tr, previous, oldState.doc);
+            change || batch || retryPending ? undefined : keptFolds(tr, previous, oldState.doc);
           if (carried) return carried;
           const outlined = hasOutlineRows(oldState);
           const restoring = change && "restore" in change ? change.restore : undefined;
           const folds = new Map<number, ReadonlySet<string> | undefined>(restoring);
+          let pending =
+            change && "restore" in change ? (change.pending ?? previous.pending) : previous.pending;
           const missing = new Map<string, ReadonlySet<string> | undefined>();
           const sync = tr.getMeta(ySyncPluginKey) as
             | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
@@ -543,6 +685,11 @@ export const outlinerFoldsPlugin = $prose(
               ? changedSpan(oldState.doc, tr.doc)
               : undefined;
           const touched = new Map<string, number>();
+          const headingsBefore = new Map<string, { level: number; end: number | undefined }>();
+          const checkOutlineLevels = tr.docChanged && !batch && outlined;
+          let levelsOnly: boolean | undefined;
+          const changedOnlyLevels = () =>
+            (levelsOnly ??= onlyHeadingLevelsChanged(oldState.doc, tr.doc));
           for (const [pos, holds] of grown ?? previous.folds) {
             if (restoring) break;
             const mapped = tr.mapping.mapResult(pos, 1);
@@ -550,8 +697,10 @@ export const outlinerFoldsPlugin = $prose(
             const node = oldState.doc.nodeAt(pos);
             const id = node && blockIdOf(node);
             if (id && span && reaches(oldState.doc, pos, span, outlined)) touched.set(id, pos);
+            if (id && checkOutlineLevels && node?.type.name === "heading")
+              headingsBefore.set(id, { level: node.attrs.level, end: previous.ends.get(pos) });
             const now = tr.doc.nodeAt(at);
-            if (id && (mapped.deletedAcross || now === null || blockIdOf(now) !== id))
+            if (node && id && (mapped.deletedAcross || now === null || blockIdOf(now) !== id))
               missing.set(id, holds);
             else if (!mapped.deletedAcross) folds.set(at, holds);
           }
@@ -565,28 +714,44 @@ export const outlinerFoldsPlugin = $prose(
               return missing.size > 0;
             });
           }
+          if (retryPending) {
+            const last = oldState.doc.lastChild;
+            const from = batch
+              ? oldState.doc.content.size - (last?.type.name === "heading" ? last.nodeSize : 0)
+              : 0;
+            pending = addReaderFolds(tr.doc, from, pending, folds);
+            if (finishing) pending = noPendingFolds;
+            if (batch && !grown && pending === previous.pending) return previous;
+          }
           if (change && "toggle" in change) {
             if (folds.has(change.toggle)) folds.delete(change.toggle);
             else folds.set(change.toggle, sectionBlockIds(tr.doc, change.toggle));
           }
           const reveal = change && "reveal" in change ? change.reveal : undefined;
           const caret =
-            tr.selection.empty && (tr.selectionSet || tr.docChanged || restoring)
+            tr.selection.empty && (tr.selectionSet || tr.docChanged || restoring || finishing)
               ? tr.selection.from
               : undefined;
           const kept = new Map<number, ReadonlySet<string> | undefined>();
           const ends = new Map<number, number>();
           const hidden: OutlineNode[][] = [];
-          for (const [pos, holds] of folds) {
-            const end = foldEnd(tr.doc, pos, outlined);
-            const blocks = hiddenBlocks(tr.doc, pos, holds, outlined, end);
+          for (const [pos, held] of folds) {
             const node = tr.doc.nodeAt(pos);
-            if (blocks.length === 0) continue;
-            const id = touched.size > 0 && node !== null ? blockIdOf(node) : null;
+            const id = node && blockIdOf(node);
             const was = id === null ? undefined : touched.get(id);
+            const before = id === null ? undefined : headingsBefore.get(id);
+            const end = foldEnd(tr.doc, pos, outlined);
+            const levelChanged = before !== undefined && node?.attrs.level !== before.level;
+            const boundaryChanged = before?.end !== undefined && before.end !== end;
+            const refresh = (levelChanged || boundaryChanged) && changedOnlyLevels();
+            const holds = refresh ? sectionBlockIds(tr.doc, pos) : held;
+            const blocks = hiddenBlocks(tr.doc, pos, holds, outlined, end);
+            if (blocks.length === 0) continue;
             if (
               (holds !== undefined && blocks.length !== holds.size) ||
-              (was !== undefined && changedInside(oldState.doc, was, tr.doc, pos, outlined)) ||
+              (was !== undefined &&
+                !refresh &&
+                changedInside(oldState.doc, was, tr.doc, pos, outlined)) ||
               blocks.some(
                 ({ node, pos: at }) =>
                   (reveal !== undefined && reveal >= at && reveal < at + node.nodeSize) ||
@@ -600,6 +765,7 @@ export const outlinerFoldsPlugin = $prose(
           }
           if (
             !tr.docChanged &&
+            pending === previous.pending &&
             kept.size === previous.folds.size &&
             [...kept].every(
               ([pos, holds]) => previous.folds.has(pos) && previous.folds.get(pos) === holds
@@ -610,8 +776,17 @@ export const outlinerFoldsPlugin = $prose(
             folds: kept,
             ends,
             decorations: foldDecorations(tr.doc, hidden),
+            pending,
           };
         },
+      },
+      appendTransaction(_transactions, _oldState, state) {
+        const folds = outlineFoldsKey.getState(state);
+        const rows = selectedRows(state);
+        if (!folds?.folds.size || rows.length === 0) return;
+        const visible = rows.filter(({ pos }) => !folds.decorations.hides(pos));
+        if (visible.length === rows.length) return;
+        return setRowSelection(state.tr, visible).setMeta("addToHistory", false);
       },
       view(view) {
         const sync = ySyncPluginKey.get(view.state);

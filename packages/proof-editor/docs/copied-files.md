@@ -230,6 +230,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     They answer a `boolean` in place of `void`: false where they find no element, at the early return they already had, and true after the pulse, so a host can tell a refocus that first finds its target, which reveals, from one that follows a focus that found it, which does not; their doc comments on the handle say so.
     `src/lib.css` imports `./outliner.css`.
     `src/outliner.css` draws the empty outline editor's placeholder on the caret line with `::after` and paints the paragraph's marker in its background.
+    The optional `outlineFoldStore` supplies a reader's saved block ids.
+    `bind` calls `attachReaderFolds` from `./outliner-folds` before it shows the first batch and finishes restoring folds when the build has drawn the full document.
     When a host supplies `tableFrames`, the shared table frame carries the outline row decoration and the inner table keeps its source address.
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 

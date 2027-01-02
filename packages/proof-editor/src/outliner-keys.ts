@@ -1,3 +1,5 @@
+import { rowKeys } from "./row-keys";
+
 export function isMac(): boolean {
   return navigator.userAgent.includes("Mac");
 }
@@ -11,8 +13,8 @@ function moveHeld(): "Meta" | "Alt" {
 }
 
 export function moveKeys(): { readonly up: string; readonly down: string } {
-  const held = moveHeld() === "Meta" ? "$mod" : "Alt";
-  return { down: `${held}+Shift+ArrowDown`, up: `${held}+Shift+ArrowUp` };
+  const platform = isMac() ? 1 : 0;
+  return { down: rowKeys.moveDown.keys[platform], up: rowKeys.moveUp.keys[platform] };
 }
 
 export function moveDirection(event: KeyboardEvent): -1 | 1 | undefined {

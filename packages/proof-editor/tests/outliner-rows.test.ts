@@ -54,6 +54,7 @@ test("the outline draws headings, blocks, list items and directive children as r
       const tableRow = rows.find((row) => row.getAttribute("data-outline-row") === "table");
       expect(tableRow?.hasAttribute("data-markdown-table-frame")).toBe(true);
       expect(tableRow?.querySelector("table")?.hasAttribute("data-outline-row")).toBe(false);
+      expect(tableRow?.querySelector("td")?.textContent).toBe("Harbor");
       expect(
         rows.filter((row) => row.hasAttribute("data-outline-foldable")).map((row) => row.tagName)
       ).toEqual(["H1", "H3", "LI", "SECTION"]);
@@ -271,5 +272,45 @@ test("moving a block between heading sections and appending a batch updates fold
       ]);
     },
     outline
+  );
+});
+
+test("a reader's stored IDs restore heading and item folds into a new editor view", async () => {
+  const held = new Set(["missing"]);
+  const outlineFoldStore = {
+    read: () => new Set(held),
+    keep(folded: readonly string[], opened: readonly string[]) {
+      for (const id of folded) held.add(id);
+      for (const id of opened) held.delete(id);
+    },
+  };
+  const options = { ...outline, outlineFoldStore };
+  await withMarksEditor(
+    "# Orchard\n\nShade\n\n# Pond\n\n- Frogs\n  - Toads\n",
+    async ({ view, ydoc }) => {
+      const heading = view.state.doc.firstChild;
+      const headingId = heading?.attrs.blockId;
+      const folded = view.dom.querySelector("ul > li")?.getAttribute("data-block-id");
+      if (!headingId || !folded) throw new Error("Missing foldable block IDs");
+      expect(toggleFold(view, 0)).toBe(true);
+      const item = view.dom.querySelector("ul > li");
+      if (!item) throw new Error("Missing list item");
+      const itemAt = view.posAtDOM(item, 0) - 1;
+      expect(toggleFold(view, itemAt)).toBe(true);
+      expect(held).toEqual(new Set(["missing", headingId, folded]));
+      await withMarksEditor(
+        ydoc,
+        ({ view: reopened }) => {
+          expect(reopened.dom.querySelector("h1")?.hasAttribute("data-outline-folded")).toBe(true);
+          expect(reopened.dom.querySelector("ul > li")?.hasAttribute("data-outline-folded")).toBe(
+            true
+          );
+          expect(toggleFold(reopened, 0)).toBe(true);
+          expect(held).toEqual(new Set(["missing", folded]));
+        },
+        options
+      );
+    },
+    options
   );
 });

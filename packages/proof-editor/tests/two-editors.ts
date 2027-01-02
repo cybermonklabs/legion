@@ -29,7 +29,10 @@ export interface Room {
 }
 
 interface RoomOptions
-  extends Pick<CreateProofEditorOptions, "blockSchema" | "highlightCode" | "proofMarks" | "undo"> {
+  extends Pick<
+    CreateProofEditorOptions,
+    "blockSchema" | "highlightCode" | "outlineRows" | "proofMarks" | "undo"
+  > {
   awareness?: boolean;
   observerAccess?: "comment" | "read";
   onePerson?: boolean;
@@ -104,6 +107,7 @@ export async function withTwoEditors(
             highlightCode: options.highlightCode,
             onMarkClick: () => {},
             onMarkHover: () => {},
+            outlineRows: options.outlineRows,
             proofMarks: options.proofMarks,
             undo: options.undo,
             user: { color: "#0369a1", name },

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Use the conversation tree's keyboard shortcuts to select, fold, move, indent,
+  and delete rows in Dispatch documents. Press Escape to select the current row
+  or Enter to return to its words. Tab on a paragraph stores it as a nested bullet.
+time: 2027-01-02T07:34:30Z
+custom:
+    Issue: INFRA-1253

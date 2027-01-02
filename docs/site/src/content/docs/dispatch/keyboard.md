@@ -311,6 +311,38 @@ it opens a comment on the text you selected and puts the cursor in it. It works 
 in the document and text is selected. With nothing selected, in a comment you are writing, or on a
 document you cannot edit, it does nothing.
 
+Press `Escape` while writing to select the current outline row.
+Press `Enter` or `e` to put the caret at the end of its words.
+The letter shortcuts below work while a row is selected.
+
+| Keys | Action |
+| --- | --- |
+| `j` or `↓` / `k` or `↑` | Select the next or previous visible row |
+| `Home` / `End` | Select the first or last visible row |
+| `Shift+↓` / `Shift+↑` | Extend or shrink the selection while the first selected row stays selected |
+| `←` / `→` | Fold or select the parent row / unfold or select the first child row |
+| `Shift+←` | Fold each child row that has rows under it |
+| `Shift+→` | Unfold the selected row and every row under it |
+| `o` / `z` | Toggle the fold for this row / clear all your folds in this document |
+| `f` | Focus the next link in the row |
+| `Escape` | Keep the first selected row if more than one is selected. Otherwise move to the next control after the editor |
+| `Tab` / `Shift+Tab` | Indent or outdent the selected rows |
+| `Alt+Shift+↑` / `Alt+Shift+↓` (`⌘+Shift` on Mac) | Move the selected rows with their descendants |
+| `Delete` or `Backspace` | Delete the selected rows |
+| `Ctrl+Z` or `u` | Undo the previous edit in one step |
+
+While writing, `Tab` and `Shift+Tab` change a heading's level or a list item's nesting.
+On a paragraph below another paragraph, `Tab` stores both as list items and nests the second under the first.
+In a table, `Tab` and `Shift+Tab` move between cells.
+
+`Enter` splits the row at the caret.
+At the start of a row with words, it inserts a blank row above and keeps the caret and the address with the original words.
+From the middle or end of a list item's first paragraph, `Enter` puts the words after the caret into a new item below its children.
+When you split a heading in the middle, the words after the caret go into a new heading below its section.
+A split in a later paragraph of a list item adds a paragraph inside the same item.
+`Backspace` at the start joins the words without adding a space.
+`Ctrl+Alt+F` toggles a fold while the caret is in the document.
+
 ## Threads
 
 | Keys | Action |

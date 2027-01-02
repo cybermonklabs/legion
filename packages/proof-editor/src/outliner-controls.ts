@@ -27,6 +27,7 @@ import {
   sectionEnd,
   selectedOutlineNodes,
 } from "./outliner-structure";
+import { selectedRows } from "./row-selection";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 import { handleDrop, withTransfer } from "./transfers";
 
@@ -60,7 +61,10 @@ function legacyRowAt($pos: ResolvedPos): OutlineNode | undefined {
 
 function caretNode(state: EditorState, outlined: boolean): OutlineNode | undefined {
   const { doc, selection } = state;
-  if (outlined) return outlineRowAt(selection.$from, selection instanceof NodeSelection);
+  if (outlined)
+    return (
+      selectedRows(state)[0] ?? outlineRowAt(selection.$from, selection instanceof NodeSelection)
+    );
   if (
     selection instanceof NodeSelection &&
     ["paragraph", "heading", "list_item"].includes(selection.node.type.name)

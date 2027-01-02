@@ -5,6 +5,7 @@ import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/
 import { $prose } from "@milkdown/kit/utils";
 import { fragmentDiff } from "./fragment-diff";
 import { canReadTheCaret, readThePage } from "./progressive-build";
+import { asElement } from "./record-mark-target";
 import {
   drawReferenceTitle,
   type EditorReferences,
@@ -170,8 +171,9 @@ function titleWidget(
   };
 }
 
-export function updateReferenceTabStops(view: EditorView): void {
-  for (const anchor of view.dom.querySelectorAll(`a.${REFERENCE_TITLE_CLASS}[href]`)) {
+export function updateLinkTabStops(view: EditorView, outlineRows: boolean): void {
+  const selector = outlineRows ? "a[href]" : `a.${REFERENCE_TITLE_CLASS}[href]`;
+  for (const anchor of view.dom.querySelectorAll(selector)) {
     if (view.editable) anchor.setAttribute("tabindex", "-1");
     else anchor.removeAttribute("tabindex");
   }
@@ -208,7 +210,14 @@ function drawnDecorations(
           key: JSON.stringify([target, marks]),
           marks,
           side: 1,
-          stopEvent: () => true,
+          stopEvent: (event: Event) => {
+            const activeRow = asElement(event.target)?.closest("[data-outline-row-mode]");
+            if (!activeRow) return true;
+            return (
+              event.type !== "keydown" &&
+              !(event.type === "click" && (event as MouseEvent).detail === 0)
+            );
+          },
         }
       )
     );

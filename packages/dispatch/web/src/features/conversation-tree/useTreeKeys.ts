@@ -1,4 +1,5 @@
 import { moveKeys } from "@legion/proof-editor/outliner-keys";
+import { rowKeys } from "@legion/proof-editor/row-keys";
 import { useEffect, useRef } from "react";
 
 import { focusableIn } from "../../components/focus-place";
@@ -163,8 +164,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
   return [
     {
       effect: "moves the reader",
-      id: "tree-zoom-in",
-      keys: ".",
+      id: rowKeys.zoomIn.id,
+      keys: rowKeys.zoomIn.key,
       label: "Zoom into the row",
       palette: false,
       run: () => {
@@ -177,8 +178,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves the reader",
-      id: "tree-zoom-out",
-      keys: ",",
+      id: rowKeys.zoomOut.id,
+      keys: rowKeys.zoomOut.key,
       label: "Zoom back out one level",
       run: () => {
         const { tree, zoom, zoomTo } = keys();
@@ -207,8 +208,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-indent",
-      keys: "Tab",
+      id: rowKeys.indent.id,
+      keys: rowKeys.indent.key,
       label: "Put the row under the one above it",
       palette: false,
       run: () => {
@@ -220,8 +221,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-outdent",
-      keys: "Shift+Tab",
+      id: rowKeys.outdent.id,
+      keys: rowKeys.outdent.key,
       label: "Put the row out, under its parent's parent",
       palette: false,
       run: () => {
@@ -234,7 +235,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     ...(["up", "down"] as const).map(
       (way): KeyBinding => ({
         effect: "moves nothing",
-        id: `tree-move-${way}`,
+        id: (way === "up" ? rowKeys.moveUp : rowKeys.moveDown).id,
         keys: moveKeys()[way],
         label:
           way === "up"
@@ -251,8 +252,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     ...([1, -1] as const).map(
       (by): KeyBinding => ({
         effect: "moves nothing",
-        id: by === 1 ? "tree-take-next" : "tree-take-above",
-        keys: by === 1 ? "Shift+ArrowDown" : "Shift+ArrowUp",
+        id: (by === 1 ? rowKeys.takeNext : rowKeys.takeAbove).id,
+        keys: (by === 1 ? rowKeys.takeNext : rowKeys.takeAbove).key,
         label: by === 1 ? "Take in the row below as well" : "Take in the row above as well",
         palette: false,
         run: () => keys().taken.takeIn(by),
@@ -261,8 +262,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     ),
     {
       effect: "moves nothing",
-      id: "tree-delete",
-      keys: ["Delete", "Backspace"],
+      ...rowKeys.delete,
       label: "Delete the row, or all the rows taken in",
       palette: false,
       run: () => {
@@ -299,36 +299,34 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves the reader",
-      id: "tree-next",
-      keys: ["j", "ArrowDown"],
+      ...rowKeys.next,
       label: "Next row",
       run: () => step(1),
     },
     {
       effect: "moves the reader",
-      id: "tree-previous",
-      keys: ["k", "ArrowUp"],
+      ...rowKeys.previous,
       label: "Row above",
       run: () => step(-1),
     },
     {
       effect: "moves the reader",
-      id: "tree-first",
-      keys: "Home",
+      id: rowKeys.first.id,
+      keys: rowKeys.first.key,
       label: "First row",
       run: () => step(-Number.MAX_SAFE_INTEGER),
     },
     {
       effect: "moves the reader",
-      id: "tree-last",
-      keys: "End",
+      id: rowKeys.last.id,
+      keys: rowKeys.last.key,
       label: "Last row",
       run: () => step(Number.MAX_SAFE_INTEGER),
     },
     {
       effect: "moves the reader",
-      id: "tree-fold",
-      keys: "ArrowLeft",
+      id: rowKeys.fold.id,
+      keys: rowKeys.fold.key,
       label: "Fold, or go to the row above it",
       run: () => {
         const row = current();
@@ -340,8 +338,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves the reader",
-      id: "tree-unfold",
-      keys: "ArrowRight",
+      id: rowKeys.unfold.id,
+      keys: rowKeys.unfold.key,
       label: "Unfold, or go to the first row under it",
       run: () => {
         const row = current();
@@ -353,8 +351,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-fold-toggle",
-      keys: "o",
+      id: rowKeys.foldToggle.id,
+      keys: rowKeys.foldToggle.key,
       label: "Fold the row, or unfold it",
       run: () => {
         const row = current();
@@ -363,8 +361,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-fold-under",
-      keys: "Shift+ArrowLeft",
+      id: rowKeys.foldDescendants.id,
+      keys: rowKeys.foldDescendants.key,
       label: "Fold all under the row",
       run: () => {
         const row = current();
@@ -373,8 +371,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-unfold-under",
-      keys: "Shift+ArrowRight",
+      id: rowKeys.unfoldDescendants.id,
+      keys: rowKeys.unfoldDescendants.key,
       label: "Unfold all under the row",
       run: () => {
         const row = current();
@@ -383,15 +381,15 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-unfold-all",
-      keys: "z",
+      id: rowKeys.unfoldAll.id,
+      keys: rowKeys.unfoldAll.key,
       label: "Unfold every row you folded",
       run: () => keys().unfoldAll(),
     },
     {
       effect: "moves the reader",
-      id: "tree-next-link",
-      keys: "f",
+      id: rowKeys.nextLink.id,
+      keys: rowKeys.nextLink.key,
       label: "Next link in the row",
       palette: false,
       run: () => {
@@ -415,8 +413,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-edit",
-      keys: "e",
+      id: rowKeys.edit.id,
+      keys: rowKeys.edit.key,
       label: "Edit the proposal's words",
       run: () => {
         const row = current();
@@ -426,8 +424,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-enter",
-      keys: "Enter",
+      id: rowKeys.enter.id,
+      keys: rowKeys.enter.key,
       label: "Answer; write beside a post, under a post you zoomed into, or under any other row",
       run: () => {
         if (!keys().editing) keys().enter();
@@ -461,8 +459,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-undo",
-      keys: ["$mod+z", "u"],
+      ...rowKeys.undo,
       label: "Undo the last act",
       run: () => keys().acts.undo(),
       when: () => keys().acts.undoSteps.length > 0,
@@ -478,8 +475,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves the reader",
-      id: "tree-leave",
-      keys: "Escape",
+      id: rowKeys.leave.id,
+      keys: rowKeys.leave.key,
       label:
         "Keep only the first of the rows taken in; else back to the row from a link or control in it, and from the row out of the tree",
       palette: false,
@@ -498,18 +495,18 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-leave-editor",
+      id: rowKeys.leaveEditor.id,
       inEditable: true,
-      keys: ["Escape", "$mod+Enter"],
+      keys: [rowKeys.leaveEditor.key, "$mod+Enter"],
       label: "Save the words and stop editing",
       run: () => keys().leave(),
       when: () => keys().editing !== false,
     },
     {
       effect: "moves nothing",
-      id: "tree-save-enter",
+      id: rowKeys.split.id,
       inEditable: true,
-      keys: "Enter",
+      keys: rowKeys.split.key,
       label:
         "Save the words, or cut them in two at the caret; after your own row, start the next row",
       run: (event) => {
@@ -521,9 +518,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
-      id: "tree-join-up",
+      id: rowKeys.join.id,
       inEditable: true,
-      keys: "Backspace",
+      keys: rowKeys.join.key,
       label: "At the start of the words, give them to the row above",
       run: (event) => {
         keys().cut(event);
@@ -551,7 +548,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       (way): KeyBinding => ({
         effect: "moves nothing",
         help: false,
-        id: `tree-move-${way}-editing`,
+        id: (way === "up" ? rowKeys.moveUpEditing : rowKeys.moveDownEditing).id,
         inEditable: true,
         keys: moveKeys()[way],
         label:

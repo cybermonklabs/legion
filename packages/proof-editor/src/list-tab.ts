@@ -20,6 +20,7 @@ import { liftListItem, sinkListItem, splitListItem } from "@milkdown/prose/schem
 import { maxBlockNesting } from "./block-nesting";
 import { armListTabExit, armsListTabExit, isListTabExit } from "./list-tab-exit";
 import { taskFromBox } from "./outliner-actions";
+import type { OutlineNode } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 import { dispatchListKey, separateUndoStep } from "./shared-undo";
 
@@ -214,6 +215,44 @@ function moveSelectedItems(
   if (relocated) tr.setSelection(selection.map(tr.doc, relocated));
   // ProseMirror shows the selection just moved by the reader, not the page's saved location.
   return tr.scrollIntoView();
+}
+
+export function editSelectedListItems(
+  state: EditorState,
+  rows: readonly OutlineNode[],
+  outdent: boolean
+): Transaction | undefined {
+  const sorted = [...rows].sort((a, b) => a.pos - b.pos);
+  const first = sorted[0];
+  const last = sorted.at(-1);
+  if (!first || !last) return undefined;
+  const $start = state.doc.resolve(first.pos);
+  const ancestors = Array.from({ length: $start.depth }, (_, index) => $start.node(index + 1));
+  const itemType = state.schema.nodes.list_item;
+  if (
+    sorted.some(
+      ({ node, pos }, index) =>
+        node.type !== itemType ||
+        node.firstChild?.type.name !== "paragraph" ||
+        (index > 0 && sorted[index - 1].pos + sorted[index - 1].node.nodeSize !== pos)
+    ) ||
+    (!outdent && $start.index() === 0) ||
+    ancestors.some((node) => node.type.name === "ask")
+  )
+    return undefined;
+  const depth = ancestors.filter(countsTowardNesting).length;
+  if (!outdent && sorted.some(({ node }) => !subtreeFits(node, depth + 2))) return undefined;
+  const selection = TextSelection.create(
+    state.doc,
+    first.pos + 2,
+    last.pos + 2 + (last.node.firstChild?.content.size ?? 0)
+  );
+  return moveSelectedItems(
+    state,
+    selection,
+    { itemType, sink: sinkListItem(itemType), lift: liftListItem(itemType) },
+    outdent
+  );
 }
 
 function editorTakesKey(view: EditorView, event: KeyboardEvent): boolean {

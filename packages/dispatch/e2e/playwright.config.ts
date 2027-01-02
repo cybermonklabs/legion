@@ -68,6 +68,8 @@ const webkitPhoneRows = [
   /at 390 px the request, conversation and Approve of an approval of two documents stay/,
   /at 390 px an approval's text stays where it is first drawn when Next change comes/,
   /outline rows .* @phone$/,
+  /a row keeps its ID when split at its start .* @phone$/,
+  /selected rows hand link focus back and accept page chords @phone$/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
@@ -220,6 +222,7 @@ const parallelProjects = [
       /\/(?:agent-view|agent-view-settings|phone|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
       /\/outliner\.e2e\.ts$/,
+      /\/document-row-keys\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,
     use: { ...devices["iPhone 13"] },

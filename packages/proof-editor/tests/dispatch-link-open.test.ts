@@ -38,6 +38,67 @@ test("Alt+Enter opens the caret's link once and leaves the editor text alone", a
   );
 });
 
+test("row-mode Enter activates the focused link without inserting text", async () => {
+  const opened: string[] = [];
+  await withMarksEditor(
+    MARKDOWN,
+    ({ view, handle }) => {
+      const before = handle.getMarkdown();
+      view.focus();
+      press(view, "Escape", {});
+      press(view, "f", {});
+      const link = view.dom.querySelector("a");
+      expect(view.dom.ownerDocument.activeElement).toBe(link);
+      link?.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+      );
+      expect(opened).toEqual(["https://example.com/a"]);
+      expect(handle.getMarkdown()).toBe(before);
+    },
+    { outlineRows: true, openLink: (target) => void opened.push(target) }
+  );
+});
+
+test("ordinary links in a read-only outline remain in the tab order", async () => {
+  await withMarksEditor(
+    MARKDOWN,
+    ({ view, handle }) => {
+      const tabIndex = () => view.dom.querySelector("a[href]")?.getAttribute("tabindex");
+      expect(tabIndex()).toBeNull();
+      handle.setAccess("edit");
+      expect(tabIndex()).toBe("-1");
+      handle.setAccess("read");
+      expect(tabIndex()).toBeNull();
+    },
+    { outlineRows: true, access: "read" }
+  );
+});
+
+test("undo from a focused link returns focus to the selected row", async () => {
+  await withMarksEditor(
+    `${MARKDOWN}\n\nNext row\n`,
+    ({ view, handle }) => {
+      const before = handle.getMarkdown();
+      view.focus();
+      press(view, "Escape", {});
+      press(view, "ArrowDown", { altKey: true, shiftKey: true });
+      expect(handle.getMarkdown()).toStartWith("Next row");
+      press(view, "f", {});
+      const link = view.dom.querySelector("a");
+      expect(view.dom.ownerDocument.activeElement).toBe(link);
+      link?.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "u", bubbles: true, cancelable: true })
+      );
+      expect(handle.getMarkdown()).toBe(before);
+      expect(view.dom.querySelector("[data-outline-selected]")?.textContent).toBe(
+        "Read this link today."
+      );
+      expect(view.dom.ownerDocument.activeElement).toBe(view.dom);
+    },
+    { outlineRows: true, undo: "shared" }
+  );
+});
+
 test("a linked picture opens its link by a click, in a new tab with Ctrl or Cmd, and a picture without a usable link opens nothing", async () => {
   const opened: [string, boolean][] = [];
   await withMarksEditor(

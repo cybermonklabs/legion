@@ -2497,3 +2497,21 @@ test("Mod-K over an existing link shows its address in the box", async () => {
     { undo: "shared" }
   );
 });
+
+test("a document outline move stops at the immediate visible row in an incompatible container", async () => {
+  await withMarksEditor(
+    "Intro\n\n- Oak\n- Pine\n\nOutro\n",
+    ({ view, depths }) => {
+      caretIn(view, "Intro", 0);
+      press(view, "Escape", {});
+      const before = view.state.doc;
+      const history = depths().yjs;
+      press(view, "ArrowDown", { altKey: true, shiftKey: true });
+      expect(blockTexts(view.state.doc)).toEqual(blockTexts(before));
+      expect(depths().yjs).toBe(history);
+      press(view, "j", {});
+      expect(view.dom.querySelector("[data-outline-selected]")?.textContent).toBe("Oak");
+    },
+    { outlineRows: true, undo: "shared" }
+  );
+});
