@@ -1605,6 +1605,12 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 		if observe != nil {
 			observe(req)
 		}
+		r.githubMu.Lock()
+		front := r.githubFront
+		r.githubMu.Unlock()
+		if front != nil && front(w, req) {
+			return
+		}
 		if req.Method == http.MethodGet {
 			if suffix, found := strings.CutPrefix(req.URL.Path, repository+"/pulls/"); found && !strings.Contains(suffix, "/") {
 				r.pullAnswers(w, req)

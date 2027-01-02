@@ -178,6 +178,19 @@ _STOPPED_WAITS = {
 
 _CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt"
 
+_APPROVAL_LAUNCH = "TestOnlyANewPullHeadMakesTheDaemonRelaunchThePlannedPasses"
+
+_APPROVAL_LAUNCH_CASES = {
+    "daemon_approval_launch_case10_test": "case10_person_commit_without_trailer",
+    "daemon_approval_launch_case1_test": "case1_implementer_commit_then_github_approvals",
+    "daemon_approval_launch_case2_test": "case2_force_push_of_the_same_tree",
+    "daemon_approval_launch_case3_test": "case3_rebase_after_main_moves",
+    "daemon_approval_launch_case4_test": "case4_base_branch_becomes_release",
+    "daemon_approval_launch_case5_test": "case5_person_approval_dismissed",
+    "daemon_approval_launch_case6_test": "case6_other_reviewer_requests_changes",
+    "daemon_approval_launch_case7_test": "case7_reviewing_agent_commit",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -207,6 +220,7 @@ PART_TESTS = (
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
     + [_CLOSE_READ]
+    + [_APPROVAL_LAUNCH]
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -730,6 +744,30 @@ def daemon_test_parts(daemon_test_env):
             args = [
                 "-test.run",
                 anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
+
+    for name, case in _APPROVAL_LAUNCH_CASES.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                "^" + _APPROVAL_LAUNCH + "$$/^" + case + "$$",
             ],
             deadline = 60,
             images = [],
