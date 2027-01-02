@@ -231,8 +231,11 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   );
 
   await page.goto(`/issues/${never.key}/steps`);
-  await expect(otherEmpty).toBeVisible();
-  await expect(other.getByRole("table")).toHaveCount(0);
+  const onlyRuns = plan
+    .getByTestId("plan-runs")
+    .filter({ has: page.getByRole("button", { exact: true, name: "Steps and runs" }) });
+  await expect(onlyRuns.getByRole("region", { name: "Other task runs empty state" })).toBeVisible();
+  await expect(onlyRuns.getByRole("table")).toHaveCount(0);
 
   await page.evaluate(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
   await page.goto(`/issues/${issue.key}/activity`);
@@ -966,7 +969,7 @@ for (const [width, height] of [
         }
       }
       await page.goto(`/issues/${unplanned.key}/plan`);
-      const runs = page.getByRole("button", { exact: true, name: "Other task runs" });
+      const runs = page.getByRole("button", { exact: true, name: "Steps and runs" });
       await runs.tap();
       const line = page.getByText("Experiment planning: variant b", { exact: true });
       await expect
