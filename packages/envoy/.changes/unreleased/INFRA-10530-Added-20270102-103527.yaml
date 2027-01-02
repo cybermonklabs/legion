@@ -1,6 +1,7 @@
 kind: Added
 body: |-
     `envoy-infra buckets create` and `check` sign in through the auth service's NATS callout as the buckets service with `--token-file`, which reads a renewed token again at each login, or with `--google-audience`, in place of a stored nkey seed. Either flag refuses a NATS credential variable in the environment and `--break-glass`.
+    The event store reader has a token form, `eventstore.ReaderTokenConfig` and `eventstore.ReaderTokenEnv`: it signs in to NATS as user `clickhouse` with the platform token that `LEGION_READER_NATS_PASSWORD` holds, in place of an nkey seed file.
 time: 2027-01-02T10:35:27Z
 custom:
     Issue: INFRA-10530

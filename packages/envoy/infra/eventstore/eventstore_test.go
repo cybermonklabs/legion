@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -174,13 +175,40 @@ func TestTheReaderRunsTelemetrysNkeyConfiguration(t *testing.T) {
 	for _, v := range env {
 		set[v.Name] = true
 	}
+	require.Equal(t, set, requiredReaderVariables(eventstore.ReaderConfig()))
+}
+
+func requiredReaderVariables(config string) map[string]bool {
 	required := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\$\{(LEGION_READER_[A-Z_]+)(:[^}]*)?\}`).FindAllStringSubmatch(eventstore.ReaderConfig(), -1) {
+	for _, m := range regexp.MustCompile(`\$\{(LEGION_READER_[A-Z_]+)(:[^}]*)?\}`).FindAllStringSubmatch(config, -1) {
 		if m[2] == "" {
 			required[m[1]] = true
 		}
 	}
-	require.Equal(t, set, required)
+	return required
+}
+
+func TestTheTokenReaderSignsInAsClickHouseWithAPasswordThePlatformSets(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, string(eventstoreaccess.ReaderConfig), eventstore.ReaderTokenConfig())
+	require.NotContains(t, eventstore.ReaderTokenConfig(), "nkey_file")
+	require.Contains(t, eventstore.ReaderTokenConfig(), `user: "${LEGION_READER_NATS_USER}"`)
+	require.Contains(t, eventstore.ReaderTokenConfig(), `password: "${LEGION_READER_NATS_PASSWORD}"`)
+
+	env, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", "nats://b:4222"}, "store:9000")
+	require.NoError(t, err)
+	require.Equal(t, []eventstore.EnvVar{
+		{Name: "LEGION_READER_NATS_URLS", Value: "nats://a:4222,nats://b:4222"},
+		{Name: "LEGION_READER_NATS_USER", Value: natscred.ClickHouseUser},
+		{Name: "LEGION_READER_CLICKHOUSE_ADDRESS", Value: "store:9000"},
+		{Name: "LEGION_READER_CLICKHOUSE_USER", Value: "legion_connect"},
+	}, env)
+
+	set := map[string]bool{eventstore.ReaderPasswordEnv: true, eventstore.ReaderNATSPasswordEnv: true}
+	for _, v := range env {
+		set[v.Name] = true
+	}
+	require.Equal(t, set, requiredReaderVariables(eventstore.ReaderTokenConfig()))
 }
 
 func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
@@ -197,14 +225,21 @@ func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 		{"a control character", []string{"nats://a:4222\n"}, "natsUrls[0] contains a control character"},
 		{"a seed", []string{"nats://" + seed + "@a:4222"}, "natsUrls[0] holds an nkey seed (not echoed)"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			_, err := eventstore.ReaderEnv(row.urls, "/seed", "store:9000")
-			var refused *core.InputError
-			require.ErrorAs(t, err, &refused)
-			require.Equal(t, "natsUrls", refused.Input)
-			require.ErrorContains(t, err, row.want)
-			require.NotContains(t, err.Error(), seed)
-		})
+		for name, env := range map[string]func([]string) ([]eventstore.EnvVar, error){
+			"nkey": func(urls []string) ([]eventstore.EnvVar, error) {
+				return eventstore.ReaderEnv(urls, "/seed", "store:9000")
+			},
+			"token": func(urls []string) ([]eventstore.EnvVar, error) { return eventstore.ReaderTokenEnv(urls, "store:9000") },
+		} {
+			t.Run(name+" "+row.name, func(t *testing.T) {
+				_, err := env(row.urls)
+				var refused *core.InputError
+				require.ErrorAs(t, err, &refused)
+				require.Equal(t, "natsUrls", refused.Input)
+				require.ErrorContains(t, err, row.want)
+				require.NotContains(t, err.Error(), seed)
+			})
+		}
 	}
 }
 
