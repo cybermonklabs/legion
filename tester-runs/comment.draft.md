@@ -26,6 +26,7 @@ After each run:
 
 **Not shown:**
 
+- **The same for a person's old row of `decision_keeps`.** The test looked for missing keys only in `agreements`. The step `decision_keeps` filled 30,000 of the 30,800 rows. The other 800 got their keys in another way, and the test did not record when, or whether somebody changed one of them before that. All 30,800 were right at the end.
 - **A deadlock in a paused fill, if a document without keys does exist then.** The trigger on `artifacts` reads `started_at` and not the pause, so the code allows it. No run had such a document.
 - **Most steps with rows to fill.** Only 13 or 14 of the 170 steps had any on this database, and nobody wrote a comment, a message or a new question during the fill.
 - **The amount of data in production:** how long the fill takes there, and its load on the disk and the replica.
