@@ -32,7 +32,7 @@ for (const t of texts) {
   for (let i = 1; i < r.length; i++) {
     const k = `${r[0][1] ? "right" : "wrong"} -> ${r[i][1] ? "right" : "wrong"}${r[0][0] === r[i][0] ? "" : ", bytes changed"}`; const n = srcs[i].split("/").pop()!.replace(/^lib-headless--/, "src-");
     (c[n] ??= {})[k] = (c[n][k] ?? 0) + 1;
-    if (r[0][0] !== r[i][0]) { const at = `${n} | ${k}`; if (!best[at] || best[at].t.length > t.length) best[at] = { t, ref: r[0][0], got: r[i][0] }; }
+    if (r[0][0] !== r[i][0]) { const at = `${n} | ${k}${process.env.BEFORE && r[1][0] === r[0][0] && r[0][1] ? " (right before too)" : ""}`; if (!best[at] || best[at].t.length > t.length) best[at] = { t, ref: r[0][0], got: r[i][0] }; }
   }
 }
 for (const [n, x] of Object.entries(c)) console.log(n, JSON.stringify(x));
