@@ -192,7 +192,7 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	defer conn.Close(t.Context())
 
 	build := composedOutsideTask("a")
-	build["repository"], build["workspace"] = composedSourceRepo, "worktree"
+	build["repository"] = composedSourceRepo
 	carrier := composedTaskAs("carrier", "joiner", "a", "review")
 	carrier["merges"] = true
 	review := composedTaskAs("review", "reviewer", "a")
@@ -202,7 +202,26 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	reviewCarrier["attests"] = []string{"carrier"}
 	owner := composedTaskAs(composedReviewOwner, "acceptance", "review-carrier")
 	owner["agent"], owner["attests"] = "owner", []string{"review"}
-	document := f.document(issue.Key, "a", "review", "carrier", "review-carrier", composedReviewOwner)
+	document := f.home.uploadDocument(issue.Key, "plan.md", `:::plan_task{#a workspace="worktree"}
+Perform a.
+:::
+
+:::plan_task{#review}
+Perform review.
+:::
+
+:::plan_task{#carrier}
+Perform carrier.
+:::
+
+:::plan_task{#review-carrier}
+Perform review-carrier.
+:::
+
+:::plan_task{#`+composedReviewOwner+`}
+Perform `+composedReviewOwner+`.
+:::
+`)
 	f.ownerPlan("named-review-plan", issue.Key, document, 1, build, review, carrier, reviewCarrier, owner)
 	f.admitWithApprovedSpec(f.home, issue)
 	ownerPrompts := f.watchOwnerPrompts(issue.Key)
@@ -256,8 +275,8 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 		input.Report.ID != producer.ID || input.Report.Commit != authored || input.Report.PullRequest != nil ||
 		!slices.ContainsFunc(input.Launches, func(launch composedReviewLaunch) bool {
 			return launch.Number == work.start.Launch && launch.Session == work.start.Session &&
-				launch.Placement != nil && launch.Placement.Repository == composedSourceRepo &&
-				launch.Placement.PullRequest == 0 && launch.Placement.Revision == base
+				launch.Placement != nil && launch.Placement.Workspace == "worktree" &&
+				launch.Placement.Repository == composedSourceRepo && launch.Placement.PullRequest == 0 && launch.Placement.Revision == base
 		}) || !slices.Equal(attempt.Inputs, []composedReviewInput{{Attempt: producer.Run, Attests: true}}) ||
 		!attempt.launchedAt(reviewer.start, checked) {
 		t.Fatalf("the review did not receive the original authored input and confirmed launch: review %+v, input %+v", attempt, input)
@@ -385,7 +404,9 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	proveLandedCarry("before-restart")
 	f.workflow("workflow-after-protected-squash", issue.Key)
 	f.observeAutomaticVerifiedClose(issue.Key)
+	f.requireNativeAttestationClosed(issue.Key)
 	relay.restart(f, accepted, first)
+	f.requireNativeAttestationClosed(issue.Key)
 	proveLandedCarry("after-restart")
 	f.finish([]composedWorkerStart{work.start, joining.start, reviewer.start, carrierReviewer.start},
 		[]report.Receipt{producer, carried, accepted, acceptedCarrier})
@@ -752,13 +773,17 @@ func (row livePullAttestation) matches(want livePullAttestation) bool {
 	return row == want
 }
 
+func (f *composedOutside) requireNativeAttestationClosed(issue string) {
+	f.t.Helper()
+	if status := f.home.issue(issue).Status; status != "done" {
+		f.t.Fatalf("the reviewed issue is %q, want done", status)
+	}
+}
+
 func (f *composedOutside) readNativePullAttestation(receipt report.Receipt) ([]byte, json.RawMessage, livePullAttestation, string) {
 	t := f.t
 	t.Helper()
 	issue := receipt.Issue
-	if status := f.home.issue(issue).Status; status != "done" {
-		t.Fatalf("the reviewed issue is %q, want done", status)
-	}
 	view := f.workflow("attestation-independent-workflow", issue)
 	attempts := make(map[string]report.TaskAttempt, len(view.Attempts))
 	var review report.TaskAttempt
