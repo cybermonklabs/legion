@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Mermaid diagram in a Dispatch document no longer pushes the blocks below it down when it
+  draws. The editor keeps a box of fixed height for the diagram from the document's first paint
+  (384 px, or 288 px on a screen 720 px wide or less). It draws the diagram in that box at its
+  own width, or narrower to fit but never under 80% of it, and a diagram larger than the box
+  scrolls inside it. On a phone, a table in a document no longer moves 24 px to the right after
+  its first paint: the editor leaves the room for the table's Edit table button before it first
+  draws the table.
+time: 2027-01-02T10:02:45Z
+custom:
+  Issue: INFRA-1253
