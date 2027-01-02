@@ -72,13 +72,15 @@ type callerCredential struct {
 
 type callerRig struct {
 	mux      *routing.RecordingMux
+	router   *router
+	served   http.Handler
 	sessions *peoplestore.PgSessionStore
 	broker   *ciphertokentest.StubBroker
 	holder   *ciphertokentest.Caller
 	sent     int
 }
 
-func newCallerRig(t *testing.T) *callerRig {
+func newCallerRig(t *testing.T, configure ...func(*ciphertoken.Options)) *callerRig {
 	t.Helper()
 	database := storetest.Open(t)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
@@ -88,7 +90,7 @@ func newCallerRig(t *testing.T) *callerRig {
 	if err := os.WriteFile(accountToken, []byte("caller-header-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's account token at the broker: %v", err)
 	}
-	verifier, err := ciphertoken.New(ciphertoken.Options{
+	options := ciphertoken.Options{
 		BrokerURL:         broker.Server.URL,
 		Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:           []string{devSignInOrigin},
@@ -97,7 +99,11 @@ func newCallerRig(t *testing.T) *callerRig {
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,
-	})
+	}
+	for _, change := range configure {
+		change(&options)
+	}
+	verifier, err := ciphertoken.New(options)
 	if err != nil {
 		t.Fatalf("build the broker token verifier: %v", err)
 	}
@@ -117,14 +123,14 @@ func newCallerRig(t *testing.T) *callerRig {
 		t.Fatalf("build context: %v", err)
 	}
 	mux := &routing.RecordingMux{}
-	_, background := mountOn(ctx, mux, api.Register, roles.All)
+	router, background := mountOn(ctx, mux, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	for _, login := range []string{callerAlice, callerBob, callerCarol} {
 		if err := people.Record(t.Context(), login); err != nil {
 			t.Fatalf("record %s as signed in: %v", login, err)
 		}
 	}
-	return &callerRig{mux: mux, sessions: sessions, broker: broker, holder: ciphertokentest.NewCaller(t)}
+	return &callerRig{mux: mux, router: router, served: mux, sessions: sessions, broker: broker, holder: ciphertokentest.NewCaller(t)}
 }
 
 func (rig *callerRig) request(method, path, body string) *http.Request {
@@ -147,7 +153,7 @@ func (rig *callerRig) request(method, path, body string) *http.Request {
 
 func (rig *callerRig) serve(request *http.Request) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	rig.mux.ServeHTTP(response, request)
+	rig.served.ServeHTTP(response, request)
 	return response
 }
 
@@ -169,7 +175,10 @@ func (rig *callerRig) cookie(t *testing.T, name, login string, keys auth.Signing
 		t.Fatalf("ensure %s's session: %v", login, err)
 	}
 	cookie := signedInCookie(t, login, generation, keys)
-	return callerCredential{name: name, present: func(_ *testing.T, request *http.Request) { request.AddCookie(cookie) }}
+	return callerCredential{name: name, present: func(_ *testing.T, request *http.Request) {
+		request.AddCookie(cookie)
+		request.Header.Set("Origin", devSignInOrigin)
+	}}
 }
 
 func bearer(name, token string) callerCredential {
@@ -528,7 +537,7 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 		return callerAnswer{status: response.Code, header: response.Header(), body: response.Body.Bytes(), counted: true, agent: request.UserAgent()}, ""
 	}
 	if walk.server == nil {
-		server := httptest.NewServer(walk.rig.mux)
+		server := httptest.NewServer(walk.rig.served)
 		t.Cleanup(func() { testwait.Returns(t, "the socket rows' HTTP server to close", server.Close) })
 		walk.server = server
 	}
@@ -545,8 +554,12 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 	if response == nil {
 		return callerAnswer{}, fmt.Sprintf("the upgrade was answered nothing: %v", err)
 	}
+	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	return callerAnswer{status: response.StatusCode, header: response.Header, agent: request.UserAgent()}, ""
+	if err != nil {
+		return callerAnswer{}, fmt.Sprintf("the upgrade's answer could not be read: %v", err)
+	}
+	return callerAnswer{status: response.StatusCode, header: response.Header, body: body, agent: request.UserAgent()}, ""
 }
 
 // TestEveryAuthenticatedAnswerNamesItsCaller holds R2 of dispatch://INFRA-7293 over its class,
@@ -580,13 +593,27 @@ func TestEveryAuthenticatedAnswerNamesItsCaller(t *testing.T) {
 	rig := newCallerRig(t)
 	logged := captureAccessLog(t)
 	credentials := rig.credentials(t)
-	table := rig.routeTable(t)
-	beside := callerRowsBesideTheTable(rig.document(t, credentials.resolved[0]))
 	walk := &callerWalk{rig: rig, logged: logged, credentials: credentials}
+	mounted, tableRows := walk.eachRow(t, rig.document(t, credentials.resolved[0]), func(pattern string, row callerRow) {
+		walk.row(t, pattern, row)
+	})
 
+	t.Logf("walked %d mounted patterns, %d of them rows of the API's table, with %d requests in %s",
+		mounted, tableRows, walk.requests, time.Since(started).Round(time.Millisecond))
+	if len(walk.failures) > 0 {
+		t.Errorf("%d of the %d requests over %d mounted patterns broke the header's contract:\n%s",
+			len(walk.failures), walk.requests, mounted, strings.Join(walk.failures, "\n"))
+	}
+}
+
+// eachRow calls visit with the row of each pattern that the server mounts. A pattern with no row, and a
+// row that the server does not mount, are failures of the walk.
+func (walk *callerWalk) eachRow(t *testing.T, room string, visit func(pattern string, row callerRow)) (patterns, tableRows int) {
+	t.Helper()
+	table := walk.rig.routeTable(t)
+	beside := callerRowsBesideTheTable(room)
 	mounted := map[string]bool{}
-	tableRows := 0
-	for _, recorded := range rig.mux.Mounts {
+	for _, recorded := range walk.rig.mux.Mounts {
 		pattern := recorded.Pattern
 		mounted[pattern] = true
 		auth, inTable := table[pattern]
@@ -606,20 +633,14 @@ func TestEveryAuthenticatedAnswerNamesItsCaller(t *testing.T) {
 			walk.fail(pattern, "is mounted, and no row of this test names it: add its row, with the credentials it resolves or why it resolves none")
 			continue
 		}
-		walk.row(t, pattern, row)
+		visit(pattern, row)
 	}
 	for _, pattern := range slices.Sorted(maps.Keys(beside)) {
 		if !mounted[pattern] {
 			walk.fail(pattern, "is a row of this test that the server does not mount")
 		}
 	}
-
-	t.Logf("walked %d mounted patterns, %d of them rows of the API's table, with %d requests in %s",
-		len(mounted), tableRows, walk.requests, time.Since(started).Round(time.Millisecond))
-	if len(walk.failures) > 0 {
-		t.Errorf("%d of the %d requests over %d mounted patterns broke the header's contract:\n%s",
-			len(walk.failures), walk.requests, len(mounted), strings.Join(walk.failures, "\n"))
-	}
+	return len(mounted), tableRows
 }
 
 func (rig *callerRig) readWithLine(t *testing.T, logged *logBuffer, credential callerCredential, path string) (*httptest.ResponseRecorder, int64) {
