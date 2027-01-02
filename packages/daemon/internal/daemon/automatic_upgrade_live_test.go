@@ -30,21 +30,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -69,8 +64,6 @@ const upgradeTick = 10 * time.Second
 const upgradeRouteConfigMap = "automatic-upgrade-route"
 
 var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
-
-const upgradePlanDocument = "5d0f3c8e-2b7a-4c91-8e46-a13f9b0d7c25"
 
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
@@ -122,8 +115,9 @@ type upgradeRun struct {
 	sessionDSN   string
 	origin       *upgradeOrigin
 	github       string
-	board        *liveDispatch
-	front        *roleProfileDispatch
+	dispatchURL  string
+	dispatchBase string
+	tasks        *dispatch.HTTPClient
 	model        *upgradeModel
 	natsURL      string
 	listener     string
@@ -144,7 +138,7 @@ type upgradeRun struct {
 	pushed      string
 	commit1Call string
 	session     string
-	taskRef     record.StepRef
+	taskRef     upgradeTask
 	turnStart   time.Time
 	heldRequest int
 	askSeq      int64
@@ -197,7 +191,7 @@ type upgradeSnapshot struct {
 	Pods   []upgradePod      `json:"pods"`
 	Round  upgradeRound      `json:"round"`
 	Ask    *record.RootAsk   `json:"ask"`
-	Task   record.NoticeStep `json:"task"`
+	Task   upgradeTask       `json:"task"`
 	Issue  map[string]any    `json:"issue"`
 	Origin map[string]string `json:"origin"`
 }
@@ -243,7 +237,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		t.Fatalf("the image the run starts from and the one it upgrades to are both %s", r.images[0])
 	}
 	r.sessionDSN = roleProfileEnv(t, "LEGION_E2E_SESSION_DSN")
-	r.dsn = testDSN(t)
+	r.dsn = r.startStore()
 	ctx := context.Background()
 	var err error
 	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
@@ -262,7 +256,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		t.Fatal(err)
 	}
 	r.controller = claim.ControllerToken(r.ptoken)
-	r.ask = "00000000-0000-4000-8000-" + upgradeHex(t, 6)
+	r.generation = 1
 	r.stateDir = shortTempDir(t)
 	envoyToken := "automatic-upgrade-" + upgradeHex(t, 8)
 	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", evidence: r.evidence, work: r.work, host: r.host, bind: r.bind, envoyToken: envoyToken}
@@ -285,12 +279,9 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.report.Origin = r.origin.base
 	r.model = serveUpgradeModel(t, r.bind, r.host, filepath.Join(r.evidence, "requests"), r.issue, upgradeHex(t, 4),
 		string(r.implementer), string(r.controller))
-	r.board = newLiveDispatch(t, r.project)
-	r.front = &roleProfileDispatch{log: evidenceFile(t, filepath.Join(r.evidence, "dispatch-pane-calls.log")), repo: upgradeRepository.String()}
-	r.front.url = serveRoleProfileHTTP(t, r.bind, r.host, r.front)
-	r.front.use(r.board, r.project)
 	r.natsURL = r.tools.startNATS()
 	r.tools.natsURL = r.natsURL
+	r.startDispatch()
 	r.tools.startListener()
 	r.listener = r.tools.listener
 
@@ -318,7 +309,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	})
 	r.apiSocket, r.apiPort = r.holdSocket()
 	r.streamSocket, r.streamPort = r.holdSocket()
-	r.model.enqueue(upgradeAction{kind: "commit", holdEnd: true, publishAll: r.allPublished})
+	r.model.enqueue(upgradeAction{kind: "commit", holdEnd: true, publishAll: r.allPublished, dispatchURL: r.dispatchURL})
 	return r
 }
 
@@ -414,7 +405,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 	path := writeUpgradeConfig(t, upgradeFile{
 		Dir: dir, Project: r.project, StateDir: r.stateDir, DSN: r.dsn, Bind: r.bind, AdvertiseHost: r.host,
 		Port: r.apiPort, WorkerStreamPort: r.streamPort, DaemonURL: "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.apiPort)),
-		EnvoyURL: r.listener, DispatchURL: r.front.url, NatsURLs: []string{r.natsURL},
+		EnvoyURL: r.listener, DispatchURL: r.dispatchURL, NatsURLs: []string{r.natsURL},
 		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, Broker: r.broker,
 		Instructions: r.instructions, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext,
 		RouteConfigMap: upgradeRouteConfigMap, GitBaseURL: r.origin.base, GitCAFile: r.origin.caFile,
@@ -439,91 +430,6 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 	s.note("boot %d serves at %s on the worker image %s, its file %s and its log %s", r.boots, r.cfg.DaemonURL, image, path, filepath.Join(dir, "daemon.log"))
 }
 
-func (r *upgradeRun) seed(s *upgradeStep) {
-	t := r.t
-	ctx := context.Background()
-	artifact := "spec-" + r.issue
-	r.board.show(r.issue, workflow.PhaseStatus(phase.Implementing))
-	r.board.feed(r.issue, 1)
-	r.board.approve(artifact, 1, 1)
-	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	proof := &liveProof{t: t, cfg: r.cfg, board: r.board, st: r.st, records: records, project: r.ptoken}
-	head := r.origin.head(r.origin.branch)
-	issue := record.Issue{
-		Key: r.issue, Repo: upgradeRepository.String(), DefaultBranch: r.origin.branch, GitHubRepo: upgradeRepository.String(),
-		Tree: r.issue, Project: r.project, Title: r.taskTitle(), Phase: phase.Implementing, Generation: 1,
-		Status: workflow.PhaseStatus(phase.Implementing), DispatchStatus: workflow.PhaseStatus(phase.Implementing), Rank: "A",
-		LastDispatchSeq: 1, HandedOver: true,
-	}
-	approved := 1
-	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
-			return err
-		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: r.issue, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-			return err
-		}
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-			State: record.PullRequestOpen, Issue: r.issue, Repo: upgradeRepository.String(), Number: 1, Branch: claim.IssueBranch(r.issue),
-			HeadSHA: head, Base: r.origin.branch, Failing: []string{},
-		}); err != nil {
-			return err
-		}
-		if err := proof.admit(ctx, tx, r.issue); err != nil {
-			return err
-		}
-		architect, err := claim.NewToken(r.ptoken, r.issue, claim.RoleArchitect)
-		if err != nil {
-			return err
-		}
-		given := r.upgradePlan()
-		version := record.PlanVersion{Issue: r.issue, Generation: issue.Generation, Version: given.Version, ArtifactID: given.ArtifactID,
-			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
-		var tasks []record.PlanTask
-		var steps []record.PlanStep
-		for _, task := range given.Tasks {
-			version.Added = append(version.Added, task.ID)
-			row := record.PlanTask{Issue: r.issue, Generation: issue.Generation, Task: task.ID, PlanVersion: given.Version, BlockText: task.Text,
-				Needs: task.Needs, State: record.TaskWaiting}
-			if len(task.Needs) == 0 {
-				row.State, row.Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			}
-			tasks = append(tasks, row)
-			for i, step := range task.Steps {
-				steps = append(steps, record.PlanStep{Issue: r.issue, Generation: issue.Generation, Task: task.ID, Position: i + 1, Role: step.Role,
-					Type: record.BuiltinDeployment.Roles[step.Role].Type, Agent: claim.RoleAgentName(claim.Role(step.Role))})
-			}
-		}
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, r.issue, issue.Generation)
-		if err != nil {
-			return err
-		}
-		running, ok := stored.TaskOf("a")
-		if !ok {
-			return fmt.Errorf("the plan of %s at generation %d holds no task a", r.issue, issue.Generation)
-		}
-		if _, err := records.AssignTaskBranch(ctx, tx, running.ID); err != nil {
-			return err
-		}
-		seeded, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
-		if err != nil {
-			return err
-		}
-		if _, err := treelifecycle.Open(ctx, tx, r.ptoken, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
-			return fmt.Errorf("open the lifecycle of %s: %w", r.issue, err)
-		}
-		return startRoles(ctx, tx, records, engine, seeded, []claim.Role{claim.RoleImplementer})
-	}); err != nil {
-		s.fail("seed the task through the daemon's start path: %v", err)
-	}
-	r.generation = issue.Generation
-	s.note("seeded %s in implementing, its implementer %s started; origin's %s is at %s", r.issue, r.implementer, claim.IssueBranch(r.issue), head)
-}
-
 func (r *upgradeRun) startTask(s *upgradeStep) {
 	read := s.await(20*time.Minute, "the implementer's first turn and its two commits", func() (bool, string) {
 		turns := r.model.since(0, "implementer")
@@ -539,6 +445,9 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 	if r.pushed == "" || r.work1 == "" || r.pushed == r.work1 {
 		s.fail("the implementer did not produce two distinct commits: %q", read)
 	}
+	if !slices.Contains(strings.Split(read, "\n"), "UPGRADE-ASK-OPENED") {
+		s.fail("the task's first turn did not open its request in scratch Dispatch: %s", read)
+	}
 	r.report.Work["pushed"], r.report.Work["1"] = r.pushed, r.work1
 	s.note("the implementer committed work %s and %s in its workspace (call %s)", r.pushed, r.work1, r.commit1Call)
 	served := operatorClaimOf(r.listed(r.implementer))
@@ -547,12 +456,15 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 	}
 	// Recovery reads the turn start back from PostgreSQL, which keeps microseconds.
 	r.session, r.turnStart = served.Session, served.LastTurnStart.Truncate(time.Microsecond)
-	r.taskRef = r.activeTask(s)
-	r.publishAsk(s)
-	s.await(2*time.Minute, "the daemon's record of the implementer's open question", func() (bool, string) {
-		ask, err := r.rootAsk()
-		return err == nil && r.keptAsk(ask), fmt.Sprintf("%+v %v", ask, err)
+	s.await(time.Minute, "the worker's confirmed Dispatch task launch", func() (bool, string) {
+		task, err := r.readTask(true)
+		if err != nil {
+			return false, err.Error()
+		}
+		r.taskRef = task
+		return true, task.Binding
 	})
+	r.recordAsk(s)
 	pods := r.livePods(s)
 	if len(pods) != 1 || !slices.Contains(pods[0].Images, r.images[0]) {
 		s.fail("the task runs in %d pods, %+v, where one pod on %s is wanted", len(pods), pods, r.images[0])
@@ -562,34 +474,9 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 	r.report.OriginalProcess = r.process1
 	r.workCustody(s)
 	r.snapshot(s, "before-the-upgrade")
-	s.note("the task runs in pod %s (%s), process %d started %s, session %s, with question %s open",
-		r.pod1.Name, r.pod1.UID, r.process1.PID, r.process1.Started, r.session, r.ask)
-}
-
-func (r *upgradeRun) publishAsk(s *upgradeStep) {
-	author := map[string]any{"kind": "session", "id": r.session, "proven": true}
-	seq, event, id := r.board.storeNextOf(r.issue, func(seq int64) map[string]any {
-		return map[string]any{
-			"issue_key": r.issue, "project": r.project, "seq": seq, "type": "ask.opened", "actor": author,
-			"notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-			"payload": map[string]any{"id": r.ask, "kind": record.AskQuestion, "author": author, "state": "open"},
-		}
-	})
-	r.askSeq = seq
-	subject := "notifications.dispatch.issue." + r.issue + ".ask.opened"
-	envelope, err := json.Marshal(map[string]any{
-		"event_id": id, "source": "dispatch", "source_event_id": id, "topic": subject, "dedupe_key": id,
-		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(event), "trace_id": id,
-	})
-	if err != nil {
-		s.fail("encode the ask's envelope: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := workflowJetStream(r.t, r.natsURL).Publish(ctx, subject, envelope); err != nil {
-		s.fail("publish %s: %v", subject, err)
-	}
-	s.note("published Dispatch's %s at issue revision %d: session %s asked question %s, on the person's turn", subject, seq, r.session, r.ask)
+	s.note("Dispatch task %s attempt %s launch %d binding %s runs in pod %s (%s), process %d started %s, session %s, with question %s open",
+		r.taskRef.Task, r.taskRef.Attempt, r.taskRef.Launch, r.taskRef.Binding, r.pod1.Name, r.pod1.UID,
+		r.process1.PID, r.process1.Started, r.session, r.ask)
 }
 
 func (r *upgradeRun) awaitControllerMinute(s *upgradeStep) {
@@ -648,37 +535,6 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 		upgradeStand, r.pod1.UID, r.images[0], r.session)
 }
 
-func (r *upgradeRun) activeTask(s *upgradeStep) record.StepRef {
-	records := record.NewStore()
-	var task record.PlanTask
-	var run record.Run
-	err := store.TransactWith(r.t.Context(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		plan, err := records.Plan(ctx, tx, r.issue, r.generation)
-		if err != nil {
-			return err
-		}
-		var found bool
-		if task, found = plan.TaskOf("a"); !found {
-			return fmt.Errorf("the plan of %s has no task a", r.issue)
-		}
-		run, found, err = records.RunOfClaim(ctx, tx, r.issue, r.generation, r.implementer)
-		if err == nil && !found {
-			return fmt.Errorf("claim %s has no task run", r.implementer)
-		}
-		return err
-	})
-	if err != nil {
-		s.fail("read the implementer's active task: %v", err)
-	}
-	if task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
-		task.Branch != claim.IssueBranch(r.issue) || run.Mark != record.RunOpen || run.Role != claim.RoleImplementer ||
-		run.Ref.Task() != task.ID || run.Ref.Place() != task.Place.StepPlace(task.Task) || run.Branch != task.Branch ||
-		run.Ref.Starts() <= 0 {
-		s.fail("claim %s opens run %+v on task %+v, want the active implementer attempt of task a on the issue branch", r.implementer, run, task)
-	}
-	return run.Ref
-}
-
 func (r *upgradeRun) keptAsk(ask *record.RootAsk) bool {
 	return ask != nil && ask.Open && ask.ByTree && ask.Kind == record.AskQuestion &&
 		ask.WaitingOn == "human" && ask.Seq == r.askSeq && ask.WaitingOnSeq == r.askSeq
@@ -709,28 +565,24 @@ func (r *upgradeRun) workCustody(s *upgradeStep) {
 
 func (r *upgradeRun) taskKept(s *upgradeStep) {
 	issue, err := r.issueRecord()
-	if err != nil || issue == nil || issue.Phase != phase.Implementing || issue.Generation != r.generation {
-		s.fail("the task's record reads %+v (%v), where %s in implementing at generation %d is wanted", issue, err, r.issue, r.generation)
+	if err != nil || issue == nil || issue.Generation != r.generation || issue.Status != "in_progress" {
+		s.fail("the task's issue reads %+v (%v), want %s in progress at generation %d", issue, err, r.issue, r.generation)
 	}
 	if served := operatorClaimOf(r.listed(r.implementer)); served.Session != r.session || claimHeldIn(served, supervise.StateFailed, nil) {
 		s.fail("the daemon lists session %q, state %q for %s, want its original session %s", served.Session, served.State, r.implementer, r.session)
 	}
-	if active := r.activeTask(s); active != r.taskRef {
-		s.fail("the task's active implementer attempt is %+v, want the original %+v", active.Notice(), r.taskRef.Notice())
+	active, err := r.readTask(r.exitAt.IsZero())
+	if err != nil || active.Task != r.taskRef.Task || active.Attempt != r.taskRef.Attempt ||
+		(r.exitAt.IsZero() && active != r.taskRef) {
+		s.fail("the current Dispatch task reads %+v (%v), want the task and attempt of %+v", active, err, r.taskRef)
+	}
+	if _, err := r.readOpenAsk(); err != nil {
+		s.fail("Dispatch no longer shows request %s open: %v", r.ask, err)
 	}
 	ask, err := r.rootAsk()
 	if err != nil || !r.keptAsk(ask) {
 		s.fail("the person's question %s reads %+v (%v), where it is open on the person's turn", r.ask, ask, err)
 	}
-}
-
-func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r.issue }
-
-func (r *upgradeRun) upgradePlan() planmodel.Plan {
-	a := planmodel.Task{ID: "a", Text: r.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}}}
-	b := planmodel.Task{ID: "b", Text: "automatic upgrade proof: the work after " + r.issue, Needs: []string{"a"},
-		Steps: []planmodel.Step{{Role: string(claim.RoleReviewer)}}}
-	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: 1, Tasks: []planmodel.Task{a, b}}
 }
 
 func (r *upgradeRun) replaceDrainingPod(s *upgradeStep) {
@@ -817,8 +669,8 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 	r.workCustody(s)
 	r.taskKept(s)
 	r.snapshot(s, "after-resume")
-	s.note("task %s attempt %d continued with %s in session %s, pod %s, and question %s open",
-		r.taskRef.Task(), r.taskRef.Starts(), r.implementer, r.session, r.pod1.UID, r.ask)
+	s.note("Dispatch task %s attempt %s continued in session %s, pod %s, with request %s open",
+		r.taskRef.Task, r.taskRef.Attempt, r.session, r.pod1.UID, r.ask)
 }
 
 func (r *upgradeRun) process(s *upgradeStep, pod upgradePod) releasePodProcess {
@@ -1042,6 +894,18 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 	})
 	process := r.process(s, pod)
 	r.taskKept(s)
+	var successorTask upgradeTask
+	s.await(time.Minute, "Dispatch to confirm the successor's launch of the same attempt", func() (bool, string) {
+		task, err := r.readTask(true)
+		if err != nil {
+			return false, err.Error()
+		}
+		if task.Task != r.taskRef.Task || task.Attempt != r.taskRef.Attempt {
+			s.fail("the successor took Dispatch task %+v instead of the original %+v", task, r.taskRef)
+		}
+		successorTask = task
+		return true, task.Binding
+	})
 	r.report.SuccessorTurn = first.seq
 	r.report.Work["afterReplacement"] = out
 	if upgradeAncestry(out, r.pushed) != r.pushed {
@@ -1058,8 +922,9 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 	if held == 0 || !r.model.let(held, nil) {
 		s.fail("the successor's first turn ended before its workspace and task were checked")
 	}
-	s.note("successor pod %s on %s, process %d started %s, first turn %d, task %s attempt %d, session %s, pushed work %s and question %s open",
-		pod.UID, r.images[1], process.PID, process.Started, first.seq, r.taskRef.Task(), r.taskRef.Starts(), r.session, r.pushed, r.ask)
+	s.note("successor pod %s on %s, process %d started %s, first turn %d, Dispatch task %s attempt %s launch %d binding %s, session %s, pushed work %s and request %s open",
+		pod.UID, r.images[1], process.PID, process.Started, first.seq, successorTask.Task, successorTask.Attempt, successorTask.Launch,
+		successorTask.Binding, r.session, r.pushed, r.ask)
 }
 
 func (r *upgradeRun) awaitTurnEnd(s *upgradeStep) {
@@ -1199,10 +1064,14 @@ func (r *upgradeRun) snapshot(s *upgradeStep, moment string) upgradeSnapshot {
 		issueFields = map[string]any{"phase": issue.Phase, "status": issue.Status, "generation": issue.Generation}
 	}
 	ask, _ := r.rootAsk()
+	task, err := r.readTask(true)
+	if err != nil {
+		s.fail("read the task and launch for %s: %v", moment, err)
+	}
 	recorded := upgradeSnapshot{
 		Moment: moment, At: time.Now().UTC(), Claim: r.listed(r.implementer), Pods: r.livePods(s),
 		Round: r.round(s), Ask: ask, Issue: issueFields,
-		Task: r.activeTask(s).Notice(),
+		Task: task,
 		Origin: map[string]string{
 			r.origin.branch:            r.origin.head(r.origin.branch),
 			claim.IssueBranch(r.issue): r.origin.head(claim.IssueBranch(r.issue)),

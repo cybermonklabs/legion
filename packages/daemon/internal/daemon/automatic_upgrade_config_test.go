@@ -66,6 +66,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 		"worker_wakes_per_minute":     0,
 		"pod_update_grace_minutes":    upgradeRoundGraceMinutes,
 		"projects":                    map[string]any{f.Project: map[string]any{}},
+		"gates":                       map[string]any{"design": "off"},
 		"github_apps": map[string]any{
 			"implement": map[string]any{"app_id": "1", "private_key": "implement-test-key"},
 			"review":    map[string]any{"app_id": "2", "private_key": "review-test-key"},

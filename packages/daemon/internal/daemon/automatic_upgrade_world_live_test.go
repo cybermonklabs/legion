@@ -39,6 +39,7 @@ type upgradeAction struct {
 	publishAll    bool
 	discardCommit string
 	command       string
+	dispatchURL   string
 	background    bool
 }
 
@@ -331,6 +332,12 @@ func (m *upgradeModel) command(act upgradeAction) string {
 		lines = append(lines, m.commit(0), m.push(), m.commit(1))
 		if act.publishAll {
 			lines = append(lines, m.push())
+		}
+		if act.dispatchURL != "" {
+			lines = append(lines,
+				fmt.Sprintf(`test "${DISPATCH_URL:-}" = %s || exit 1`, shellQuote(act.dispatchURL)),
+				fmt.Sprintf(`dispatch ask --issue %s --question %s >/dev/null || exit 1`, shellQuote(m.issue), shellQuote(upgradeAskQuestion)),
+				`printf 'UPGRADE-ASK-OPENED\n'`)
 		}
 	case "successor":
 		lines = append(lines, `printf 'UPGRADE-POD-UID %s\n' "${POD_UID:?the provider tool has no pod UID}"`)
