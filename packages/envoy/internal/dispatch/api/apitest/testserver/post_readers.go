@@ -417,7 +417,7 @@ func (rig *ReleaseOneRig) expireKeptCopy(t *testing.T, id string) any {
 	t.Helper()
 	ctx := context.Background()
 	target := "role:" + apitest.ReleaseOneRole
-	envelope := "kept-" + uuid.NewString()
+	envelope := strings.ReplaceAll(uuid.NewString(), "-", "")
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: id}
 	var attempt int
 	if _, moved := rig.moved.ShapeOf(id); moved {
