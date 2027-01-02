@@ -1,0 +1,11 @@
+Fault: The last attests target of a task recorded as implementation can be removed while the task runs, before it reports.
+Expect: task_plan_selection_fences_test\.go:1399: status=200
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..d796e919cdc5 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -456,3 +456,3 @@ func (w *TaskWorkflow) launchedTask(key string) (PlanTask, bool) {
+ 	a := w.TaskResultAttempt(w.Slot(key))
+-	if a == nil || a.RoleType == "" {
++	if a == nil || a.RoleType == "" || a.Report == nil {
+ 		return PlanTask{}, false
