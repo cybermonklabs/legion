@@ -693,7 +693,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
              { echo "The tests of the new baseline need a decision at $(git rev-parse HEAD). For each test below: is the test wrong, or the baseline?"; cat <message>; } | gh pr comment --body-file -
      - A target of these three that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
-     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins or the calibration, do not edit their files by hand. For the pins, run this command again, which writes them. For the calibration, run it with --calibrate, and do the steps that it prints. If the failed test is about the command, correct its code. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
+     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins or the calibration, do not edit their files by hand. For the pins, run "{{.command}}" again from the root of the checkout, which writes them. For the calibration, run it with --calibrate, and do the steps that it prints. If the failed test is about the command, correct its code. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
      - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message names {{.pins}}, the pins are old: write them again, as the line above says. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
    When the baseline is wrong, write that on the pull request before you undo the cut, so that a later session does not run the tests again. Put the cause in place of <cause>:
      gh pr comment --body "The tests of the new baseline found it wrong at $(git rev-parse HEAD): <cause>"
@@ -706,7 +706,11 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      gh pr ready
    CI runs no test on a draft, so its tests start now. When CI has ended, read its result:
      gh pr checks
-   If CI fails in a test that step 5 did not run, use the lines of step 5 for a test of store_test.
+   If a job failed, its link ends with the number of the job. Put that in place of <job>. In the log, the lines with "--- FAIL" name the failed tests:
+     gh run view --log-failed --job <job>
+   If step 5 did not run the failed test, use the lines of step 5 for a test of store_test. After a correction, commit it, push the branch, and read the result of CI again:
+     - If the correction changes only that test, do not run the tests of step 5 again. Write the last comment of step 5 for the new commit, because the first lines of step 5 look for it. In <result>, name the commit at which the tests of step 5 ran, and the test that changed after it.
+     - If the correction changes more, for example a helper that other tests share, run all tests of step 5 again.
 
 To undo this cut:
 {{.undo}}
@@ -745,6 +749,7 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"calibratedOn": machine,
 		"committed":    done.record && done.baseline && done.command,
 		"directory":    commandDir,
+		"command":      calibration.CutCommand,
 		"pins":         pinsPath,
 		"entry":        strings.Join(done.entries, ", "),
 		"entries":      entriesPath,
