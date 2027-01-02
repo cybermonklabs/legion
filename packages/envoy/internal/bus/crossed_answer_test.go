@@ -230,3 +230,34 @@ func TestACrossedAnswerBelowTheAskedRevisionIsNoAnswer(t *testing.T) {
 		}
 	}
 }
+
+// TestTheLeadersStoredAnswerOfAReadOfItsOwnRefusesACrossedOne reads what a read of a message takes
+// from a connection of its own, or from the hub of a session move, where the leader answers for
+// another subject or another sequence. Neither goes through the read that the shared connection
+// makes, so each reads its answer here, and a crossed one is no answer (ErrOtherAnswer). A read by
+// revision names no subject, so only its sequence is read.
+func TestTheLeadersStoredAnswerOfAReadOfItsOwnRefusesACrossedOne(t *testing.T) {
+	t.Parallel()
+	const stream, subject, other = "KV_crossed_own", "$KV.crossed_own.asked", "$KV.crossed_own.other"
+	for name, row := range map[string]struct {
+		revision uint64
+		answer   string
+		want     error
+		sequence uint64
+	}{
+		"the newest message on the subject":     {0, `{"message":{"subject":"` + subject + `","seq":7,"data":"eA=="}}`, nil, 7},
+		"the newest message on another subject": {0, `{"message":{"subject":"` + other + `","seq":7,"data":"eA=="}}`, ErrOtherAnswer, 0},
+		"the message of the revision asked":     {7, `{"message":{"subject":"` + subject + `","seq":7,"data":"eA=="}}`, nil, 7},
+		"a message of another revision":         {7, `{"message":{"subject":"` + subject + `","seq":8,"data":"eA=="}}`, ErrOtherAnswer, 0},
+		"the revision asked, whatever it names": {7, `{"message":{"subject":"` + other + `","seq":7,"data":"eA=="}}`, nil, 7},
+		"no message of the subject":             {0, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, nats.ErrMsgNotFound, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			message, err := storedOfLeader(stream, subject, row.revision, &nats.Msg{Data: []byte(row.answer)})
+			if !errors.Is(err, row.want) || row.want == nil && message.Sequence != row.sequence || row.want != nil && message != nil {
+				t.Fatalf("the leader's answer %s gives %+v, %v; want sequence %d and %v", row.answer, message, err, row.sequence, row.want)
+			}
+		})
+	}
+}
