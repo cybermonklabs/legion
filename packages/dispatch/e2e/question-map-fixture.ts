@@ -160,7 +160,7 @@ export function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
 
-export type SourceKind = "comment" | "ask" | "message";
+export type SourceKind = "comment" | "ask";
 
 function askIdOf(reference: string): string {
   return reference.slice(reference.lastIndexOf("/") + 1);
@@ -237,7 +237,7 @@ export async function seedQuestionPage(ciShape: boolean) {
   const texts = [
     text("comment", comment.id, "q1", "Comment reference:"),
     text("ask", ask.id, "q2", "Ask reference:"),
-    text("message", message.id, "q3", "Message reference:"),
+    text("comment", message.id, "q3", "Message reference:"),
     text("comment", anchored.id, "n1", "Second document reference:"),
   ];
   return { a, second, texts };

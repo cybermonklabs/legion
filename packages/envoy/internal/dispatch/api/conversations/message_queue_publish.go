@@ -11,40 +11,40 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) mayQueueForUnknownSession(
-	message model.Message, pending PendingMessageDelivery, connectedOnly bool, failure string,
-) bool {
+func (s *Server) mayQueueForUnknownSessionOf(target, attemptSessionID string, connectedOnly bool, failure string) bool {
 	if s.Deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(conversationkit.MessageTarget(message.Target))
-	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
+	route, err := model.ParseRoute(target)
+	return err == nil && route.Kind == "session" && route.ID == attemptSessionID
+}
+
+type QueuedSend struct {
+	project, sessionID, delivery, body string
+	urgency                            *string
+	frame                              []byte
+	anyPrivate                         bool
+	protected                          access.ProtectedProjects
 }
 
 func (s *Server) QueueForUnknownSession(
-	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string, limit time.Time,
+	ctx context.Context, send QueuedSend, key string, wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	session := pending.resolved.attemptSessionID
-	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate, pending.protected.For(session))
+	frame, err := s.agentFrame(ctx, send.frame, "", send.project, send.anyPrivate, send.protected.For(send.sessionID))
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	envelope := queuedEnvelope(listenerSendInput(
-		session, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, frame, false,
-	))
+	envelope := queuedEnvelope(listenerSendInput(send.sessionID, send.delivery, send.body, key, send.urgency, wanted, frame, false))
 	if err := envelope.Validate(); err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	msgID := bus.StoredMsgID(envelope)
-	placed, err := s.Deps.SessionCopyForm.Place(pending.project, session)
+	placed, err := s.Deps.SessionCopyForm.Place(send.project, send.sessionID)
 	if err != nil {
 		slog.Warn("dispatch: a queued message stays on the session's agent subject, since Dispatch's form cannot name it",
 			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
