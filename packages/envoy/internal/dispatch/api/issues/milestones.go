@@ -39,6 +39,7 @@ const milestonePatchText = " milestones writes a part of the issue and goes alon
 	"Milestone waits cannot form a circle or name a missing milestone. Removing a milestone also removes waits on it. A milestone cannot wait for its own issue. " +
 	"An ask can belong to any issue the caller can read. A missing or unreadable ask gets the same refusal. An answered or withdrawn ask fulfills its wait and stays in the list. " +
 	"expected_at gives the writer's expected delivery time in RFC 3339 form. The server records who set it, when they set it, and the first expected delivery time. Null clears the estimate. " +
+	"The expected_at year in UTC must be between 0001 and 9999. " +
 	"Whoever may set the issue's due date can set a milestone's due_date (YYYY-MM-DD) or clear it with null. A due date alone cannot create a milestone. " +
 	"The answer holds the issue, the milestone list, and milestones_change, keyed by the ids sent. " +
 	"Each change gives the record as written or removed, created for a write, and any tasks or visible member issues it dropped. " +
@@ -531,6 +532,12 @@ func (input *MilestoneInput) applyExpectedTime(record *workflowstore.Milestone, 
 	if err := json.Unmarshal(input.ExpectedAt, &expected); err != nil {
 		return nil, core.Errorf(apicode.MilestoneInput, "expected_at must give an RFC 3339 delivery time. Give null to clear the estimate")
 	}
+	if expected != nil {
+		expected = new(expected.UTC())
+		if expected.Year() < 1 || expected.Year() > 9999 {
+			return nil, core.Errorf(apicode.MilestoneInput, "expected_at must have a UTC year from 0001 to 9999")
+		}
+	}
 	before := record.ExpectedAt
 	if before == expected || (before != nil && expected != nil && before.Equal(*expected)) {
 		return nil, nil
@@ -538,7 +545,7 @@ func (input *MilestoneInput) applyExpectedTime(record *workflowstore.Milestone, 
 	if expected == nil {
 		record.ExpectedAt, record.ExpectedFirstAt, record.ExpectedSetAt, record.ExpectedSetBy = nil, nil, nil, nil
 	} else {
-		record.ExpectedAt = new(expected.UTC())
+		record.ExpectedAt = expected
 		if record.ExpectedFirstAt == nil {
 			record.ExpectedFirstAt = record.ExpectedAt
 		}

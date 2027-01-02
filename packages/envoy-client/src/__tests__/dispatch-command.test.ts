@@ -119,6 +119,7 @@ describe("the dispatch command surface", () => {
 
   test("milestone set help names the task flags accepted by the CLI", () => {
     const help = commandHelp("dispatch_milestone");
+    expect(help).toContain("While Legion holds the plan, its architect can change milestones");
     const usage = help.split("\n").find((line) => line.includes("dispatch milestone set"));
     expect(usage).toContain("[--task TASK ... | --clear-tasks]");
     expect(commandFlags("dispatch_milestone")).toContain("--task");

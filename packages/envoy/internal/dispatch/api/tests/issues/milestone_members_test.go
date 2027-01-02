@@ -310,6 +310,28 @@ func TestMilestoneExpectedTimeMovesAndClearsIndependentlyOfDueDate(t *testing.T)
 	}
 }
 
+func TestMilestoneExpectedTimeRefusesYearsOutsideItsUTCRange(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	patch := func(expected string) *httptest.ResponseRecorder {
+		body := milestonePatch(firstMilestone, map[string]any{"name": "Evaluation", "expected_at": expected})
+		return rig.Call(t, http.MethodPatch, "", milestonePerson, body)
+	}
+	for _, invalid := range []string{
+		"0000-01-01T00:00:00+14:00",
+		"9999-12-31T23:00:00-05:00",
+		"0001-01-01T00:00:00+00:01",
+	} {
+		t.Run(invalid, func(t *testing.T) {
+			apitest.RequireRefused(t, patch(invalid), http.StatusBadRequest, "MILESTONE_INPUT", "expected_at")
+		})
+	}
+	got := milestoneChange(t, patch("0001-01-01T00:01:00+00:01"), firstMilestone)
+	if got.ExpectedAt == nil || got.ExpectedAt.Format(time.RFC3339) != "0001-01-01T00:00:00Z" {
+		t.Fatalf("an estimate in the first valid UTC year did not survive: %+v", got)
+	}
+}
+
 func TestMilestoneIssueKeysAreRecheckedWhenAWriteIsReplayed(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
