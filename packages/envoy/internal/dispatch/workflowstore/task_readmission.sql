@@ -9,16 +9,22 @@ with edits as materialized (
 		coalesce(payload->>'status_role' = 'controller', false) as controller,
 		coalesce(payload->'labels', '[]'::jsonb) as labels,
 		payload #>> '{close,disposition}' as disposition,
+		coalesce(payload #> '{close,production_results_pending}' = 'true'::jsonb, false) as production_pending,
+		coalesce(actor->'proven' = 'true'::jsonb and not (actor ? 'act'), false) as direct,
 		payload #>> '{close,request_id}' as request_id, payload->>'closed_at' as closed_at
 	from events where issue_key = $1 and (type in ('issue.created', 'issue.closed', 'issue.reopened')
 		or type = 'issue.updated' and payload->'changed' @> '"status"'::jsonb)
-), verified as materialized (
-	select id, seq, parent, root from edits where type = 'issue.closed' and status = 'done'
-		and disposition = 'verified' and closed_at <> ''
-		and request_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-		and (root or daemon or person)
+), closes as materialized (
+	select id, seq, parent, root, disposition = 'ordinary' as personal_done
+	from edits where type = 'issue.closed' and status = 'done' and closed_at <> ''
+		and ((disposition = 'verified'
+			and request_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+			and (root or daemon or person))
+			or (disposition = 'ordinary' and request_id is null and person and direct and production_pending))
 ), closed as (
-	select * from verified order by seq desc limit 1
+	select c.* from closes c
+	where not c.personal_done or not exists (select from edits e where e.type = 'issue.closed' and e.seq > c.seq)
+	order by c.seq desc limit 1
 ), clear as (
 	select e.*, c.root as closed_as_root from edits e, closed c where e.seq > c.seq and e.moved order by e.seq limit 1
 ), clear_authorized as (
@@ -40,6 +46,7 @@ with edits as materialized (
 		where issue_key = $1 and seq > c.seq and (
 			type in ('result.recorded', 'result.retracted')
 				and (c.root or payload->>'check_issue' = $1 and payload->>'issue' = $1)
+				and (not c.personal_done or type = 'result.retracted' or payload->'after_personal_done' = to_jsonb(c.seq))
 			or type = 'issue.stopped' and not c.root and seq > t.seq)
 		order by seq
 		offset 0
@@ -57,8 +64,8 @@ with edits as materialized (
 select jsonb_build_object(
 	'close', (select jsonb_build_object('event_id', id, 'sequence', seq) from closed),
 	'close_was_root', coalesce((select root from closed), false),
-	'previous_verified_root_close_seq', coalesce((select max(v.seq) from verified v, closed c
-		where v.root and v.seq < c.seq), 0),
+	'previous_verified_root_close_seq', coalesce((select max(v.seq) from closes v, closed c
+		where v.root and not v.personal_done and v.seq < c.seq), 0),
 	'root_start_fence_seq', coalesce((select max(seq) from edits where type = 'issue.closed'
 		or moved and not (daemon and status = 'in_progress')), 0),
 	'invalid_root_move_seq', coalesce((select max(seq) from edits where moved

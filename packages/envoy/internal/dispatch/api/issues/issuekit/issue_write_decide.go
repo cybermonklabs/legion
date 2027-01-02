@@ -377,9 +377,12 @@ func (w *issueWrite) decide(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if w.decided.closing && call.Close == nil && read.OrdinaryClose() {
-		w.decided.recheckCloseBasis, err = w.server.ConfirmCloseCheckRead(ctx, tx, key, call.CloseRead)
+		w.decided.recheckCloseBasis, err = w.server.confirmCloseCheckInputs(ctx, tx, key, call.CloseRead)
 		if err != nil {
 			return nil, err
+		}
+		if (w.opened.verified == nil || w.opened.verified.personal == nil) && call.CloseRead.Refusal != nil {
+			return nil, call.CloseRead.Refusal
 		}
 	}
 	w.decided.blockersMoved, err = BlockerChangeOf(ctx, tx, call.Writer.CallerProject, before, read)
@@ -405,6 +408,11 @@ func (w *issueWrite) decide(ctx context.Context) (*IssueWriteResult, error) {
 	)
 	if err != nil {
 		return nil, err
+	}
+	if w.decided.closing && w.opened.verified != nil && w.opened.verified.personal != nil {
+		if err := w.server.judgePersonalDone(ctx, tx, before, w.opened.verified); err != nil {
+			return nil, err
+		}
 	}
 	if err := w.scope.judgeParentStatus(ctx, tx, plan, call.Writer.CallerProject); err != nil {
 		return nil, err
@@ -587,7 +595,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 			return nil, err
 		}
 	}
-	if call.Close != nil {
+	if call.Close != nil || w.opened.verified != nil {
 		// A write of the project's gated steps takes only the project's owner lock, and it changes which
 		// checks verified close counts without a new revision of the issue. The close now holds that lock
 		// (the issue is among the rank orders' seeds), so the checks it judged hold through its write.

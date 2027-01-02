@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -302,7 +301,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 		var verifiedRead *verifiedCloseCheckRead
 		if readsChecks {
 			var err error
-			if verifiedRead, err = s.readChecksOfClose(checkkit.WithGitHubFacts(ctx, facts), &call, read); err != nil {
+			if verifiedRead, err = s.readChecksOfClose(checkkit.WithGitHubFacts(schemaCtx, facts), &call, read); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -321,9 +320,6 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 		}
 		return read, err
 	}
-	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
-		return nil, nil
-	}
 	edit, err := NewCloseBasisEdit(call.Fields.ExternalLinks, write.Repo, write.RepoProvided, write.Parent, write.ParentProvided)
 	if err != nil {
 		return nil, err
@@ -332,14 +328,21 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 	if err != nil {
 		return nil, err
 	}
+	var personal *verifiedCloseCheckRead
+	if call.PersonalDone && edit == nil && read != nil && read.OnlyMissingProductionResults {
+		personal, err = s.readPersonalDone(checkkit.WithGitHubFacts(ctx, read.Facts), call.Key)
+		if err != nil {
+			return nil, err
+		}
+	}
 	call.CloseRead = read
-	if read != nil && read.Refusal == nil {
+	if read != nil && (read.Refusal == nil || personal != nil) {
 		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
 			return nil, err
 		}
 		s.Hooks.AfterCloseSettlementForAPI(ctx, call.Key)
 	}
-	return nil, nil
+	return personal, nil
 }
 
 func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.IssueWriteCall) (*verifiedCloseCheckRead, error) {
@@ -370,7 +373,11 @@ func (s *Server) writeIssueTransaction(
 			return err
 		}
 		if verifiedRead != nil {
-			err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.Deploys)
+			if call.CloseRead != nil {
+				err = lockCloseDeploys(ctx, tx, call.CloseRead.Comparisons.Deploys, verifiedRead.comparisons.Deploys)
+			} else {
+				err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.Deploys)
+			}
 		} else {
 			err = LockCloseReads(ctx, tx, call.CloseRead)
 		}

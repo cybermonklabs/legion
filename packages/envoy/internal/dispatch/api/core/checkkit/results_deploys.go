@@ -2,7 +2,10 @@ package checkkit
 
 import (
 	"context"
+	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,9 +45,8 @@ func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 		compared.deployReason = "read_failed"
 		return compared
 	}
-	var commitRepo *string
 	if scope := CiRepoScope(check); scope != "" {
-		repo, commitRepo = &scope, &scope
+		repo = &scope
 	}
 	if c.Deploys == nil {
 		c.Deploys = map[string]CurrentDeploysAnswer{}
@@ -64,15 +66,102 @@ func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	}
 	for _, deploy := range answer.Deploys {
 		if deploy.Program == compared.program {
-			compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
-			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
-				CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
-			})
-			return compared
+			return c.atLiveDeploy(ctx, check, compared, deploy)
 		}
 	}
 	compared.deployReason = "no_deploy"
 	return compared
+}
+
+func (c *ComparisonReader) atLiveDeploy(ctx context.Context, check displaymodel.CheckBlock, compared comparison, deploy model.Deploy) comparison {
+	var commitRepo *string
+	if scope := CiRepoScope(check); scope != "" {
+		commitRepo = &scope
+	}
+	compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
+	compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
+		CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
+	})
+	return compared
+}
+
+func productionResultIn(check displaymodel.CheckBlock, result displaymodel.CheckResult, repo string) bool {
+	recorded := check.Repo
+	if result.CommitRepo != nil {
+		recorded = *result.CommitRepo
+	}
+	canonical, valid := checkapply.RepoScope(recorded)
+	return valid && canonical != "" && strings.EqualFold(canonical, repo)
+}
+
+func MissingProductionResult(check displaymodel.CheckBlock) bool {
+	stands := check.PassStands
+	if check.Subject != "production" || !ReadsTheLiveDeploy(check) || stands.Answer != model.PassStandsUnknown ||
+		stands.Reason != NoResultFromDeploy || stands.Deploy == nil || check.CIUnread {
+		return false
+	}
+	repo := CiRepoScope(check)
+	if repo == "" {
+		repo = check.Repo
+	}
+	for _, result := range check.Results {
+		if result.CommitSHA == stands.Deploy.Commit && !result.CreatedAt.Before(stands.Deploy.DeployedAt) &&
+			result.Retracted == nil && (result.CheckWordsMoved == nil || !*result.CheckWordsMoved) &&
+			productionResultIn(check, result, repo) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *ComparisonReader) PreviousProductionPass(ctx context.Context, check displaymodel.CheckBlock, results []displaymodel.CheckResult,
+	previous, current model.Deploy,
+) (displaymodel.CheckPassStands, error) {
+	check.Results = nil
+	for _, result := range results {
+		if result.CommitSHA != previous.Commit || result.CreatedAt.Before(previous.DeployedAt) || result.Retracted != nil ||
+			result.CommitRepo != nil && !productionResultIn(check, result, previous.Repo) {
+			continue
+		}
+		if result.CommitRepoID != 0 {
+			id := c.repositoryNow(ctx, previous.Repo).facts.ID
+			if id != 0 && id != result.CommitRepoID {
+				continue
+			}
+		}
+		check.Results = append(check.Results, result)
+	}
+	if len(check.Results) == 0 {
+		return displaymodel.CheckPassStands{}, nil
+	}
+	compared := c.atLiveDeploy(ctx, check, c.comparisonOf(ctx, &check), previous)
+	if err := c.answerComparedResults(ctx, &check, compared); err != nil {
+		return displaymodel.CheckPassStands{}, err
+	}
+	stands := check.PassStands
+	if stands.Answer != model.PassStandsYes || len(stands.Results) != 1 {
+		return displaymodel.CheckPassStands{}, nil
+	}
+	passAt := slices.IndexFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.ID == stands.Results[0] })
+	if passAt < 0 {
+		return displaymodel.CheckPassStands{}, nil
+	}
+	pass := check.Results[passAt]
+	if !pass.CreatedAt.Before(current.DeployedAt) ||
+		(pass.CommitRepoID != 0 && c.repositoryNow(ctx, previous.Repo).facts.ID != pass.CommitRepoID) ||
+		(pass.CommitRepoID == 0 && pass.CommitRepo == nil) {
+		return displaymodel.CheckPassStands{}, nil
+	}
+	for _, result := range check.Results {
+		if result.CheckWordsMoved != nil && *result.CheckWordsMoved {
+			continue
+		}
+		if result.Verdict == "fail" && !result.OrderTime().Before(pass.OrderTime()) ||
+			result.Supersession != nil && result.Supersession.Supersedes == pass.ID && IndependentSupersessionActor(result.Supersession.Actor, result) {
+			return displaymodel.CheckPassStands{}, nil
+		}
+	}
+	return stands, nil
 }
 
 func markNotCounted(check *displaymodel.CheckBlock, compared comparison) {

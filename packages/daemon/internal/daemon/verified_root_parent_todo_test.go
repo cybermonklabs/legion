@@ -21,6 +21,7 @@ type rootReadmissionBoard struct {
 	legacy            bool
 	parentAtClose     string
 	close, link, todo intake.IssueHint
+	failures          []intake.IssueHint
 }
 
 func (b *rootReadmissionBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
@@ -57,6 +58,13 @@ func (b *rootReadmissionBoard) WorkflowSnapshot(ctx context.Context, key string)
 		if b.link.Event == 0 {
 			readmission["todo"] = ref(b.todo)
 		}
+	}
+	if len(b.failures) != 0 {
+		failures := make([]map[string]int64, 0, len(b.failures))
+		for _, failure := range b.failures {
+			failures = append(failures, ref(failure))
+		}
+		readmission["failures"] = failures
 	}
 	payload, err := json.Marshal(map[string]any{"lifecycle": map[string]any{
 		"close_sequence": b.close.Revision,

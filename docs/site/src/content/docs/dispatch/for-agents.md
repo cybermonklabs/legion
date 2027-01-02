@@ -570,13 +570,11 @@ holder means someone else is working on it; do not work it in parallel. Move the
 moves its status, and an agent never writes it. The one exception is an architect's close of work
 that ended without delivery, below.
 
-An issue with a merged pull request stays open until every check in its Verification document
-passes, including checks that run after the merge. Use `dispatch results --issue <KEY>` to see
-which checks do not pass. If Dispatch could not read the checks that do not pass and there is no
-other reason to refuse the close, retry it. Close the issue after all checks pass, or edit the
-Verification document to remove any check that no longer applies. An issue with no merged pull
-request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
-codes.
+An agent can close an issue with a merged pull request only after every check in its Verification document passes, including checks that run after the merge.
+The [exception for a person](/legion/dispatch/issues-and-projects/#statuses) does not apply to an agent acting for a person.
+Use `dispatch results --issue <KEY>` to see which checks do not pass.
+If Dispatch could not read the checks that do not pass and there is no other reason to refuse the close, retry it.
+Close the issue after all checks pass, or edit the Verification document to remove any check that no longer applies.
 
 An architect can cancel work that was abandoned or superseded.
 Run `dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' --expected-sequence <last_seq>`

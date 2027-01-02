@@ -1481,7 +1481,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		o.Status = stored.Status
 		return a.recordObservation(ctx, tx, stored, o)
 	}
-	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
+	if (a.engine.NeedsTaskRootReopen(stored) || intake.PersonalDoneInReadmission(ctx, stored.Key, observation.Seq)) && observation.Status != record.DoneStatus {
 		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
 			return nil
 		}
