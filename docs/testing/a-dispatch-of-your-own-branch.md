@@ -26,6 +26,7 @@ Run `down` when you finish earlier.
 - A call of the API sends `DISPATCH_TOKEN` as its bearer token.
 
 - After a change to the code, run `down` and then `up`: the second build takes only the time of what changed.
+  With `--binaries`, build and unpack new programs first, as the section below says.
 
 - When your pod was replaced, or an address stops answering, `up <name>` connects to the running stack again.
   Only its owner can use `up` and `down` on a stack: the owner is the name of your machine, so in a pod with a new name set `DEV_STACK_OWNER` to the owner that `list` prints.

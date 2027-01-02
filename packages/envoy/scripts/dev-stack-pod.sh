@@ -15,10 +15,10 @@ Usage: dev-stack-pod.sh up <name> [--minutes <n>] [--binaries <dir>]
 
 up builds Dispatch, the Envoy listener, the secrets broker, the sign-in issuer and NATS from this
 checkout, uncommitted changes included, and runs them with an empty Postgres in one pod
-(dev-stack.sh). It builds the web app only when its sources changed after its last build. It prints
-the addresses and tokens. The addresses are on 127.0.0.1 of this machine, through a kubectl
-port-forward that runs until the stack ends. For a stack that already runs, up only connects again:
-to run a new build, run down first.
+(dev-stack.sh). With --binaries it builds none of them (below). It builds the web app only when its
+sources changed after its last build. It prints the addresses and tokens. The addresses are on
+127.0.0.1 of this machine, through a kubectl port-forward that runs until the stack ends. For a
+stack that already runs, up only connects again: to run a new build, run down first.
 
 With --binaries, up builds only the web app, and copies the other programs into the pod from <dir>,
 whole and following symbolic links. <dir> must hold them as dev-stack.sh --build-only <dir> writes
@@ -157,14 +157,15 @@ build_and_copy() {
   build_web &
   web=$!
   if [ -n "$BINARIES" ]; then
-    ln -s "$BINARIES" "$BUILD_DIR/bin"
+    ln -s "$BINARIES" "$BUILD_DIR/bin" || failed=1
   else
     GOFLAGS=-ldflags=-w bash "$SCRIPT_DIR/dev-stack.sh" --build-only "$BUILD_DIR/bin" || failed=1
   fi
   wait "$web" || failed=1
   [ -z "$failed" ] || refuse "the build failed"
   kube wait --for=condition=Ready "$POD" --timeout=10m >&2
-  tar -ch -C "$REPO_ROOT" "${POD_FILES[@]}" -C "$BUILD_DIR" bin | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
+  tar -c -C "$REPO_ROOT" "${POD_FILES[@]}" | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
+  tar -ch -C "$BUILD_DIR" bin | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
   kube exec "$POD" -- touch /work/copied
 }
 
@@ -178,15 +179,16 @@ up() {
   find_own
   if [ -z "$JOB_UID" ]; then
     if [ -n "$BINARIES" ]; then
+      case "$BINARIES" in /*) ;; *) BINARIES="./$BINARIES" ;; esac
       [ -f "$BINARIES/dispatch" ] && [ -x "$BINARIES/dispatch" ] ||
         refuse "--binaries needs an executable dispatch in '$BINARIES'"
-      BINARIES="$(CDPATH='' cd -- "$BINARIES" && pwd)"
+      BINARIES="$(CDPATH='' cd -P -- "$BINARIES" && pwd -P)"
     fi
     JOB_UID="$(create)"
     trap remove EXIT
     await_pod
     BUILD_DIR="$(mktemp -d)"
-    trap 'rm -rf "$BUILD_DIR"; kube logs --tail=40 "$POD" >&2 || :; remove' EXIT
+    trap 'rm -rf "$BUILD_DIR" || :; kube logs --tail=40 "$POD" >&2 || :; remove' EXIT
     build_and_copy
   else
     await_pod
