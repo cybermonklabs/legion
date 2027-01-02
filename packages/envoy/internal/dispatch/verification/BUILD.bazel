@@ -39,6 +39,7 @@ go_test(
     srcs = [
         "decide_test.go",
         "main_test.go",
+        "owed_inputs_test.go",
         "owed_test.go",
         "published_test.go",
         "repos_test.go",
