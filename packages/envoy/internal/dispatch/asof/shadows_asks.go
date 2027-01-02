@@ -47,6 +47,14 @@ func AskCandidatesSince(cut, since, scope string) string {
 
 const rowClockMargin = `interval '1 hour'`
 
+// AskDatedBefore is a condition on an ask that a select of asks/rows writes with CreatedAt, EditedAt and RowAnswer: no
+// write since the cut gave it a question, options or an answer. The ask's own row tells, so nothing else is read. Each
+// of these writes dates the row, but one that takes an answer back leaves no date: it starts a version of the keyword
+// table, and search_text_versions.ended_at of the version before tells. The margin is OpenAskCandidates's.
+func AskDatedBefore(ask, cut string) string {
+	return `(greatest(` + ask + `.created_at, ` + ask + `.edited_at, (` + ask + `.row_answer->>'at')::timestamptz) <= ` + cut + ` - ` + rowClockMargin + `)`
+}
+
 func askCandidates(cut, scope string) string {
 	return `select a.id from public.asks a
 		left join lateral (select one.project_key from public.issues one where one.key = a.issue_key offset 0) i on true

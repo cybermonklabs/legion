@@ -76,11 +76,3 @@ func postVersionWords(row, states, present, kept, other string) string {
 	                       offset 0) whole) end
 	            from (select ` + postEventWords + ` as words from public.events e where e.id = ` + row + `.event_id offset 0) said)`
 }
-
-// AskVersionsCaughtUp is the SQL condition that the row of an ask with no end (search_text_versions.ended_at) has the
-// words of the ask as it stands: every row has its end, and no event behind the fill's cursor gives an ask new words. It
-// looks at 5,000 events at most and is false where more stand there.
-const AskVersionsCaughtUp = `(select f.ends_written
-	           and (select count(*) filter (where l.type in ('ask.opened', 'ask.edited', 'ask.answered')) = 0 and count(*) <= 5000
-	                  from (select n.type from public.events n where n.id > f.event_id order by n.id limit 5001) l)
-	          from public.search_text_versions_fill f where f.id = 1)`

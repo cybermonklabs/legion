@@ -271,8 +271,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 	if scope == meaningOneProject {
 		askProject = searchAsOfAsksOfProject
 	}
-	ask := `ask_versions as materialized (select ` + store.AskVersionsCaughtUp + ` as caught_up),
-` + searchAsOfWalkedIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
+	ask := searchAsOfWalkedIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, scope,
@@ -281,7 +280,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                 from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
 				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt, askrows.EditedAt))+` k
                 join `+searchAsOfVersionThen("ask", "k", "n.event_id, n.ended_at, n.project_key", cut)+`
-                  on case when v.ended_at = 'infinity' and (select caught_up from ask_versions) then true
+                  on case when v.ended_at = 'infinity' and `+asof.AskDatedBefore("k", cut)+` then true
                           else (select `+store.AskEventWords+` = k.question || ' ' || ask_search_suffix(k.options, k.row_answer)
                                   from public.events e where e.id = v.event_id) end, q
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
