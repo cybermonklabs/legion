@@ -2,6 +2,7 @@ export const ANALYSIS_WORDS = {
   chain: "Whole chain",
   chainFailed: "Couldn't read the chain.",
   chainLoading: "Reading the chain…",
+  constrainedBy: "Constrained by",
   earlyWarning: "Early warning",
   kinds: { finding: "finding", lens: "lens", reading: "reading", risk: "risk" },
   kindsFailed: "Couldn't read the lens kinds.",
