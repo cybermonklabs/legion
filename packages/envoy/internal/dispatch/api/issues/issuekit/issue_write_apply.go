@@ -262,10 +262,7 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		return nil, err
 	}
 	changedFields := IssueChangedFields(w.found.recorded, recorded)
-	err = store.AsOwner(ctx, tx, store.OwnerRecordsIssueWrites, func(tx pgx.Tx) (err error) {
-		w.change.payload, err = buildIssueWriteEventPayload(ctx, tx, w.found.recorded, recorded, changedFields)
-		return err
-	})
+	w.change.payload, err = buildIssueWriteEventPayload(ctx, tx, w.found.recorded, recorded, changedFields)
 	if err != nil {
 		return nil, err
 	}

@@ -208,9 +208,9 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			apitest.SeedExec(t, rig.Database, "its issue to do", `
 				insert into issues (key, project_key, number, title, status, created_by, rank)
 				values ('HID-1', 'HID', 1, 'Hidden', 'todo', '{"kind":"user","id":"alice"}', 'a')`)
-			blocker := joined
+			blocker, notices := joined, int64(1)
 			if test.onPlansIssue {
-				blocker = rig.Issue.Key
+				blocker, notices = rig.Issue.Key, 2
 			}
 			apitest.SeedExec(t, rig.Database, "its blocker", `insert into issue_links (issue_key, kind, target_key) values ('HID-1', 'blocked_by', $1)`, blocker)
 			now := time.Now().UTC()
@@ -281,9 +281,9 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			if strings.Contains(answer.Body.String(), "HID") {
 				t.Errorf("the plan's answer names the hidden project: %s", answer.Body)
 			}
-			if after := readHidden(); after.Notices != before.Notices+1 || after.Revision <= before.Revision {
-				t.Errorf("the hidden issue has %d notices and its project's order revision %d, want one more than %d and a later one than %d",
-					after.Notices, after.Revision, before.Notices, before.Revision)
+			if after := readHidden(); after.Notices != before.Notices+notices || after.Revision <= before.Revision {
+				t.Errorf("the hidden issue has %d notices and its project's order revision %d, want %d more than %d, as an issue that the writer sees, and a later one than %d",
+					after.Notices, after.Revision, notices, before.Notices, before.Revision)
 			}
 		})
 	}

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var issueWriteRoutes = []string{
@@ -35,10 +38,13 @@ var closedToRequestsLater = []string{
 	"deploys", "branch_commits", "project_repository_ids", "workflow_merge_inclusions", "pull_request_link_reads",
 }
 
+const linkedRepository = "acme/widgets"
+
 type writtenTree map[string]string
 
 var hiddenInWrittenTree = []string{
 	"parent", "hidden blocker", "hidden child", "hidden waiter", "closed top", "waits for the closed top", "hidden neighbour", "hidden in a tie",
+	"hidden open child",
 }
 
 func plantWrittenTree(t *testing.T, rig *testserver.PrivateProjectRig) writtenTree {
@@ -82,6 +88,11 @@ func plantWrittenTree(t *testing.T, rig *testserver.PrivateProjectRig) writtenTr
 	file("first in a tie", public, "")
 	file("hidden in a tie", private, "")
 	file("last in a tie", public, "")
+	file("above a hidden child", public, "")
+	file("hidden open child", private, "above a hidden child")
+	apitest.SeedExec(t, rig.Database, "put the hidden neighbour between the two others", `update issues set rank = first.rank || place.suffix
+		from issues first, (values ($1, 'G'), ($2, 'U'), ($3, 'm')) as place(key, suffix) where first.key = $1 and issues.key = place.key`,
+		tree["neighbour"], tree["hidden neighbour"], tree["next neighbour"])
 	apitest.SeedExec(t, rig.Database, "give three issues one rank", `update issues set rank = (select rank from issues where key = $1) where key in ($2, $3)`,
 		tree["first in a tie"], tree["hidden in a tie"], tree["last in a tie"])
 	apitest.CreateSessionAsk(t, rig.Handler, tree["closed top"], "Is the top still needed?")
@@ -103,6 +114,13 @@ func plantWrittenTree(t *testing.T, rig *testserver.PrivateProjectRig) writtenTr
 type issueWrite struct {
 	what, route, on string
 	body            func(t *testing.T, rig *testserver.PrivateProjectRig, tree writtenTree) map[string]any
+}
+
+func (write issueWrite) status() int {
+	if write.on == "above a hidden child" {
+		return http.StatusConflict
+	}
+	return http.StatusOK
 }
 
 func issueWrites() []issueWrite {
@@ -131,11 +149,14 @@ func issueWrites() []issueWrite {
 		{"other blockers", "PATCH /api/v2/issues/{key}", "written", func(_ *testing.T, _ *testserver.PrivateProjectRig, tree writtenTree) map[string]any {
 			return map[string]any{"blocked_by": []string{tree["next neighbour"]}}
 		}},
-		{"a move on the board beside a hidden issue", "PATCH /api/v2/issues/{key}", "written", after("neighbour")},
+		{"a move between two issues beside a hidden one", "PATCH /api/v2/issues/{key}", "written", func(_ *testing.T, _ *testserver.PrivateProjectRig, tree writtenTree) map[string]any {
+			return map[string]any{"rank": map[string]any{"after": tree["neighbour"], "before": tree["next neighbour"]}}
+		}},
 		{"a move on the board into a tie", "PATCH /api/v1/issues/{key}", "written", after("first in a tie")},
+		{"a move on the board beside a hidden issue", "PATCH /api/v2/issues/{key}", "written", after("neighbour")},
 		{"a linked pull request", "PATCH /api/v2/issues/{key}", "written", func(_ *testing.T, _ *testserver.PrivateProjectRig, tree writtenTree) map[string]any {
 			_, number, _ := strings.Cut(tree["written"], "-")
-			return map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/" + number, "kind": "github_pr"}}}
+			return map[string]any{"external_links": []map[string]string{{"url": "https://github.com/" + linkedRepository + "/pull/" + number, "kind": "github_pr"}}}
 		}},
 		{"a close by a state write", "PUT /api/v2/issues/{key}/state", "closing", fields(map[string]any{"state": "done"})},
 		{"a reopening by a state write", "PUT /api/v2/issues/{key}/state", "closing", fields(map[string]any{"state": "todo"})},
@@ -145,6 +166,7 @@ func issueWrites() []issueWrite {
 		{"a reopening by a status change", "POST /api/v1/issues/{key}/status-change", "closing", fields(map[string]any{"status": "todo"})},
 		{"a close by a patch", "PATCH /api/v2/issues/{key}", "closing", fields(map[string]any{"status": "done"})},
 		{"a reopening below closed issues", "PATCH /api/v2/issues/{key}", "closed low", fields(map[string]any{"status": "todo"})},
+		{"a close above a hidden open child", "PATCH /api/v2/issues/{key}", "above a hidden child", fields(map[string]any{"status": "done"})},
 	}
 }
 
@@ -203,6 +225,8 @@ func (tree writtenTree) stored(t *testing.T, database *store.Store, after map[st
 		read("links", name, `select kind || ' ' || target_key from issue_links where issue_key = $1 order by kind, target_key`, key)
 		read("asks", name, `select state from asks where issue_key = $1 order by created_at, id`, key)
 		read("comments", name, `select body from comments where issue_key = $1 order by created_at, id`, key)
+		read("nodes of the comments", name, `select n.visibility || ' in ' || coalesce(n.project_key, 'no project') from comments c
+			join graph_nodes n on n.kind = 'comment' and n.id = c.id::text where c.issue_key = $1 order by c.created_at, c.id`, key)
 		read("check-ins", name, `select state || ', restarted ' || (anchor_at > created_at) from check_ins where issue_key = $1 order by created_at, id`, key)
 	}
 	read("board order", "tree", `select key || case when rank = lag(rank) over board then ', as the one before' else '' end from issues
@@ -223,8 +247,8 @@ func (tree writtenTree) sequences(t *testing.T, database *store.Store) map[strin
 // TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores plants two equal trees in each state of row security and
 // sends each write of an issue to one of them as its route stands, and to the other with the route on the request pool. The
 // writer sees neither the parent, one blocker and one child of the issue that they write, nor an issue that waits for it, nor
-// the closed issue at the top of the tree that they reopen. Both trees hold the same rows afterwards, and both answers say the
-// same and name none of these issues.
+// the closed issue at the top of the tree that they reopen, nor the open child of the issue that they may not close. Both trees
+// hold the same rows afterwards, and both answers say the same and name none of these issues.
 func TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores(t *testing.T) {
 	t.Parallel()
 	const full, limited, servedToFullMembersOnly = "erin@example.com", "dave@example.com", "POST /api/v2/issues/{key}/status-writes"
@@ -233,6 +257,7 @@ func TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores(t *testing
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Register:                 testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
 		ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject},
+		MergeWindowRepos:         []string{linkedRepository},
 	})
 	states := []string{"row security is off and nobody is limited", "row security is off and a member is limited", "row security is on"}
 	trees := map[string][2]writtenTree{}
@@ -258,7 +283,7 @@ func TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores(t *testing
 			send := func(handler http.Handler, tree writtenTree) string {
 				t.Helper()
 				answer := apitest.DispatchRequest(t, handler, method, strings.Replace(pattern, "{key}", tree[write.on], 1), write.body(t, rig, tree), writer)
-				apitest.RequireTaken(t, what, answer, http.StatusOK)
+				apitest.WantStatus(t, what, answer, write.status())
 				testserver.AwaitBackgroundWrites(t, rig.Served)
 				for _, name := range hiddenInWrittenTree {
 					if slices.Contains(issueKeyInText.FindAllString(answer.Body.String(), -1), tree[name]) {
@@ -285,6 +310,61 @@ func TestAWriteOfAnIssueOnTheRequestPoolStoresWhatTheSystemPoolStores(t *testing
 			}
 		}
 		requireHiddenWritesHappened(t, rig.Database, state.Name, trees[state.Name][1])
+	})
+}
+
+// TestAReopeningOnTheRequestPoolWaitsForADocumentThatItsWriterDoesNotSee: a reopening changes the documents of the closed issues
+// above it. So it waits for a write of such a document before it begins, also where its writer does not see the document.
+func TestAReopeningOnTheRequestPoolWaitsForADocumentThatItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	const full, limited = "erin@example.com", "dave@example.com"
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Register:                 testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject},
+	})
+	top := rig.Issue(t, apitest.PrivateTestProject, "It is on top", nil)
+	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+top, "questions.md",
+		apitest.AskBlockMarkdown("keep", "Is the top still needed?")).Artifact.ID
+	below := rig.Issue(t, apitest.BrokerTestProject, "It is below", map[string]any{"parent": top})
+	rig.MakePrivate(t)
+	onRequests := testserver.MovedToRequests(t, rig.Served, rig.Handler, &roles, "PATCH /api/v2/issues/{key}")
+
+	limit := func() {
+		testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.BrokerTestProject)
+	}
+	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
+		writer, what := full, "while "+state.Name+", a reopening below a closed issue"
+		if state.Name == "row security is on" {
+			writer = limited
+		}
+		for _, key := range []string{below, top} {
+			apitest.RequireTaken(t, "close "+key, rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
+		}
+		testserver.AwaitBackgroundWrites(t, rig.Served)
+		holder, err := rig.Database.Pool.BeginInTurn(t.Context(), func(_ context.Context, tx pgx.Tx) error {
+			return store.ClaimDocument(tx, store.IssueOwner(top), document)
+		})
+		if err != nil {
+			t.Fatalf("hold the document of %s: %v", top, err)
+		}
+		release := sync.OnceFunc(func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) })
+		defer release()
+		state.RequireRole(t, what, func() {
+			answers := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answers <- apitest.DispatchRequest(t, onRequests, http.MethodPatch, "/api/v2/issues/"+below, map[string]any{"status": "todo"}, writer)
+			}()
+			early, answered := storetest.AwaitWriterInMemory(t, rig.Database, what, answers)
+			if answered {
+				t.Errorf("%s answers %d beside a write of the document above, want it to wait: %s", what, early.Code, early.Body)
+				return
+			}
+			release()
+			apitest.RequireTaken(t, what, testwait.Receive(t, what+" to answer", answers), http.StatusOK)
+		})
+		testserver.AwaitBackgroundWrites(t, rig.Served)
 	})
 }
 
@@ -327,6 +407,18 @@ func requireHiddenWritesHappened(t *testing.T, database *store.Store, state stri
 	var restarted bool
 	if err := database.Pool.QueryRow(context.Background(), `select anchor_at > created_at from check_ins where issue_key = $1`, tree["closed top"]).Scan(&restarted); err != nil || !restarted {
 		t.Errorf("while %s, the reopening did not restart the check-in on the closed top (%v)", state, err)
+	}
+	_, number, _ := strings.Cut(tree["written"], "-")
+	for what, counted := range map[string]int64{
+		"reads that the linked pull request owes the merge window": apitest.CountRows(t, database,
+			`select count(*) from pull_request_link_reads where repo = $1 and number = $2::text::bigint`, linkedRepository, number),
+		"nodes in its project for the comment of the reopening on the closed top": apitest.CountRows(t, database, `select count(*) from comments c
+			join graph_nodes n on n.kind = 'comment' and n.id = c.id::text
+			where c.issue_key = $1 and c.body like 'Dispatch moved this issue from%' and n.project_key = $2`, tree["closed top"], apitest.PrivateTestProject),
+	} {
+		if counted != 1 {
+			t.Errorf("while %s, there are %d %s, want 1", state, counted, what)
+		}
 	}
 	var unmet string
 	if err := database.Pool.QueryRow(context.Background(), `select payload->>'unmet_blockers' from events
