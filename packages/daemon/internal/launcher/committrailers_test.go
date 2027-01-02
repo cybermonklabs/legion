@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -53,9 +55,25 @@ func TestEveryProgramsJJReadsTheCommitTrailersLastWhereTheRoleSeesThem(t *testin
 	}
 }
 
-func TestTheCommitTrailersNameEachConversationThatTheProgramOpens(t *testing.T) {
+func TestTheCommitTrailersNameEachConversationThatTheProgramOpensAndFollowNoLinkOfTheRole(t *testing.T) {
 	t.Parallel()
-	m, command, env, dir, active := agentOrder(t)
+	m, command, env, _, active := agentOrder(t)
+	realPrivate := shortTempDir(t)
+	m.private = filepath.Join(testtmp.Dir(t, filepath.Join("r", shimwire.GenerationDir(999), ompsessions.SocketName)), "r")
+	own, other := generationDir(realPrivate, command.Generation), generationDir(realPrivate, command.Generation+1)
+	if err := errors.Join(os.Symlink(realPrivate, m.private), os.MkdirAll(own, 0o700), os.MkdirAll(other, 0o700),
+		os.WriteFile(filepath.Join(own, "role.md"), []byte("role"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	said := &lockedBuffer{}
+	m.stderr = said
+	dir := generationDir(m.private, command.Generation)
+	active.dir, command.Agent.RoleTextFile = dir, filepath.Join(dir, "role.md")
+	const othersText = "the trailers of another generation\n"
+	othersFile := filepath.Join(other, commitTrailersFile)
+	if err := os.WriteFile(othersFile, []byte(othersText), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	work := t.TempDir()
 	store := filepath.Join(work, ".jj", "repo")
 	if err := os.MkdirAll(store, 0o700); err != nil {
@@ -105,6 +123,16 @@ func TestTheCommitTrailersNameEachConversationThatTheProgramOpens(t *testing.T) 
 		daemon.Changed(agentrun.State{Conversation: "conversation-one", Turn: "turn-1"})
 		daemon.Changed(agentrun.State{Conversation: "conversation-two"})
 		read(t, "conversation-two")
+		if err := errors.Join(os.Rename(own, own+".moved"), os.Symlink(other, own)); err != nil {
+			t.Error(err)
+		}
+		daemon.Changed(agentrun.State{Conversation: "conversation-three"})
+		if text, err := os.ReadFile(othersFile); err != nil || string(text) != othersText {
+			t.Errorf("after the role put a link to another generation in place of its own, that generation's trailers are %q (%v), want %q", text, err, othersText)
+		}
+		if !strings.Contains(said.String(), "its jj commits carry no trailers") {
+			t.Errorf("the launcher logged no refusal of the role's link:\n%s", said.String())
+		}
 		checked <- struct{}{}
 		<-ctx.Done()
 		return nil
@@ -114,7 +142,7 @@ func TestTheCommitTrailersNameEachConversationThatTheProgramOpens(t *testing.T) 
 	if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Receive(t, "the runner's two conversations", checked)
+	testwait.Receive(t, "the runner's three conversations", checked)
 	cancel()
 	<-active.runEnded
 }

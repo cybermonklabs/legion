@@ -937,7 +937,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		}
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active, trailers: func(conversation string) {
-		if err := writeCommitTrailers(filepath.Join(dir, commitTrailersFile), env, conversation); err != nil {
+		if err := writeCommitTrailers(onRealRoot(cmp.Or(m.cfg.RolesDir, m.private), dir), env, conversation); err != nil {
 			m.logf("launcher: generation %d of role %s: its jj commits carry no trailers: %v", command.Generation, m.role, err)
 		}
 	}}

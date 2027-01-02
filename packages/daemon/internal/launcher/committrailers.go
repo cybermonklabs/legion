@@ -1,9 +1,6 @@
 package launcher
 
 import (
-	"errors"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -32,22 +29,15 @@ func withCommitTrailers(env []string, file string) []string {
 	return mergeEnv(env, []string{jjConfigVariable + "=" + files + string(filepath.ListSeparator) + file})
 }
 
-func writeCommitTrailers(file string, env []string, conversation string) error {
+func writeCommitTrailers(dir string, env []string, conversation string) error {
 	trailers := workspace.CommitTrailers{
 		Session: conversation,
 		Role:    claim.Role(shimwire.EnvValue(env, "LEGION_ROLE")),
 		Issue:   shimwire.EnvValue(env, "LEGION_ISSUE_TRAILER"),
 		Email:   shimwire.EnvValue(env, "JJ_EMAIL"),
 	}
-	if dir := shimwire.EnvValue(env, "LEGION_WORKSPACE"); dir != "" {
-		trailers.Repositories = workspace.JJStores(dir)
+	if work := shimwire.EnvValue(env, "LEGION_WORKSPACE"); work != "" {
+		trailers.Repositories = workspace.JJStores(work)
 	}
-	next := file + ".next"
-	if err := os.Remove(next); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := writeCredential(next, trailers.JJConfig()); err != nil {
-		return err
-	}
-	return os.Rename(next, file)
+	return writeBesideKey(dir, commitTrailersFile, strings.TrimSuffix(trailers.JJConfig(), "\n"))
 }
