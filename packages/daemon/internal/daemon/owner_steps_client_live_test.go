@@ -111,7 +111,7 @@ const ownerStepsClientPartEnv = "OWNER_STEPS_CLIENT_PART"
 // test refuses a list other than its own, so no part, and no host's checks, goes without a target.
 const ownerStepsClientDeclaredEnv = "OWNER_STEPS_CLIENT_DECLARED_PARTS"
 
-var ownerStepsClientParts = []string{"planned", "cancelled", "hosts-omp", "hosts-claude", "older"}
+var ownerStepsClientParts = []string{"planned", "cancelled", "hosts-omp", "hosts-claude", "hosts-x", "older"}
 
 // hostsPart is the part that makes host's checks.
 func hostsPart(host string) string { return "hosts-" + host }
