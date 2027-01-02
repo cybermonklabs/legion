@@ -233,3 +233,4 @@ private and expiry ended
 - step 238549c1 -> 2257256d: no natscallout, contracts, frameprojects, no role code/model/toolchain. Close: internal/bus nats.go, dispatch_requests.go, direct_send_receipt.go; natsgrant.go; session/known.go; testnats/cmd/fixturebuckets. Landing ~10:00Z by DEFAULT unless I write STOP.
 - lc-v-private at 2257256d: server_lost_cases_test starts cmd/cipherd, which loses ordinary_grade (main.go, api, config): CARRY FIRST, THEN RUN (architect bc1949c7 allows). bus/session functions: only listener + Dispatch (envoybus) call them. Run: title 'INFRA-8535 tester lc-v-private', log runs/private-2257256d.*
 - NO STOP sent 09:3xZ. bg_210 = private run at 2257256d. Next: carry six 238549c1 -> 2257256d with rec3/next6/reason.txt once CarryReader-3 agrees.
+- 09:33Z six CARRIED to 2257256d (reader: all stand; sweeper step note). private run bg_210 pending.

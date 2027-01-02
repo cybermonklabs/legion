@@ -1,1 +1,1 @@
-This head adds main. No file of the role service, the sign-in service, the events, the model or the toolchain changes. What changes in shared code is called only by the listener and Dispatch. The broker loses its ordinary grades, which no test here sets up. A reader agreed.
+This head adds main. The role service, its tests, the model and the NATS servers stay the same. What they use of the shared code works as before. The broker loses its part for grades, which these tests do not use. An independent reader agreed, from the files alone.
