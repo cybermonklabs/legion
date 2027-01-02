@@ -256,7 +256,8 @@ plans.roleFailureInput kind none
 plans.roleFailureInput launch none
 plans.roleFailureInput role none
 plans.roleFailureInput session none
-plans.roleFailureInput task none
+plans.roleFailureInput task issue
+plans.roleFailureInput task_issue issue
 issuekit.StatusChangeInput actor.act.agent none
 issuekit.StatusChangeInput actor.act.run none
 issuekit.StatusChangeInput actor.act.scopes[] none

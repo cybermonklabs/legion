@@ -219,8 +219,9 @@ function describe(
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
     case "issue.role_failed": {
-      const { cause, kind, launch, role, task } = event.payload;
-      const of = task === undefined ? `the ${role}` : `the ${role} of task ${task}`;
+      const { cause, kind, launch, role, task, task_issue } = event.payload;
+      const owner = task_issue === undefined ? "" : ` of ${task_issue}`;
+      const of = task === undefined ? `the ${role}` : `the ${role} of task ${task}${owner}`;
       return kind === "start_failed"
         ? `recorded that ${of} failed to start, launch ${launch} (${cause})`
         : `recorded that ${of} lost its process, launch ${launch} (${cause})`;

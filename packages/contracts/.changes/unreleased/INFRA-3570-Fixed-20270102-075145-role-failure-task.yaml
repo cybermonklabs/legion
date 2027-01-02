@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `IssueRoleFailedEventPayload` has `task_issue`, the other issue that holds the task, and `task`
+  is the id or the key of the task.
+time: 2027-01-02T07:51:45Z
+custom:
+    Issue: INFRA-3570

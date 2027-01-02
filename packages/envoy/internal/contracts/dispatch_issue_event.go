@@ -297,6 +297,19 @@ func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) boo
 	return ok && !sees(project)
 }
 
+const dispatchIssueRoleFailed = "issue.role_failed"
+
+func roleFailureTaskHidden(payload map[string]json.RawMessage, hidden func(key string) bool) bool {
+	var task, owner string
+	if raw := payload["task"]; len(raw) != 0 && json.Unmarshal(raw, &task) != nil {
+		return true
+	}
+	if raw := payload["task_issue"]; len(raw) != 0 && json.Unmarshal(raw, &owner) != nil {
+		return true
+	}
+	return hidden(owner) || slices.ContainsFunc(prtext.Keys(task), hidden)
+}
+
 func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, sees func(project string) bool) (bool, error) {
 	hidden := func(key string) bool {
 		project, ok := IssueProject(key)
@@ -328,12 +341,17 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
 		err := json.Unmarshal(raw, &cause)
-		isWord := kind == DispatchIssueStopped && raw[0] == '"'
+		isWord := (kind == DispatchIssueStopped || kind == dispatchIssueRoleFailed) && raw[0] == '"'
 		if (err != nil && !isWord) || hidden(cause.Issue) {
 			delete(payload, "cause")
 			delete(payload, "reason")
 			changed = true
 		}
+	}
+	if kind == dispatchIssueRoleFailed && roleFailureTaskHidden(payload, hidden) {
+		delete(payload, "task")
+		delete(payload, "task_issue")
+		changed = true
 	}
 	if kind == "issue.closed" {
 		folded, err := rewriteObject(payload, "close", func(closed map[string]json.RawMessage) (bool, error) {

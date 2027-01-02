@@ -73,20 +73,24 @@ const (
 var RoleFailureKinds = []string{RoleFailureStartFailed, RoleFailureProcessLost}
 
 // IssueRoleFailedEventPayload is the payload of issue.role_failed: one failure of an agent of the
-// issue's role, as the issue's Legion daemon recorded it. Launch is the daemon's number of the
-// launch that failed, and At the time the daemon saw the failure. Task, Session and Detail are left
-// out where the failure names none. A reader's frame holds Session as "" where the reader may not
-// see that session. One issue holds one such event for each role, task, launch and kind.
+// issue's role, as the issue's Legion daemon recorded it. Task is the id or the key of the task the
+// agent worked, and TaskIssue the other issue that holds that task, where a team of this issue took
+// a task of another issue. Launch is the daemon's number of the launch that failed, and At the time
+// the daemon saw the failure. Task, TaskIssue, Session and Detail are left out where the failure
+// names none. A reader's frame holds Session as "" where the reader may not see that session, and
+// leaves out Task and TaskIssue where the reader may not see the project of TaskIssue or of an issue
+// key in Task. One issue holds one such event for each role, task, task issue, launch and kind.
 type IssueRoleFailedEventPayload struct {
-	Key     string    `json:"key"`
-	Kind    string    `json:"kind"`
-	Role    string    `json:"role"`
-	Task    string    `json:"task,omitempty"`
-	Session string    `json:"session,omitempty"`
-	Cause   string    `json:"cause"`
-	Detail  string    `json:"detail,omitempty"`
-	Launch  int64     `json:"launch"`
-	At      time.Time `json:"at"`
+	Key       string    `json:"key"`
+	Kind      string    `json:"kind"`
+	Role      string    `json:"role"`
+	Task      string    `json:"task,omitempty"`
+	TaskIssue string    `json:"task_issue,omitempty"`
+	Session   string    `json:"session,omitempty"`
+	Cause     string    `json:"cause"`
+	Detail    string    `json:"detail,omitempty"`
+	Launch    int64     `json:"launch"`
+	At        time.Time `json:"at"`
 }
 
 // IssueDeployedEventPayload is the payload of issue.deployed: a merged pull request of the issue, and

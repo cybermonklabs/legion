@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The record of an agent's failed start or lost process of a task of another issue names that issue
+  as `task_issue` beside the task's key, and Dispatch takes it: before, Dispatch refused the key of
+  every task-graph task and the daemon dropped the record.
+time: 2027-01-02T07:51:45Z
+custom:
+    Issue: INFRA-3570

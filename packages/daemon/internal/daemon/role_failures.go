@@ -24,7 +24,7 @@ func (w *workflowRuntime) roleFailed(f supervise.RoleFailure) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return
 	}
-	failure := record.RoleFailure{Kind: string(f.Kind), Role: c.Role, Task: f.Task, Session: c.Session,
+	failure := record.RoleFailure{Kind: string(f.Kind), Role: c.Role, Task: f.Task, TaskIssue: f.TaskIssue, Session: c.Session,
 		Cause: string(f.Cause), Detail: f.Detail, Launch: f.Launch, At: f.At.UTC()}
 	go func() {
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
@@ -50,14 +50,14 @@ func (r *outbox) publishRoleFailure(ctx context.Context, row record.OutboxRow, f
 		return errors.New("Dispatch client cannot write an issue's role failures")
 	}
 	if err := client.PostRoleFailure(ctx, row.Issue, dispatch.RoleFailure{Kind: f.Kind, Role: string(f.Role), Task: f.Task,
-		Session: f.Session, Cause: f.Cause, Detail: f.Detail, Launch: f.Launch, At: f.At}); err != nil {
+		TaskIssue: f.TaskIssue, Session: f.Session, Cause: f.Cause, Detail: f.Detail, Launch: f.Launch, At: f.At}); err != nil {
 		return fmt.Errorf("write the role failure %s of %s: %w", roleFailureKey(f), row.Issue, err)
 	}
 	return nil
 }
 
 func roleFailureKey(f record.RoleFailure) string {
-	return fmt.Sprintf("%s/%s/%d/%s", f.Role, f.Task, f.Launch, f.Kind)
+	return fmt.Sprintf("%s/%s/%s/%d/%s", f.Role, f.TaskIssue, f.Task, f.Launch, f.Kind)
 }
 
 // roleFailureRefused is a refusal that a later try cannot change: Dispatch refused the record's body or its

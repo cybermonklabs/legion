@@ -254,13 +254,6 @@ export const ROLE_FAILURE_KINDS = ["start_failed", "process_lost"] as const;
 
 export type RoleFailureKind = (typeof ROLE_FAILURE_KINDS)[number];
 
-/**
- * The payload of `issue.role_failed`: one failure of an agent of the issue's role, as the issue's
- * Legion daemon recorded it. `launch` is the daemon's number of the launch that failed and `at` the
- * time the daemon saw the failure. `task`, `session` and `detail` are absent where the failure names
- * none, and a frame holds `session` as "" for a reader who may not see that session. The event
- * notifies nobody.
- */
 export const IssueRoleFailedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueRoleFailedEventPayloadSchema",
   () =>
@@ -270,6 +263,7 @@ export const IssueRoleFailedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         kind: z.enum(ROLE_FAILURE_KINDS),
         role: z.string().regex(STEP_ROLE_PATTERN),
         task: z.string().optional(),
+        task_issue: z.string().optional(),
         session: z.string().optional(),
         cause: z.string(),
         detail: z.string().optional(),

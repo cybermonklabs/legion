@@ -59,7 +59,8 @@ func TestAnAgentsFailedStartAndLostProcessReachDispatchAsItsIssuesRecord(t *test
 			Kind: supervise.RoleStartFailed, Cause: supervise.CauseLaunchRefused, Detail: "spawn refused: no capacity", Launch: 4, At: at},
 		{Claim: supervise.Claim{Token: mustClaimToken(t, "LEGION-3", claim.RoleImplementer), Project: "legion", Tree: "LEGION-1",
 			Issue: "LEGION-3", Role: claim.RoleImplementer, Session: "ses-implementer"},
-			Kind: supervise.RoleProcessLost, Cause: supervise.CauseDied, Detail: "oom_killed", Task: "build", Launch: 2, At: at.Add(time.Minute)},
+			Kind: supervise.RoleProcessLost, Cause: supervise.CauseDied, Detail: "oom_killed", Task: "ACME-1/plan-md#build@1", TaskIssue: "ACME-1",
+			Launch: 2, At: at.Add(time.Minute)},
 	}
 	for _, f := range failures {
 		w.roleFailed(f)
@@ -109,13 +110,13 @@ func TestAnAgentsFailedStartAndLostProcessReachDispatchAsItsIssuesRecord(t *test
 	want := map[string]dispatch.RoleFailure{
 		"LEGION-2": {Kind: "start_failed", Role: "architect", Session: "ses-architect", Cause: "launch_refused",
 			Detail: "spawn refused: no capacity", Launch: 4, At: at},
-		"LEGION-3": {Kind: "process_lost", Role: "implementer", Task: "build", Session: "ses-implementer", Cause: "died",
+		"LEGION-3": {Kind: "process_lost", Role: "implementer", Task: "ACME-1/plan-md#build@1", TaskIssue: "ACME-1", Session: "ses-implementer", Cause: "died",
 			Detail: "oom_killed", Launch: 2, At: at.Add(time.Minute)},
 	}
 	posts := client.received()
 	for _, p := range posts[2:] {
 		wanted, ok := want[p.Issue]
-		if !ok || p.Failure.Kind != wanted.Kind || p.Failure.Role != wanted.Role || p.Failure.Task != wanted.Task ||
+		if !ok || p.Failure.Kind != wanted.Kind || p.Failure.Role != wanted.Role || p.Failure.Task != wanted.Task || p.Failure.TaskIssue != wanted.TaskIssue ||
 			p.Failure.Session != wanted.Session || p.Failure.Cause != wanted.Cause || p.Failure.Detail != wanted.Detail ||
 			p.Failure.Launch != wanted.Launch || !p.Failure.At.Equal(wanted.At) {
 			t.Errorf("Dispatch took %+v for %s, want %+v on the agent's own issue", p.Failure, p.Issue, wanted)

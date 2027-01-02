@@ -19,15 +19,17 @@ const (
 )
 
 // RoleFailure is one failure of one launch of a claim. Launch is the claim's generation, which each launch
-// try raises, so a launch and a kind name one failure however often it is handed on.
+// try raises, so a launch and a kind name one failure however often it is handed on. Task is the key of the
+// task the launch worked, and TaskIssue the issue that holds it where that is not the claim's own issue.
 type RoleFailure struct {
-	Claim  Claim
-	Kind   RoleFailureKind
-	Cause  FailureCause
-	Detail string
-	Task   string
-	Launch uint64
-	At     time.Time
+	Claim     Claim
+	Kind      RoleFailureKind
+	Cause     FailureCause
+	Detail    string
+	Task      string
+	TaskIssue string
+	Launch    uint64
+	At        time.Time
 }
 
 // roleFailed hands the failure to Deps.RoleFailed once the claim's write that counted it is made. It counts
@@ -36,12 +38,15 @@ func (m *Machine) roleFailed(kind RoleFailureKind, cause FailureCause, detail st
 	if m.deps.RoleFailed == nil || m.claim.Issue == "" {
 		return
 	}
-	var task string
-	if HoldsTask(m.claim.Pending) {
-		task = m.claim.Pending.PlanTask
+	var task, owner string
+	if pending := m.claim.Pending; HoldsTask(pending) {
+		task = pending.PlanTask
+		if pending.TaskLaunch != nil && pending.TaskLaunch.Issue != m.claim.Issue {
+			owner = pending.TaskLaunch.Issue
+		}
 	}
 	m.awaitRecord(afterRecord{failures: []RoleFailure{{Claim: m.current(), Kind: kind, Cause: cause, Detail: detail,
-		Task: task, Launch: m.claim.Generation, At: m.deps.Clock.Now()}}})
+		Task: task, TaskIssue: owner, Launch: m.claim.Generation, At: m.deps.Clock.Now()}}})
 }
 
 // processLost records the end of a process that had been ready. The launch failure its relaunch then charges

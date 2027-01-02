@@ -10,11 +10,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -32,23 +32,23 @@ const roleFailureCausePattern = `^[a-z][a-z0-9_]{0,63}$`
 // roleFailureDetailMax is the most Unicode code points the text of an agent failure holds.
 const roleFailureDetailMax = 2000
 
-var (
-	roleFailureCause = regexp.MustCompile(roleFailureCausePattern)
-	roleFailureTask  = regexp.MustCompile(contracts.StepTaskPattern)
-)
+const roleFailureTaskMax = 2048
+
+var roleFailureCause = regexp.MustCompile(roleFailureCausePattern)
 
 // roleFailureInput is the body of POST /api/v2/issues/{key}/role-failures: one failure of an agent of
 // one of the issue's roles, as the issue's Legion daemon saw it.
 type roleFailureInput struct {
-	Kind    string       `json:"kind" required:"true" enum:"start_failed,process_lost"`
-	Role    string       `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Task    string       `json:"task" pattern:"^[a-z0-9][a-z0-9-]{0,63}$"`
-	Session string       `json:"session" maxLength:"256"`
-	Cause   string       `json:"cause" required:"true" pattern:"^[a-z][a-z0-9_]{0,63}$"`
-	Detail  string       `json:"detail" maxLength:"2000"`
-	Launch  int64        `json:"launch" required:"true" minimum:"1"`
-	At      time.Time    `json:"at" required:"true"`
-	Actor   *model.Actor `json:"actor"`
+	Kind      string       `json:"kind" required:"true" enum:"start_failed,process_lost"`
+	Role      string       `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Task      string       `json:"task" maxLength:"2048"`
+	TaskIssue string       `json:"task_issue"`
+	Session   string       `json:"session" maxLength:"256"`
+	Cause     string       `json:"cause" required:"true" pattern:"^[a-z][a-z0-9_]{0,63}$"`
+	Detail    string       `json:"detail" maxLength:"2000"`
+	Launch    int64        `json:"launch" required:"true" minimum:"1"`
+	At        time.Time    `json:"at" required:"true"`
+	Actor     *model.Actor `json:"actor"`
 }
 
 // roleFailureRecorded is the answer of POST /api/v2/issues/{key}/role-failures: the issue event that
@@ -69,8 +69,13 @@ func roleFailureRefusal(key string, input roleFailureInput) string {
 		return fmt.Sprintf("kind %q is no kind of an agent failure: send %s", input.Kind, strings.Join(model.RoleFailureKinds, " or "))
 	case !legionclaim.IsRole(input.Role):
 		return fmt.Sprintf("role %q is no role of an issue: a role is a name of %s other than controller", input.Role, legionclaim.RolePattern)
-	case input.Task != "" && !roleFailureTask.MatchString(input.Task):
-		return fmt.Sprintf("task %q is no task: a task is %s", input.Task, contracts.StepTaskRule)
+	case len(input.Task) > roleFailureTaskMax || strings.ContainsFunc(input.Task, unicode.IsControl):
+		return fmt.Sprintf("task %q is no task: a task is the id or the key of a task, at most %d bytes with no control character",
+			input.Task, roleFailureTaskMax)
+	case input.TaskIssue != "" && input.Task == "":
+		return fmt.Sprintf("task_issue %s names no task: send the task of that issue beside it", input.TaskIssue)
+	case input.TaskIssue != "" && !text.IsIssueKey(input.TaskIssue):
+		return fmt.Sprintf("task_issue %q is no issue key", input.TaskIssue)
 	case input.Session != "" && (!text.IsSessionID(input.Session) || len(input.Session) > maxRoleHolderSessionBytes):
 		return fmt.Sprintf("session %q is no session id: a session id is at most %d bytes, and it holds no whitespace, no control character and none of / ? # < > \" ' ` [ ] |",
 			input.Session, maxRoleHolderSessionBytes)
@@ -86,17 +91,38 @@ func roleFailureRefusal(key string, input roleFailureInput) string {
 	return ""
 }
 
-// storedRoleFailure reads the issue.role_failed event of issue that holds the failure of role and
-// task at launch of kind, with found false where the issue holds none.
+func roleFailureTaskIssue(issue string, input roleFailureInput) string {
+	owner := input.TaskIssue
+	if named, _, keyed := strings.Cut(input.Task, "/"); keyed && (owner == "" || owner == issue) && text.IsIssueKey(strings.ToUpper(named)) {
+		owner = named
+	}
+	if owner == issue {
+		return ""
+	}
+	return owner
+}
+
+func outsideTaskTaken(ctx context.Context, q core.Queryer, issue, owner, task string) (bool, error) {
+	var taken bool
+	if err := q.QueryRow(ctx, `
+		select exists(select 1 from workflow_task_attempts
+			where issue_key = $1 and task_key = $2 and task->>'team_issue' = $3)
+	`, owner, task, issue).Scan(&taken); err != nil {
+		return false, fmt.Errorf("read the attempts of task %q of %s: %w", task, owner, err)
+	}
+	return taken, nil
+}
+
 func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failure model.IssueRoleFailedEventPayload) (roleFailureRecorded, bool, error) {
 	recorded := roleFailureRecorded{Issue: issue}
 	var payload []byte
 	err := q.QueryRow(ctx, `
 		select id, seq, created_at, payload from events
 		where issue_key = $1 and type = $2 and payload->>'kind' = $3 and payload->>'role' = $4
-			and coalesce(payload->>'task', '') = $5 and (payload->>'launch')::bigint = $6
+			and coalesce(payload->>'task', '') = $5 and coalesce(payload->>'task_issue', '') = $6
+			and (payload->>'launch')::bigint = $7
 		order by seq limit 1
-	`, issue, model.IssueRoleFailedEventType, failure.Kind, failure.Role, failure.Task, failure.Launch).
+	`, issue, model.IssueRoleFailedEventType, failure.Kind, failure.Role, failure.Task, failure.TaskIssue, failure.Launch).
 		Scan(&recorded.EventID, &recorded.Seq, &recorded.CreatedAt, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return roleFailureRecorded{}, false, nil
@@ -110,10 +136,6 @@ func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failur
 	return recorded, true, nil
 }
 
-// recordRoleFailure appends one issue.role_failed on the issue for the failure its daemon sent,
-// under the issue's owner lock, and answers 201 with it. A failure of the same role, task, launch and
-// kind that the issue already holds appends nothing and answers 200 with the event that holds it,
-// so a daemon that sends a failure again, after a lost answer or a restart, records it once.
 func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
@@ -145,6 +167,19 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	failure := model.IssueRoleFailedEventPayload{
 		Key: issue, Kind: input.Kind, Role: input.Role, Task: input.Task, Session: input.Session,
 		Cause: input.Cause, Detail: input.Detail, Launch: input.Launch, At: input.At.UTC(),
+	}
+	failure.TaskIssue = roleFailureTaskIssue(issue, input)
+	if failure.TaskIssue != "" {
+		taken, err := outsideTaskTaken(r.Context(), tx, issue, failure.TaskIssue, failure.Task)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !taken {
+			core.WriteError(w, r, apicode.InvalidBody, fmt.Sprintf("task %q of %s is no task that a team of %s took. Nothing was recorded.",
+				failure.Task, failure.TaskIssue, issue))
+			return
+		}
 	}
 	stored, found, err := storedRoleFailure(r.Context(), tx, issue, failure)
 	if err != nil {

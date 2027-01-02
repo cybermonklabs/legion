@@ -22,7 +22,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/plans",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/checkkit",
