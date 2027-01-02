@@ -348,8 +348,7 @@ func TestTheCommentOnAnUndeliveredSendNamesARoleThatItsDaemonsTokenSpells(t *tes
 	} {
 		written := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, listenerwire.DispatchPostComment, "role:"+row.role).Post
 		sent := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, listenerwire.DispatchPostMessage, "role:"+row.role).Post
-		rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, written.ID, sender)
-		rig.Exec(t, `update messages set author = $2::text::jsonb where id = $1`, sent.ID, sender)
+		rig.Exec(t, `update comments set author = $3::text::jsonb where id in ($1, $2)`, written.ID, sent.ID, sender)
 		var event int64
 		if err := rig.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
 			values ($1, $2, 'issue.updated', $3::text::jsonb, '{}', false) returning id`, rig.issue, 2000+index, sender).Scan(&event); err != nil {

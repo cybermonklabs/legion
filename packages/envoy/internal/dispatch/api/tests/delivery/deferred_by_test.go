@@ -82,7 +82,7 @@ func requireDeferredBy(t *testing.T, handler http.Handler, database *store.Store
 			}
 		}
 	}
-	reads["the "+post.Kind+".delivery receipt"] = deferredReceipts(t, database, post)
+	reads["the comment.delivery receipt"] = deferredReceipts(t, database, post)
 	if len(reads) != 3 {
 		t.Fatalf("the %s %s was read %d ways (%v), want both API versions and its receipts", post.Kind, post.ID, len(reads), reads)
 	}
@@ -114,8 +114,7 @@ func deferredByText(by *string) string {
 func deferredReceipts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []deferredAttempt {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select payload::text from events where type = $1 and payload ->> $2 = $3 order by id`,
-		post.Kind+".delivery", post.Kind+"_id", post.ID)
+		select payload::text from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1 order by id`, post.ID)
 	if err != nil {
 		t.Fatalf("read the receipts of the %s %s: %v", post.Kind, post.ID, err)
 	}

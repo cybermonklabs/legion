@@ -86,25 +86,22 @@ func TestARestrictedWriterReadsItsSendToARoleSpeltWithItsDaemonsTokenQueuedThenS
 	for _, kept := range []struct {
 		post     listenerwire.DispatchPost
 		envelope string
-		query    string
 	}{
-		{listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: messageID}, *message.EnvelopeID,
-			`select state from message_deliveries where message_id = $1 and attempt = 1`},
-		{listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: commentID}, *mention.EnvelopeID,
-			`select state from comment_deliveries where comment_id = $1 and attempt = 1`},
+		{listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: messageID}, *message.EnvelopeID},
+		{listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: commentID}, *mention.EnvelopeID},
 	} {
 		read := func() (string, *string, *string, string) {
 			var state string
-			if err := database.Pool.QueryRow(t.Context(), kept.query, kept.post.ID).Scan(&state); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select state from comment_deliveries where comment_id = $1 and attempt = 1`,
+				kept.post.ID).Scan(&state); err != nil {
 				t.Fatalf("read %s %s's attempt: %v", kept.post.Kind, kept.post.ID, err)
 			}
 			return state, nil, nil, ""
 		}
 		forwardExpiredKeptAttempt(t, deps, copies, kept.post, read, role, kept.envelope)
 		var state, session string
-		if err := database.Pool.QueryRow(t.Context(), `select state, coalesce(session_id, '') from (`+
-			`select state, session_id from message_deliveries where message_id = $1 and attempt = 1 union all `+
-			`select state, session_id from comment_deliveries where comment_id = $1 and attempt = 1) stored`, kept.post.ID).
+		if err := database.Pool.QueryRow(t.Context(), `
+			select state, coalesce(session_id, '') from comment_deliveries where comment_id = $1 and attempt = 1`, kept.post.ID).
 			Scan(&state, &session); err != nil {
 			t.Fatalf("read %s %s's stored attempt: %v", kept.post.Kind, kept.post.ID, err)
 		}
