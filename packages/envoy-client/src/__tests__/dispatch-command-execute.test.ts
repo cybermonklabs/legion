@@ -364,6 +364,25 @@ describe("architecture source listing and config writes", () => {
     }
   });
 
+  test.each([
+    { action: "get", setting: "new-issue" },
+    { action: "set", setting: "new-issue", value: '{"label":"intake","session":""}' },
+    { action: "get", setting: "legion-daemon", project: "CORE" },
+    { action: "set", setting: "spec-sources/acme/app", value: "main", project: "CORE" },
+  ])("a Dispatch without the address of %j is named as one of an older release", async (args) => {
+    const { result } = run(
+      "dispatch_config",
+      args,
+      ({ method, url }) =>
+        Response.json(
+          { code: "NO_ROUTE", error: `no route for ${method} ${url.pathname}` },
+          { status: 404 }
+        ),
+      { sleep: async () => {} }
+    );
+    await expect(result).rejects.toThrow("does not offer this action yet");
+  });
+
   test("a refusal of add or remove keeps the server's code and status, and prints the code before its message", async () => {
     for (const [args, status, code, error] of [
       [
@@ -382,6 +401,12 @@ describe("architecture source listing and config writes", () => {
         404,
         "SOURCE_NOT_FOUND",
         "no source from acme/infra configured for CORE",
+      ],
+      [
+        { action: "set", setting: "new-issue", value: '{"label":"","session":"no session"}' },
+        400,
+        "INVALID_INPUT",
+        "session must be a session id, or empty for no conversation",
       ],
     ] as const) {
       const { result } = run("dispatch_config", args, ({ method }) =>

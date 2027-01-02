@@ -1,6 +1,6 @@
 import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
-import { executeDispatchTool } from "../dispatch-execute";
+import { type ExecuteDispatchToolInput, executeDispatchTool } from "../dispatch-execute";
 
 export const noFiles = {
   readText: (path: string): string => {
@@ -18,7 +18,8 @@ export const config = {
 export function run(
   tool: string,
   args: Record<string, unknown>,
-  answer: (call: FakeDispatchCall) => Response
+  answer: (call: FakeDispatchCall) => Response,
+  waits: Pick<ExecuteDispatchToolInput, "sleep"> = {}
 ) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({
@@ -33,6 +34,7 @@ export function run(
       throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
     },
     fetchImpl: dispatch.fetchImpl,
+    ...waits,
   });
   return { result, requests: dispatch.calls };
 }
