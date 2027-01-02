@@ -15,6 +15,7 @@ go_library(
         "display_tree.go",
         "issue_tree.go",
         "issue_tree_history.go",
+        "issue_tree_serving_check.go",
         "issues.go",
         "item_blocks.go",
         "my_answers.go",

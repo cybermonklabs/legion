@@ -120,14 +120,16 @@ func (e *ConversationMoveError) Error() string {
 // it may not name. A supersession's part_of names its head, an ask or a comment of its issue. Any
 // other part_of names a source, an ask a person answered, a person's comment, an agent's that a
 // person replied to, a constraint every reader of the issue sees, or, for a check, a requirement of
-// the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one
+// the issue; a serves names a requirement, of the check's issue or of an issue above it, that is not
+// gone. A comment on the text of one
 // of the issue's documents, or in a thread that starts there,
 // is judged by the same rule as any other comment of the issue.
 type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
 func (e *ConversationLinkError) Error() string {
 	if e.Link == TupleServes {
-		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
+		return fmt.Sprintf("the check %s may serve only a requirement of its issue, or of an issue above it that this writer reads, "+
+			"that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
 	}
 	if e.Kind == KindSupersession {
 		return fmt.Sprintf("a supersession needs as under an ask or a comment of its own issue that every reader "+
@@ -505,9 +507,10 @@ func (e *CheckUnservedError) Error() string {
 }
 
 // ChecksServingNothingError refuses a write that leaves checks of Issue that are not gone serving
-// no requirement that is not gone, Checks their ids in id order: a requirement goes gone only
-// beside the checks that serve it alone, and such a check comes back only beside a requirement it
-// serves.
+// no requirement that is not gone, Checks their ids in id order: a requirement of the issue goes
+// gone only beside the checks that serve it alone, and such a check comes back only beside a
+// requirement it serves. A write of the issue above leaves a check of an issue below it serving a
+// requirement it made gone, which that issue's tree draws as removed.
 type ChecksServingNothingError struct {
 	Issue  string
 	Checks []string
@@ -551,16 +554,22 @@ var conversationStrandedSQL = `
 		select o.from_id as id
 		from graph_tuples o
 		join graph_nodes held on held.kind = '` + KindCheck + `' and held.id = o.from_id and held.state <> '` + StateGone + `'
-		where o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.kind = '` + TupleOfIssue + `'
-		  and o.from_kind = '` + KindCheck + `' and o.asserted
-		  and not exists (
-			select 1 from (
+		cross join lateral (
+			select coalesce(array_agg(served.to_id) filter (where served.asserted), '{}') as named,
+			       count(*) filter (where served.asserted and requirement.state <> '` + StateGone + `') as standing
+			from (
 				` + CurrentTupleRead(`t.to_id`, `t.to_id, t.asserted`,
 	`t.from_kind = '`+KindCheck+`' and t.from_id = o.from_id and t.kind = '`+TupleServes+`'
 					and t.to_kind = '`+KindRequirement+`'`) + `
 			) served
-			join graph_nodes requirement on requirement.kind = '` + KindRequirement + `' and requirement.id = served.to_id
-			where served.asserted and requirement.state <> '` + StateGone + `')
+			left join graph_nodes requirement on requirement.kind = '` + KindRequirement + `' and requirement.id = served.to_id
+		) serves
+		where o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.kind = '` + TupleOfIssue + `'
+		  and o.from_kind = '` + KindCheck + `' and o.asserted and serves.standing = 0
+		  and exists (
+			select 1 from unnest($1::text[], $2::text[]) as touched(kind, id)
+			where touched.kind = '` + KindCheck + `' and touched.id = o.from_id
+			   or touched.kind = '` + KindRequirement + `' and touched.id = any(serves.named))
 	) stranded
 	order by issue.key, stranded.id`
 
@@ -738,8 +747,15 @@ func conversationLinkRefusal(what string, row pgx.Row) error {
 }
 
 func queueConversationLinks(b *store.WriteBatch, links []conversationLink) {
+	sources, serves := splitConversationLinks(links)
+	if len(serves) > 0 {
+		queueConversationServes(b, serves)
+	}
+	if len(sources) == 0 {
+		return
+	}
 	const what = "read the sources and the requirements the write names"
-	b.Queue(what, conversationLinksSQL, conversationLinkArgs(links)...).QueryRow(func(row pgx.Row) error {
+	b.Queue(what, conversationLinksSQL, conversationLinkArgs(sources)...).QueryRow(func(row pgx.Row) error {
 		return conversationLinkRefusal(what, row)
 	})
 }

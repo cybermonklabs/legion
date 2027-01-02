@@ -15,6 +15,7 @@ go_library(
         "encode.go",
         "page.go",
         "plan.go",
+        "serving_checks.go",
         "source.go",
         "supersession.go",
     ],

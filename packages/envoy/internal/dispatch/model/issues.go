@@ -9,6 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// IssueDepthCap is the most links an issue sits below the issue at the top of its parent chain: a
+// write that would put an issue deeper is refused, so every walk over parents, up or down, stops
+// there.
+const IssueDepthCap = 32
+
 // ExternalLink connects a native issue to an external tracker item.
 type ExternalLink struct {
 	URL  string `json:"url"`

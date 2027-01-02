@@ -156,6 +156,12 @@
       ],
       "type": "string"
     },
+    "served_by_descendants": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTreeServingCheck"
+      },
+      "type": "array"
+    },
     "serves": {
       "items": {
         "type": "string"

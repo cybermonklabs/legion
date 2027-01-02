@@ -61,9 +61,13 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		return displaymodel.IssueTreeRead{}, err
 	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	if err := source.AddServingChecks(ctx, page.Nodes, requestkit.ConversationProjection(ctx)); err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
 	for index := range page.Nodes {
 		node := &page.Nodes[index]
 		reader.TextIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
+		registerServingCheckTrees(reader, node.DescendantChecks)
 		for _, field := range apiissues.IssueTreeProseFields(node.Kind) {
 			reader.Into(pmdoc.DisplayLatest, func(tree json.RawMessage) {
 				if node.AttributeTrees == nil {

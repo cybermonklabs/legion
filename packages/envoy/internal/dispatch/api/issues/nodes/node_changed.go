@@ -136,6 +136,9 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	if err := readSiblingsOfMoves(ctx, tx, issue, ops, before); err != nil {
 		return nil, nil, err
 	}
+	if s.Deps.TestHooks.OpensServesAbove() {
+		ctx = conversationnodes.OpenServesAbove(ctx)
+	}
 	written, err := conversationnodes.Apply(ctx, tx, writer, issue, ops)
 	if err != nil {
 		return nil, nil, err
