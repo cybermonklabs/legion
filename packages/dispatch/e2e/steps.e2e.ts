@@ -17,7 +17,6 @@ import {
   recordCheckResult,
 } from "./api";
 import { recorderActor } from "./issue-page-g";
-import { planView } from "./issue-page-k";
 import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
 import { expectClearPresses } from "./press-areas";
@@ -944,7 +943,9 @@ for (const [width, height] of [
         [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
-        if (path.endsWith("=new")) await planView(page, "steps").tap();
+        if (path.endsWith("=new")) {
+          await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
+        }
         const folds = page.getByTestId("main-content").getByRole("button", {
           name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
         });
