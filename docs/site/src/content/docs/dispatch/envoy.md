@@ -654,7 +654,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   copy sent to a session because it follows the thread carries `follows_thread: true` beside the
   event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
-  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
+  /api/v2/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec

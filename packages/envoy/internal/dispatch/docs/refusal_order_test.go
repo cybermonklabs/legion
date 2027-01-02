@@ -28,7 +28,7 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 		},
 		{
 			name:     "a line break that reshapes the block it lands in",
-			document: "### Body.\n",
+			document: "# Body.\n",
 			op:       model.EditOp{Op: "replace", Find: "Body.", With: "a `x\ny` b"},
 			field:    "with",
 			reason:   "with \"a `x\\ny` b\" is text the document reads back as another block where it lands (the document's end reads back as a paragraph); write it inside a line of text",
@@ -63,7 +63,6 @@ func TestEditRefusalsKeepAWriteTheyDoNotJudge(t *testing.T) {
 		{"html inside a line", "Intro.\n\nfoo Body. bar\n", "<div>x</div>", "Intro.\n\nfoo <div>x</div> bar\n"},
 		{"code without a pipe in a cell", "| h |\n| --- |\n| Body. |\n", "`a b`", "| h |\n| --- |\n| `a b` |\n"},
 		{"plain text over a heading", "# Body.\n", "Other", "# Other\n"},
-		{"code over two lines in a heading", "# Body.\n", "a `x\ny` b", "a `x\ny` b\n===\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree := refusalTree(t, test.document, "")

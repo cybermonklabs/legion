@@ -2,6 +2,7 @@
 # request, as issue_key_census_test.go walks them. That test fails when this list and those packages
 # differ. .github/scripts/ci-required.py reads this list at the comparison base and runs the census
 # part when one of these packages changes.
+packages/envoy/dispatchops/priorities
 packages/envoy/dispatchwire/documents
 packages/envoy/dispatchwire/issues
 packages/envoy/dispatchwire/legion
@@ -18,4 +19,5 @@ packages/envoy/internal/dispatch/goingplan
 packages/envoy/internal/dispatch/graphstore/conversationnodes
 packages/envoy/internal/dispatch/itemblocks
 packages/envoy/internal/dispatch/model
+packages/envoy/internal/dispatch/platform/resource
 packages/envoy/internal/dispatch/workflowstore

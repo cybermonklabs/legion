@@ -745,11 +745,12 @@ function limitSet(read: Read, template: string): Json {
 function schemaRead(read: Read): Json {
   const blocks = read.object("/api/v1/schema/blocks");
   const limits = read.held("/api/v1/limits") ?? STAND_INS.limits;
-  return {
+  const body = {
     ...without(blocks, ["store_types"]),
-    lens_kinds: [],
+    lens_kinds: rows(blocks.lens_kinds),
     limits: { ...limits, ...FILE_LIMITS },
   };
+  return read.declared.whole(body) ? body : { ...body, lens_kinds: [] };
 }
 
 function issueRow(read: Read, issue: Json): Json {

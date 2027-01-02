@@ -453,7 +453,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 		presented := as.Present(t, selected, sending, named.Target)
 		rec.sends(as.Id)
 		reply := selected.Send(t, bound, presented)
-		spent = spent || mount.Writes() && !callerReplyLeavesItsTarget(reply)
+		spent = spent || mount.Writes() && !rec.leftItsTarget(reply)
 	}
 	rec.kind = sidebyside.KindSession
 	rec.Setup(valid.kind.Id)

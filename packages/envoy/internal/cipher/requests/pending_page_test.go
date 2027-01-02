@@ -242,7 +242,7 @@ func TestAPageThatReadsOnWaitsForDispatchOnOneClock(t *testing.T) {
 type silentAboutProjects struct{ asked chan struct{} }
 
 func (s silentAboutProjects) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
+	if !strings.HasPrefix(r.URL.Path, "/api/internal/projects/") {
 		return http.DefaultTransport.RoundTrip(r)
 	}
 	select {
