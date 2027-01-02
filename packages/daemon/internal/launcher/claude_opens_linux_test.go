@@ -21,6 +21,7 @@ import (
 const (
 	restoreUnderSlashEnv      = "LEGION_LAUNCHER_TEST_RESTORE_UNDER_SLASH"
 	restoreMakesUnderSlashEnv = "LEGION_LAUNCHER_TEST_RESTORE_MAKES_UNDER_SLASH"
+	restoredUnderSlash        = "{\"n\":1}\n"
 )
 
 func init() {
@@ -87,8 +88,7 @@ func TestARestoreBelowASearchOnlyDirectorySyncsNothingAboveItsRoot(t *testing.T)
 func TestARestoreWhereEveryDirectoryIsOnTheDeviceOfSlashSyncsUpToItsRootAndNoFurther(t *testing.T) {
 	t.Parallel()
 	said, err := restoreUnderSlash(t)
-	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n",
-		[]string{"/state/claude/projects", "/state/claude", "/state", "/state/claude/projects/-legion-workspaces-legion-220"})
+	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n", syncedUnderSlash())
 	if err != nil || !strings.Contains(said, want) {
 		t.Errorf("the restore below / of its own answered %v:\n%s\nwant the line\n%s", err, said, want)
 	}
@@ -97,11 +97,26 @@ func TestARestoreWhereEveryDirectoryIsOnTheDeviceOfSlashSyncsUpToItsRootAndNoFur
 func TestARestoreThatMakesItsRootInSlashSyncsSlash(t *testing.T) {
 	t.Parallel()
 	said, err := restoreUnderSlash(t, restoreMakesUnderSlashEnv+"=1")
-	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n",
-		[]string{"/", "/state/claude/projects", "/state/claude", "/state", "/state/claude/projects/-legion-workspaces-legion-220"})
+	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n", syncedUnderSlash("/"))
 	if err != nil || !strings.Contains(said, want) {
 		t.Errorf("the restore that makes /state in the / of its own answered %v:\n%s\nwant the line\n%s", err, said, want)
 	}
+}
+
+func transcriptUnderSlash() string {
+	return filepath.Join("/state", agentConfigDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl")
+}
+
+func syncedUnderSlash(made ...string) []string {
+	leaf := filepath.Dir(transcriptUnderSlash())
+	projects := filepath.Dir(leaf)
+	config := filepath.Dir(projects)
+	synced := make([]string, 0, len(made)+4)
+	for _, directory := range made {
+		synced = append(synced, syncOf(directory, "no file"))
+	}
+	return append(synced, syncOf(projects, "no file"), syncOf(config, "no file"), syncOf(filepath.Dir(config), "no file"),
+		syncOf(leaf, restoredUnderSlash))
 }
 
 func restoreUnderSlash(t *testing.T, env ...string) (string, error) {
@@ -143,24 +158,9 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 			fail(err)
 		}
 	}
-	path := filepath.Join("/state", agentConfigDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl")
-	var synced []string
-	syncDirectory = func(directory *os.File) error {
-		got, err := directory.Stat()
-		if err != nil {
-			return err
-		}
-		named, err := os.Stat(directory.Name())
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(got, named) {
-			return fmt.Errorf("the descriptor synced as %s holds another directory", directory.Name())
-		}
-		synced = append(synced, directory.Name()+pathMark(directory.Name(), path))
-		return directory.Sync()
-	}
-	restored := writeRestored(path, []byte("{\"n\":1}\n"), nil, "/state")
+	path := transcriptUnderSlash()
+	synced := directorySyncs(t, path)
+	restored := writeRestored(path, []byte(restoredUnderSlash), nil, "/state")
 	var slash, state syscall.Stat_t
 	if err := syscall.Lstat("/", &slash); err != nil {
 		fail(err)
@@ -168,6 +168,6 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 	if err := syscall.Lstat("/state", &state); err != nil {
 		fail(err)
 	}
-	fmt.Printf("helper one device=%t restore=%v synced=%q\n", slash.Dev == state.Dev, restored, synced)
+	fmt.Printf("helper one device=%t restore=%v synced=%q\n", slash.Dev == state.Dev, restored, *synced)
 	os.Exit(0)
 }

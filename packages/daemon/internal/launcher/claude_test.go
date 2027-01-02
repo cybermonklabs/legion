@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -2305,6 +2306,16 @@ func TestARestoreThatCannotSyncTheDirectoryThatHoldsTheHighestDirectoryItMadeFai
 	}
 }
 
+func slashRootRefusal(t *testing.T) string {
+	t.Helper()
+	parent, _, err := rolefile.OpenParent("/")
+	if err == nil {
+		rolefile.CloseWalked(parent)
+		t.Fatal("rolefile opened the parent of /, want the refusal it gives for the filesystem root")
+	}
+	return err.Error()
+}
+
 func TestAStartWithAClaimAndSlashAsItsConfigDirectoryFailsToRestoreItsFiles(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
@@ -2312,9 +2323,9 @@ func TestAStartWithAClaimAndSlashAsItsConfigDirectoryFailsToRestoreItsFiles(t *t
 	if got.OK {
 		c.stopSaving(1)
 	}
-	want := fmt.Sprintf("keep Claude Code session %s: restore /envoy-host-records-%s.ndjson: / is the filesystem root, and no path a caller acts on", claudeSession, claudeSession)
-	if got.OK || got.Error != want {
-		t.Errorf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want the error %q, as on main", got, want)
+	refusal := slashRootRefusal(t)
+	if got.OK || !strings.HasSuffix(got.Error, ": "+refusal) || !strings.Contains(got.Error, claudeSession) {
+		t.Errorf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want a failed restore that names the session and ends in %q, as on main", got, refusal)
 	}
 }
 
@@ -2327,8 +2338,9 @@ func TestAStartWithoutAClaimRefusesSlashAsItsConfigDirectory(t *testing.T) {
 	if got.OK {
 		c.stopSaving(1)
 	}
-	if got.OK || !strings.Contains(got.Error, "CLAUDE_CONFIG_DIR is /") {
-		t.Errorf("a start without a claim and with CLAUDE_CONFIG_DIR=/ = %#v, want a refusal that names CLAUDE_CONFIG_DIR", got)
+	refusal := slashRootRefusal(t)
+	if got.OK || !strings.Contains(got.Error, "CLAUDE_CONFIG_DIR") || strings.HasSuffix(got.Error, ": "+refusal) {
+		t.Errorf("a start without a claim and with CLAUDE_CONFIG_DIR=/ = %#v, want a refusal that names CLAUDE_CONFIG_DIR and not the failure %q of a restore under /", got, refusal)
 	}
 }
 
