@@ -16,6 +16,7 @@ go_test(
     ],  # keep
     data = ["testdata/answers.jsonl"],
     deadline = 60,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/docs",

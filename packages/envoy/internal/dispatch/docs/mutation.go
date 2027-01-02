@@ -451,8 +451,6 @@ func judgeWrittenTree(g growth, before *pmdoc.RenderedDocument, written rendered
 	return judge.judgeStored(g.anchors.before != nil, g.before, written)
 }
 
-// refuseWrittenBlocks holds the blocks that a write introduces to each rule for them. An owed index is answered
-// after every other refusal, since that answer asks for the same write again.
 func refuseWrittenBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
 	checks := checkBlockNodes(tree)
 	introduced := introducedCIChecks(checks, prior)
