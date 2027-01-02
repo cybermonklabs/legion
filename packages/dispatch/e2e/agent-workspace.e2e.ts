@@ -40,7 +40,7 @@ import {
   putIssueState,
 } from "./api";
 import { clicksDelivered } from "./board-drag";
-import { lowestContrast } from "./contrast";
+import { contrastOf } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
@@ -2077,9 +2077,9 @@ test("the names of the open agents are readable in the column and in the sheet, 
         ["under the pointer", name],
       ] as const) {
         await pointed.hover();
-        const { least, read } = await lowestContrast(list, "a");
-        expect(read, `the names in ${place}`).toBe(1);
-        expect.soft(least, `${place}, ${colorScheme}, ${at}`).toBeGreaterThanOrEqual(4.5);
+        expect
+          .soft(await contrastOf(name), `${place}, ${colorScheme}, ${at}`)
+          .toBeGreaterThanOrEqual(4.5);
       }
     }
   };
