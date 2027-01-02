@@ -291,6 +291,14 @@ for (const view of ["Done", "Open"] as const) {
         expect
           .soft(aboveTheKey, `the title's first line above the key at ${size.width} px`)
           .toMatch(/^WAREHOUSES-10498 /);
+        const startsIn = await parents.first().evaluate((link) => {
+          const { left, top } = link.getBoundingClientRect();
+          const presses = [-4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7];
+          return presses.find((x) => link.contains(document.elementFromPoint(left + x, top - 4)));
+        });
+        expect
+          .soft(startsIn, `where the press area above the key starts in it at ${size.width} px`)
+          .toBeGreaterThanOrEqual(1);
       }
       const room = await page
         .getByTestId("issues-table-pager")
