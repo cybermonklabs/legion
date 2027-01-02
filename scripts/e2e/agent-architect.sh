@@ -31,7 +31,7 @@ records='
   def told($act; $issue; $done):
     [$talk[0] | calls | select((.command | test("\\bdispatch " + $act + "\\b(?!.*(--help|--dry-run))")) and (.command | contains($issue)))] as $tries |
     if $tries == [] then "UNKNOWN the architect did not run dispatch \($act) for \($issue)"
-    else ([$tries[-1].said | split("\n")[] | select(startswith("dispatch "))] | last // "no line of the command" | .[:400]) as $line |
+    else ([$tries[].said | split("\n")[] | select(startswith("dispatch \($act): "))] | last // "no line of the command" | .[:400]) as $line |
       "dispatch \($act) for \($issue) did not say that it is \($done). It said: \($line)" end;
   def good: .status < 300;
   def of_daemon: .caller | startswith("legion-daemon:");
@@ -196,6 +196,7 @@ self_test() {
   expect take ""
   expect take "UNKNOWN the architect did not run dispatch task take for X-2" talk '[]'
   expect take "dispatch task take for X-2 did not say that it is taken. It said: dispatch task take: X-1 has no active task team" talk "$(ran 'dispatch task take --issue X-2 --task work' $'dispatch task take: X-1 has no active task team\n\nCommand exited with code 1')"
+  expect take "dispatch task take for X-2 did not say that it is taken. It said: dispatch task take: no" talk "$(jq -cs 'add' <<<"$(ran 'dispatch task take --issue X-2 --task work' 'dispatch task take: no')$(ran 'dispatch comment --issue X-1 --body "dispatch task take --issue X-2 said no"' 'Posted comment 1' | jq -c 'map(.id = "d")')")"
   expect take "Dispatch has no attempt $id on X-2" work '{"attempts":[]}'
   expect take "the attempt belongs to the team of X-2, not to that of X-1" work "$(with '.attempts[0].team_issue = null' "$now")"
   expect take "X-2 has no event of the take from the session of the architect" events "$(with '.[0].actor.id = "legion-daemon:X"' "$events")"
