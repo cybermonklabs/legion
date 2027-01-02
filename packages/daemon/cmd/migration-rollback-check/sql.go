@@ -108,15 +108,10 @@ func tableOf(node *pgquery.RangeVar) relation {
 // classifyMigration classifies each statement of a migration. earlier names a refused statement of
 // an earlier migration in the candidate whose effect can last past that migration, or is "".
 func classifyMigration(sql, earlier string) (migration, error) {
-	return classifyMigrationAfter(sql, earlier, nil, nil)
+	return classifyMigrationAfter(sql, earlier, nil, nil, nil)
 }
 
-// classifyMigrationAfter classifies a migration after the earlier new migrations of the candidate.
-// checked maps each column that one of them adds with a CHECK to the path of that migration. The
-// result's checked maps each such column after this migration, under its name then, and each column
-// this migration adds with a CHECK to "". existing holds the names of the relations and types that the
-// previous release has in public (previousNames).
-func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing map[string]bool) (migration, error) {
+func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing, atRunTime map[string]bool) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
 		return migration{}, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))
@@ -180,7 +175,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 		for _, c := range checks {
 			result.checked[c.column] = ""
 		}
-		part, classified, shadow := classifyStatement(stmt, existing, temporaryTables)
+		part, classified, shadow := classifyStatement(stmt, existing, atRunTime, temporaryTables)
 		refusal := classified
 		if shadow != nil {
 			refusal = shadow
@@ -843,11 +838,7 @@ func statementKind(stmt *pgquery.Node) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "_", " "))
 }
 
-// classifyStatement classifies one statement of a migration, and gives apart from that classification
-// why the statement can hide a relation or type of the previous release (shadowOf), which a record can
-// accept with the statement's finding. temporary holds the tables that the migration's earlier
-// statements created as temporary.
-func classifyStatement(node *pgquery.Node, existing, temporary map[string]bool) (migration, error, error) {
+func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[string]bool) (migration, error, error) {
 	var result migration
 	var err error
 	if index := node.GetIndexStmt(); index != nil {
@@ -859,7 +850,30 @@ func classifyStatement(node *pgquery.Node, existing, temporary map[string]bool) 
 			err = errors.New("cannot classify migration statement")
 		}
 	}
-	return result, err, shadowOf(node, existing, temporary)
+	shadow := shadowOf(node, existing, temporary)
+	switch runTime := givesRunTimeName(node, atRunTime, temporary); {
+	case runTime == nil:
+	case shadow == nil:
+		shadow = runTime
+	default:
+		shadow = fmt.Errorf("%w; %w", shadow, runTime)
+	}
+	return result, err, shadow
+}
+
+func givesRunTimeName(node *pgquery.Node, atRunTime, temporary map[string]bool) error {
+	given := map[string]bool{}
+	publicNames(node, given, map[[2]string]indexOwner{}, maps.Clone(temporary))
+	var reasons []string
+	for _, name := range slices.Sorted(maps.Keys(given)) {
+		if atRunTime[name] {
+			reasons = append(reasons, fmt.Sprintf("takes the name %s in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own %s", name, name))
+		}
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(reasons, "; "))
 }
 
 // shadowOf says why a statement can hide a relation or type that the previous release names without a
@@ -905,8 +919,8 @@ func shadowOf(node *pgquery.Node, existing, temporary map[string]bool) error {
 // refusal. relation says it is a relation, which an enum is not. temporary says it is in the session's
 // own temporary schema, as a temporary table or view is, and an index or a sequence of one.
 type createdRelation struct {
-	schema, name, object string
-	relation, temporary  bool
+	schema, name, object            string
+	relation, temporary, constraint bool
 }
 
 // createdRelations lists the relations and types that a statement creates in a schema it can name:
@@ -929,7 +943,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 	// table describes the table rel, a temporary one where temp says so or rel is.
 	table := func(rel *pgquery.RangeVar, temp bool) createdRelation {
 		schema := rel.GetSchemaname()
-		return createdRelation{schema, rel.GetRelname(), qualified(schema, rel.GetRelname()), true, temp || rel.GetRelpersistence() == "t"}
+		return createdRelation{schema, rel.GetRelname(), qualified(schema, rel.GetRelname()), true, temp || rel.GetRelpersistence() == "t", false}
 	}
 	// owned adds what constraint creates with table, in its schema: the index of a PRIMARY KEY, UNIQUE
 	// or EXCLUDE constraint, and the sequence of an identity constraint on the column colname. unnamed
@@ -939,9 +953,9 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 		case pgquery.ConstrType_CONSTR_PRIMARY, pgquery.ConstrType_CONSTR_UNIQUE, pgquery.ConstrType_CONSTR_EXCLUSION:
 			switch name := constraint.GetConname(); {
 			case name != "":
-				created = append(created, createdRelation{table.schema, name, fmt.Sprintf("index %s on %s", name, table.object), true, table.temporary})
+				created = append(created, createdRelation{table.schema, name, fmt.Sprintf("index %s on %s", name, table.object), true, table.temporary, true})
 			case unnamed:
-				created = append(created, createdRelation{table.schema, "", "an index on " + table.object, true, table.temporary})
+				created = append(created, createdRelation{table.schema, "", "an index on " + table.object, true, table.temporary, true})
 			}
 		case pgquery.ConstrType_CONSTR_IDENTITY:
 			var names []*pgquery.Node
@@ -953,12 +967,12 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 			switch {
 			case len(names) > 1:
 				schema, name := names[len(names)-2].GetString_().GetSval(), names[len(names)-1].GetString_().GetSval()
-				created = append(created, createdRelation{schema, name, "sequence " + qualified(schema, name), true, false})
+				created = append(created, createdRelation{schema, name, "sequence " + qualified(schema, name), true, false, false})
 			case len(names) == 1:
 				name := names[0].GetString_().GetSval()
-				created = append(created, createdRelation{table.schema, name, "sequence " + qualified(table.schema, name), true, table.temporary})
+				created = append(created, createdRelation{table.schema, name, "sequence " + qualified(table.schema, name), true, table.temporary, false})
 			case unnamed:
-				created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + colname, true, table.temporary})
+				created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + colname, true, table.temporary, false})
 			}
 		}
 	}
@@ -967,7 +981,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 	columnDef := func(table createdRelation, def *pgquery.ColumnDef, unnamed bool) {
 		names := def.GetTypeName().GetNames()
 		if unnamed && len(names) == 1 && serialTypes[names[0].GetString_().GetSval()] {
-			created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + def.GetColname(), true, table.temporary})
+			created = append(created, createdRelation{table.schema, "", "the sequence of " + table.object + "." + def.GetColname(), true, table.temporary, false})
 		}
 		for _, constraint := range def.GetConstraints() {
 			owned(table, constraint.GetConstraint(), def.GetColname(), unnamed)
@@ -996,7 +1010,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 		}
 		if len(names) > 0 {
 			name := names[len(names)-1].GetString_().GetSval()
-			created = append(created, createdRelation{schema, name, qualified(schema, name), false, false})
+			created = append(created, createdRelation{schema, name, qualified(schema, name), false, false, false})
 		}
 	case *pgquery.Node_IndexStmt:
 		rel := typed.IndexStmt.GetRelation()
@@ -1038,7 +1052,7 @@ func createdRelations(node *pgquery.Node, temporary map[string]bool) []createdRe
 // read.
 func previousNames(files map[string]string) (map[string]bool, error) {
 	names := make(map[string]bool)
-	indexes := make(map[[2]string]string)
+	indexes := make(map[[2]string]indexOwner)
 	for _, filename := range migrationOrder(slices.Collect(maps.Keys(files))) {
 		parsed, err := pgquery.Parse(files[filename])
 		if err != nil {
@@ -1057,19 +1071,12 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 	return names, nil
 }
 
-// publicNames applies one statement of a previous migration to names, the relations and types in
-// public; to indexes, the table of each index that a CREATE INDEX made, by the schema and the name of
-// the index; and to temporary, the relations and types that the migration made in pg_temp. It adds
-// each name that the statement creates, or renames or moves a relation or type to, with no schema or
-// in public, and removes each that it drops, renames or moves away. A name with no schema that
-// temporary holds is the one in pg_temp, which PostgreSQL searches first, so a DROP, rename or move of
-// it, or an index on it, leaves public as it is. An index goes with its table, as in PostgreSQL: a DROP
-// of the table removes it, a rename of the table keeps it, and a SET SCHEMA of the table moves it. An
-// index of a name that its schema has already fails, or with IF NOT EXISTS does nothing, so it changes
-// nothing here; names does not tell a type from a relation, so a type's name in public counts too,
-// although an index can take it. A DROP ... CASCADE removes nothing else that depends on what it
-// drops, such as a view.
-func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]string, temporary map[string]bool) {
+type indexOwner struct {
+	schema, table string
+	constraint    bool
+}
+
+func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]indexOwner, temporary map[string]bool) {
 	// made is the schema where the statement creates what it names in schema: public where it names
 	// none, and pg_temp for a temporary relation or in a temporary schema.
 	made := func(schema string, temp bool) string {
@@ -1118,7 +1125,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	on := func(schema, table string) [][2]string {
 		var of [][2]string
 		for index, owner := range indexes {
-			if index[0] == schema && owner == table {
+			if owner.schema == schema && owner.table == table {
 				of = append(of, index)
 			}
 		}
@@ -1129,14 +1136,15 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	relocate := func(schema, name, toSchema, toName string) {
 		remove(schema, name)
 		add(toSchema, toName)
-		if table, ok := indexes[[2]string{schema, name}]; ok {
+		if owner, ok := indexes[[2]string{schema, name}]; ok {
 			delete(indexes, [2]string{schema, name})
-			indexes[[2]string{toSchema, toName}] = table
+			indexes[[2]string{toSchema, toName}] = owner
 		}
 		for _, index := range on(schema, name) {
+			owner := indexes[index]
 			delete(indexes, index)
-			remove(schema, index[1])
-			indexes[[2]string{toSchema, index[1]}] = toName
+			remove(index[0], index[1])
+			indexes[[2]string{toSchema, index[1]}] = indexOwner{toSchema, toName, owner.constraint}
 			add(toSchema, index[1])
 		}
 	}
@@ -1146,7 +1154,23 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		delete(indexes, [2]string{schema, name})
 		for _, index := range on(schema, name) {
 			delete(indexes, index)
-			remove(schema, index[1])
+			remove(index[0], index[1])
+		}
+	}
+	own := func(schema, name string, owner indexOwner) {
+		_, indexed := indexes[[2]string{schema, name}]
+		taken := indexed || schema == "public" && names[name] || schema == "pg_temp" && temporary[name]
+		if name != "" && !taken {
+			indexes[[2]string{schema, name}] = owner
+			add(schema, name)
+		}
+	}
+	owned := func(rel *pgquery.RangeVar) {
+		for _, created := range createdRelations(stmt, temporary) {
+			if created.name != rel.GetRelname() || created.schema != rel.GetSchemaname() {
+				schema := made(created.schema, created.temporary)
+				own(schema, created.name, indexOwner{schema, rel.GetRelname(), created.constraint})
+			}
 		}
 	}
 	relation := func(rel *pgquery.RangeVar) {
@@ -1161,7 +1185,9 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	types := map[pgquery.ObjectType]bool{pgquery.ObjectType_OBJECT_TYPE: true, pgquery.ObjectType_OBJECT_DOMAIN: true}
 	switch typed := stmt.GetNode().(type) {
 	case *pgquery.Node_CreateStmt:
-		relation(typed.CreateStmt.GetRelation())
+		rel := typed.CreateStmt.GetRelation()
+		relation(rel)
+		owned(rel)
 	case *pgquery.Node_CreateForeignTableStmt:
 		relation(typed.CreateForeignTableStmt.GetBaseStmt().GetRelation())
 	case *pgquery.Node_CreateTableAsStmt:
@@ -1171,14 +1197,19 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 	case *pgquery.Node_CreateSeqStmt:
 		relation(typed.CreateSeqStmt.GetSequence())
 	case *pgquery.Node_IndexStmt:
-		table, index := typed.IndexStmt.GetRelation(), typed.IndexStmt.GetIdxname()
+		table := typed.IndexStmt.GetRelation()
 		schema := found(table.GetSchemaname(), table.GetRelname())
-		_, indexed := indexes[[2]string{schema, index}]
-		taken := indexed || schema == "public" && names[index] || schema == "pg_temp" && temporary[index]
-		if index != "" && !taken {
-			indexes[[2]string{schema, index}] = table.GetRelname()
-			add(schema, index)
+		own(schema, typed.IndexStmt.GetIdxname(), indexOwner{schema, table.GetRelname(), false})
+	case *pgquery.Node_AlterTableStmt:
+		table := typed.AlterTableStmt.GetRelation()
+		schema := found(table.GetSchemaname(), table.GetRelname())
+		for _, command := range typed.AlterTableStmt.GetCmds() {
+			cmd := command.GetAlterTableCmd()
+			if cmd.GetSubtype() == pgquery.AlterTableType_AT_DropConstraint && indexes[[2]string{schema, cmd.GetName()}] == (indexOwner{schema, table.GetRelname(), true}) {
+				drop(schema, cmd.GetName())
+			}
 		}
+		owned(table)
 	case *pgquery.Node_CompositeTypeStmt:
 		relation(typed.CompositeTypeStmt.GetTypevar())
 	case *pgquery.Node_CreateEnumStmt:
@@ -1197,6 +1228,14 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		case relations[rename.GetRenameType()]:
 			schema := found(rename.GetRelation().GetSchemaname(), rename.GetRelation().GetRelname())
 			relocate(schema, rename.GetRelation().GetRelname(), schema, rename.GetNewname())
+		case rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABCONSTRAINT:
+			table := rename.GetRelation()
+			schema := found(table.GetSchemaname(), table.GetRelname())
+			if indexes[[2]string{schema, rename.GetSubname()}] == (indexOwner{schema, table.GetRelname(), true}) {
+				relocate(schema, rename.GetSubname(), schema, rename.GetNewname())
+			} else if schema != "pg_temp" {
+				add(schema, rename.GetNewname())
+			}
 		case types[rename.GetRenameType()]:
 			schema, name := split(rename.GetObject().GetList().GetItems())
 			schema = found(schema, name)

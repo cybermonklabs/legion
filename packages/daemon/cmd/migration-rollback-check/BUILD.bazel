@@ -38,7 +38,10 @@ go_test(
         "rollback_test.go",
         "schema_test.go",
     ],
-    data = ["//packages/daemon/internal/testrollback:rollback.go"],  # keep
+    data = [
+        "//packages/daemon/internal/store:go_files",
+        "//packages/daemon/internal/testrollback:rollback.go",
+    ],  # keep
     embed = [":migration-rollback-check_lib"],
     tools = ["go_stdlib"],  # keep
     deps = [

@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -127,7 +128,18 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	existing, err := previousNames(files)
 	if err != nil {
 		problems = append(problems, err)
+		existing = map[string]bool{}
 	}
+	var found []daemonString
+	sources, err := daemonSources(previous)
+	if err == nil {
+		found, err = daemonStrings(sources)
+	}
+	if err != nil {
+		problems = append(problems, fmt.Errorf("read previous daemon source at %s: %w", previous, err))
+	}
+	atRunTime := runtimeNames(found)
+	maps.Copy(existing, atRunTime)
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
@@ -141,7 +153,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing)
+		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing, atRunTime)
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
 		}
@@ -182,9 +194,14 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 		targets = append(targets, changes...)
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
+	given := "none"
+	if len(atRunTime) > 0 {
+		given = strings.Join(slices.Sorted(maps.Keys(atRunTime)), ", ")
+	}
+	fmt.Fprintf(out, "Daemon rollback check read %d names that the previous daemon's Go source gives in public at run time: %s\n", len(atRunTime), given)
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(out, previous, loaded, targets, scan))
+		problems = append(problems, checkReferences(out, found, loaded, targets, scan))
 	}
 	if run == runWithReplay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
@@ -252,16 +269,12 @@ type migration struct {
 // column the previous daemon's Go source reads. scan says that a change needs that read: a function's
 // refusal states its risk, so it needs none, and an error reading the source refuses beside the
 // refusals that state their risk.
-func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange, scan bool) error {
+func checkReferences(out io.Writer, found []daemonString, loaded []migration, targets []columnChange, scan bool) error {
 	var problems []error
 	var reads map[column]string
 	if scan {
-		sources, err := daemonSources(previous)
-		if err != nil {
-			err = fmt.Errorf("read previous daemon source at %s: %w", previous, err)
-		} else {
-			reads, err = previousReads(sources, targets)
-		}
+		var err error
+		reads, err = previousReads(found, targets)
 		if err != nil {
 			problems = append(problems, err)
 		}
@@ -298,7 +311,7 @@ func daemonSources(ref string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") || ignoredByGo(file.Name) {
 			continue
 		}
 		content, err := io.ReadAll(reader)
@@ -307,4 +320,11 @@ func daemonSources(ref string) (map[string]string, error) {
 		}
 		sources[file.Name] = string(content)
 	}
+}
+
+func ignoredByGo(name string) bool {
+	parts := strings.Split(name, "/")
+	return slices.Contains(parts[:len(parts)-1], "testdata") || slices.ContainsFunc(parts, func(part string) bool {
+		return strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
+	})
 }
