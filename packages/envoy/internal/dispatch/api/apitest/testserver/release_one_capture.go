@@ -110,12 +110,8 @@ func (rig *ReleaseOneRig) queueMessageWindow(t *testing.T) {
 	t.Helper()
 	tag, err := rig.Database.Pool.Exec(context.Background(), `
 		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
-		select 'message_block', 'message/' || b.message_id || '#' || b.block_id, 'A queued window.',
-		       encode(sha256(convert_to('A queued window.', 'UTF8')), 'hex'),
-		       array['message/' || b.message_id || '#' || b.block_id],
-		       embeddings_owner_project_key('message_block', 'message/' || b.message_id)
-		from message_blocks b where b.message_id = $1::uuid
-		order by b.block_id limit 1`,
+		select kind, id, text_snapshot, content_hash, covers, project_key
+		from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`,
 		rig.MovedPost(t, storetest.ShapeCitedBlock))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("queue a window of the cited moved post: rows=%d err=%v", tag.RowsAffected(), err)
