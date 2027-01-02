@@ -1,0 +1,5 @@
+kind: Fixed
+body: In a project's issues table, a search by an agent's name says that it still reads the names until the last of them is in, and the page no longer keeps asking for every agent once the search is gone.
+time: 2027-01-02T00:59:00Z
+custom:
+  Issue: INFRA-10522

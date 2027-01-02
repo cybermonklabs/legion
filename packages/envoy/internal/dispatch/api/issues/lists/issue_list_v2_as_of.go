@@ -21,7 +21,7 @@ import (
 )
 
 // IssueListAtACutText says what the /api/v2 issue lists answer at a past time and what they refuse there.
-const IssueListAtACutText = "At a cut the route lists the issues that existed then, each as it stood then, and the filters, the order " +
+var IssueListAtACutText = "At a cut the route lists the issues that existed then, each as it stood then, and the filters, the order " +
 	"and total read the same state. Each page is a read of its own: follow next, which keeps as_of, or send the " +
 	"same as_of with every offset, and the pages are parts of one list, whatever is written after the cut. A write that began before the cut and " +
 	"is stored only after it reads as made when it began, so it can still change the list between two pages. An " +
@@ -29,8 +29,23 @@ const IssueListAtACutText = "At a cut the route lists the issues that existed th
 	"cut. A project made after the cut lists nothing. last_event_id " +
 	"is absent, since it is the cursor of changed_after, which reads the present alone. Each of these is 400 " +
 	"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, " +
-	"changed_after, continuation=true, the page_token of a continued list, include=steps, include=plan_facts, " +
-	"include=billing_owner_email, include=check_in, check_in, q, open_asks=true, roots=true, claim=unclaimed and ancestor."
+	"changed_after, continuation=true, the page_token of a continued list, " +
+	issueListIncludesRefusedAtACutText() + ", check_in, q, open_asks=true, roots=true, claim=unclaimed and ancestor."
+
+var issueListIncludesRefusedAtACut = []struct{ name, reason string }{
+	{"steps", "a step's record is rewritten in place, so no record gives the steps at a past time"},
+	{"plan_facts", "a run's record is rewritten in place, so no record gives the facts of an issue's plans and runs at a past time"},
+	{"billing_owner_email", "a project's default assignee keeps no history"},
+	{"check_in", "a check-in keeps only its newest state"},
+}
+
+func issueListIncludesRefusedAtACutText() string {
+	forms := make([]string, 0, len(issueListIncludesRefusedAtACut))
+	for _, include := range issueListIncludesRefusedAtACut {
+		forms = append(forms, "include="+include.name)
+	}
+	return strings.Join(forms, ", ")
+}
 
 const issueRefAtACutText = " ref= follows the links of that time."
 
@@ -51,7 +66,7 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 	refuse := func(sent bool, form, reason string) error {
 		return apiform.RefuseFormAtCut(r.Context(), sent, form, reason)
 	}
-	return core.RefuseAtCut(w, r,
+	refusals := []error{
 		refuse(filters.RouteStatus != "", "route_status", "the route roster keeps no history, so a list at a past time cannot filter by it"),
 		refuse(filters.Claim == "takeable", "claim=takeable", "the session roster keeps no history, so no record says which claims could be taken at a past time"),
 		refuse(filters.Pinned, "pinned", "a person's pins keep no history, so a list at a past time cannot filter by them"),
@@ -59,10 +74,11 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 		refuse(filters.ChangedAfter != nil, "changed_after", "it follows the changes up to the present"),
 		refuse(filters.Continuation, "continuation", "a continued list reads each issue as it stands now; read a list at a past time by the next of each page"),
 		refuse(filters.PageToken != nil && core.V2Page(r) == nil, "page_token", "it names a page of a continued list, which reads each issue as it stands now; read a list at a past time by the next of each page"),
-		refuse(slices.Contains(filters.Include, "steps"), "include=steps", "a step's record is rewritten in place, so no record gives the steps at a past time"),
-		refuse(slices.Contains(filters.Include, "plan_facts"), "include=plan_facts", "a run's record is rewritten in place, so no record gives the facts of an issue's plans and runs at a past time"),
-		refuse(slices.Contains(filters.Include, "billing_owner_email"), "include=billing_owner_email", "a project's default assignee keeps no history"),
-		refuse(slices.Contains(filters.Include, "check_in"), "include=check_in", "a check-in keeps only its newest state"),
+	}
+	for _, include := range issueListIncludesRefusedAtACut {
+		refusals = append(refusals, refuse(slices.Contains(filters.Include, include.name), "include="+include.name, include.reason))
+	}
+	refusals = append(refusals,
 		refuse(filters.CheckIn != nil, "check_in", "a check-in keeps only its newest state, so a list at a past time cannot filter by it"),
 		refuse(strings.TrimSpace(filters.Q) != "", "q", notFiltered),
 		refuse(filters.OpenAsks, "open_asks", notFiltered),
@@ -70,6 +86,7 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 		refuse(filters.Claim == "unclaimed", "claim=unclaimed", notFiltered),
 		refuse(filters.Ancestor != nil, "ancestor", notFiltered),
 	)
+	return core.RefuseAtCut(w, r, refusals...)
 }
 
 const (

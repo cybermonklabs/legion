@@ -333,6 +333,7 @@ export interface DataTableProps<Row> {
   readonly onOpenFilterChange: (id: string | undefined) => void;
   readonly filterCounts: ReadonlyMap<string, number>;
   readonly filterCounted?: boolean | ((column: string, value: string) => boolean);
+  readonly filterLoading?: string;
   readonly filterUnloaded?: ReadonlyMap<string, readonly string[]>;
   readonly noun: RowNoun;
   readonly pager?: PagerOptions;
@@ -344,6 +345,7 @@ export interface DataTableProps<Row> {
   readonly fitRows?: boolean;
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
+  readonly reading?: string;
   readonly unread?: string;
   readonly waits?: string;
 }
@@ -478,6 +480,7 @@ export function DataTable<Row>({
   fillColumn,
   filterCounted,
   filterCounts,
+  filterLoading,
   filterUnloaded,
   fitRows = false,
   label,
@@ -487,6 +490,7 @@ export function DataTable<Row>({
   onOpenFilterChange,
   openFilter,
   pager,
+  reading,
   renderFilter,
   scrollTestId,
   size = "comfortable",
@@ -536,6 +540,7 @@ export function DataTable<Row>({
             : filterCounted
         }
         counts={column.id === openFilter ? filterCounts : EMPTY_COUNTS}
+        loading={column.id === openFilter ? filterLoading : undefined}
         noun={noun}
         onOpenChange={onOpenChange}
         open={open}
@@ -640,6 +645,7 @@ export function DataTable<Row>({
           loading={waits !== undefined}
           noun={noun}
           pagerRef={layout.pagerRef}
+          reading={table.getFilteredRowModel().rows.length === 0 ? undefined : reading}
           table={table}
           unread={unread}
         />

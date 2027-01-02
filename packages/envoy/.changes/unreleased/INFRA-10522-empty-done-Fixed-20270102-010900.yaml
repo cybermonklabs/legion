@@ -1,0 +1,5 @@
+kind: Fixed
+body: A project with no done issue says that its done issues could not be loaded, with a Retry where one can help, when the list of projects could not be read. Before, it said that it was loading until the page was opened again.
+time: 2027-01-02T01:09:00Z
+custom:
+  Issue: INFRA-10522

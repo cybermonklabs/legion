@@ -55,7 +55,7 @@ import {
 import { setSelectedIssues } from "../search/bar-scope";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { PlanFactsContext } from "./done-issues-columns";
-import { useDoneIssues, usePlanFacts } from "./done-issues-data";
+import { useClosedWindow, useDoneIssues, usePlanFacts } from "./done-issues-data";
 import { DONE_CELLS, DONE_LAYOUT, DONE_PAGE_SIZES } from "./done-issues-table";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
@@ -83,6 +83,7 @@ import {
   compareGroups,
   facetCounts,
   groupValue,
+  hasAgentIn,
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
@@ -90,6 +91,7 @@ import {
   type Item,
   matchesSearch,
   NOBODY_FACET,
+  namesAgents,
   narrowsNothing,
   PAGE_SIZES,
   pageStartsIn,
@@ -115,6 +117,7 @@ const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status"
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
  *  since a sort or a filter over the first page alone would answer over part of the listing. */
 const NO_ITEMS: Item[] = [];
+const READING_NAMES = "Reading the agents' names…";
 /** The one layout key of every table scoped to a priority that names no layout of its own: the
  *  work advancing a priority is one table wherever it is drawn, so the columns a reader drags
  *  there are dragged once rather than once per priority. A priority's own page names its own
@@ -185,7 +188,8 @@ function FocusBeforeRemoval({
 }): ReactNode {
   useLayoutEffect(
     () => () => {
-      if (document.activeElement instanceof HTMLElement) onRemoval(document.activeElement);
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && focused !== document.body) onRemoval(focused);
     },
     [onRemoval]
   );
@@ -253,7 +257,7 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
-  onCount?: (count: number | undefined) => void;
+  onCount?: (count: number | undefined, loaded: boolean) => void;
   onNotReadable?: () => void;
   openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
@@ -342,17 +346,20 @@ export function IssuesTable({
   // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
+  const closed = useClosedWindow(view);
   const done = useDoneIssues(project ?? "", {
+    closed,
     enabled: inDone,
     flagged: flags.needsYou || flags.unread,
     onNotReadable,
     openFilter,
     view,
   });
+  const namesDecide = usesAgentNames(view);
   const { allItems, awaitsNames, doneLoaded, everyIssue, issues, listingError, registry } =
     useIssueTableItems(listing, {
       openRead: done.read ?? openRead,
-      readsNames: usesAgentNames(view, openFilter),
+      readsNames: namesDecide || namesAgents(openFilter),
       readsRegistry,
       wantsDone,
     });
@@ -389,8 +396,13 @@ export function IssuesTable({
       ),
     [allItems, flags.needsYou, flags.unread, picked, userState.data]
   );
+  const readingRows = namesDecide && awaitsNames;
   const counted =
-    loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
+    loaded &&
+    listingError === undefined &&
+    (!wantsDone || doneLoaded) &&
+    issues.allIn &&
+    !readingRows;
   const pickedField: RemoveField | undefined =
     picked === null
       ? undefined
@@ -414,7 +426,7 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    { cells: drawn.cells, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
+    { cells: drawn.cells, closed, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
   );
 
   const model = useDataTable<Item>({
@@ -440,7 +452,7 @@ export function IssuesTable({
   const { table } = model;
   // The issues this page of the table lists, in its order: its rows, not its group headings.
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
-  const planFacts = usePlanFacts(project ?? "", done, inDone ? leaves() : [], onNotReadable);
+  const planFacts = usePlanFacts(project ?? "", done.facts, inDone ? leaves() : [], onNotReadable);
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
   // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
@@ -647,22 +659,28 @@ export function IssuesTable({
   }, [pagesIn, pagination.pageIndex, pageCount, table]);
   const count =
     done.serverPage?.rowCount ?? (counted ? table.getFilteredRowModel().rows.length : undefined);
-  useEffect(() => onCount?.(count), [count, onCount]);
+  useEffect(() => onCount?.(count, loaded), [count, loaded, onCount]);
+  const readingMenu = awaitsNames && namesAgents(openFilter);
   const openFacets = useMemo(
-    () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
-    [items, openFilter, filters, search]
+    () =>
+      openFilter
+        ? facetCounts(
+            readingMenu ? items.filter((item) => !hasAgentIn(openFilter, item.issue)) : items,
+            openFilter,
+            filters,
+            search,
+            closed
+          )
+        : EMPTY_FACETS,
+    [items, openFilter, filters, search, closed, readingMenu]
   );
-  // A header filter's count is drawn once every read it counts has answered, and a read it does
-  // not count never hides it. Every count counts the rows the table waits on (`counted`), as the
-  // chip does: never the open issues alone while the closed ones it asked for are out. While a
-  // Nobody-or-lapsed narrowing is active (`wantsFree`) and the agent registry's first read is
-  // still pending (`registryPending`), the listed rows can still change when the registry answers,
-  // so no column draws a count. Once the registry answers or settles on its error (where the page
-  // shows `unclaimed-unchecked` and counts every claim as held), each count that the registry does
-  // not decide draws: every other column, and Claimed by's Nobody.
   const registryPending = wantsFree && !registry.known && !registry.isError;
   const filterCounted = (column: string, value: string) =>
-    counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);
+    counted &&
+    !registryPending &&
+    (readingMenu
+      ? openFacets.has(value) && value !== UNCLAIMED_FACET
+      : column !== "claim" || value === NOBODY_FACET || registry.known);
   const visibleColumns = table.getVisibleLeafColumns().length + (rowActions ? 1 : 0);
   // A column filter's panel hangs off its header and goes with the table: it is closed then, as
   // a panel whose anchor has left the page closes (`AnchoredPanel`), so the table coming back
@@ -808,12 +826,13 @@ export function IssuesTable({
                         !flags.needsYou &&
                         !flags.unread
                       ? empty
-                      : awaitsNames
-                        ? "Reading the agents' names…"
+                      : readingRows
+                        ? READING_NAMES
                         : "No issues match these filters."
                 }
                 filterCounted={filterCounted}
                 filterCounts={openFacets}
+                filterLoading={readingMenu ? READING_NAMES : undefined}
                 filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
                 label={`${name} table`}
                 leaving={leaving}
@@ -822,6 +841,7 @@ export function IssuesTable({
                 onOpenFilterChange={setOpenFilter}
                 openFilter={openFilter}
                 pager={onCount === undefined ? drawn.pager : { ...drawn.pager, total: false }}
+                reading={readingRows ? READING_NAMES : undefined}
                 scrollTestId="issues-table-scroll"
                 size="compact"
                 stackColumns={drawn.stackColumns}

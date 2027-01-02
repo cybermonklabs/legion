@@ -3,7 +3,7 @@ import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import { carriesEveryLabel } from "../../components/list/label-match";
 import type { LayoutColumns } from "../../components/table-layout";
-import { inWindow, readWindow } from "../../lib/closed-window";
+import { type ClosedWindow, inWindow } from "../../lib/closed-window";
 import {
   type IssueStatus,
   issueStatuses,
@@ -235,7 +235,24 @@ const groupable: readonly string[] = COLUMNS.filter(
   (column) => column.filter?.kind === "picks" && column.filter.group !== undefined
 ).map((column) => column.id);
 export const canGroupBy = (id: string) => groupable.includes(id);
-const agentColumns: readonly string[] = ["author", "claim"] satisfies ColumnId[];
+const AGENT_COLUMNS: Readonly<Record<string, (issue: IssueSummary) => Actor | null>> = {
+  author: createdBy,
+  claim: (issue) => issue.claim?.actor ?? null,
+} satisfies Partial<Record<ColumnId, (issue: IssueSummary) => Actor | null>>;
+export const namesAgents = (column: string | undefined) =>
+  column !== undefined && Object.hasOwn(AGENT_COLUMNS, column);
+export const hasAgentIn = (column: string, issue: IssueSummary) =>
+  AGENT_COLUMNS[column]?.(issue)?.kind === "session";
+export const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
+  ...new Set(
+    Object.values(AGENT_COLUMNS).flatMap((actorOf) =>
+      issues.flatMap((issue) => {
+        const actor = actorOf(issue);
+        return actor?.kind === "session" ? [actor.id] : [];
+      })
+    )
+  ),
+];
 export const COLUMN_MIN: Readonly<Partial<Record<string, number>>> = Object.fromEntries(
   COLUMNS.map((column) => [column.id, column.min])
 );
@@ -262,6 +279,7 @@ export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
       flexibleMin: phoneMin("title"),
     },
     flexible: "title" satisfies ColumnId,
+    breaks: "key" satisfies ColumnId,
   },
 };
 
@@ -279,17 +297,10 @@ export const defaultView: View = {
 };
 export const SERVER_ORDER: SortingState = [];
 
-export function usesAgentNames(
-  { filters, grouping, search, sorting }: View,
-  openFilter: string | undefined
-): boolean {
+export function usesAgentNames({ filters, grouping, search, sorting }: View): boolean {
   return (
     search.trim() !== "" ||
-    [
-      ...[...filters, ...sorting].map(({ id }) => id),
-      ...grouping,
-      ...(openFilter === undefined ? [] : [openFilter]),
-    ].some((id) => agentColumns.includes(id))
+    [...[...filters, ...sorting].map(({ id }) => id), ...grouping].some(namesAgents)
   );
 }
 
@@ -393,14 +404,18 @@ export function facets(item: Item, id: string): string[] {
   const filter = columnFilterSpec(id);
   return filter?.kind === "picks" ? filter.values(item) : [];
 }
-export function matchesFilters(item: Item, filters: ColumnFiltersState, except?: string): boolean {
+export function matchesFilters(
+  item: Item,
+  filters: ColumnFiltersState,
+  closed?: ClosedWindow,
+  except?: string
+): boolean {
   return filters.every(({ id, value }) => {
     if (id === except) return true;
     const filter = columnFilterSpec(id);
     if (filter?.kind === "text")
       return filter.value(item).toLowerCase().includes(String(value).toLowerCase());
-    if (filter?.kind === "range")
-      return inWindow(filter.at(item), readWindow(String(value), Date.now()));
+    if (filter?.kind === "range") return inWindow(filter.at(item), closed);
     if (!Array.isArray(value) || value.length === 0) return true;
     return filter?.kind === "picks" && filter.match === "all"
       ? carriesEveryLabel(facets(item, id), value)
@@ -430,11 +445,12 @@ export function facetCounts(
   items: readonly Item[],
   id: string,
   filters: ColumnFiltersState,
-  search: string
+  search: string,
+  closed?: ClosedWindow
 ): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of items)
-    if (matchesFilters(item, filters, id) && matchesSearch(item, search)) {
+    if (matchesFilters(item, filters, closed, id) && matchesSearch(item, search)) {
       for (const value of new Set(facets(item, id)))
         counts.set(value, (counts.get(value) ?? 0) + 1);
     }

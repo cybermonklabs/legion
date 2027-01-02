@@ -1392,10 +1392,46 @@ test("Claimed by draws no count beside the values the agent registry decides unt
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
   const claims = () => optionNames(screen.getByRole("listbox", { name: "Claimed by options" }));
-  expect(claims()).toHaveLength(3);
-  expect(claims().filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 1 issue"]);
+  expect(claims()).toEqual(["Nobody, 1 issue", "Nobody or lapsed"]);
+  expect(screen.getByText("Reading the agents' names…")).toBeVisible();
   registry.resolve([]);
   await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 1 issue"));
+  expect(claims()).toHaveLength(3);
+});
+
+test("Nobody or lapsed has no number while an agent's name is out, since a claim that lapsed counts in it", async () => {
+  const user = userEvent.setup();
+  const rest = Promise.withResolvers<void>();
+  const quiet = runningAgent({
+    last_seen: Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000,
+    session_id: "session-quiet",
+    state: "unresponsive",
+  });
+  const { registry } = table([
+    issue("CORE-1", {
+      claim: {
+        actor: { kind: "session", id: "session-quiet" },
+        at: "2026-09-10T00:00:00Z",
+      },
+    }),
+    ...Array.from({ length: 101 }, (_, index) =>
+      issue(`CORE-${index + 2}`, { created_by: { kind: "session", id: `session-${index}` } })
+    ),
+  ]);
+  registry.mockImplementation(async (sessions, roles) => {
+    if (!sessions.includes("session-quiet")) await rest.promise;
+    return statesOf([quiet])(sessions, roles);
+  });
+  await screen.findAllByRole("row", { name: /^CORE-\d+ Work/ });
+  await user.click(screen.getByRole("button", { name: /^Filter Claimed by/ }));
+  const claims = () => optionNames(screen.getByRole("listbox", { name: "Claimed by options" }));
+  await waitFor(() => expect(claims()).toContain("Nobody, 101 issues"));
+  await waitFor(() =>
+    expect(registry.mock.calls.some(([sessions]) => !sessions.includes("session-quiet"))).toBe(true)
+  );
+  expect(claims()).toEqual(["Nobody, 101 issues", "Nobody or lapsed"]);
+  rest.resolve();
+  await waitFor(() => expect(claims()).toContain("Nobody or lapsed, 102 issues"));
 });
 
 async function headerOptions(user: UserEvent, header: string): Promise<string[]> {
@@ -3284,7 +3320,12 @@ test("a layout's pins keep Title pinned in a 606 px box, where the registry's wo
   ] as const) {
     stubScrollBoxWidth(606);
     table([issue("CORE-1", { advances: [{ id: "p", inherited: false }] })], "", undefined, {
-      layout: { ...FITS_NARROW, key: `pins-${last}`, ...(pins === undefined ? {} : { pins }) },
+      layout: {
+        ...FITS_NARROW,
+        key: `pins-${last}`,
+        opens: ["key", "title", "priority"],
+        ...(pins === undefined ? {} : { pins }),
+      },
       listing: { advances: "p" },
     });
     const list = await screen.findByRole("table", { name: "Priority issues table" });

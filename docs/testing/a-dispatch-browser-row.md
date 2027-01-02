@@ -24,6 +24,10 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
   Where a row must add it after the load, `untilRoutesSeeRequests(page)` (`e2e/held-press.ts`)
   waits until the page's own requests reach its routes, and `holdRequests` waits that way itself.
 
+- A row that waits until the page reads a query again lets the page's clock run.
+  It uses `page.clock.install()`, with `{ time }` for a given date, and not `page.clock.setFixedTime()`, and it moves the clock in each try of the wait, as `spendPageTimeUntil` (`e2e/agents.ts`) does.
+  The page reads a query again at the earliest one second after its last read, by its own `Date.now()` (`MIN_REFETCH_INTERVAL_MS`), and under a fixed time that second never passes.
+
 - Dispatch answers a send once it has saved the message, and its relay sends the message to the session.
   A message on an issue waits up to a second for that before it is answered; a comment and a direct message from the browser do not wait.
   A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.

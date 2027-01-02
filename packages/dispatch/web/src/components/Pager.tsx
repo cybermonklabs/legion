@@ -17,6 +17,7 @@ export interface PagerProps<TData> extends PagerOptions {
   readonly noun: RowNoun;
   readonly table: Table<TData>;
   readonly loading?: boolean;
+  readonly reading?: string;
   readonly unread?: string;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
 }
@@ -75,6 +76,7 @@ interface PageControlsProps extends PagerOptions {
   readonly pageSize: number;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
   readonly previous: () => void;
+  readonly reading?: string;
   readonly rowsOnPages: number;
   readonly setPageSize: (size: number) => void;
   readonly summary?: string;
@@ -94,6 +96,7 @@ export function PageControls({
   pageSizes,
   pagerRef,
   previous,
+  reading,
   rowsOnPages,
   setPageSize,
   summary,
@@ -109,7 +112,11 @@ export function PageControls({
       data-testid={testId}
       className={`flex shrink-0 flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}
     >
-      {loading || summary === undefined ? null : <span>{summary}</span>}
+      {reading !== undefined ? (
+        <span role="status">{reading}</span>
+      ) : loading || summary === undefined ? null : (
+        <span>{summary}</span>
+      )}
       <span className="ml-auto">
         {loading
           ? null
