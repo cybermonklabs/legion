@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
 const eventWakeFailuresMetric = "envoy_dispatch_event_wake_read_failures_total"
@@ -116,6 +117,10 @@ func (state *startupState) configureWakes() {
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
 	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
+	var verificationOwedWake <-chan struct{}
+	if boot.Verification && len(boot.VerificationRepos) > 0 {
+		verificationOwedWake = wakeFor(jobVerificationWriter, verification.OwedChannel)
+	}
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -152,6 +157,7 @@ func (state *startupState) configureWakes() {
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 		upkeep:                 upkeepWake,
+		verificationOwed:       verificationOwedWake,
 	}
 }
 
