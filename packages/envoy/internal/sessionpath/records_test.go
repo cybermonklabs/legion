@@ -279,6 +279,13 @@ func TestAProgramThatStillAsksForTheOldPathLongAfterTheMoveEndedIsCounted(t *tes
 	h.putRecord(stays, closed, went(native.SideLegacy, morning), kept)
 	require.Equal(t, sessionpath.Old, h.Ask(h.ctx, stays, nil).Side)
 	require.Zero(t, late(), "a session that went back to the old path")
+
+	h.putRecord(stays, closed, went(native.SideNative, h.clock.Now().Add(-sessionpath.LateAfter-time.Minute)), func(r *native.Transfer) {
+		r.TransferID, r.To = strings.Repeat("e", 32), native.SideLegacy
+	})
+	require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, stays, nil).Side)
+	h.Refused(stays)
+	require.Equal(t, 1, late(), "a way back that was refused begins no new 30 minutes")
 }
 
 func (h *hub) askUntil(limit time.Duration) sessionpath.Answer {
