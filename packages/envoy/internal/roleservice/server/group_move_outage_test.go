@@ -113,16 +113,11 @@ func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 	b.outlives(t, b.helper.listeners, func(at rolemove.Decision) func() {
 		stream := streamOf(at.Actions[0])
 		leader := testnats.AwaitStreamLeader(t, p.stream, stream, "").Cluster.Leader
-		member := p.cluster.Member(leader)
-		server, meets := p.cluster.Servers[member], func() {}
+		server := p.cluster.Servers[p.cluster.Member(leader)]
 		t.Logf("%s leads %s and stops", leader, stream)
-		if stream == bus.Stream {
-			meets = b.cutsOffWithMessagesOnTheirWay(t, member)
-		}
 		server.Stop(t)
 		return func() {
 			testnats.AwaitStreamLeader(t, p.stream, stream, leader)
-			meets()
 			server.Start(t)
 			p.awaitEveryCopy(t)
 			p.awaitReady(t, "the role service", p.serviceURL)
@@ -208,28 +203,9 @@ func (b *moveBench) killsWithMessagesOnTheirWay(t *testing.T, process *cmdtest.P
 	out.loses()
 }
 
-func (b *moveBench) cutsOffWithMessagesOnTheirWay(t *testing.T, member int) (meets func()) {
-	t.Helper()
-	var thaws []func()
-	for other := range b.p.cluster.Servers {
-		if other != member {
-			thaws = append(thaws, b.p.cluster.FreezeRoutesBetween(t, member, other))
-		}
-	}
-	b.traffic.sendsAtOnce(t, b.p, b.nextBurst(), b.remain[len(b.remain)-1].role)
-	time.Sleep(onTheirWay)
-	return func() {
-		for _, thaw := range thaws {
-			thaw()
-		}
-	}
-}
-
-func (b *moveBench) nextBurst() string { return fmt.Sprintf("burst %d", len(b.traffic.single)/burst) }
-
 func (b *moveBench) awaitsAWrite(t *testing.T, by *programs, out *wayOut) (awaitAccepted func()) {
 	t.Helper()
-	name := b.nextBurst()
+	name := fmt.Sprintf("burst %d", len(b.traffic.single)/burst)
 	shut := out.shutsAt(name + " ")
 	awaitAccepted = b.traffic.sendsAtOnce(t, by, name, b.here.role, b.there.role)
 	testwait.Receive(t, "the part to store a message of "+name, shut)

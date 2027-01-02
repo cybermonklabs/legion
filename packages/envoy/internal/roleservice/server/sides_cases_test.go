@@ -253,14 +253,32 @@ func (p *programs) eachActAfterAStop(t *testing.T, holder *session, connection s
 // answers for it then.
 func (p *programs) awaitEveryCopy(t *testing.T) {
 	t.Helper()
-	for stream := range p.stream.StreamNames() {
+	for _, stream := range p.names(t, "STREAM.NAMES") {
 		if stream != bustest.MarkerStream {
 			testnats.AwaitStreamCopies(t, p.stream, stream, len(p.cluster.Servers))
-			for consumer := range p.stream.ConsumerNames(stream) {
+			for _, consumer := range p.names(t, "CONSUMER.NAMES."+stream) {
 				p.awaitCopiesOfConsumer(t, stream, consumer)
 			}
 		}
 	}
+}
+
+// names asks again each second. The answer to a request can be lost with a server that stops.
+func (p *programs) names(t *testing.T, list string) []string {
+	t.Helper()
+	return testwait.Until(t, "the answer to "+list, func() ([]string, bool) {
+		var page struct {
+			Error              *nats.APIError
+			Total              int
+			Streams, Consumers []string
+		}
+		answer, err := p.admin.Request("$JS.API."+list, nil, time.Second)
+		if err != nil || json.Unmarshal(answer.Data, &page) != nil || page.Error != nil {
+			return nil, false
+		}
+		names := append(page.Streams, page.Consumers...)
+		return names, len(names) == page.Total
+	})
 }
 
 func (p *programs) awaitCopiesOfConsumer(t *testing.T, stream, consumer string) {
