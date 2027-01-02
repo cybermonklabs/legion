@@ -23,7 +23,8 @@ printf '%s' "$FAKE_ID_TOKEN"
 func requireRemoteExecution(t *testing.T, args []string, settings BuildSettings) {
 	t.Helper()
 	for _, want := range []string{"--config=remote", "--remote_executor=" + settings.RemoteExecutor, "--remote_cache=" + settings.RemoteExecutor,
-		"--remote_instance_name=" + settings.RemoteInstanceName, "--remote_default_exec_properties=container-image=" + settings.RemoteExecImage} {
+		"--remote_instance_name=" + settings.RemoteInstanceName, "--remote_default_exec_properties=container-image=" + settings.RemoteExecImage,
+		"--remote_cache_compression"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("the Bazel test invocation has no %q", want)
 		}

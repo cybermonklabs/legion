@@ -1157,8 +1157,9 @@ Remote execution in the build tester's settings is optional: `remote_executor` (
 certificates) and `remote_exec_image` (a `docker://` image pinned by `@sha256:`), all five or none.
 With them, the native and Arm scripts run Bazel with the repository's `--config=remote` and
 `--remote_executor`, `--remote_cache`, `--remote_instance_name`, `--tls_certificate`,
-`--credential_helper` and `--remote_default_exec_properties=container-image=...`, as `main`'s full
-suite does on the build service. The credential helper, which the script writes, asks the metadata
+`--credential_helper`, `--remote_default_exec_properties=container-image=...` and
+`--remote_cache_compression`, as `main`'s full suite does on the build service. The credential
+helper, which the script writes, asks the metadata
 server for an ID token of the Job's Google identity for `remote_audience`. Bazel reads the build
 service's action cache and uploads no local result to it: the build service refuses a client's
 action-cache write. A Kata template's fixed entrypoint receives `MB_REMOTE_EXECUTOR`,

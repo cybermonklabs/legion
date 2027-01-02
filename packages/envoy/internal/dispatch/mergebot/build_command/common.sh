@@ -72,7 +72,7 @@ HELPER
 	bazel_args+=(--config=remote "--remote_executor=$MB_REMOTE_EXECUTOR" "--remote_cache=$MB_REMOTE_EXECUTOR"
 		"--remote_instance_name=$MB_REMOTE_INSTANCE_NAME" "--tls_certificate=$dir/ca.pem"
 		"--credential_helper=$host=$dir/credential-helper"
-		"--remote_default_exec_properties=container-image=$MB_REMOTE_EXEC_IMAGE")
+		"--remote_default_exec_properties=container-image=$MB_REMOTE_EXEC_IMAGE" --remote_cache_compression)
 }
 
 mb_check_checkout
