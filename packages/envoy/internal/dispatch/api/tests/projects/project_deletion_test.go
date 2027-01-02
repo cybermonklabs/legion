@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -89,9 +90,8 @@ func TestOnlyTheOwnerOrAnAdminDeletesAndRestoresAProject(t *testing.T) {
 		listed.Items[0].DeletedBy.ID != apitest.AccessOwner || listed.Items[0].DeletedAt.Before(before) {
 		t.Errorf("the deleted projects are %+v, want GONE, its owner, who deleted it and when", listed)
 	}
-	if hidden := f.deleted(t, apitest.AccessRestricted); hidden.Total != 0 || len(hidden.Items) != 0 {
-		t.Errorf("a member who cannot see GONE lists %+v", hidden)
-	}
+	apitest.WantAccess(t, "a limited member's list of the deleted projects", f.Send(t, http.MethodGet, "/api/v2/deleted-projects", nil, apitest.AccessRestricted),
+		http.StatusForbidden, apicode.RestrictedMember)
 
 	refused("the restore", f.restore, http.MethodPost, "/api/v2/projects/GONE/restores")
 	if listed := f.deleted(t, apitest.AccessOwner); listed.Total != 1 {
@@ -111,6 +111,15 @@ func TestOnlyTheOwnerOrAnAdminDeletesAndRestoresAProject(t *testing.T) {
 	changes, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if want := []string{"deleted by " + apitest.AccessOwner, "restored by " + apitest.AccessAdmin, "deleted by " + apitest.AccessAdmin}; err != nil || !slices.Equal(changes, want) {
 		t.Errorf("the log says %q (%v), want %q", changes, err, want)
+	}
+
+	f.Project(t, "SECRET")
+	apitest.SeedExec(t, f.Database, "make SECRET private", `update projects set visibility = 'private' where key = 'SECRET'`)
+	apitest.WantAccess(t, "the delete of a private project", f.delete(t, "SECRET", apitest.AccessOwner), http.StatusNoContent, apicode.Code{})
+	for login, total := range map[string]int{apitest.AccessOwner: 2, apitest.AccessFull: 1} {
+		if listed := f.deleted(t, login); listed.Total != total || len(listed.Items) != total {
+			t.Errorf("%s lists %+v, want %d: SECRET is for its owner alone", login, listed, total)
+		}
 	}
 }
 
@@ -199,11 +208,21 @@ func TestAnIssueElsewhereIsFreeOfADeletedProject(t *testing.T) {
 			}
 			parent := file(map[string]any{"project": "LIVE", "title": "The parent"})
 			part := file(map[string]any{"project": "GONE", "title": "The open part", "parent": parent})
+			cancelled := file(map[string]any{"project": "LIVE", "title": "Work to cancel"})
+			file(map[string]any{"project": "GONE", "title": "The open part of the work to cancel", "parent": cancelled})
+			cancel := func() *httptest.ResponseRecorder {
+				t.Helper()
+				revision := apitest.DecodeBody[model.Issue](t, f.Send(t, http.MethodGet, "/api/v2/issues/"+cancelled+"?exclude=artifacts", nil, apitest.AccessOwner)).LastSeq
+				return f.Send(t, http.MethodPost, "/api/v2/issues/"+cancelled+"/close",
+					map[string]any{"request_id": uuid.NewString(), "expected_revision": revision, "reason": "Nobody needs it."}, apitest.AccessOwner)
+			}
+			alone := map[string]any{"status": "done", "refuse_open_foreign_children": true}
 			waiting := file(map[string]any{"project": "LIVE", "title": "Waits for GONE", "blocked_by": []string{gone}})
 			below := file(map[string]any{"project": "LIVE", "title": "Below a closed parent", "parent": gone})
 			apitest.RequireTaken(t, "close the issue below", patch(below, map[string]any{"status": "done"}), http.StatusOK)
 			apitest.RequireTaken(t, "close GONE's issue", patch(gone, map[string]any{"status": "done"}), http.StatusOK)
-			apitest.WantAccess(t, "close the parent over an open part", patch(parent, map[string]any{"status": "done"}), http.StatusConflict, apicode.Code{})
+			apitest.WantAccess(t, "close the parent over an open part", patch(parent, alone), http.StatusConflict, apicode.Code{})
+			apitest.WantAccess(t, "cancel the work over an open part", cancel(), http.StatusConflict, apicode.CloseChildOpen)
 
 			rows := func() []string {
 				t.Helper()
@@ -222,7 +241,8 @@ func TestAnIssueElsewhereIsFreeOfADeletedProject(t *testing.T) {
 			apitest.WantAccess(t, "drop the need of GONE's issue", patch(waiting, map[string]any{"blocked_by": []string{}}), http.StatusOK, apicode.Code{})
 			apitest.WantAccess(t, "close the parent and its parts", patch(parent, map[string]any{"status": "done", "include_children": true}), http.StatusOK, apicode.Code{})
 			apitest.WantAccess(t, "open it again", patch(parent, map[string]any{"status": "in_progress"}), http.StatusOK, apicode.Code{})
-			apitest.WantAccess(t, "close the parent alone", patch(parent, map[string]any{"status": "done"}), http.StatusOK, apicode.Code{})
+			apitest.WantAccess(t, "close the parent alone", patch(parent, alone), http.StatusOK, apicode.Code{})
+			apitest.WantAccess(t, "cancel the work", cancel(), http.StatusOK, apicode.Code{})
 			apitest.WantAccess(t, "open the issue below GONE's closed one", patch(below, map[string]any{"status": "in_progress"}), http.StatusOK, apicode.Code{})
 			if len(ruled) > 0 {
 				repairs, err := usecases.ReadParentStatusRepairsForTest(t.Context(), f.Database.Pool, f.Deps.ParentStatusRule)
@@ -232,6 +252,10 @@ func TestAnIssueElsewhereIsFreeOfADeletedProject(t *testing.T) {
 			}
 			if now := rows(); !slices.Equal(now, kept) {
 				t.Errorf("the writes elsewhere made GONE's issues %q, want %q (%s is the open part)", now, kept, part)
+			}
+			file(map[string]any{"project": "LIVE", "title": "New work below GONE's closed issue", "parent": gone})
+			if now := rows(); !slices.ContainsFunc(now, func(row string) bool { return strings.HasPrefix(row, gone+" done ") }) {
+				t.Errorf("an issue filed below %s opened it: %q", gone, now)
 			}
 		})
 	}

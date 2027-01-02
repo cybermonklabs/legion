@@ -39,7 +39,7 @@ type deletedListAnswer struct {
 
 // TestADeletedProjectIsInNoListUntilItIsRestored deletes HIDDEN, a public project with a row of every kind, and holds three things. Each
 // list that leaves deleted projects out holds no id and no key of HIDDEN for a person or an agent who sees it, and holds them all again
-// after the restore. Each write at HIDDEN is 409 PROJECT_DELETED. An issue, an artifact and an agent of HIDDEN still open.
+// after the restore. An address of HIDDEN that somebody wrote in the text of a live item is that item's own word, and stays. Each write at HIDDEN is 409 PROJECT_DELETED. An issue, an artifact and an agent of HIDDEN still open.
 func TestADeletedProjectIsInNoListUntilItIsRestored(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
@@ -54,6 +54,19 @@ func TestADeletedProjectIsInNoListUntilItIsRestored(t *testing.T) {
 			return f.ServeAgent(t, f.HiddenAgent, asked.Method, asked.Target, asked.Body, uuid.NewString())
 		}
 		return f.Serve(route, call, reader)
+	}
+	typed := slices.Clone(f.Typed)
+	slices.SortFunc(typed, func(a, b string) int { return len(b) - len(a) })
+	held := func(words []string, call apitest.SightCall, body string) []string {
+		for _, address := range typed {
+			body = apitest.WithoutEcho(body, address)
+			if _, cut, inside := strings.Cut(strings.TrimPrefix(address, "dispatch://"), "/"); inside {
+				body = strings.ReplaceAll(body, "/"+cut, "")
+			}
+		}
+		found := sightHeld(words, call, body)
+		slices.Sort(found)
+		return slices.Compact(found)
 	}
 	lists := func(wanted map[deletedListRead]deletedListAnswer) map[deletedListRead]deletedListAnswer {
 		t.Helper()
@@ -79,9 +92,7 @@ func TestADeletedProjectIsInNoListUntilItIsRestored(t *testing.T) {
 					if response.Code != http.StatusOK {
 						continue
 					}
-					held := sightHeld(words, call, response.Body.String())
-					slices.Sort(held)
-					answers[read] = deletedListAnswer{slices.Compact(held), response.Body.String()}
+					answers[read] = deletedListAnswer{held(words, call, response.Body.String()), response.Body.String()}
 				}
 			}
 		}
