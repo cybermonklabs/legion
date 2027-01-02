@@ -157,6 +157,12 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
 // hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
 //
+// KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
+// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
+// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
+// cannot read there selects nothing, since Huma refuses the request next.
+//
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
 type Hooks struct {
@@ -166,7 +172,18 @@ type Hooks struct {
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 	Recovery               *Recovery
+}
+
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+//
+// Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
+// write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
+// a step takes its key, and the binding's own hooks are its rule.
+type KeyedRule struct {
+	Unkeyed           bool
+	KeyedInInvocation bool
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
