@@ -182,7 +182,9 @@ func TestTheNoticeOfATesterWaitNamesBothPullRequestsWhereTheTaskBranchHoldsTwoAt
 			if _, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(f.Served), received.Add(testerWaitTenMinutes), time.Minute); err != nil {
 				t.Fatalf("the notice pass: %v", err)
 			}
-			rows, err := f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+			rows, err := f.Database.Pool.Query(t.Context(), `
+				select c.body from comments c join comment_mentions m on m.comment_id = c.id
+				where c.issue_key = $1 and m.target = $2 order by c.created_at, c.id`,
 				f.Issue.Key, "session:"+architect.Token)
 			if err != nil {
 				t.Fatal(err)
