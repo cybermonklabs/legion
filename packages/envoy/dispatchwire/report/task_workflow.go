@@ -237,6 +237,26 @@ type TaskWorkflow struct {
 	OpeningGitHubReference *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
 }
 
+// TaskPullAttestation is the settled input decision served to the source project's daemon.
+type TaskPullAttestation struct {
+	Generation      uint64       `json:"generation"`
+	Task            string       `json:"task"`
+	Attester        string       `json:"attester"`
+	TaskBlockID     string       `json:"task_block_id,omitempty"`
+	AttesterBlockID string       `json:"attester_block_id,omitempty"`
+	Step            string       `json:"step"`
+	Attempt         int          `json:"attempt"`
+	CheckSerial     int64        `json:"check_serial"`
+	Receipt         string       `json:"receipt"`
+	Producer        string       `json:"producer"`
+	SourceHead      string       `json:"source_head"`
+	ReadHead        string       `json:"read_head"`
+	Verdict         TaskDecision `json:"verdict"`
+	Handoff         string       `json:"handoff,omitempty"`
+	Repository      string       `json:"repository"`
+	PullRequest     int          `json:"pull_request"`
+}
+
 // OpeningGitHubReference records the native import's original GitHub subject.
 type OpeningGitHubReference struct {
 	Repository   string `json:"repository"`

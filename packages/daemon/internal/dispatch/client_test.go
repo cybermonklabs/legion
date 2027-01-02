@@ -33,6 +33,22 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
+func TestPullAttestationRefusesARepositoryWithAnExtraPathSegment(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("sent %s %s for an invalid repository", r.Method, r.URL.EscapedPath())
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	client := New(server.URL, dispatchtest.Contract, nil)
+	err := client.PutPullRequestAttestation(t.Context(), "LEGION-208",
+		AttestationKey{Generation: 1, Task: "work", Attester: "check", Place: 1},
+		report.ResultPullRequest{Repository: "example-org/source/extra", Number: 17}, "saved-attestation", report.AttestationWrite{})
+	if err == nil {
+		t.Fatal("accepted a repository with an extra path segment")
+	}
+}
+
 func TestTaskTakeMarksEveryReturnAndKeepsItsBody(t *testing.T) {
 	const path = "/api/v2/issues/LEGION-208/tasks/default%2Fwork/take"
 	input := TaskTake{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
