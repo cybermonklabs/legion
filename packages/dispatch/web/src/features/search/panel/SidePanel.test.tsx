@@ -1577,6 +1577,28 @@ test("after a reload the panel opens again with every turn of its conversation",
   }
 });
 
+test("after a reload while the panel's first question waits for its run to be named, the panel still holds the question", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    first.answers.set("POST /api/v2/going-runs", () => Promise.withResolvers<never>().promise);
+    await askAtTheSide();
+    expect(panel().textContent ?? "", "before the reload").toContain(ASKED);
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({ tab: stored });
+  try {
+    await flush();
+    const words = panel().querySelector("textarea")?.value;
+    const held = (panel().textContent ?? "").includes(ASKED) || words === ASKED;
+    expect(held, "the question after the reload").toBe(true);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("after a reload the panel's level is the level its conversation's last turn ran at", async () => {
   const first = openShell();
   let stored: ReadonlyMap<string, string> = new Map();

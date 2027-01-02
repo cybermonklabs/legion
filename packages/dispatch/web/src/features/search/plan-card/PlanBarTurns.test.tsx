@@ -653,6 +653,33 @@ for (const [whose, atStop, landed] of STOPPED_UNNAMED) {
   });
 }
 
+test("a Stop before the server has named the run does not say nothing was changed while the run it stops may have made a change", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    const made = (await starts(body)) as ChangeRun;
+    const changed = { ...made, undoable: true };
+    bar.runs.set(made.id, changed);
+    return changed;
+  });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    expect(runView().textContent).not.toContain("nothing was changed");
+  } finally {
+    held.resolve();
+    await flush();
+    await tick(300, 50);
+    bar.restore();
+  }
+});
+
 async function stoppedBeforeItStarted(): Promise<{
   readonly bar: ReturnType<typeof openBar>;
   readonly release: () => void;
