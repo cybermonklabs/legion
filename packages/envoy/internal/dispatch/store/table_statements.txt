@@ -53,7 +53,6 @@ ask_block_refs link | the links that each part of a question contains, and since
 ask_block_state duty | which text of a question its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 ask_block_texts text | the full text of each part of a question at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 ask_blocks text | the parts of a question: its words, each option and its answer, each with a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
-ask_followers link | the sessions that follow a question | until every reader takes them from graph_tuples, then INFRA-10253 deletes it | into graph_tuples
 ask_rewrites text | the newest rewriting of each question by the model: the words before, and how it went
 asks text | the questions to a person, with their options and their state
 backlink_count_epochs duty | the number that, raised by one, makes every kept count of links invalid
@@ -202,13 +201,12 @@ github_repository_visibility observation | whether a repository is public or pri
 github_send_allowances duty | how many requests to GitHub each share of them used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
 github_snippet_refs observation | the commit that a branch name in a link to a file meant when it was read
-going_events event | what the first form of the command bar showed while it worked, in order | until going_run_events holds its rows, then INFRA-10253 deletes it | into going_run_events
 going_plan_landings event | the calls that carried out a change of a command bar run's plan, with their answers
 going_plan_rows node | the single changes of a command bar run's plan
 going_plans node | each plan of changes that a run of the command bar put before a person, and its state
 going_request_posts link | the comments and messages whose text the model was given for a short answer of the command bar
 going_request_sources link | the items that a short answer of the command bar was given to read
-going_requests text | the words that a person gave the command bar in its first form | until going_runs holds its rows, then INFRA-10253 deletes it | into going_runs
+going_requests node | each short answer of the command bar: who asked, in which project, and whether somebody cancelled it | until going_runs holds its rows, then INFRA-10253 deletes it | into going_runs
 going_run_events event | what a run of the command bar showed while it worked, in order
 going_run_grants actor | the right of one run of the command bar to act for a person
 going_run_steps text | the steps of a run of the command bar, in order: what the model said and called, and what the person decided on a plan
