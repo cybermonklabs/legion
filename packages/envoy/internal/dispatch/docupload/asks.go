@@ -8,49 +8,92 @@ import (
 )
 
 type heldAsk struct {
-	block   *pmdoc.Node
-	text    string
-	standIn string
+	block  *pmdoc.Node
+	prefix string
+	inside string
 }
 
 func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
-	top, ok := r.document()
-	if !ok {
-		return text, nil
-	}
 	var held []heldAsk
-	for index, block := range top.blocks {
+	text = "\n" + text + "\n"
+	pmdoc.Walk(r.stored.Tree, func(block *pmdoc.Node) bool {
 		if !pmdoc.TypeWaitsOnPerson(block.Type) || pmdoc.AskWrittenContentError(block) == nil {
-			continue
+			return true
 		}
-		stored := top.text[top.places[index].Start:top.places[index].End]
-		at := strings.Index("\n\n"+text+"\n", "\n\n"+stored+"\n")
+		lines, ok := r.linesOf(block)
+		if !ok {
+			return true
+		}
+		at := strings.Index(text, lines)
 		if at < 0 {
+			return true
+		}
+		first := strings.IndexByte(lines[1:], '\n') + 2
+		last := strings.LastIndexByte(lines[:len(lines)-1], '\n') + 1
+		prefix, _, fenced := strings.Cut(lines[last:], ":::")
+		if !fenced || first > last {
+			return true
+		}
+		held = append(held, heldAsk{block: block, prefix: prefix, inside: lines[first:last]})
+		text = text[:at+first] + prefix + "z\n" + text[at+last:]
+		return false
+	})
+	return text[1 : len(text)-1], held
+}
+
+func (r reader) linesOf(block *pmdoc.Node) (string, bool) {
+	for _, offset := range r.stored.Offsets {
+		if offset.ID != block.ID() {
 			continue
 		}
-		first, _, _ := strings.Cut(stored, "\n")
-		ask := heldAsk{block: block, text: stored, standIn: first + "\nz\n" + stored[strings.LastIndexByte(stored, '\n')+1:]}
-		text = text[:at] + ask.standIn + text[at+len(stored):]
-		held = append(held, ask)
+		text := "\n" + strings.TrimRight(r.stored.Markdown, "\n") + "\n"
+		from := strings.LastIndexByte(text[:offset.From+1], '\n')
+		to := 1 + offset.From + len(strings.TrimRight(r.stored.Markdown[offset.From:offset.To], "\n "))
+		if to >= len(text) || text[to] != '\n' {
+			return "", false
+		}
+		return text[from : to+1], true
 	}
-	return text, held
+	return "", false
 }
 
 func (a heldAsk) putBack(reading *doctext.Reading) {
-	for index, block := range reading.Blocks {
-		if block.Type != a.block.Type || block.ID() != a.block.ID() {
-			continue
-		}
-		reading.Blocks[index] = a.block
-		written := reading.Written
-		if written == nil {
-			return
-		}
-		at := written.Starts[index]
-		written.Markdown = written.Markdown[:at] + a.text + written.Markdown[at+len(a.standIn):]
-		for later := index + 1; later < len(written.Starts); later++ {
-			written.Starts[later] += len(a.text) - len(a.standIn)
-		}
+	for _, block := range reading.Blocks {
+		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+			if node.Type == a.block.Type && node.ID() == a.block.ID() {
+				*node = *a.block
+			}
+			return true
+		})
+	}
+	written := reading.Written
+	if written == nil {
 		return
+	}
+	named := strings.Index(written.Markdown, "{#"+a.block.ID())
+	if named < 0 {
+		return
+	}
+	at := named + strings.IndexByte(written.Markdown[named:], '\n') + 1
+	line, rest, _ := strings.Cut(written.Markdown[at:], "\n")
+	prefix, isStandIn := strings.CutSuffix(line, "z")
+	if !isStandIn {
+		return
+	}
+	inside := strings.ReplaceAll("\n"+strings.TrimSuffix(a.inside, "\n"), "\n"+a.prefix, "\n"+prefix)[1:] + "\n"
+	longer := len(inside) - len(line) - 1
+	written.Markdown = written.Markdown[:at] + inside + rest
+	for index, start := range written.Starts {
+		if start > at {
+			written.Starts[index] = start + longer
+		}
+	}
+	for index, offset := range written.Offsets {
+		if offset.From > at {
+			written.Offsets[index].From += longer
+		}
+		if offset.To > at {
+			written.Offsets[index].To += longer
+		}
 	}
 }

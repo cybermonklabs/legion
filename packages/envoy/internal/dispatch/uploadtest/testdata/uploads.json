@@ -581,6 +581,13 @@
     "needs": "nothing"
   },
   {
+    "name": "typed block: a question with text after its options stays in a quote, in a text that is read whole",
+    "stored": "First.\n\nBefore.\n\n> :::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n> Which transport should we expose?\n>\n> - REST: a\n> - gRPC: b\n>\n> more\n> :::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n> :::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n> Which transport should we expose?\n>\n> - REST: a\n> - gRPC: b\n>\n> more\n> :::\n\nAfter [that].\n\n[that]: https://example.com/a\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n> :::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n> Which transport should we expose?\n>\n> - REST: a\n> - gRPC: b\n>\n> more\n> :::\n\nAfter [that](https://example.com/a).\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
     "name": "typed block: a question with text after its options changes",
     "stored": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n\nLast.\n",
     "uploaded": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore text\n:::\n\nAfter.\n\nLast.\n",
