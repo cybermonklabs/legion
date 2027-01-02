@@ -153,16 +153,6 @@ func RetainedTaskWaitOpen(ctx context.Context, tx pgx.Tx, issue, id, session str
 	return standing, err
 }
 
-// RetainedTaskWaitRuns reads standing waits on the original runs, even if the import changed their phase or session.
-func RetainedTaskWaitRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	return queryRuns(ctx, tx, `select `+string(runColumns)+` from retained_runs
-		where issue = any($1) and `+standingStoredWait+`
-		order by issue, task, kind, place, starts`, issues)
-}
-
 func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

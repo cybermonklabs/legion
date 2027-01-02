@@ -196,10 +196,16 @@ func (r *standingWaitRig) startWork(id string) standingWorker {
 // ready.
 func (r *standingWaitRig) connect(id string, saved store.SavedTaskLaunch) standingWorker {
 	r.t.Helper()
+	return r.connectAs(id, saved, "ses_"+string(saved.Claim))
+}
+
+// connectAs connects the process of the launch as connect does, in the named session.
+func (r *standingWaitRig) connectAs(id string, saved store.SavedTaskLaunch, session string) standingWorker {
+	r.t.Helper()
 	token := saved.Claim
 	launch := lastLaunch(r.t, r.rt, token)
 	sh := dialShim(r.t, r.built.address, launch.BootToken)
-	session, secret := registerLaunch(r.t, r.d, launch)
+	_, secret := registerLaunchAs(r.t, r.d, launch, session)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: secret, Generation: launch.Generation,
 	}, false)
@@ -649,11 +655,25 @@ type standingNative struct {
 	worker standingWorker
 }
 
-// retry stops the worker through the operator route, closes the stopped process's stream as its exit
-// would, retries it and connects the launch the retry starts. A retry that keeps the worker's session
-// resumes it, so the runtime sees a Resume and no Spawn. The daemon's first delivery to that process
-// tells it what the relaunch ended; work takes it, and wantRelaunchHeld checks a step run wait holds it.
+// retry relaunches the worker and connects the launch the retry starts in the worker's own session. A retry
+// that keeps the worker's session resumes it, so the runtime sees a Resume and no Spawn. The daemon's first
+// delivery to that process tells it what the relaunch ended; work takes it, and wantRelaunchHeld checks a
+// step run wait holds it.
 func (r *standingWaitRig) retry(w standingWorker) standingWorker {
+	r.t.Helper()
+	return r.connect(w.task, r.relaunch(w))
+}
+
+// relaunch retries the worker as askRetry does and returns the launch the retry starts.
+func (r *standingWaitRig) relaunch(w standingWorker) store.SavedTaskLaunch {
+	r.t.Helper()
+	return r.nextLaunch(w, r.askRetry(w, nil, http.StatusAccepted))
+}
+
+// askRetry stops the worker through the operator route, closes the stopped process's stream as its exit
+// would and asks the operator route to retry it with the body, which must answer one of the statuses. It
+// answers how many processes the runtime had started for the worker's claim before the retry.
+func (r *standingWaitRig) askRetry(w standingWorker, body any, statuses ...int) int {
 	r.t.Helper()
 	token := w.request.ClaimToken
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status/100 != 2 {
@@ -668,9 +688,17 @@ func (r *standingWaitRig) retry(w standingWorker) standingWorker {
 	})
 	_ = w.shim.conn.Close()
 	launched := launchesOfToken(r.rt, token)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true); status != http.StatusAccepted {
-		r.t.Fatalf("the operator's retry of %s = %d; body %s, want 202", token, status, body)
+	if status, answer := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", body, true); !slices.Contains(statuses, status) {
+		r.t.Fatalf("the operator's retry of %s = %d; body %s, want one of %v", token, status, answer, statuses)
 	}
+	return launched
+}
+
+// nextLaunch waits for the launch the retry of the worker starts once the runtime has started more than
+// launched processes for its claim, and checks that it is the next launch of the worker's attempt.
+func (r *standingWaitRig) nextLaunch(w standingWorker, launched int) store.SavedTaskLaunch {
+	r.t.Helper()
+	token := w.request.ClaimToken
 	var successor store.SavedTaskLaunch
 	testwait.Eventually(r.t, "the retry of "+string(token)+" to start the next launch of task "+w.task, func() bool {
 		launch, found, err := r.built.store.LatestTaskLaunch(r.ctx, r.issue, w.launch.Task, w.launch.Attempt)
@@ -680,12 +708,11 @@ func (r *standingWaitRig) retry(w standingWorker) standingWorker {
 		successor = launch
 		return found && launch.Launch > w.launch.Launch && launch.ProcessGeneration != 0 && launchesOfToken(r.rt, token) > launched
 	})
-	next := r.connect(w.task, successor)
-	if next.request.ClaimToken != token || next.launch.Attempt != w.launch.Attempt || next.launch.Launch != w.launch.Launch+1 {
-		r.t.Fatalf("the retry of task %s started %+v, want launch %d of attempt %s under %s", w.task, next.launch,
+	if successor.Claim != token || successor.Attempt != w.launch.Attempt || successor.Launch != w.launch.Launch+1 {
+		r.t.Fatalf("the retry of task %s started %+v, want launch %d of attempt %s under %s", w.task, successor,
 			w.launch.Launch+1, w.launch.Attempt, token)
 	}
-	return next
+	return successor
 }
 
 // wantRelaunchHeld checks that the daemon's own delivery, which tells the worker what its relaunch ended,

@@ -961,7 +961,11 @@ func sessionGrants(t *testing.T, d *daemon, session, secret, tree string) func()
 
 func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, string) {
 	t.Helper()
-	session := "ses_" + string(launch.Claim)
+	return registerLaunchAs(t, d, launch, "ses_"+string(launch.Claim))
+}
+
+func registerLaunchAs(t *testing.T, d *daemon, launch runtime.SpawnSpec, session string) (string, string) {
+	t.Helper()
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
 		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),

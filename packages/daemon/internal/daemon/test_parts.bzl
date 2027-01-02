@@ -163,6 +163,7 @@ _STOPPED_WAITS = {
 _STANDING_WAITS = {
     "daemon_standing_wait_claims_test": "TestEachStandingWaitKeepsItsOwnClaim",
     "daemon_standing_wait_ended_retained_test": "TestAnEndedRetainedWaitStaysHiddenWhileItsImportReceiptStands",
+    "daemon_standing_wait_replaced_session_test": "TestAWaitOfAReplacedSessionLeavesTheReads",
     "daemon_standing_wait_retry_restart_test": "TestAKeptWaitStaysOnItsAttemptAcrossARetryAndARestart",
     "daemon_standing_waits_live_sequence_test": "TestStandingWaitsLiveSequence",
 }
