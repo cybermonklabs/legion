@@ -442,7 +442,7 @@ const KEY_TAKEN_AGAIN = {
 } as const;
 
 export function keyTakenText(result: KeyTakenResult, tool: keyof typeof KEY_TAKEN_AGAIN): string {
-  return `not delivered: another sender's message (${result.keyTaken.eventId}) already holds this idempotency_key, so Envoy stored nothing for you; ${KEY_TAKEN_AGAIN[tool]}`;
+  return `not delivered: another message (${result.keyTaken.eventId}) already holds this idempotency_key, so Envoy stored nothing for you; ${KEY_TAKEN_AGAIN[tool]}`;
 }
 
 export function keyTakenDetails(result: KeyTakenResult) {

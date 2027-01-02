@@ -197,8 +197,9 @@
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly.
-  Before each `codegraph` call, run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
-  If `find` prints the path, Legion is building the index: read the source, and make no `codegraph` call, `status` included.
+  Before each local `codegraph` call (one whose `repo` and `ref` are absent or empty), run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
+  If `find` prints the path, Legion is building the index: read the source, and make no local `codegraph` call, `status` included.
+  A call with a nonempty `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it.
   Do not run `codegraph init`, `index`, `sync` or `unlock`: Legion alone builds the index.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
