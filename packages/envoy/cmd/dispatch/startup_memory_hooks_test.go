@@ -35,7 +35,7 @@ func theServerLimitsGoAndKeepsItsShares(t *testing.T) {
 					"memory_bytes", strconv.Itoa(24 * gib), "go_memory_limit_bytes", strconv.FormatInt(test.goLimit, 10),
 				},
 				"dispatch: document rooms' limits": {
-					"open_documents_limit_bytes", strconv.Itoa(6 * gib), "read_budget_bytes", strconv.FormatInt(test.readsBudget, 10),
+					"open_documents_limit_bytes", strconv.Itoa(8 * gib), "read_budget_bytes", strconv.FormatInt(test.readsBudget, 10),
 				},
 			} {
 				process.awaitLoggedLine(t, logLine(message))

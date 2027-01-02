@@ -18,8 +18,8 @@ body: |-
   pass goes on at its place after a restart.
 
   A process that runs the `worker` role holds one more PostgreSQL connection, for the lease of the
-  pass: 143 in all at the default pool sizes. The lease pool's default is 53 connections, and
-  the Pulumi component's `dispatchConnectionsPerPod` is 143. If you set `connectionBudget`, raise
+  pass: 142 in all at the default pool sizes. The lease pool's default is 52 connections, and
+  the Pulumi component's `dispatchConnectionsPerPod` is 142. If you set `connectionBudget`, raise
   `roles.server` by one for each process that it counts, before you deploy this release.
 
   Dispatch can go back from this release to `legion-envoy-v64.5.0` or a later one as it is. Before you
