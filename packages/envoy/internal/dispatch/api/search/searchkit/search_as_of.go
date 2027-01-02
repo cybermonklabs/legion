@@ -665,12 +665,9 @@ func searchAsOfVersionThen(kind, post, cut string) string {
 
 func searchAsOfVersionAt(kind, id, columns, cut string) string {
 	return `lateral (
-                  select r.* from ` + store.KeyOf("n", store.Key{Column: "id", Value: id}) + `
-                  cross join lateral (
-                    select ` + columns + ` from public.search_text_versions n
-                     where n.kind = '` + kind + `' and n.id = n_key.id and n.started_at <= ` + cut + `
-                     order by n.event_seq desc limit 1
-                  ) r
+                  select ` + columns + ` from ` + store.KeyOf("n", store.Key{Column: "id", Value: id}) + ` join public.search_text_versions n on n.id = n_key.id
+                   where n.kind = '` + kind + `' and n.started_at <= ` + cut + `
+                   order by n.event_seq desc limit 1
                 ) v`
 }
 
