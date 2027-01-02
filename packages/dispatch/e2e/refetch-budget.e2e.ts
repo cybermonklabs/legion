@@ -59,11 +59,13 @@ async function tagTimedPolls(page: Page): Promise<void> {
         wrapped.started += 1;
         const timed = (...args: unknown[]) => {
           running += 1;
-          try {
-            callback(...args);
-          } finally {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => {
             running -= 1;
-          }
+            port1.close();
+          };
+          port2.postMessage(null);
+          callback(...args);
         };
         return setIntervalOf(timed, timeout, ...rest);
       }) as typeof window.setInterval;
@@ -83,6 +85,7 @@ async function tagTimedPolls(page: Page): Promise<void> {
 
 interface Traffic {
   readonly gets: string[];
+  readonly timedPolls: string[];
   issueReads(key: string): number;
   quietFor(ms: number): boolean;
   reset(): void;
@@ -90,6 +93,7 @@ interface Traffic {
 
 function watchTraffic(page: Page): Traffic {
   const gets: string[] = [];
+  const timedPolls: string[] = [];
   const issueReads = new Map<string, number>();
   const inFlight = new Set<Request>();
   let lastSettledAt = Date.now();
@@ -100,7 +104,7 @@ function watchTraffic(page: Page): Traffic {
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
     const timedPoll =
       request.headers()[TIMED_POLL_HEADER] === "1" && TIMED_POLLS.includes(url.pathname);
-    if (!timedPoll) gets.push(`${url.pathname}${url.search}`);
+    (timedPoll ? timedPolls : gets).push(`${url.pathname}${url.search}`);
     const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
     if (issue !== undefined) {
       const key = decodeURIComponent(issue);
@@ -114,10 +118,12 @@ function watchTraffic(page: Page): Traffic {
   page.on("requestfailed", settle);
   return {
     gets,
+    timedPolls,
     issueReads: (key) => issueReads.get(key) ?? 0,
     quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
     reset: () => {
       gets.length = 0;
+      timedPolls.length = 0;
     },
   };
 }
@@ -414,6 +420,15 @@ test("first load: a page citing 50 issues reads one summary per citation and one
       firstLoad.length - issueDetailReads.length,
       `GETs at the first load, by path:\n${byPath(firstLoad)}`
     ).toBe(FIRST_LOAD_GETS_BEFORE_CHECK_INS);
+
+    traffic.reset();
+    await page.clock.runFor(Math.max(...POLL_INTERVALS_MS));
+    await settled(traffic);
+    expect(
+      traffic.gets.filter((get) => TIMED_POLLS.includes(get.split("?")[0] ?? get)),
+      "timed polls of one interval that the count holds"
+    ).toEqual([]);
+    expect(traffic.timedPolls, "timed polls of one interval left out of the count").not.toEqual([]);
   } finally {
     await alice.close();
   }
