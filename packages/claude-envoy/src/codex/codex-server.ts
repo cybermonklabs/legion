@@ -985,7 +985,7 @@ async function serveCodex(native: NativeBuild): Promise<void> {
           options.recordRefused,
         )
         if (record === undefined) return
-        const runtime = startCodexThreadRuntime(record, options, {
+        const runtime = startCodexThreadRuntime(record, options, stopping.signal, {
           recordFile,
           endedNow,
           started: codexStarted,
@@ -1399,7 +1399,7 @@ async function runSharedCodexOwner(
               : ready.filter(([thread]) => preferred === undefined || thread === preferred).take(1)
         for (const [thread, record] of candidates) {
           const startedAt = performance.now()
-          const runtime = startCodexThreadRuntime(record, options)
+          const runtime = startCodexThreadRuntime(record, options, signal)
           const slot = { generation: record.generation, runtime }
           threads.set(thread, slot)
           void runtime.done
@@ -1502,6 +1502,7 @@ function startCodexThreadRuntime(
     warn,
     recordRefused,
   }: CodexRuntimeOptions,
+  processEnds: AbortSignal,
   legacy?: {
     recordFile: string
     endedNow: (thread: string) => Promise<boolean>
@@ -2322,7 +2323,7 @@ function startCodexThreadRuntime(
       stream?.stop()
       const settled = await Promise.allSettled([
         delivery?.stop(),
-        session?.shutdown(),
+        session?.shutdown(processEnds),
       ])
       await settledWithin(
         Promise.all([leftRecords, ...recordStores.values()].map((store) => store?.close())),

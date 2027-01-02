@@ -583,6 +583,7 @@ describe("under Codex's shared app server", () => {
     const short = typed(B, `!printf '%s' confirmed- && echo b-thread && printf x >> ${counterB}`)
     const ran = short.give()
     await run.until("thread B's command to be handled", () => ran.isHandled())
+    await run.until("the answer to thread B's command", () => repliesTo(short.messageId).length > 0)
     expect(repliesTo(short.messageId)).toMatchObject([
       { body: { command_outcome: "ran", body: expect.stringContaining("confirmed-b-thread") } },
     ])

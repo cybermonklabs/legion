@@ -480,7 +480,7 @@ interface ChannelSessionOf<Event> {
   capabilitiesChanged(): void
   observe(event: Event): void
   messageOf(row: string): string | undefined
-  shutdown(): Promise<void>
+  shutdown(processEnds?: AbortSignal): Promise<void>
 }
 
 export type ChannelSession = ChannelSessionOf<ModEvent>
@@ -2737,7 +2737,7 @@ export async function startChannelSession<Host extends object = never>(
       return vars.shuttingDown
     },
     registry: registryOrNone,
-    async shutdown() {
+    async shutdown(processEnds) {
       if (shutdownStarted) return
       shutdownStarted = true
       turnStopLifetime?.abort()
@@ -2745,6 +2745,7 @@ export async function startChannelSession<Host extends object = never>(
       const writers = Array.from(vars.followWriters)
       endTraffic()
       const { native } = later
+      if (processEnds !== undefined) await native.answersEnded(processEnds)
       const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + SHUTDOWN_SETTLE_MS
       const savedBy = Date.now() + (options.savesAtStopMs ?? SHUTDOWN_SETTLE_MS)

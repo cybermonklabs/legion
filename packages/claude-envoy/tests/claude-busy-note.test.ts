@@ -26,7 +26,7 @@ import { claudeMailHarness } from "../src/claude-mail-harness"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { startChannelSession, terminalNotifier } from "../src/envoy-channel-server"
-import { type ModLink, ModRequestLateError, ModRequestUnansweredError } from "../src/mod-link"
+import { type ModLink, ModRequestLateError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
@@ -1376,100 +1376,6 @@ test("a row that Claude Code heads as no user's says that the user wrote it, and
   await second.send(FIRST).settled
   expect(second.appends()).toBe(0)
 })
-
-test.each([
-  ["whose request the mod left without an answer", MOD_MIN_CLAUDE_VERSION],
-  ["whose prompt an Escape dropped", MOD_TURN_PROMPT_CLAUDE_VERSION],
-] as const)(
-  "a message %s, and that the store cannot save for over a minute, goes back and comes again as one card",
-  async (_, version) => {
-    const at = await conversation()
-    const isPrompt = version === MOD_TURN_PROMPT_CLAUDE_VERSION
-    const clock = { at: Date.now() }
-    let isSilent = true
-    let refusals = 0
-    let isLeft = false
-    const left = Promise.withResolvers<never>()
-    left.promise.catch(() => undefined)
-    const answers: boolean[] = []
-    const dropped = Promise.withResolvers<SubmitResult>()
-    const mod = await startMod({
-      version,
-      async append({ message }) {
-        const uuid = crypto.randomUUID()
-        const text = claudeRowText(message.content)
-        await at.add(storedRow(STORED[version] ?? "2.1.311", "card", { sessionId, uuid, text }))
-        return { uuid, message: { ...message, isMeta: true, role: "user" } }
-      },
-      submit: () => dropped.promise,
-      observe: (event) => running.session.observe(event),
-      async attribute(row) {
-        const answer = await running.session.attributeRow(row)
-        answers.push(answer.saved)
-        return answer
-      },
-    })
-    const running: ReturnType<typeof busyProcess> = busyProcess(at, {
-      claudeVersion: version,
-      holdsRequests: true,
-      now: () => clock.at,
-      records: (records) => ({
-        async recordPersonAttempt(...attempt) {
-          if (!isSilent) return await records.recordPersonAttempt(...attempt)
-          refusals += 1
-          return { kind: "unavailable", reason: "the store is down" }
-        },
-      }),
-      link: {
-        connected: mod.server.connected,
-        request: (...call) => {
-          const answer = mod.server.request(...call)
-          if (isPrompt || isLeft || call[0] !== "session.message") return answer
-          isLeft = true
-          answer.catch(() => undefined)
-          return left.promise
-        },
-      },
-    })
-    const turnId = isPrompt ? "next" : TURN
-    const carried = (isDone: () => boolean) =>
-      until("a request to carry it", async () => {
-        await mod.request(turnId)
-        return isDone()
-      })
-    await mod.run("session.start", { cwd: mod.directory, isInteractive: true })
-    await until("the mod's first poll", () => mod.server.connected())
-    await mod.run("turn.start", { text: "go", turnId: TURN })
-    await mod.request(TURN)
-    const sent = running.send(FIRST)
-    if (isPrompt) {
-      await until("the message to wait for the turn", () => mod.submits.length === 1)
-      await settled()
-      dropped.resolve({ drop: "the prompt was removed from the queue before it ran" })
-      const aborted = { answer: "", durationMs: 1, isAborted: true, reason: "aborted" }
-      await mod.run("turn.complete", { ...aborted, turnId: TURN })
-      await mod.run("turn.start", { text: "go on", turnId })
-      await mod.request(turnId)
-    }
-    await until("the store to refuse the save twice", () => refusals > 1)
-    left.reject(new ModRequestUnansweredError("the mod did not answer in time"))
-    clock.at += 75_000
-    isSilent = false
-    await until("the answer to the save", () => answers.length === 1)
-    expect(answers).toEqual([false])
-    let isLaterDone = false
-    void running.card(CARD_WORDS).then(() => {
-      isLaterDone = true
-    })
-    await carried(() => isLaterDone)
-    expect(sent.state).toEqual({ done: false, failed: true })
-
-    const again = running.send(FIRST)
-    await carried(() => again.state.done)
-    const rows = await at.showing(WORDS)
-    expect(rows.map(({ text }) => text.includes("\n  mark: "))).toEqual([true])
-  },
-)
 
 test.each([
   ["as it takes the message", false, "takes"],

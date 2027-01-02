@@ -1683,7 +1683,7 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
         "the unanswered admission's failed delivery",
         () => delivery.posts.length === 1,
       )
-      expect(delivery.posts[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
+      expect(delivery.posts[0]?.body).toStartWith("The outcome of /cost is not known: ")
       expect(delivery.calls.some(({ call }) => call === "composer.run")).toBe(false)
       expect(executed).toBe(0)
       await waitUntil("the expired composer restoring the draft", () => draft === saved)

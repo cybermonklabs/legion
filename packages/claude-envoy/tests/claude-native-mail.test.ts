@@ -1379,6 +1379,7 @@ test("a saved card that another session handled shows after a restart, once, and
   expect(await machine.texts()).toEqual([])
 
   const { envoy } = await startNative({ machine })
+  envoy.library.listStored()
   expect(await envoy.library.give("quiet-4", agentMail("quiet-4"))).toMatch(/^handled/)
   expect(await machine.completions()).toHaveLength(1)
   expect(await machine.owed()).toEqual([])

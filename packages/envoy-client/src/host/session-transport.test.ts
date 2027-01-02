@@ -1393,6 +1393,7 @@ test("a saved card shows although the record of another card is damaged", async 
 
   const desk = new Desk(world);
   await desk.start();
+  desk.library.listStored();
   await world.settle();
   expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words 14`]);
   expect(world.logged.filter((line) => line.includes("has no digest"))).toHaveLength(1);

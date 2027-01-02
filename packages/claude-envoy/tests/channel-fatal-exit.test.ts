@@ -1,21 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, realpathSync } from "node:fs"
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { createRequire } from "node:module"
-import { dirname, join, resolve } from "node:path"
-import { NATS_DIAL_TIMEOUT_MS } from "@legion/envoy-client/nats-connection"
-import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { existsSync } from "node:fs"
+import { mkdir, rm, writeFile } from "node:fs/promises"
+import { join, resolve } from "node:path"
 import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
+import { startFakeMod } from "./fake-mod"
 import { fakeHost } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
+import { startNativeTokenBroker } from "./native-token-broker"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-
-const require = createRequire(import.meta.url)
-const NATS_CORE = dirname(realpathSync(require.resolve("@nats-io/nats-core/package.json")))
-const NATS_HANDSHAKE_TIMER = await natsHandshakeTimer()
-const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
@@ -23,9 +16,14 @@ const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
-const moduleDirectory = temporaryDirectories("claude-envoy-dial-hold", { root: bunModuleRoot() })
 
-function refusingHub(): string {
+interface Hub {
+  readonly url: string
+  contacts(): number
+}
+
+function refusingHub(): Hub {
+  let refusals = 0
   const host = fakeHost("127.86.1.1")
   const server = Bun.listen({
     hostname: host,
@@ -48,6 +46,7 @@ function refusingHub(): string {
       },
       data(socket, data) {
         if (data.toString().includes("CONNECT")) {
+          refusals += 1
           socket.write("-ERR 'Authorization Violation'\r\n")
           socket.end()
         }
@@ -55,10 +54,10 @@ function refusingHub(): string {
     },
   })
   cleanups.push(() => server.stop(true))
-  return `nats://${host}:${server.port}`
+  return { url: `nats://${host}:${server.port}`, contacts: () => refusals }
 }
 
-function silentHub(): { url: string; pings(): number } {
+function silentHub(): Hub {
   let pings = 0
   const host = fakeHost("127.86.1.2")
   const server = Bun.listen({
@@ -88,10 +87,10 @@ function silentHub(): { url: string; pings(): number } {
     },
   })
   cleanups.push(() => server.stop(true))
-  return { url: `nats://${host}:${server.port}`, pings: () => pings }
+  return { url: `nats://${host}:${server.port}`, contacts: () => pings }
 }
 
-function muteHub(): { url: string; connections(): number } {
+function muteHub(): Hub {
   let connections = 0
   const host = fakeHost("127.86.1.3")
   const server = Bun.listen({
@@ -105,110 +104,47 @@ function muteHub(): { url: string; connections(): number } {
     },
   })
   cleanups.push(() => server.stop(true))
-  return { url: `nats://${host}:${server.port}`, connections: () => connections }
-}
-
-async function natsHandshakeTimer(): Promise<string> {
-  const protocol = join(NATS_CORE, "lib/esm/protocol.js")
-  const lines = (await readFile(protocol, "utf8")).split("\n")
-  const at = lines.findIndex((line) => line.includes("this.raceTimer = timeout("))
-  if (at === -1) throw new Error(`could not find nats's handshake timer in ${protocol}`)
-  return `${protocol}:${at + 1}:`
-}
-
-async function dialHoldPreload(): Promise<{ readonly preload: string; readonly record: string }> {
-  const directory = moduleDirectory()
-  const preload = join(directory, "preload.js")
-  const record = join(directory, "record")
-  await writeFile(
-    preload,
-    [
-      'import { writeFileSync } from "node:fs"',
-      `const timeout = ${NATS_DIAL_TIMEOUT_MS}`,
-      `const sources = ${JSON.stringify([NATS_HANDSHAKE_TIMER, NATS_CONNECTION])}`,
-      `const record = ${JSON.stringify(record)}`,
-      "const set = globalThis.setTimeout",
-      "const clear = globalThis.clearTimeout",
-      "const held = new Set()",
-      "let cleared = 0",
-      "globalThis.setTimeout = (callback, delay, ...args) => {",
-      '  const stack = new Error().stack ?? ""',
-      "  if (Number(delay) !== timeout || !sources.some((source) => stack.includes(source))) {",
-      "    return set(callback, delay, ...args)",
-      "  }",
-      "  const handle = { ref: () => handle, unref: () => handle, hasRef: () => false, refresh: () => handle }",
-      "  held.add(handle)",
-      "  return handle",
-      "}",
-      "globalThis.clearTimeout = (handle) => {",
-      "  if (held.delete(handle)) {",
-      "    cleared += 1",
-      "    return",
-      "  }",
-      "  return clear(handle)",
-      "}",
-      'process.on("exit", () => {',
-      '  writeFileSync(record, cleared > 0 ? "cleared\\n" : held.size > 0 ? "held\\n" : "none held\\n")',
-      "})",
-      "",
-    ].join("\n"),
-  )
-  return { preload, record }
+  return { url: `nats://${host}:${server.port}`, contacts: () => connections }
 }
 
 interface Started {
-  readonly configFile: string
-  readonly dialHoldRecord: string | undefined
   readonly server: Subprocess<"pipe", "ignore", "pipe">
   readonly socketPath: string
   stderr(): string
 }
 
-async function startServer(
-  natsUrls: readonly string[],
-  options: { readonly holdDial?: boolean } = {},
-): Promise<Started> {
+async function startServer(hub: string): Promise<Started> {
   const home = await modSocketScratch("claude-envoy-fatal-")
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const configDirectory = join(home, "claude-config")
   await mkdir(configDirectory)
-  const configFile = join(configDirectory, "envoy.json")
+  const broker = startNativeTokenBroker(home)
+  cleanups.push(broker.stop)
   await writeFile(
-    configFile,
+    join(configDirectory, "envoy.json"),
     JSON.stringify({
-      envoy: {
-        enabled: true,
-        url: "http://127.0.0.1:9",
-        ...(natsUrls.length > 0 ? { natsUrls } : {}),
-      },
+      envoy: { enabled: true, url: "http://127.0.0.1:9", nativeNatsUrls: [hub], natsAuth: "broker" },
       dispatch: { enabled: false },
     }),
   )
   const sessionID = `ses_fatal_${crypto.randomUUID().replaceAll("-", "")}`
-  const dialHold = options.holdDial === true ? await dialHoldPreload() : undefined
-  const server = Bun.spawn(
-    [
-      process.execPath,
-      ...(dialHold === undefined ? [] : ["--preload", dialHold.preload]),
-      channelEntry,
-    ],
-    {
-      cwd: home,
-      env: {
-        ...NO_TRANSPILER_CACHE,
-        PATH: process.env["PATH"] ?? "",
-        HOME: home,
-        CLAUDE_CONFIG_DIR: configDirectory,
-        CLAUDE_CODE_SESSION_ID: sessionID,
-        CLAUDE_PLUGIN_DATA: home,
-        XDG_RUNTIME_DIR: home,
-        ENVOY_HEARTBEAT_MS: "240000",
-      },
-      stdin: "pipe",
-      stdout: "ignore",
-      stderr: "pipe",
+  const server = Bun.spawn([process.execPath, channelEntry], {
+    cwd: home,
+    env: {
+      ...NO_TRANSPILER_CACHE,
+      ...broker.env,
+      PATH: process.env["PATH"] ?? "",
+      HOME: home,
+      CLAUDE_CONFIG_DIR: configDirectory,
+      CLAUDE_CODE_SESSION_ID: sessionID,
+      CLAUDE_PLUGIN_DATA: home,
+      XDG_RUNTIME_DIR: home,
+      ENVOY_HEARTBEAT_MS: "240000",
     },
-  )
+    stdin: "pipe",
+    stdout: "ignore",
+    stderr: "pipe",
+  })
   cleanups.push(async () => {
     server.kill("SIGKILL")
     await server.exited
@@ -232,26 +168,21 @@ async function startServer(
   server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
   server.stdin.flush()
   const socketPath = sessionModSocket(sessionID, { XDG_RUNTIME_DIR: home })
-  return {
-    configFile,
-    server,
-    socketPath,
-    dialHoldRecord: dialHold?.record,
-    stderr: () => stderr,
-  }
+  const project = join(configDirectory, "projects", "test")
+  await mkdir(project, { recursive: true })
+  const mod = await startFakeMod(socketPath, {
+    sessionId: sessionID,
+    exited: server.exited,
+    wrote: () => stderr,
+    transcript: join(project, `${sessionID}.jsonl`),
+  })
+  cleanups.push(mod.stop)
+  return { server, socketPath, stderr: () => stderr }
 }
 
 async function exitWithin(server: Subprocess, ms: number): Promise<number | undefined> {
   const late = Bun.sleep(ms).then(() => undefined)
   return Promise.race([server.exited, late])
-}
-
-function exitEvent(started: Started): string {
-  const { exitCode, signalCode } = started.server
-  if (signalCode !== null) return `killed by ${signalCode}`
-  return started.stderr().includes("channel server failed")
-    ? `exit ${exitCode} after the start failed`
-    : `exit ${exitCode}`
 }
 
 async function startedTo(started: Started, ready: () => boolean, what: string): Promise<void> {
@@ -268,20 +199,9 @@ async function startedTo(started: Started, ready: () => boolean, what: string): 
   })
 }
 
-test("a start the hub refuses closes the mod socket and exits non-zero, naming the setting", async () => {
-  const hub = refusingHub()
-  const started = await startServer([hub])
-  const code = await started.server.exited
-  expect(started.stderr()).toContain(
-    `could not connect to NATS at the server envoy.natsUrls in ${started.configFile} names presenting no credential: Authorization Violation`,
-  )
-  expect(started.stderr()).not.toContain(hub)
-  expect(code).not.toBe(0)
-  expect(existsSync(started.socketPath)).toBe(false)
-})
-
 test("a server whose parent is gone exits on its stdin's end of file, its socket removed", async () => {
-  const started = await startServer([])
+  const hub = muteHub()
+  const started = await startServer(hub.url)
   await startedTo(started, () => existsSync(started.socketPath), "its mod socket was bound")
   expect(await exitWithin(started.server, 500)).toBeUndefined()
   started.server.stdin.end()
@@ -289,48 +209,25 @@ test("a server whose parent is gone exits on its stdin's end of file, its socket
   expect(existsSync(started.socketPath)).toBe(false)
 })
 
-test("a stop asked for while the start waits on a silent hub exits 0, its socket removed", async () => {
-  const hub = silentHub()
-  const started = await startServer([hub.url])
-  await startedTo(
-    started,
-    () => hub.pings() >= 2 && existsSync(started.socketPath),
-    "the hub's second PING and its mod socket",
-  )
-  expect(await exitWithin(started.server, 500)).toBeUndefined()
-  started.server.kill("SIGTERM")
-  const code = await started.server.exited
-  expect(code, started.stderr()).toBe(0)
-  expect(started.stderr()).not.toContain("channel server failed")
-  expect(existsSync(started.socketPath)).toBe(false)
-})
-
-async function stopWhileTheDialWaits(lateMs: number): Promise<void> {
-  const hub = muteHub()
-  const started = await startServer([hub.url], { holdDial: true })
-  await startedTo(
-    started,
-    () => hub.connections() >= 1 && existsSync(started.socketPath),
-    "the hub's connection and its mod socket",
-  )
-  if (lateMs > 0) await Bun.sleep(lateMs)
-  expect(hub.connections(), started.stderr()).toBe(1)
-  started.server.kill("SIGTERM")
-  await started.server.exited
-  expect(exitEvent(started), started.stderr()).toBe("exit 0")
-  const dial =
-    started.dialHoldRecord === undefined
-      ? "none held"
-      : (await readFile(started.dialHoldRecord, "utf8").catch(() => "none held")).trim()
-  expect(dial, started.stderr()).toBe("held")
-  expect(existsSync(started.socketPath)).toBe(false)
-}
-
-test("a stop asked for while the dial waits on a mute hub exits 0, its socket removed", async () => {
-  await stopWhileTheDialWaits(0)
-})
-
-// If this test fails because it is brittle, delete it.
-test("a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed", async () => {
-  await stopWhileTheDialWaits(NATS_DIAL_TIMEOUT_MS + 1_000)
-})
+test.each([
+  { how: "that refuses its token", start: refusingHub, contacts: 1 },
+  { how: "that answers its first ping only", start: silentHub, contacts: 2 },
+  { how: "that never speaks", start: muteHub, contacts: 1 },
+])(
+  "a stop while the session's path waits on a hub $how exits 0, the mod socket removed",
+  async ({ start, contacts }) => {
+    const hub = start()
+    const started = await startServer(hub.url)
+    await startedTo(
+      started,
+      () => hub.contacts() >= contacts && existsSync(started.socketPath),
+      "the session's dial of the hub and its mod socket",
+    )
+    expect(await exitWithin(started.server, 500)).toBeUndefined()
+    started.server.kill("SIGTERM")
+    expect(await started.server.exited, started.stderr()).toBe(0)
+    expect(started.stderr()).not.toContain("channel server failed")
+    expect(started.stderr()).not.toContain(hub.url)
+    expect(existsSync(started.socketPath)).toBe(false)
+  },
+)

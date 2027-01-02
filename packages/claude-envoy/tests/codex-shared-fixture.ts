@@ -737,8 +737,10 @@ function startCodex(
         stdout: "ignore",
         stderr: "pipe",
         detached: true,
+        ...(servers === 0 ? { ipc: native.answered } : {}),
       },
     )
+    if (servers === 0) native.opened((call) => standby.send(call))
     const standbyGroup = groupLeader(standby.pid)
     const standbyStderr = read(standby.stderr)
     stops.push(async () => {
