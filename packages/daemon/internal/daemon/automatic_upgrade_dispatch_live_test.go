@@ -68,6 +68,15 @@ func (r *upgradeRun) startDispatch() {
 	})
 	r.dispatchURL = podURLForward(t, r.host, board.base)
 	board.acceptProofsAt(r.dispatchURL)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": r.project, "name": "Automatic upgrade proof"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+r.project, map[string]string{"default_repository": upgradeRepository.String()}, nil)
+	var issue scratchIssue
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": r.project, "title": "Automatic upgrade proof", "assignee": "smoke",
+	}, &issue)
+	if issue.Key != r.issue {
+		t.Fatalf("scratch Dispatch created issue %s, want %s", issue.Key, r.issue)
+	}
 	identity := sharedScratchBroker().withDaemonIdentity(nil)
 	cfg := config.Config{Project: r.project, DispatchURL: board.base, DispatchTokenBroker: true}
 	transport, err := settledDispatch(t.Context(), cfg, func(key string) string {
@@ -78,15 +87,6 @@ func (r *upgradeRun) startDispatch() {
 		t.Fatalf("authorize the scratch daemon's task client: %v", err)
 	}
 	r.tasks = daemonDispatchClient(cfg, transport, "")
-	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": r.project, "name": "Automatic upgrade proof"}, nil)
-	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+r.project, map[string]string{"default_repository": upgradeRepository.String()}, nil)
-	var issue scratchIssue
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": r.project, "title": "Automatic upgrade proof", "assignee": "smoke",
-	}, &issue)
-	if issue.Key != r.issue {
-		t.Fatalf("scratch Dispatch created issue %s, want %s", issue.Key, r.issue)
-	}
 	roles := stepplan.BuiltinRoles()
 	selected, err := r.tasks.PutTaskPlan(t.Context(), r.issue, workflow.PlanID(r.issue, r.generation), dispatch.TaskPlanWrite{
 		Generation: r.generation, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
