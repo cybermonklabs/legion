@@ -824,7 +824,9 @@ The record that the row is made from is judged then too, since the session can h
 So are the topics and roles of the row, so none of a project that turned private in the meantime is shown.
 So is the session's Legion agent, whose entry the list reads once more after its probes: an agent whose project turned private, or that was recorded for a private project in the meantime, hides its session.
 Where the rule cannot judge a session then, the whole list answers `503`.
-A session whose record the stream's leader cannot read, or whose agent entry cannot be read after the probes, is the exception: a list without `ids` leaves that session out, also where the record turns unreadable while the list probes, and a list whose `ids` name it answers `503`.
+A session whose record the stream's leader cannot read is the exception: a list without `ids` leaves that session out, also where the record turns unreadable while the list probes, and a list whose `ids` name it answers `503`.
+So is a session whose agent entry does not decode after the probes, or whose registry has no bucket then.
+Where the read of an agent entry gets no answer then, the list answers `503`, with `ids` and without.
 The other selectors leave a session with no entry out before its probe only where the rule can judge its topics and roles: a selector turns no such `503` into a list without the session.
 A `404` for a session with no entry,
 in either view of `GET /v1/registry/<id>` and on the send route, names the session's last-seen

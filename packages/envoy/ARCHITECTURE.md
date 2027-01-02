@@ -3638,9 +3638,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The list bounds its agent-entry reads separately from its relay probes, so an unanswered candidate cannot consume the probe time of a candidate whose entry was judged.
   After the probes it reads the entry of each session that it would list once more, since the agent's project can have turned private meanwhile, or the agent can have been recorded only then, and that reading has a second of its own too.
   A list without `ids` answers `503` where one of these reads gets no answer, or where the agent registry is not open, since it would leave out a session that runs and not say so.
-  An entry that does not decode, and a registry whose bucket does not exist, end no list: the session is left out.
+  An entry that does not decode, and a registry whose bucket does not exist, end no list without `ids`: the session is left out.
   A list with `ids` answers `503` where the registry is not open, and where the listener's connection was down or changed while it read the entries, whichever sessions the `ids` name, so that the answer does not tell which of them has a record.
-  While the connection stands, a list with `ids` leaves out a session whose entry gets no answer at the first look.
+  While the connection stands, a list with `ids` leaves out a session whose entry gets no answer or does not decode at the first look, and answers `503` where that happens only after the probes.
   Its caller gives up after 5 s, so the whole list, the read of the held roles included, ends within the request's 3.5 s budget: slow roles take time from the probes, and a silent session whose probe they cut short is `unresponsive`.
 
 - While the deployed stream captures a key's lookup lane through all of its attempts, a send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the send attempts of that key choose no second destination.
