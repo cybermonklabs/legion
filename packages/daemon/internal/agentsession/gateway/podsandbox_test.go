@@ -17,13 +17,17 @@ import (
 
 // The sandbox captures answer one question that no unit test can: does the executor's termination
 // file, in the exact place the issue pod ships it, reach the deleted Pod's final object under the
-// runtime the pod ran in? The fixtures come from one protected run, one bare Pod per runtime,
-// made by the staging check termination-evidence from Pods that scripts/e2e/pod-evidence-pods.py
-// derives from the daemon's own render of the issue pod. The release container keeps the shipping
-// container's termination path, policy, securityContext and the mounts that hold the file's
-// directory; it runs the shipped writer (legion-harness executor write-termination-evidence) twice
-// in one container start, and the Pod is deleted while it runs, under a precondition on its UID.
-// scripts/e2e/pod-evidence-fixture.py turns the check's watch stream into these files.
+// runtime the pod ran in? The fixtures come from one run on the production cluster, one bare Pod
+// per runtime, from Pods that scripts/e2e/pod-evidence-pods.py derives from the daemon's own
+// render of the issue pod. The release container keeps the shipping container's termination path,
+// policy, securityContext and the mounts that hold the file's directory; it runs the shipped writer
+// (legion-harness executor write-termination-evidence) twice in one container start, and the Pod is
+// deleted while it runs, under a precondition on its UID. scripts/e2e/pod-evidence-fixture.py turns
+// the run's watch stream into these files.
+//
+// Each fixture names the venue of the node its pod ran on. c-stop counts no staging pod, so a
+// staging run of the same Pods is a rehearsal: the test judges its bytes and still fails, and the
+// runtime stays UNKNOWN.
 //
 // The same Pod may carry diagnostic containers that put the file elsewhere. They are diagnostics:
 // this check reads only the release container, and no diagnostic can stand in for it. A
@@ -54,6 +58,7 @@ type sandboxCapture struct {
 	Runtime     string             `json:"runtime"`
 	Release     sandboxContainer   `json:"release"`
 	Diagnostics []sandboxContainer `json:"diagnostics"`
+	Venue       string             `json:"venue"`
 	Pod         json.RawMessage    `json:"pod"`
 }
 
@@ -330,8 +335,9 @@ func sandboxEvidence(t *testing.T, c sandboxCapture) {
 
 // TestTerminationMessageThroughTheSandbox reads each runtime's captured final object with the
 // gateway's own verify_pod_deleted. It is the cluster leg of
-// dispatch://INFRA-9156/artifact/verification-md#b-c-stop: a runtime whose capture is missing has
-// no result, and the runtime stays out of sandbox.pod_evidence_verified.
+// dispatch://INFRA-9156/artifact/verification-md#b-c-stop: a runtime whose capture is missing, or
+// whose capture did not run on the production cluster, has no result, and the runtime stays out of
+// sandbox.pod_evidence_verified.
 func TestTerminationMessageThroughTheSandbox(t *testing.T) {
 	t.Parallel()
 	for _, runtime := range sandboxRuntimes {
@@ -340,6 +346,10 @@ func TestTerminationMessageThroughTheSandbox(t *testing.T) {
 			capture := loadSandboxCapture(t, runtime)
 			carriesNoClusterIdentifier(t, capture)
 			sandboxEvidence(t, capture)
+			if capture.Venue != "production" {
+				t.Errorf("the %s capture ran at venue %q. c-stop counts only a run on the production cluster, "+
+					"so the judgment above is a rehearsal and the %s runtime stays UNKNOWN", runtime, capture.Venue, runtime)
+			}
 		})
 	}
 }
@@ -352,10 +362,12 @@ func TestSandboxEvidenceControlsFireOnASyntheticPod(t *testing.T) {
 	t.Parallel()
 	lines := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	const neighbour = podContainer + "-neighbour"
-	pod := podWith(podUIDValue, lines[0]+"\n"+lines[1]+"\n")
+	// The writer puts an empty line before each incarnation line, so the file holds "\n<a>\n\n<b>\n".
+	written := func(a, b string) string { return "\n" + a + "\n\n" + b + "\n" }
+	pod := podWith(podUIDValue, written(lines[0], lines[1]))
 	pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
 		Name:  neighbour,
-		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: lines[2] + "\n" + lines[3] + "\n"}},
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: written(lines[2], lines[3])}},
 	})
 	body, err := json.Marshal(pod)
 	if err != nil {

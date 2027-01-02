@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""Turn one protected termination-evidence capture into the gateway's sandbox fixtures.
+"""Turn one termination-evidence capture into the gateway's sandbox fixtures.
 
-The capture is the artifact of the staging check termination-evidence: its watch stream (one
-compact JSON watch event a line, watch.jsonl) and its reads of the nodes. For each runtime this
-reads the object of that Pod's DELETED event, which is the object the daemon's own pod watch
-records (recordPodEvent in packages/daemon/internal/agentsession/gateway/podwatch.go),
-substitutes every identifier of the cluster that ran it, and writes
-packages/daemon/internal/agentsession/gateway/testdata/sandbox-<runtime>.json.
+The capture is the artifact of one run of the Pods scripts/e2e/pod-evidence-pods.py writes: its
+watch stream (one compact JSON watch event a line, watch.jsonl) and its reads of the nodes
+(nodes*.json). For each runtime this reads the object of that Pod's DELETED event, which is the
+object the daemon's own pod watch records (recordPodEvent in
+packages/daemon/internal/agentsession/gateway/podwatch.go), substitutes every identifier of the
+cluster that ran it, and writes packages/daemon/internal/agentsession/gateway/testdata/sandbox-<runtime>.json.
 
 Each probe container names its role, shape, termination path and the two incarnations its writer
 wrote in its own environment (scripts/e2e/pod-evidence-pods.py puts them there), so the deleted
 object says which line each container wrote. The fixture lists the one release container, the
 shipping mount, apart from the diagnostic containers: the release check reads only the release
 container.
+
+Each fixture names its venue, read from the node the pod ran on: the project in the node's
+providerID and the prefix of its name. Only "production", the cluster theorem-us-central1, counts
+for c-stop. A staging run is a rehearsal: its fixture says "staging", and the gateway test judges
+it and still fails. A node the reads do not hold gives "unknown", which counts for nothing.
 
 It refuses to write a fixture in which any identifier of the run survives, so a capture can never
 publish a pod, a node, an address or a run's own UUIDs.
@@ -32,6 +37,13 @@ POD_NAME = "issue-7"
 POD_UID = "a1d0f6c8-8f3b-4c56-9f05-3f2e6c9f0f11"
 LEGS = ("gvisor", "microvm")
 CLUSTER_NAMES = ("theorem-us-central1", "theorem-agent-staging", "theorem-agent-infra")
+# The project of each venue's nodes, read from their providerID. The project decides the venue: GKE
+# cuts the cluster name in a node's name to 16 characters, so theorem-us-central1 and
+# theorem-us-central1-stg both give gke-theorem-us-centr- (gk3- on provisioned pools), and the name
+# only confirms the cluster.
+VENUE_PROJECTS = {"theorem-agent-infra": "production", "theorem-agent-staging": "staging"}
+NODE_NAME_RE = re.compile(r"gk[e3]-theorem-us-centr-.+")
+PROVIDER_RE = re.compile(r"gce://([^/]+)/[^/]+/[^/]+")
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
@@ -63,12 +75,28 @@ def deleted_objects(capture: pathlib.Path):
     return found
 
 
-def node_names(capture: pathlib.Path):
-    names = set()
+def nodes_by_name(capture: pathlib.Path):
+    nodes = {}
     for path in capture.glob("nodes*.json"):
         for item in json.loads(path.read_text()).get("items", []):
-            names.add((item.get("metadata") or {}).get("name", ""))
-    return names - {""}
+            name = (item.get("metadata") or {}).get("name", "")
+            if name:
+                nodes[name] = item
+    return nodes
+
+
+def venue_of(obj, nodes):
+    """The venue of the node the pod ran on, and why, in words that name no node."""
+    node = (obj.get("spec") or {}).get("nodeName", "")
+    item = nodes.get(node)
+    if not node or item is None:
+        return "unknown", "the capture's node reads do not hold the node the pod ran on"
+    match = PROVIDER_RE.fullmatch((item.get("spec") or {}).get("providerID", ""))
+    project = match.group(1) if match else ""
+    venue = VENUE_PROJECTS.get(project)
+    if venue is None or not NODE_NAME_RE.fullmatch(node):
+        return "unknown", f"its node's project ({project or 'none'}) and name match no venue"
+    return venue, f"its node runs in project {project}, in a cluster named theorem-us-central1"
 
 
 def probe_containers(pod):
@@ -132,7 +160,7 @@ def refuse_surviving_identifiers(body, leg, allowed, originals, run_id, nodes):
             raise SystemExit(f"{leg}: the fixture still holds a run incarnation")
     if run_id and run_id in body:
         raise SystemExit(f"{leg}: the fixture still holds the run id")
-    if "gke-" in body or any(name in body for name in CLUSTER_NAMES):
+    if re.search(r"gk[e3]-", body) or any(name in body for name in CLUSTER_NAMES + ("theorem-us-centr",)):
         raise SystemExit(f"{leg}: the fixture still names the cluster or one of its nodes")
     for node in nodes:
         if node in body:
@@ -149,7 +177,7 @@ def main():
 
     capture = pathlib.Path(a.capture)
     testdata = pathlib.Path(a.testdata)
-    nodes = node_names(capture)
+    nodes = nodes_by_name(capture)
     objects = deleted_objects(capture)
 
     missing = [leg for leg in LEGS if leg not in objects]
@@ -174,15 +202,20 @@ def main():
             replacements.update(zip(c["incarnations"], wanted))
             entries.append({"shape": c["shape"], "name": c["name"], "path": c["path"], "incarnations": wanted})
         pod = substitute(obj, replacements)
-        fixture = {"runtime": leg, "release": entries[0], "diagnostics": entries[1:], "pod": pod}
+        venue, why = venue_of(obj, nodes)
+        fixture = {"runtime": leg, "venue": venue, "release": entries[0], "diagnostics": entries[1:], "pod": pod}
         body = json.dumps(fixture, indent=2, sort_keys=True) + "\n"
         allowed = set(replacements.values()) | {POD_UID}
         originals = list(replacements) + [(obj.get("metadata") or {}).get("uid", "-"),
                                           (obj.get("metadata") or {}).get("name", "-")]
-        refuse_surviving_identifiers(body, leg, allowed, originals, run_id, nodes)
+        refuse_surviving_identifiers(body, leg, allowed, originals, run_id, set(nodes))
         out = testdata / f"sandbox-{leg}.json"
         out.write_text(body)
         print("wrote", out)
+        print(f"{leg}: venue {venue}: {why}", file=sys.stderr)
+        if venue != "production":
+            print(f"{leg}: this capture qualifies nothing for c-stop, which counts only a run on the "
+                  "production cluster; the gateway test will judge it and fail", file=sys.stderr)
 
     return 1 if missing else 0
 
