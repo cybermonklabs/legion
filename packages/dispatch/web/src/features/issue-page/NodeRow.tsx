@@ -29,6 +29,7 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -56,6 +57,7 @@ import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
+import { OutlineTakeBack } from "./outline-take-back";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -623,7 +625,9 @@ export function NodeOptions({
   const answering = writer !== undefined && takesAnswer(node);
   const picks =
     writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
-  return (
+  const [cleared, setCleared] = useState(false);
+  if (picks.length > 0 && cleared) setCleared(false);
+  const options = (
     <ul className="my-1 text-sm" data-node-options="" ref={list}>
       {(node.options ?? []).map((option) => {
         const picked = chosen.has(option.label);
@@ -705,6 +709,34 @@ export function NodeOptions({
       })}
     </ul>
   );
+  if (!answering) return options;
+  return (
+    <>
+      {options}
+      {node.multiple === true || picks.length === 0 ? null : (
+        <p className={pageRowActs} data-clear-selection-line="">
+          <LineAct
+            data-clear-selection=""
+            line={pageRowAct}
+            onClick={() => {
+              list.current?.querySelector<HTMLElement>("[data-pick-option]")?.focus({
+                preventScroll: true,
+              });
+              writer.clearPick(node);
+              setCleared(true);
+            }}
+            tabIndex={tabStops ? undefined : -1}
+            {...pageChrome}
+          >
+            {ASK_FORM_WORDS.clear_selection}
+          </LineAct>
+        </p>
+      )}
+      <p aria-live="polite" className="sr-only" {...pageChrome}>
+        {cleared && picks.length === 0 ? ASK_FORM_WORDS.selection_cleared : ""}
+      </p>
+    </>
+  );
 }
 
 export function RowActs({
@@ -719,41 +751,39 @@ export function RowActs({
   writer: OutlineWriter | undefined;
 }): ReactNode {
   const { copy, status } = useCopyFeedback();
-  const acts: { readonly act: string; readonly label: string; readonly run: () => void }[] = [];
+  const act = (name: string, label: string, run: () => void) => (
+    <LineAct
+      data-row-act={name}
+      key={name}
+      line={pageRowAct}
+      onClick={run}
+      tabIndex={tabStops ? undefined : -1}
+      {...pageChrome}
+    >
+      {label}
+    </LineAct>
+  );
+  const acts: ReactNode[] = [];
   if (writer !== undefined && takesAnswer(node)) {
-    acts.push({ act: "answer", label: CONTROL_LABELS.answer, run: () => writer.answerNode(node) });
+    acts.push(act("answer", CONTROL_LABELS.answer, () => writer.answerNode(node)));
   }
   if (writer !== undefined && ownAnswer && node.type === "ask" && node.state === "answered") {
-    acts.push({
-      act: "change-answer",
-      label: CONTROL_LABELS.change_answer,
-      run: () => writer.changeAnswer(node),
-    });
+    acts.push(act("change-answer", CONTROL_LABELS.change_answer, () => writer.changeAnswer(node)));
+    acts.push(<OutlineTakeBack key="take-back" node={node} tabStops={tabStops} writer={writer} />);
   }
   const item = replyItemOf(node);
   if (writer !== undefined && (item !== undefined || node.type === "issue")) {
-    acts.push({
-      act: "reply",
-      label: CONTROL_LABELS.reply,
-      run: () => (item === undefined ? writer.writeOnIssue() : writer.replyTo(item)),
-    });
+    acts.push(
+      act("reply", CONTROL_LABELS.reply, () =>
+        item === undefined ? writer.writeOnIssue() : writer.replyTo(item)
+      )
+    );
   }
   const reference = node.reference;
   if (acts.length === 0 && reference === undefined) return null;
   return (
     <p className={pageRowActs} data-row-acts="">
-      {acts.map(({ act, label, run }) => (
-        <LineAct
-          data-row-act={act}
-          key={act}
-          line={pageRowAct}
-          onClick={run}
-          tabIndex={tabStops ? undefined : -1}
-          {...pageChrome}
-        >
-          {label}
-        </LineAct>
-      ))}
+      {acts}
       {reference === undefined ? null : (
         <LineAct
           data-row-copy=""
