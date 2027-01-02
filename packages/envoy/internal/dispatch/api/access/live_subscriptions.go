@@ -72,7 +72,7 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 	}
 	kind := frame.View.Kind
 	switch kind {
-	case "timeline", "measures", "pipeline", "legion":
+	case "timeline", "measures", "pipeline":
 		socket.Send(core.LiveRefusal(sub, apicode.UnknownView, "Dispatch no longer serves the view "+strconv.Quote(kind)))
 		return
 	}
