@@ -110,10 +110,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'reply', $1::uuid)
 	`, rootMessage)
 
-	execFixture(t, tx, "follow the anchored ask", `
-		insert into ask_followers (ask_id, session_id) values ($1::uuid, 'session-backlink')
-	`, anchoredAsk)
-
 	storedAsk := scanFixture(t, tx, "create the ask the store holds", `
 		insert into asks (artifact_id, author, question, anchor)
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'held by the store?', jsonb_build_object('artifact_id', $1::text))
@@ -134,9 +130,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 	execFixture(t, tx, "mark the ask the store holds", `
 		update asks set node_kind = 'ask', node_address = id::text where id = $1::uuid
-	`, storedAsk)
-	execFixture(t, tx, "follow the ask the store holds", `
-		insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::uuid, 'session-stored', 'ask', $1)
 	`, storedAsk)
 
 	sourceID := scanFixture(t, tx, "create the architecture source", `
@@ -412,8 +405,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 }
 
-// A follow is a fact of the question, and ask_followers may have no row of it.
-func TestAFollowWithoutItsRowIsAnEdgeAndABacklink(t *testing.T) {
+func TestAFollowIsAnEdgeAndABacklink(t *testing.T) {
 	t.Parallel()
 	const ask, session = "5eed0000-a5c0-4000-8000-000000000001", "session-without-row"
 	database := storetest.Open(t)
@@ -439,19 +431,18 @@ func TestAFollowWithoutItsRowIsAnEdgeAndABacklink(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		var rows, edges int
+		var edges int
 		if err := database.Pool.QueryRow(t.Context(), `
-			select (select count(*) from ask_followers),
-				(select count(*) from graph_edges where (from_kind, from_id, kind, to_kind, to_id) = ('ask', $1, 'followed_by', 'session', $2))`,
-			ask, session).Scan(&rows, &edges); err != nil {
+			select count(*) from graph_edges where (from_kind, from_id, kind, to_kind, to_id) = ('ask', $1, 'followed_by', 'session', $2)`,
+			ask, session).Scan(&edges); err != nil {
 			t.Fatal(err)
 		}
 		counts, err := BacklinkCounts(t.Context(), database.Pool, alice, graphstore.KindSession, []string{session}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rows != 0 || edges != step.want || counts[session] != step.want {
-			t.Errorf("%s, with %d rows in ask_followers: %d edges and %d backlinks, want %d of each", step.name, rows, edges, counts[session], step.want)
+		if edges != step.want || counts[session] != step.want {
+			t.Errorf("%s: %d edges and %d backlinks, want %d of each", step.name, edges, counts[session], step.want)
 		}
 	}
 }

@@ -14,34 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func repeatedColumns(t *testing.T, database *store.Store, id string) string {
-	t.Helper()
-	var held string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select concat_ws(' ', coalesce(a.answer::text, 'no answer'), coalesce(a.resolution::text, 'no resolution'),
-			(select count(*) from ask_followers f where f.ask_id = a.id))
-		from asks a where a.id = $1::text::uuid
-	`, id).Scan(&held); err != nil {
-		t.Fatalf("read the row of ask %s: %v", id, err)
-	}
-	return held
-}
-
 func TestSettleWritesFactsAlone(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssues(t, database)
 	given := model.AskAnswer{User: alice.ID, Selected: []string{}, Text: new("The porcupine follows."), At: followLockAt}
 	changed := model.AskAnswer{User: alice.ID, Selected: []string{}, Text: new("The wombat follows."), At: followLockAt.Add(time.Hour)}
-	const left = `{"left": "answer"} {"left": "resolution"} 0`
 
 	id := seedAsk(t, database, question("Who follows?"))
-	if held := repeatedColumns(t, database, id); held != "no answer no resolution 0" {
-		t.Errorf("a new question holds %s, and its asker follows it in the graph alone", held)
-	}
-	if _, err := database.Pool.Exec(ctx, leftByTheReleaseBefore, id); err != nil {
-		t.Fatal(err)
-	}
 	finds := func(word string) bool {
 		t.Helper()
 		var found bool
@@ -61,9 +41,6 @@ func TestSettleWritesFactsAlone(t *testing.T) {
 		{"another answer", NowReanswered(changed, alice, nil, Given{User: alice.ID, At: given.At}), StateAnswered, "wombat", "porcupine"},
 	} {
 		settleAsk(t, database, id, step.ending)
-		if held := repeatedColumns(t, database, id); held != left {
-			t.Errorf("%s left the columns %s, want them as they were: %s", step.name, held, left)
-		}
 		if stored := storedAsk(t, database, id); stored.State != step.state || *stored.Answer.Text != *step.ending.change.Answer.Text {
 			t.Errorf("%s reads %+v", step.name, stored)
 		}
@@ -80,9 +57,6 @@ func TestSettleWritesFactsAlone(t *testing.T) {
 	}
 
 	closed := seedAsk(t, database, question("Who closes?"))
-	if _, err := database.Pool.Exec(ctx, leftByTheReleaseBefore, closed); err != nil {
-		t.Fatal(err)
-	}
 	for _, step := range []struct {
 		name   string
 		ending Ending
@@ -92,9 +66,6 @@ func TestSettleWritesFactsAlone(t *testing.T) {
 		{"a reopening", NowReopened(alice, followLockAt.Add(time.Hour)), StateOpen},
 	} {
 		settleAsk(t, database, closed, step.ending)
-		if held := repeatedColumns(t, database, closed); held != left {
-			t.Errorf("%s left the columns %s, want them as they were: %s", step.name, held, left)
-		}
 		var state string
 		if err := database.Pool.QueryRow(ctx, `select state from asks where id = $1::text::uuid`, closed).Scan(&state); err != nil {
 			t.Fatal(err)
@@ -114,9 +85,6 @@ func TestSettleWritesFactsAlone(t *testing.T) {
 		changeFollow(t, database, step.name, func(ctx context.Context, x transaction) (Following, error) {
 			return step.change(ctx, x.unsent, x.lock, closed, "reader", alice, followLockAt)
 		})
-		if held := repeatedColumns(t, database, closed); held != left {
-			t.Errorf("%s left the columns %s, want them as they were: %s", step.name, held, left)
-		}
 		if follows, err := FollowsUnchecked(ctx, database.Pool, closed, "reader"); err != nil || follows != step.follows {
 			t.Errorf("after %s the session follows the question: %t, %v", step.name, follows, err)
 		}
