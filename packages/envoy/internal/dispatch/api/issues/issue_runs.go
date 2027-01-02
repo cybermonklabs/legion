@@ -102,9 +102,6 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
 			return err
 		}
-		if viewer, _ := core.ViewerFrom(ctx); viewer.Restricted {
-			return nil
-		}
 		return s.readFullMemberParts(ctx, tx, &read, at, conversations)
 	})
 	return read, err
@@ -203,7 +200,7 @@ func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, posit
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded && !run.OfItsStep {
-			runs = append(runs, madeRun{run: IssueRun{StepRecord: run.StepRecord, Summary: run.Summary}, made: *run.StartedAt, undated: run.Undated})
+			runs = append(runs, madeRun{run: IssueRun{StepRecord: run.StepRecord}, made: *run.StartedAt, undated: run.Undated})
 		}
 	}
 	slices.SortFunc(runs, func(left, right madeRun) int {

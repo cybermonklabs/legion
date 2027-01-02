@@ -261,7 +261,6 @@ var undatedNativeMembers = map[string]func(nativeRunUnknowns) bool{
 	"rating":        nativeRunUnknowns.ofReport,
 	"rating_reason": nativeRunUnknowns.ofReport,
 	"report":        nativeRunUnknowns.ofReport,
-	"summary":       nativeRunUnknowns.ofReport,
 	"result": func(unknown nativeRunUnknowns) bool {
 		return unknown.latestLaunch || unknown.report || unknown.result
 	},
