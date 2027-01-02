@@ -13,7 +13,6 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -156,10 +155,6 @@ func (r *runner) again(update acpclient.Update) bool {
 }
 
 func sentAs(again acp.SessionNotification) string {
-	var id string
-	if again.Meta.Get(legionacp.KeyMessageID, &id) == nil && id != "" {
-		return id
-	}
 	return string(*again.Update.UserMessageChunk.MessageId)
 }
 
