@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "ownerrule",
-    srcs = ["ownerrule.go"],
+    srcs = [
+        "ownerrule.go",
+        "tokens.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule",
     visibility = ["//packages/envoy:__subpackages__"],
 )
