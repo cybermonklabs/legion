@@ -3058,19 +3058,23 @@ func TestARecordDoesNotAcceptItsBytesUnderAnotherName(t *testing.T) {
 // TestTheRecordsCheckNamesEachRecordThatNoLongerApplies runs checkRecords, the check the release
 // wrapper runs before it skips a candidate that adds no migration, against a previous release and a
 // candidate. A pull request's static check refuses a record whose file the candidate lacks, whose file
-// at the candidate differs from the recorded bytes, or whose file the previous release already has.
-// A release of main refuses the first two, and names the third in a ::warning:: line and passes, since
-// no later release of main reads that record. The error holds each refusal of the case and no other,
-// each names the record and says what to do, and the output holds no other workflow command. In each
-// case with a refusal the test then deletes the record, as the refusal says, and both checks pass with
-// no warning. Any other build passes in each case.
+// at the candidate differs from the recorded bytes where the previous release lacks the file, or whose
+// file the previous release already has. A release of main refuses the first two, and names the third
+// in a ::warning:: line and passes, since no later release of main reads that record. The error holds
+// each refusal of the case and no other, and the output holds no other workflow command. Each refusal
+// names the record and says what to do: delete the record, or, for changed bytes, audit them and set
+// the record's SHA-256 to theirs. The test then does what the static check's refusals say, and both
+// records checks pass with no warning, and the whole check of a pull request passes. Any other build
+// passes in each case.
 func TestTheRecordsCheckNamesEachRecordThatNoLongerApplies(t *testing.T) {
 	edited := strings.Replace(probeSQL, ";\n", "; ", 1)
-	const remedy = ": delete the record from packages/daemon/cmd/migration-rollback-check/accepted.go"
+	const remedy = ": delete the record from " + recordsFile
 	const lacks = "record 20990101000000 names " + recordedProbe + ", which candidate <candidate> does not have as a regular file" + remedy
 	const stale = "record 20990101000000 names " + recordedProbe + ", which previous release HEAD~1 (<previous>) already has" + remedy
 	differs := "record 20990101000000 names " + recordedProbe + ", whose SHA-256 at candidate <candidate> is " + fileSum(edited) +
-		", not the record's " + fileSum(probeSQL) + remedy
+		", not the record's " + fileSum(probeSQL) + ", and previous release HEAD~1 (<previous>) lacks it: audit the migration at these bytes" +
+		" against that release and, if the audit accepts them, set the record's fileSHA256 to " + fileSum(edited) + " and list <previous> in its previous in " + recordsFile
+	audit := regexp.MustCompile("set the record's fileSHA256 to ([0-9a-f]{64}) and list ([0-9a-f]+) in its previous in " + regexp.QuoteMeta(recordsFile) + "$")
 	reader := fixtureFiles(claimsReader)
 	recorded := func(file fixtureFile) map[string]fixtureFile { return map[string]fixtureFile{recordedProbe: file} }
 	for _, tc := range []struct {
@@ -3089,7 +3093,7 @@ func TestTheRecordsCheckNamesEachRecordThatNoLongerApplies(t *testing.T) {
 		{"the previous release has the recorded file with one changed byte", recorded(fixtureFile{content: edited}),
 			recorded(fixtureFile{content: probeSQL}), nil, true},
 		{"the candidate changes one byte of the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
-			recorded(fixtureFile{content: edited}), []string{differs}, true},
+			recorded(fixtureFile{content: edited}), nil, true},
 		{"the candidate deletes the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
 			recorded(fixtureFile{removed: true}), []string{lacks}, true},
 		{"the candidate deletes the recorded file that the previous release has with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}),
@@ -3139,14 +3143,30 @@ func TestTheRecordsCheckNamesEachRecordThatNoLongerApplies(t *testing.T) {
 			if out, _, err := records(recordsUnchecked); err != nil || !strings.Contains(out, "candidate "+commitAt(t, "HEAD")+" is not a release of main") {
 				t.Errorf("checkRecords for another build = %v, %q; want nil and that it is not a release of main", err, out)
 			}
-			if len(static) == 0 {
-				return
+			if _, _, err := records(recordsOfAStaticCheck); err != nil {
+				var kept []acceptedMigration
+				for _, refusal := range strings.Split(err.Error(), "\n") {
+					if strings.HasSuffix(refusal, remedy) {
+						continue
+					}
+					audited := audit.FindStringSubmatch(refusal)
+					if audited == nil {
+						t.Fatalf("refusal %q says neither to delete the record nor to set its SHA-256", refusal)
+					}
+					record := probeRecord(probeSQL, audited[2])
+					record.fileSHA256 = audited[1]
+					kept = append(kept, record)
+				}
+				useRecords(t, kept...)
 			}
-			useRecords(t)
 			for _, run := range []recordsRun{recordsOfAStaticCheck, recordsOfARelease} {
 				if _, commands, err := records(run); err != nil || commands != "" {
-					t.Errorf("checkRecords (%d) once the record is deleted = %v with the workflow commands %q, want nil and none", run, err, commands)
+					t.Errorf("checkRecords (%d) after the remedy the refusals name = %v with the workflow commands %q, want nil and none", run, err, commands)
 				}
+			}
+			var out strings.Builder
+			if err := check(&out, "HEAD~1", "HEAD", runStatic); err != nil {
+				t.Errorf("check of a pull request after the remedy the refusals name = %v, want nil; output %q", err, out.String())
 			}
 		})
 	}
