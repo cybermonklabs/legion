@@ -1160,6 +1160,29 @@ Each copy that gives out tokens needs the same four values, the same `BROKER_NAT
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
+### A session's own messages
+
+On the new servers a session on `native` can store its messages to agents and to a team's topics itself.
+Without that it sends through the listener.
+The servers' file has the way for it in every stack.
+`BROKER_NATS_SESSION_SENDS` opens it:
+
+| Value | What a session on `native` gets |
+| --- | --- |
+| empty, the default | no right to store a message, and no word of it |
+| `allowed` | the right, at its next sign-in at the new servers |
+| `announced` | the right, and the field `envoy_sends=own` in the answer to its token, which has its program use it |
+
+1. Set `allowed` in every program that answers the new servers.
+2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens.
+   By then each connection of a session has signed in again.
+
+To go back, set `allowed` again, and empty the setting once each session has a new token, which is after 15 minutes.
+A session writes to agents under its own projects and under `_`, which stands for no project.
+To a team's topics it writes only for a full member, and never to those under `notifications.team.program.`.
+A session whose token may not send gets no right.
+Today's servers give no such right, whatever the setting says.
+
 `native` can name only a session whose id is letters, digits, `-`, `_`, `=` and `/`. Any other session
 starts on `legacy` and stays there, whatever the settings say. A move of it to `native` is refused as
 `not_offered`, and the broker does not start where `BROKER_NATS_NATIVE_SESSIONS` names one.

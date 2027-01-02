@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A stack can let the sessions on its new message servers store their own messages to agents and to a
+  team's topics, without the listener's limit on messages a minute. The new setting
+  BROKER_NATS_SESSION_SENDS is empty by default and changes nothing then. With allowed, such a session gets
+  the right at its next sign-in, and with announced the answer to its token says so too. Set allowed in
+  every program that answers the new servers, and ten minutes later announced in the brokers that give out
+  tokens. Servers that already run with accounts need a restart onto the new file first.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-7055

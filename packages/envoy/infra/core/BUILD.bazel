@@ -21,6 +21,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_role_service_live_test.go
 # gazelle:exclude layout_role_storage_live_test.go
 # gazelle:exclude layout_session_move_live_test.go
+# gazelle:exclude layout_session_sends_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude layout_wake_advisories_live_test.go
 # gazelle:exclude live_containment_test.go
@@ -323,6 +324,7 @@ _LAYOUTLIVE_PARTS = {
         "TestAProgramAloneHearsItsMailAndAnswersAtNative",
         "TestAReportNamesWhoMadeTheChange",
         "TestASessionHearsOnlyItsMailAtNative",
+        "TestASessionStoresItsOwnMessagesAtNative",
         "TestEachProgramReachesItsStoresAtNative",
         "TestTheReadServiceAnswersTheMoveToolAtNative",
     ],
@@ -365,6 +367,7 @@ go_test(
         "layout_role_service_live_test.go",
         "layout_role_storage_live_test.go",
         "layout_session_move_live_test.go",
+        "layout_session_sends_live_test.go",
         "layout_todays_operations_live_test.go",
         "layout_wake_advisories_live_test.go",
         "live_containment_test.go",

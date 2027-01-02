@@ -167,6 +167,56 @@ func nativeCall(entry, stream string) (subject, operation, consumer string, ok b
 	return strings.Join(tokens, "."), apiOperation(entry), consumer, true
 }
 
+// What a program of today may send to a protected family or a lane of Legion's still lands in its store, but for the
+// lanes that only the old way of delivery has. Those stop in the programs' account, also for a login that may
+// publish everything there, as a subject does that nobody declared.
+func TestWhatTheProgramsStillSendLandsInItsStoreAtNative(t *testing.T) {
+	t.Parallel()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	writer := everythingIn(l.Place(natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}))
+	users, admins := []*rigStatic{writer}, map[string]*rigStatic{}
+	for _, account := range reviewed.Native().Accounts {
+		if len(account.Stores) > 0 {
+			admins[account.Name] = everythingIn(account.Name)
+			users = append(users, admins[account.Name])
+		}
+	}
+	r := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), users...))
+	stores := map[string]jetstream.Stream{}
+	for _, account := range reviewed.Native().Accounts {
+		for _, store := range account.Stores {
+			stream := createIn(t, static(t, r.url, admins[account.Name].name, admins[account.Name].seed).Conn, store.Stream, store.Subjects...)
+			for _, subject := range store.Subjects {
+				stores[subject] = stream
+			}
+		}
+	}
+	storeOf := func(family string) jetstream.Stream {
+		for subject, stream := range stores {
+			if bus.SubjectContains(subject, family) {
+				return stream
+			}
+		}
+		t.Fatalf("no store takes %s", family)
+		return nil
+	}
+	sending := static(t, r.url, writer.name, writer.seed)
+	gone := []string{}
+	for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
+		t.Run(family, func(t *testing.T) {
+			if slices.Contains(gone, family) {
+				requireNotStored(t, sending.Conn, storeOf(family), instance(family))
+				return
+			}
+			requireStored(t, sending.Conn, storeOf(family), instance(family))
+		})
+	}
+	for _, undeclared := range []string{"notifications.legion.p1.undeclared", "notifications.envoy.kept.zz.x", bus.KeptExpiredSubjectPrefix + "p1.s1"} {
+		t.Run(undeclared, func(t *testing.T) { requireNotStored(t, sending.Conn, stores["notifications.agent.>"], undeclared) })
+	}
+}
+
 // Each call that a program's right allows on a store of the new servers gets one answer, with no error, from
 // that store, and a call for the next copies gets each copy that it asks for. A call on a store that stands on
 // other servers gets none.
