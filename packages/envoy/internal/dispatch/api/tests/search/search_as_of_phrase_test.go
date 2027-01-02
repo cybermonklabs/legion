@@ -228,8 +228,8 @@ func TestASearchAtACutAnswersTheSameByTheWordPairs(t *testing.T) {
 		"The west gate, north of here.",
 		"Knock knock at the door.",
 		"Knock at the door, then knock.",
-		"The rusty hinge squeaks.",
-		"A gilded compass.",
+		"Listen, the rusty hinge squeaks.",
+		"Bring a gilded compass.",
 		"landing " + strings.Repeat("ferry ", 300) + "landing",
 	} {
 		w.Comment(t, body)
