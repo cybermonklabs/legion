@@ -1,0 +1,13 @@
+arm	case	test	expected	terminal	named_assertion	first_diagnostic	problem
+untouched	readable-sibling-same-tree	TestCopiesProofReadableOperations/readable-sibling-same-tree	pass	pass			
+untouched	readable-sibling-different-tree	TestCopiesProofReadableOperations/readable-sibling-different-tree	pass	pass			
+untouched	race-before-join	TestCopiesProofReadableOperations/race-before-join	pass	pass			
+untouched	race-after-join	TestCopiesProofReadableOperations/race-after-join	pass	pass			
+untouched	kill-before-edit	TestCopiesProofReadableOperations/kill-before-edit	pass	pass			
+untouched	kill-after-edit	TestCopiesProofReadableOperations/kill-after-edit	pass	pass			
+untouched	kill-after-join	TestCopiesProofReadableOperations/kill-after-join	pass	pass			
+untouched	kill-after-restore	TestCopiesProofReadableOperations/kill-after-restore	pass	pass			
+untouched	kill-after-import	TestCopiesProofReadableOperations/kill-after-import	pass	pass			
+untouched	same-tree-own-push	TestCopiesProofOwnPushDoesNotSnapshot	pass	pass			
+omit-restore	readable-sibling-different-tree	TestCopiesProofReadableOperations/readable-sibling-different-tree	fail	fail	v13_operations_test.go:102: the shared bookmark before recovery Git import points at map[legion/parent:[conflict] legion/stale:[939c79d91107c02a989cd86a758255fd0d0d0946]], want the single target map[legion/parent:[06e6909c4fd0fced371314fc9cd6b3e015a959bc] legion/stale:[]]; the deleted bookmark must stay deleted	v13_operations_test.go:102: the shared bookmark before recovery Git import points at map[legion/parent:[conflict] legion/stale:[939c79d91107c02a989cd86a758255fd0d0d0946]], want the single target map[legion/parent:[06e6909c4fd0fced371314fc9cd6b3e015a959bc] legion/stale:[]]; the deleted bookmark must stay deleted	
+unanchored-restore	race-after-join	TestCopiesProofReadableOperations/race-after-join	fail	fail	"v13_operations_test.go:32: after concurrent commit, the concurrent bookmark points at """", commit made was d2036ce754eb622fb8fff4f26a97abfdfc1a749b"	"v13_operations_test.go:32: after concurrent commit, the concurrent bookmark points at """", commit made was d2036ce754eb622fb8fff4f26a97abfdfc1a749b"	
