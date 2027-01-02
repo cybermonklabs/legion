@@ -326,9 +326,9 @@ func TestAServersTwoPoolsHoldTheSharedPoolTogether(t *testing.T) {
 		sizes           PoolSizes
 		request, system int32
 	}{
-		{"default", roles.All, PoolSizes{}, 8, 34},
-		{"default", api, PoolSizes{}, 8, 40},
-		{"default", rooms, PoolSizes{}, 8, 40},
+		{"default", roles.All, PoolSizes{}, 16, 26},
+		{"default", api, PoolSizes{}, 16, 32},
+		{"default", rooms, PoolSizes{}, 16, 32},
 		{"default", worker, PoolSizes{}, 2, 40},
 		{"smallest", roles.All, PoolSizes{Shared: new(11)}, 2, 3},
 		{"smallest", api, PoolSizes{Shared: new(5)}, 2, 3},
@@ -358,14 +358,14 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 		set                     roles.Set
 		shared, request, system int
 	}{
-		{roles.All, 48, 8, 34},
-		{rolestest.Of(roles.API, roles.Rooms), 48, 8, 40},
-		{rolestest.Of(roles.Rooms), 48, 8, 40},
-		{rolestest.Of(roles.API, roles.Rooms), 11, 8, 3},
-		{rolestest.Of(roles.API, roles.Rooms), 10, 7, 3},
+		{roles.All, 48, 16, 26},
+		{rolestest.Of(roles.API, roles.Rooms), 48, 16, 32},
+		{rolestest.Of(roles.Rooms), 48, 16, 32},
+		{rolestest.Of(roles.API, roles.Rooms), 19, 16, 3},
+		{rolestest.Of(roles.API, roles.Rooms), 18, 15, 3},
 		{rolestest.Of(roles.API, roles.Rooms), 5, 2, 3},
-		{rolestest.Of(roles.API, roles.Worker), 102, 8, 88},
-		{roles.All, 17, 8, 3},
+		{rolestest.Of(roles.API, roles.Worker), 102, 16, 80},
+		{roles.All, 25, 16, 3},
 		{roles.All, 11, 2, 3},
 		{rolestest.Of(roles.Worker), 48, 2, 40},
 		{rolestest.Of(roles.Worker), 12, 2, 4},

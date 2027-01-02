@@ -673,7 +673,7 @@ A rule that read those tables itself would take a hidden post for the end of the
 `access.ConversationFirstSQL` and `access.SessionOfAnotherPersonSQL` call them, and each later route that judges a conversation asks there.
 
 The two pools divide the shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so the request pool adds no connection to a process.
-`divideShared` gives the request pool 8 connections where the roles include `api` or `rooms`, fewer in a shared pool of less than 11, and 2 in any other process, and the system pool the rest.
+`divideShared` gives the request pool 16 connections where the roles include `api` or `rooms`, fewer in a shared pool of less than 19, and 2 in any other process, and the system pool the rest.
 A server opens its store `WithSystemPart`.
 A command opens no request pool, so its system pool is the whole shared pool.
 Check each size against the part that it bounds.

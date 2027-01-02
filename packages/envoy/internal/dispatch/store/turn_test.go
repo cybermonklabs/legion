@@ -128,7 +128,7 @@ func (p *turnProcess) requireNobodyLeft() {
 	testwait.Eventually(p.t, "every writer of "+p.name+" to leave the queue", func() bool {
 		p.pool.turns.mu.Lock()
 		defer p.pool.turns.mu.Unlock()
-		return len(p.pool.turns.byLock) == 0 && len(p.pool.turns.loads) == 0 && p.pool.turns.places == 0
+		return len(p.pool.turns.byLock) == 0 && len(p.pool.turns.loads) == 0 && p.pool.turns.places == 0 && p.pool.turns.onRequests == 0
 	})
 }
 
@@ -1206,6 +1206,67 @@ func TestWritersInLineLeaveThePoolAConnection(t *testing.T) {
 			t.Errorf("a pool of %d connections has %d places, want %d", connections, got, places)
 		}
 	}
+	for connections, places := range map[int32]int{1: 1, 2: 1, 3: 1, 15: 7, 16: 8} {
+		if got := requestPlacesOf(connections).most; got != places {
+			t.Errorf("a request pool of %d connections has %d places, want %d", connections, got, places)
+		}
+	}
+}
+
+// TestWritersInLineLeaveEachPoolConnections has more writers than either pool has connections, each of an issue that
+// another process holds, first on the request pool and then on the system pool too. Both pools still answer a read.
+func TestWritersInLineLeaveEachPoolConnections(t *testing.T) {
+	t.Parallel()
+	const requestConnections, onEach = 6, turnTestPool + 2
+	database, issues := openTestStore(t), turnIssues(2*onEach)
+	server := newTurnProcess(t, database, "turn-two-pools", defaultTurnLimits)
+	request, err := OpenRequestPool(t.Context(), server.pool, requestConnections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testwait.Returns(t, "the connections of the request pool to come back", request.Close) })
+	app := &turnProcess{t: t, name: "the request pool", pool: request}
+	if got := [2]int{request.TurnLimits().Places, server.pool.TurnLimits().Places}; got != [2]int{3, 8} {
+		t.Fatalf("the request pool and the system pool have %v places, want 3 and 8", got)
+	}
+	aRequest := func() context.Context { return WithViewer(turnRequestContext(t), Viewer{Person: "carol@example.com"}) }
+	release := holdOutside(t, database, issues...)
+	startEach := func(process *turnProcess, request func() context.Context, issues []Owner) (writers []<-chan turnWriteResult) {
+		for _, issue := range issues {
+			writers = append(writers, process.start(request(), "the writer of "+issue.Key+" on "+process.name, lockEach(issue)))
+		}
+		return writers
+	}
+	requireReads := func(what string, inLine int, issues []Owner) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("%d writers in line and each other writer to have tried, %s", inLine, what), func() (int, bool) {
+			waiting := 0
+			for _, issue := range issues {
+				if _, tried := server.stateOf(issue); tried {
+					waiting++
+				}
+			}
+			return server.counts().inLine, waiting == len(issues) && server.counts().inLine == inLine
+		})
+		for name, read := range map[string]func() error{
+			"the request pool": func() error { _, err := request.Exec(aRequest(), `select 1`); return err },
+			"the system pool":  func() error { _, err := server.pool.Exec(t.Context(), `select 1`); return err },
+		} {
+			answered := make(chan error, 1)
+			go func() { answered <- read() }()
+			if err := testwait.Receive(t, "a read on "+name+" "+what, answered); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	onRequests := startEach(app, aRequest, issues[:onEach])
+	requireReads("beside the waiting writers of the request pool", 3, issues[:onEach])
+	onSystem := startEach(server, func() context.Context { return turnRequestContext(t) }, issues[onEach:])
+	requireReads("beside the waiting writers of both pools", 3+8, issues)
+	release()
+	commitEach(t, app, onRequests)
+	commitEach(t, server, onSystem)
+	server.requireNobodyLeft()
 }
 
 func TestSharedWritersOfAnOwnerWorkBesideEachOther(t *testing.T) {

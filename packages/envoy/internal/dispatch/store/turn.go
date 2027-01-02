@@ -236,7 +236,18 @@ func (r *turnRequest) waitWithin(limit time.Duration) time.Duration {
 func (p *Pool) TurnLimits() TurnLimits {
 	p.turns.mu.Lock()
 	defer p.turns.mu.Unlock()
-	return p.turns.limits
+	limits := p.turns.limits
+	if p.request != nil {
+		limits.Places = p.request.places.most
+	}
+	return limits
+}
+
+func (p *Pool) requestPlaces(ctx context.Context) *requestPlaces {
+	if carried, _ := ctx.Value(scopeKey{}).(*scope); p.request == nil || carried != nil && carried.system {
+		return nil
+	}
+	return p.request.places
 }
 
 // BeginInTurn opens the transaction of a write once the write has its turn, and answers it holding
@@ -254,10 +265,10 @@ func (p *Pool) TurnLimits() TurnLimits {
 // Writers of one process go in the order in which they came, those of a request pool and of its
 // system pool in one order. A writer waits for each earlier one that needs a lock of its own, and
 // for each that is at work on one. Only when no writer of this process stands before it and another
-// process has the lock does it wait in Postgres, as one of TurnLimits.Places writers. While these
-// places are taken, it tries again after pauses that grow to 200 ms, and the writer that has waited
-// longest gets a place as soon as one is free. When the busy lock is a row's, it tries again every 10
-// to 30 ms. A step of the
+// process has the lock does it wait in Postgres, as one of TurnLimits.Places writers of the pool whose
+// connection it has. While these places are taken, it tries again after pauses that grow to 200 ms, and
+// the writer of that pool that has waited longest gets a place as soon as one is free. When the busy
+// lock is a row's, it tries again every 10 to 30 ms. A step of the
 // server (Pool.InBackground) that waits for one of its locks can go before a try that comes after a
 // busy row. In Postgres it waits for issue trees, then documents, then issues, then projects, for the owners that the
 // opening asks for in one call where the first kind of them stands, and for each other lock where the
@@ -338,6 +349,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	} else {
 		w.turn = w.queue.join(w.request, kept, w.load)
 	}
+	w.queue.standsOn(w.turn, w.pool.requestPlaces(ctx))
 	granted := false
 	defer func() {
 		took := time.Since(w.started)

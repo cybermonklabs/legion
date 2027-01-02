@@ -145,6 +145,7 @@ const (
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
 	pullRequestHeadIdentityPrefix      = "pull-request-head-identity:"
 	PullRequestHeadIdentityAdvisoryKey = `hashtextextended('` + pullRequestHeadIdentityPrefix + `' || $1::text, 0)`
+	PushWaitsAdvisoryKey               = `hashtextextended('dispatch:push-waits', 0)`
 
 	pullRequestHeadIdentitiesSQL = `
 	select pg_advisory_xact_lock(key)
@@ -194,7 +195,7 @@ const (
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
-	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
+	pushWaitsSQL                  = `select pg_advisory_xact_lock(` + PushWaitsAdvisoryKey + `)`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`

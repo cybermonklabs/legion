@@ -20,51 +20,56 @@ type Subscription struct {
 
 const subscriptionLimit = 20
 
-// LockWaits orders the sender's comparison and the enrollment snapshot. Both transactions
-// use read committed so their reads see the preceding holder's writes.
+// LockWaits orders the sender's comparison and the enrollment snapshot, for which Put takes the same
+// lock in its turn. Both transactions use read committed so their reads see the preceding holder's
+// writes.
 func LockWaits(ctx context.Context, tx pgx.Tx) error {
 	_, err := advisorystore.LockPushWaits().Exec(ctx, tx)
 	return err
 }
 
 func lockPerson(ctx context.Context, tx pgx.Tx, login string) error {
-	return store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for no key update`, login)
+	_, err := store.LockRows(ctx, tx, `select 1 from people where email = $1 for no key update`, login)
+	return err
 }
 
 type ReadWaitingIDs func(context.Context, store.Queryer, string, time.Time) ([]string, error)
 
-// Put changes the endpoint's owner, its deliveries and the caller's subscription set atomically.
-func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin string, formerOrigins []string, waitingIDs ReadWaitingIDs) error {
-	beginner, ok := q.(interface {
-		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+// Put changes the endpoint's owner, its deliveries and the caller's subscription set atomically. It
+// waits for its locks in its turn (store.Pool.BeginInTurn), since each enrollment of every person
+// takes the lock of the push waits.
+func Put(ctx context.Context, pool *store.Pool, s Subscription, canonicalOrigin string, formerOrigins []string, waitingIDs ReadWaitingIDs) error {
+	tx, err := pool.BeginInTurnAt(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: advisorystore.PushWaitsAdvisoryKey}); err != nil {
+			return err
+		}
+		return lockPerson(ctx, tx, s.Login)
 	})
-	if !ok {
-		return errors.New("storing a push subscription requires a transaction")
+	if err == nil {
+		defer func() { _ = store.Rollback(ctx, tx) }()
+		if err = put(ctx, tx, s, canonicalOrigin, formerOrigins, waitingIDs); err == nil {
+			err = tx.Commit(ctx)
+		}
 	}
-	err := pgx.BeginTxFunc(ctx, beginner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := LockWaits(ctx, tx); err != nil {
-			return err
-		}
-		if err := lockPerson(ctx, tx, s.Login); err != nil {
-			return err
-		}
-		var alreadyEnrolled, stored bool
-		if err := store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) (err error) {
-			alreadyEnrolled, stored, err = storeSubscription(ctx, tx, s)
-			return err
-		}); err != nil || !stored {
-			return err
-		}
-		if !alreadyEnrolled {
-			if err := seedWaits(ctx, tx, s.Login, waitingIDs); err != nil {
-				return err
-			}
-		}
-		return store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) error {
-			return deleteReplaced(ctx, tx, s, canonicalOrigin, formerOrigins)
-		})
-	})
 	return subscriptionDBError(ctx, "store the push subscription", err)
+}
+
+func put(ctx context.Context, tx pgx.Tx, s Subscription, canonicalOrigin string, formerOrigins []string, waitingIDs ReadWaitingIDs) error {
+	var alreadyEnrolled, stored bool
+	if err := store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) (err error) {
+		alreadyEnrolled, stored, err = storeSubscription(ctx, tx, s)
+		return err
+	}); err != nil || !stored {
+		return err
+	}
+	if !alreadyEnrolled {
+		if err := seedWaits(ctx, tx, s.Login, waitingIDs); err != nil {
+			return err
+		}
+	}
+	return store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) error {
+		return deleteReplaced(ctx, tx, s, canonicalOrigin, formerOrigins)
+	})
 }
 
 func storeSubscription(ctx context.Context, tx pgx.Tx, s Subscription) (alreadyEnrolled, stored bool, err error) {

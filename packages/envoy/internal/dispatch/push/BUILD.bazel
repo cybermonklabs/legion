@@ -40,6 +40,7 @@ go_test(
         "late_holder_test.go",
         "recipient_test.go",
         "sender_test.go",
+        "turn_on_test.go",
     ],
     deadline = 60,
     embed = [":push"],

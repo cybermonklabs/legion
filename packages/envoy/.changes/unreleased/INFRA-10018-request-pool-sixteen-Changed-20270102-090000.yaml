@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A Dispatch process whose roles include `api` or `rooms` gives its request pool 16 connections of its
+  shared pool, from 8, and the system pool has 8 fewer. The process opens as many connections as before,
+  or 8 fewer where it opens no request pool, because it cannot use the database roles of requests.
+  `DISPATCH_MEANING_SLOTS` (`meaningSlots`) may be at most a fifth of the system pool, so with the default
+  pool size at most 6, or 5 where the process also runs `worker`. A server that sets more refuses to start.
+  Before the update, lower the slots, or raise `DISPATCH_POOL_SIZE_SHARED` to at least 16 more than five
+  times the slots, and another 6 where the process also runs `worker`: 36 or 42 for 4 slots.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10018

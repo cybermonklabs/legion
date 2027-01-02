@@ -65,7 +65,7 @@ type Pool struct {
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
 	idleSessionEnded func(EndedSession)
-	tracing          poolTracing
+	tracing          *poolTracing
 	cancels          *poolCancels
 	mu               sync.Mutex
 	rooms            *pgxpool.Pool
@@ -469,7 +469,7 @@ const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - Document
 
 const workerSharedPoolSize = sharedPoolSize - IndexBuildConnections
 
-const requestPartSize = 8
+const requestPartSize = 16
 
 // sharedPartFloor is the fewest connections of each part of a shared pool.
 const sharedPartFloor = 2
@@ -603,13 +603,14 @@ func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 // ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
 // sitting idle in a transaction (WithIdleSessionEnded) and counts the cancels of its statements (StatementCancels) under
-// name, and reports its acquires (WithAcquireWaits) under the name its gauges carry.
+// name, and reports its acquires (WithAcquireWaits) under the name its gauges carry. A request's line counts its waits for
+// the request pool and the system pool by that name.
 func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
 	config := p.pool.Config()
 	if p.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
 	}
-	if p.tracing.waits != nil {
+	if p.tracing != nil {
 		config.ConnConfig.Tracer = p.tracing.named(name)
 	}
 	if p.cancels != nil {

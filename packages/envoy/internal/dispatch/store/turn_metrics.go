@@ -51,7 +51,7 @@ func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 		longest: registry.NewFixedGauge("envoy_dispatch_owner_turn_longest_wait_seconds",
 			"The longest wait for a turn since this process started, by writer.", writers),
 		places: registry.NewFixedGauge("envoy_dispatch_owner_turn_places_in_use",
-			"Writers that wait in Postgres for a lock of another process, each with a connection."),
+			"Writers that wait in Postgres for a lock of another process, each with a connection of the request pool or the system pool."),
 		most: map[string]time.Duration{},
 		holdsEnded: registry.NewFixedCounter("envoy_dispatch_background_holds_ended_total",
 			"Steps of the server that were stopped because they kept their locks for as long as they may, by step.", steps),

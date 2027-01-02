@@ -166,7 +166,9 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 			adds.Go(func() {
 				timing := TimingOf(r.Context())
 				timing.AddDatabase(1500*time.Microsecond, 2)
-				timing.AddPoolWait(1250 * time.Microsecond)
+				timing.AddPoolWait(RequestPart, 750*time.Microsecond)
+				timing.AddPoolWait(SystemPart, 375*time.Microsecond)
+				timing.AddPoolWait(NoPart, 125*time.Microsecond)
 				timing.AddRosterWait(750 * time.Microsecond)
 				timing.AddHorizonWait(250 * time.Microsecond)
 				timing.AddAccessCheck(500 * time.Microsecond)
@@ -183,7 +185,7 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	if read, want := accesslogtest.Timings(t, got), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
-	carries(t, got, "horizon_wait_ms=2", "access_check_ms=4", "access_check_ns=4000000")
+	carries(t, got, "horizon_wait_ms=2", "access_check_ms=4", "access_check_ns=4000000", "request_pool_wait_ms=6", "system_pool_wait_ms=3")
 }
 
 type unwrapping struct{ http.ResponseWriter }
