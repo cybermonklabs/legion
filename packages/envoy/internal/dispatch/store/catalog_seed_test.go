@@ -68,6 +68,7 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"later_result_id": "'00000000-0000-4000-8000-000000000001'"},
 		},
 	},
+	"check_results.check_revision":   {literal: "null"},
 	"check_results.commit_sha":       {literal: seedCommitSHA},
 	"check_results.role":             {literal: "'tester'"},
 	"check_state_sets.head_sha":      {literal: seedCommitSHA},

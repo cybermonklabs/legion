@@ -65,7 +65,7 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueChecksV2Query](r)
-	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
+	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true, CheckNodes: true}
 	if query.Check != nil {
 		view.Check = *query.Check
 		if view.Standing || view.Check == "" {

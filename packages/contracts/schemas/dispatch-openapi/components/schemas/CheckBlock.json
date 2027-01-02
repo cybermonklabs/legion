@@ -75,6 +75,11 @@
         "null"
       ]
     },
+    "revision": {
+      "description": "The revision of a check node's accepted version, the words its results are recorded against: what a settled node holds, or, while a change waits for a person, what it held when last settled. Absent on a check block.",
+      "format": "int64",
+      "type": "integer"
+    },
     "run": {
       "type": "string"
     },
@@ -85,6 +90,14 @@
       "type": "array"
     },
     "sha256": {
+      "type": "string"
+    },
+    "state": {
+      "description": "A check node's state: settled, or proposed while a change waits for a person. Absent on a check block.",
+      "enum": [
+        "proposed",
+        "settled"
+      ],
       "type": "string"
     },
     "subject": {

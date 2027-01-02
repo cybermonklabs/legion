@@ -27,6 +27,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Sight:      routing.SightPath,
 	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
+		"After them come the proposed and settled check nodes of the issue's conversation tree, in the order they were made, each in its accepted version (while a change to a settled node waits for a person, the version last settled): block_id and ref its address dispatch://check/<id>, artifact_id empty, version 0, sha256 the digest of its words, state and revision, serves the addresses of the requirement nodes it serves, and results those recorded against the node and against each check block the conversion moved to it (moved_to) that no document holds now, each once; an issue with no Verification document lists them too, and a read at a cut lists none. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
@@ -36,7 +37,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
 		"exclude=results returns empty result lists and keeps the check verdicts, deciding result IDs and comparison bases. Use it without results or check. " +
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +
-		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document. Give at most one of results or check. " +
+		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document; check=dispatch://check/<id> (any case) does the same for a check node of the issue. Give at most one of results or check. " +
 		"With results=standing, comparisons=none omits the list of comparison bases and per-subject evidence, without changing the overall result. " +
 		"The check's text keeps bare URLs, autolinks and dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +

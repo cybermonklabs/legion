@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe results against a check node of an issue's conversation tree:
+  `CheckResult.check_revision`, `CheckBlock` and `CheckV2` `state` and `revision`, and
+  `IssueTreeNode.moved_from`. The `dispatch_result` tool's `check` names a check node's address,
+  `dispatch://check/<id>`, as well as a check block's id. The coverage routes' descriptions name
+  the gaps of the conversation tree that `gaps` now lists.
+time: 2027-01-01T05:52:34Z
+custom:
+    Issue: INFRA-1253

@@ -318,6 +318,9 @@ func unstoredSources(tables []string) []unstoredSource {
 	result := columnValues{"check_artifact_id": unstoredRowID(1), "check_block_id": "b1", "verdict": "pass"}
 	carried := excused(add("check_results", "the pass that it carries", with(result, columnValues{"issue_key": "KXA-1", "commit_sha": "c2", "carried_from": "c1", "event_seq": 20}), "check_results"), "the server reads the earlier pass before it stores the copy")
 	carried.source.values = with(result, columnValues{"id": unstoredID, "issue_key": "KXB-1", "commit_sha": "c1", "event_seq": 10})
+	nodeResult := columnValues{"check_block_id": "dispatch://check/9c000000-0000-4000-8000-0000000000c1", "verdict": "pass"}
+	nodeCarried := excused(add("check_results", "the node's pass that it carries", with(nodeResult, columnValues{"issue_key": "KXA-1", "commit_sha": "c2", "carried_from": "c1", "event_seq": 20}), "check_results"), "the server reads the earlier pass before it stores the copy")
+	nodeCarried.source.values = with(nodeResult, columnValues{"id": unstoredID, "issue_key": "KXB-1", "commit_sha": "c1", "event_seq": 10})
 	filing := homesOf["issue_filings"]
 	add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues")
 	add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues")

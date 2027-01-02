@@ -11,7 +11,7 @@ var _ = declareTool(3200, DispatchTool{
 	Arguments: []ToolField{
 		{Name: "issue", Kind: ToolFieldString, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 		{Name: "project", Kind: ToolFieldString, Description: "Project key for a CI job's result, for example ACME."},
-		{Name: "check", Kind: ToolFieldString, Description: "For an issue, use the check block ID from its Verification document or an ancestor's. Use dispatch://KEY/artifact/verification-md#b-<id> if the ID is ambiguous. For a project, use the check ID from the spec files."},
+		{Name: "check", Kind: ToolFieldString, Description: "For an issue, use the check block ID from its Verification document or an ancestor's. Use dispatch://KEY/artifact/verification-md#b-<id> if the ID is ambiguous. For a check node of the issue's conversation tree or an ancestor's, use its address, dispatch://check/<id>. For a project, use the check ID from the spec files."},
 		{Name: "role", Kind: ToolFieldString, Description: "Omit this argument. The command ignores it and prints a warning.", Max: new(float64(32))},
 		{Name: "verdict", Kind: ToolFieldEnum, Description: "Use pass or fail. A project CI job can use could_not_run if the check did not finish.", Values: []string{"pass", "fail", "could_not_run"}},
 		{Name: "commit", Kind: ToolFieldString, Description: "The commit to record the result at: 40 lowercase hex characters, or 64 for a SHA-256 repository."},

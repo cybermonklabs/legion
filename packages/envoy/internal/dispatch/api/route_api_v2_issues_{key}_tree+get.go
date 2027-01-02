@@ -53,7 +53,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A comment or message that was deleted carries state deleted, no text, deleted_by and deleted_at while something listed stands under it, " +
 			"and is not listed with nothing under it. " +
 			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
-			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
+			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. A requirement or check the conversion made from blocks of documents carries moved_from, the references (dispatch://<issue>/artifact/<slug>#b-<block id>) of the blocks whose moved_to chain reaches it and that no document holds now, each in a document the reader sees. A check's standing is in GET /api/v2/issues/{key}/checks, whose ref is the check's address, dispatch://check/<id>. " +
 			"A comment that is not deleted, and an open ask but an approval request, carries words_revision, the revision of its words: " +
 			"send it in the PATCH that edits them, and the edit is refused where they changed since. " +
 			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +

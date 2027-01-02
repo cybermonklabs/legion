@@ -147,6 +147,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "platform stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes$", desc: "platform stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes/", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "platform stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "platform stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "platform stands below issues"}
@@ -325,6 +327,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "access stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes$", desc: "access stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes/", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "access stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "access stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "access stands below issues"}
@@ -482,6 +486,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "github stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes$", desc: "github stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes/", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "github stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "github stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "github stands below issues"}
@@ -621,6 +627,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "search stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes$", desc: "search stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes/", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements$", desc: "search stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements/", desc: "search stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "search stands below inbox"}
@@ -885,6 +893,7 @@ linters:
           files:
             - "**/internal/dispatch/refs/refsindex/**"
             - "**/internal/dispatch/treelocks/**"
+            - "**/internal/dispatch/checknodes/**"
             - "**/internal/dispatch/graphcensus/**_test.go"
             - "**/internal/dispatch/graphstore/**_test.go"
             - "**/internal/dispatch/pmdoc/schemanodes/**_test.go"
@@ -1265,6 +1274,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes$", desc: "asks/rows stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "asks/rows stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "asks/rows stands below issues"}
@@ -2520,6 +2531,7 @@ linters:
             - "!**/internal/dispatch/agreements/**"
             - "!**/internal/dispatch/inbox/threads/**"
             - "!**/internal/dispatch/treelocks/**"
+            - "!**/internal/dispatch/checknodes/**"
             - "!**/internal/dispatch/boardrank/**"
             - "!**/internal/dispatch/deliveryrank/**"
             - "!**/internal/dispatch/issues/**"
@@ -2704,6 +2716,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "a package of no subject stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes$", desc: "a package of no subject stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checknodes/", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "a package of no subject stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "a package of no subject stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "a package of no subject stands below issues"}

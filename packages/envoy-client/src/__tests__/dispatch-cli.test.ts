@@ -1574,6 +1574,18 @@ describe("the dispatch CLI", () => {
     }
   });
 
+  test("dispatch result sends a check node's address as the check", async () => {
+    const address = "dispatch://check/3f0c8a6e-2b1d-4c5e-9f7a-0b1c2d3e4f50";
+    const argv = RESULT_ARGV.map((value) => (value === RESULT_ARGS.check ? address : value));
+    const recorded = await run(argv, omp);
+    expect({ code: recorded.code, stderr: recorded.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(recorded.stdout).toStartWith(`Recorded pass for check ${address} of DSP-1`);
+    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      "POST /api/v2/issues/DSP-1/results",
+    ]);
+    expect(requests[0]?.body).toMatchObject({ check: address });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("dispatch result --dry-run with Dispatch off is refused as the record is", async () => {
     const off = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };

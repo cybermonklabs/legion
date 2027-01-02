@@ -29,6 +29,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
 		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
 		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		nodeCarryKeysMigration:               RowSecurityNodeCarriesSQL,
 	} {
 		sql, err := render()
 		if err != nil {

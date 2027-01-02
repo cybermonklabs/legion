@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -82,6 +83,7 @@ type ResultsView struct {
 	ExcludeResults bool   `json:"-" dispatch:"private"`
 	QueueWriters   bool   `json:"-" dispatch:"private"`
 	EveryResult    bool   `json:"-" dispatch:"private"`
+	CheckNodes     bool   `json:"-" dispatch:"private"`
 	resultBases    bool
 }
 
@@ -120,28 +122,44 @@ func (s *Server) DiscoverIssueChecks(
 		return IssueCheckResults{}, nil, err
 	}
 	body := IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
-	if !held {
+	var nodes []checknodes.Node
+	if !atCut && view.CheckNodes {
+		if nodes, err = checknodes.OfIssue(ctx, s.Deps.Store.Pool, issueKey); err != nil {
+			return IssueCheckResults{}, nil, err
+		}
+	}
+	if !held && len(nodes) == 0 {
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
 	var words *checkWordsAtTheCut
-	if atCut {
+	switch {
+	case !held:
+	case atCut:
 		checks, words, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
+	default:
 		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
+	blocks := make([]string, 0, len(checks))
+	for _, check := range checks {
+		blocks = append(blocks, check.BlockID)
+	}
+	for _, node := range nodes {
+		checks = append(checks, node.Block())
+	}
 	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
 	if narrowed {
 		selected = core.CheckResultSelectWithoutObserved
 	}
-	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
+	filter := checknodes.FilterOf(nodes)
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, blocks, selected, filter)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	retracted, err := LoadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID)
+	retracted, err := loadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID, blocks, filter)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -219,7 +237,11 @@ func (s *Server) DiscoverIssueChecks(
 		}
 	}
 	if view.Check != "" {
-		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.Check })
+		want := view.Check
+		if id, node := checknodes.ParseAddress(want); node {
+			want = checknodes.Address(id)
+		}
+		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == want })
 		if index == -1 {
 			checks = checks[:0]
 		} else {

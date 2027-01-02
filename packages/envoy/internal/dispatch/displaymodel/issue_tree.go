@@ -209,6 +209,7 @@ type IssueTreeNode struct {
 	Revision         string                  `json:"revision,omitempty"`
 	WordsRevision    string                  `json:"words_revision,omitempty"`
 	Serves           []string                `json:"serves,omitempty"`
+	MovedFrom        []string                `json:"moved_from,omitempty" description:"The references of the check or requirement blocks of documents the conversion moved to this requirement or check, dispatch://<issue>/artifact/<slug>#b-<block id>, which no document holds now: each block whose moved_to chain reaches the node. Absent where none did."`
 	InformedBy       []string                `json:"informed_by,omitempty"`
 	On               *IssueTreeOn            `json:"on,omitempty"`
 	Under            string                  `json:"under,omitempty"`

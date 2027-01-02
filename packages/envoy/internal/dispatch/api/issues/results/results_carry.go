@@ -102,7 +102,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	if err != nil {
 		return nil, err
 	}
-	retracted, err := checkkit.LoadCheckResultRetractions(ctx, q, check.ArtifactID)
+	retracted, err := checkkit.LoadRetractionsOfCheck(ctx, q, check.ArtifactID, check.BlockID)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `GET /api/v1/issues/{key}/coverage` and its v2 twin count the requirements of the issue's
+  conversation tree. After the lines of the spec's requirement blocks, `gaps` holds, for each
+  requirement node a person settled, in the order they were made, `dispatch://requirement/<id> has
+  no check` where no check node a person settled serves it, and `dispatch://requirement/<id> has no
+  plan task` where the issue has a plan and no plan task of a document of the issue or of an issue
+  below it names it in `serves`; then `<task id> serves no requirement` for each task of the
+  issue's plan whose `serves` names no requirement block and no requirement node. A proposal raises
+  no line and serves nothing; a requirement or check whose change waits for a person counts as it
+  was settled. An issue whose tree holds a requirement no longer reads `the spec marks no
+  requirements`. `requirements` still lists the spec's blocks alone, and an approval request names
+  none of these lines.
+time: 2027-01-01T10:46:55Z
+custom:
+    Issue: INFRA-1253

@@ -19,6 +19,10 @@
     "check_issue_key": {
       "type": "string"
     },
+    "check_revision": {
+      "description": "The revision of the check node's accepted version the result was recorded against. Absent on a result of a check block.",
+      "type": "integer"
+    },
     "check_sha256": {
       "type": "string"
     },

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -26,12 +27,12 @@ const CheckResultSelect = core.CheckResultColumnsBeforeObserved + `observed` + c
 // LoadCheckResults are the results of a document's checks by check, those that the request may not see included
 // (store.OwnerJudgesChecks). An answer leaves the hidden ones out.
 func LoadCheckResults(ctx context.Context, q store.Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
-	return loadCheckResults(ctx, q, artifactID, CheckResultSelect)
+	return loadCheckResults(ctx, q, artifactID, nil, CheckResultSelect, checknodes.Filter{})
 }
 
-func loadCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string) (results map[string][]displaymodel.CheckResult, err error) {
+func loadCheckResults(ctx context.Context, q store.Queryer, artifactID string, blocks []string, selected string, nodes checknodes.Filter) (results map[string][]displaymodel.CheckResult, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
-		results, err = readCheckResults(ctx, q, artifactID, selected)
+		results, err = readCheckResults(ctx, q, artifactID, blocks, selected, nodes)
 		return err
 	})
 	return results, err
@@ -40,43 +41,64 @@ func loadCheckResults(ctx context.Context, q store.Queryer, artifactID, selected
 // LoadResultsOfCheck are the results of one check, the newest first, those that the request may not see included
 // (store.OwnerJudgesChecks).
 func LoadResultsOfCheck(ctx context.Context, q store.Queryer, artifactID, blockID string) (results []displaymodel.CheckResult, err error) {
-	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
-		results, err = collectCheckResults(ctx, q, artifactID, CheckResultSelect+`
-		where check_artifact_id = $1::uuid and check_block_id = $2
-		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, blockID)
-		return err
+	lookup := lookupOfCheck("check_results", artifactID, blockID)
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, CheckResultSelect+`
+		where `+lookup.Where+`
+		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, lookup.Args...)
+		if err != nil {
+			return fmt.Errorf("read the results of check %s: %w", blockID, err)
+		}
+		results, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) { return ScanCheckResult(row) })
+		if err != nil {
+			return fmt.Errorf("read the results of check %s: %w", blockID, err)
+		}
+		return nil
 	})
 	return results, err
 }
 
-func collectCheckResults(ctx context.Context, q store.Queryer, artifactID, query string, more ...any) ([]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, query, append([]any{artifactID}, more...)...)
-	if err != nil {
-		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+func readCheckResults(ctx context.Context, q store.Queryer, artifactID string, blocks []string, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
+	results, read := map[string][]displaymodel.CheckResult{}, map[string]bool{}
+	for _, lookup := range nodes.Lookups("check_results", artifactID, blocks) {
+		rows, err := q.Query(ctx, selected+`
+			where `+lookup.Where+`
+			order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
+		`, lookup.Args...)
+		if err != nil {
+			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+		}
+		every, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) { return ScanCheckResult(row) })
+		if err != nil {
+			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+		}
+		for _, result := range every {
+			owner, held := nodes.Owner(result.CheckArtifactID, result.CheckBlockID)
+			if read[result.ID] || lookup.Moved && !held {
+				continue
+			}
+			read[result.ID] = true
+			check := result.CheckBlockID
+			if held {
+				check = owner
+			}
+			results[check] = append(results[check], result)
+		}
 	}
-	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) { return ScanCheckResult(row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-	}
-	return results, nil
-}
-
-func readCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string) (map[string][]displaymodel.CheckResult, error) {
-	every, err := collectCheckResults(ctx, q, artifactID, selected+`
-		where check_artifact_id = $1::uuid
-		order by check_block_id, coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
-	`)
-	if err != nil {
-		return nil, err
-	}
-	results := map[string][]displaymodel.CheckResult{}
-	for _, result := range every {
-		results[result.CheckBlockID] = append(results[result.CheckBlockID], result)
+	for _, listed := range results {
+		slices.SortStableFunc(listed, newestResultFirst)
 	}
 	if err := annotateCIAttesters(ctx, q, results); err != nil {
 		return nil, err
 	}
 	return results, nil
+}
+
+func newestResultFirst(a, b displaymodel.CheckResult) int {
+	if order := b.OrderTime().Compare(a.OrderTime()); order != 0 {
+		return order
+	}
+	return strings.Compare(b.ID, a.ID)
 }
 
 func loadObserved(ctx context.Context, q core.Queryer, checks []displaymodel.CheckBlock) error {
@@ -115,7 +137,7 @@ func ScanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 	var actorJSON, supersessionActor []byte
 	if err := row.Scan(
 		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
-		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
+		&result.CheckVersion, &result.CheckRevision, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
 		&result.CreatedAt, &result.EventSeq, &result.CommitRepo, &result.CommitRepoID,
@@ -160,10 +182,10 @@ type ciSupersedingRun struct {
 	outcome ciSupersession
 }
 
-const fallbackCommitScope = `check_artifact_id = $1::uuid and check_block_id = $2
+var fallbackCommitScope = checknodes.DocumentIs("check_artifact_id", "$1") + ` and check_block_id = $2
 	and commit_repo = $3 and commit_sha = $4 and ci_absent`
 
-const fallbackSupersessionScope = fallbackCommitScope +
+var fallbackSupersessionScope = fallbackCommitScope +
 	` and (check_version = $5 or check_sha256 = $6 or check_version = any($7::integer[]))`
 
 func equivalentFallbackVersions(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
@@ -262,11 +284,13 @@ func (r *ciSupersessionReads) asked() []ciSupersessionAsk {
 
 var fallbackMarkedVersionsSQL = `
 	with wanted as (
-		select * from unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::integer[]) with ordinality
-			as inputs(artifact, block, repo, sha, version, ordinality)
+		select nullif(inputs.document, '')::uuid as artifact, inputs.block, inputs.repo, inputs.sha, inputs.version, inputs.ordinality
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::integer[]) with ordinality
+			as inputs(document, block, repo, sha, version, ordinality)
 	), marked as (
 		select distinct wanted.*, result.check_version, result.check_sha256
-		from wanted join check_results result on result.check_artifact_id = wanted.artifact
+		from wanted join check_results result
+			on (result.check_artifact_id = wanted.artifact or wanted.artifact is null and result.check_artifact_id is null)
 			and result.check_block_id = wanted.block and result.commit_repo = wanted.repo and result.commit_sha = wanted.sha
 		where result.ci_absent and result.ci_superseded <> 0
 	)

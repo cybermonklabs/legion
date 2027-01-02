@@ -31,6 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"names none), its text - bare URLs, autolinks, dispatch:// addresses and the visible text of Markdown links - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
+			"After them come the proposed and settled check nodes of the issue's conversation tree, in the order they were made, each in its accepted version (while a change to a settled node waits for a person, the version last settled): block_id and ref its address dispatch://check/<id>, artifact_id empty, version 0, sha256 the digest of its words, state and revision, serves the addresses of the requirement nodes it serves, and results those recorded against the node and against each check block the conversion moved to it (moved_to) that no document holds now, each once; an issue with no Verification document lists them too, and a read at a cut lists none. " +
 			"A read leaves out the results of the issues that its caller does not see; pass_stands is judged on every result, and names its evidence among the results shown. " +
 			"Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
@@ -190,7 +191,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"case no_head: either way Dispatch reads no check run at that commit. " +
 			"results=standing keeps each check's newest result and the evidence its state uses, with result_count, the " +
 			"number of all its results. check=<block id> answers just that check with all its results, or no checks when " +
-			"the document holds no check of that id. comparisons=none, which needs results=standing, empties compared_with " +
+			"the document holds no check of that id; check=dispatch://check/<id> (any case) does the same for a check node of the issue. comparisons=none, which needs results=standing, empties compared_with " +
 			"and leaves out the subjects of pass_stands, and changes neither pass_stands.answer nor ci_unread. results and " +
 			"check together, an empty check, and comparisons without results are 400 INVALID_QUERY. at goes with each of " +
 			"these forms. limit 1 to 200 (default 50) and offset; " +

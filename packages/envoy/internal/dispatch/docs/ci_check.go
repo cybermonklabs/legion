@@ -162,10 +162,14 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string, words func() string) (bool, error) {
 	var sums []string
+	where, args := `check_artifact_id = $1::uuid and check_block_id = $2`, []any{artifactID, blockID}
+	if artifactID == "" {
+		where, args = `check_artifact_id is null and check_block_id = $1`, []any{blockID}
+	}
 	if err := q.QueryRow(ctx, `
 		select coalesce(array_agg(distinct check_sha256), '{}') from check_results
-		where check_artifact_id = $1::uuid and check_block_id = $2 and not ci_absent
-	`, artifactID, blockID).Scan(&sums); err != nil {
+		where `+where+` and not ci_absent
+	`, args...).Scan(&sums); err != nil {
 		return false, fmt.Errorf("read the words that the results of check %s of document %s were recorded against: %w", blockID, artifactID, err)
 	}
 	if len(sums) == 0 {

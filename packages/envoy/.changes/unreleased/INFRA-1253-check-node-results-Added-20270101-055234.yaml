@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  A result may name a check node of the issue's conversation tree, or of an issue above it, by its
+  address `dispatch://check/<id>` (any case), where it names a check block today (`POST
+  /api/v2/issues/{key}/results`, v1, dry runs). It is refused as a result against a check block is:
+  400 UNKNOWN_CHECK for a value that names no proposed or settled check of the issue or of one above
+  it, a gone check, a pin or a hidden project; 409 CHECK_CONTENDED when the node changes between
+  the resolve and the lock at each attempt; 409 CHECK_PROVED_BY_CI, 409 ISSUE_CLOSED, 400
+  NEGATIVE_CONTROL_REQUIRED and the screenshot, commit, carry and attempt rules as for a block. The
+  result is recorded against the node's accepted version (while an agent's change to a settled node
+  waits for a person, the version last settled) and stored in `check_results` with no document,
+  the node's address as its check and the new `check_revision`, the revision of that version. It is
+  retracted (`PUT /api/v2/results/{id}/state`, `POST /api/v1/results/{id}/retract`) and superseded
+  (`PUT /api/v2/results/{id}/supersession`) as a block's result is.
+  `GET /api/v1/issues/{key}/results` (also with `results=standing`, the Verification tab) and `GET
+  /api/v2/issues/{key}/checks` list each proposed or settled check node of the issue after the
+  document's checks, with `state`, `revision`, the requirement nodes it serves, its results and
+  `pass_stands`, also where the issue has no Verification document; `check=dispatch://check/<id>`
+  answers one node's whole history. The results of a check block the conversion moved to a node
+  (`moved_to`) count once for the node. `GET /api/v2/issues/{key}/tree` gives a requirement or
+  check node `moved_from`, the references of the blocks moved to it. The merge gate and an issue's
+  close do not count check nodes.
+  Rollback: an older build hides the results of check nodes, so a check node reads as having none
+  until the next release. Through an older build, a retraction of a node's result by `PUT
+  /api/v2/results/{id}/state` is stored once and answers 500, and a supersession answers 500 and
+  stores nothing.
+time: 2027-01-01T05:52:34Z
+custom:
+    Issue: INFRA-1253

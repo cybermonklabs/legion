@@ -52,7 +52,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 }
 
 var rowsWithSecondProjects = map[string]map[string]any{
-	"check_results":        {"commit_sha": strings.Repeat("0", 40), "verdict": "pass", "role": ""},
+	"check_results":        {"check_artifact_id": "95000000-0000-4000-8000-000000000a01", "commit_sha": strings.Repeat("0", 40), "verdict": "pass", "role": ""},
 	"comments":             {"direct_session_id": "worker", "author": map[string]any{"kind": "user", "id": "carol"}},
 	"definitions":          {"ask_id": firstKeysOne},
 	"events":               {"type": "issue.updated", "issue_key": "KEYCASE-1", "actor": map[string]any{"kind": "user", "id": "carol"}},

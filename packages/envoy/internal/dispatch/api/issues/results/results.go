@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"net/http"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -36,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -51,6 +54,7 @@ type CheckBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
+	Revision                int64
 	approvalCandidate       int
 	ApprovedDocumentVersion int `json:"-" dispatch:"private"`
 }
@@ -417,6 +421,13 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 				return s.resolveResultRequestCommit(ctx, request, resolution)
 			}
 			pool, check := s.Deps.Store.Pool, request.check.CheckBlockRef
+			if check.Node() {
+				node, err := s.resolveCheckNode(ctx, pool, request.issueKey, request.callerProject, request.input.Check)
+				if err != nil {
+					return checkResolution{}, err
+				}
+				return s.resolveResultRequestCommit(ctx, request, node.checkResolution)
+			}
 			if err := RefuseHiddenResultCheck(ctx, pool, request.callerProject, check.IssueKey, request.input.Check); err != nil {
 				return checkResolution{}, err
 			}
@@ -443,6 +454,7 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 			return s.resolveResultRequestCommit(ctx, request, checkResolution{indexedCheck: basis, Attributes: attributes})
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
+			checkResolved(ctx)
 			return s.recordResultUnderOwnerLocks(
 				ctx, request.issueKey, request.callerProject, request.check.CheckBlockRef, resolution,
 				request.input, request.actor)
@@ -515,11 +527,25 @@ func (s *Server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	if check.IssueKey != issueKey {
+		ancestors, err := refs.IssueAncestors(ctx, tx, issueKey)
+		if err != nil {
+			return recordedCheckResult{}, err
+		}
+		if !slices.Contains(ancestors, check.IssueKey) {
+			return recordedCheckResult{}, unknownCheck(input.Check)
+		}
+	}
 	recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
-	indexed, err := lockedCheckBasis(ctx, tx, check, resolved.indexedCheck)
+	var indexed indexedCheck
+	if check.Node() {
+		indexed, err = lockedCheckNodeBasis(ctx, tx, check)
+	} else {
+		indexed, err = lockedCheckBasis(ctx, tx, check, resolved.indexedCheck)
+	}
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -542,7 +568,8 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := RefuseHiddenResultCheck(ctx, tx, callerProject, check.IssueKey, input.Check); err != nil {
 		return recordedCheckResult{}, err
 	}
-	if indexed.Version == 0 && resolved.pinnedDocumentVersion == 0 && indexed.approvalCandidate == resolved.approvalCandidate {
+	if check.Node() && indexed.SHA256 == "" ||
+		!check.Node() && indexed.Version == 0 && resolved.pinnedDocumentVersion == 0 && indexed.approvalCandidate == resolved.approvalCandidate {
 		return recordedCheckResult{}, unknownCheck(input.Check)
 	}
 	if stale {
@@ -589,6 +616,9 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Session: core.SessionOf(actor), Actor: actor,
 		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
 	}
+	if check.Node() {
+		result.CheckRevision = new(resolved.Revision)
+	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
@@ -625,7 +655,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesChecks, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select count(*) from check_results
-			where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
+			where `+checknodes.DocumentIs("check_artifact_id", "$1")+` and check_block_id = $2 and request_id = $3
 		`, check.ArtifactID, check.BlockID, request).Scan(&before)
 	}); err != nil {
 		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
@@ -667,6 +697,7 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		Check:          query.Get("check"),
 		ExcludeResults: len(exclude) == 1,
 		QueueWriters:   true,
+		CheckNodes:     true,
 	}
 	if at != checkkit.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,

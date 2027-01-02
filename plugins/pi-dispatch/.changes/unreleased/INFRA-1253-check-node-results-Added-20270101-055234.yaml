@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch result --check` takes a check node's address, `dispatch://check/<id>`, as well as a
+  check block's id, and `dispatch results` lists the check nodes of an issue after its document's
+  checks, also for an issue that has no Verification document, instead of saying it has no checks.
+time: 2027-01-01T05:52:34Z
+custom:
+    Issue: INFRA-1253

@@ -30,8 +30,14 @@ const (
 	planTaskBlockType = "plan_task"
 )
 
+// IssueCoverage is the issue's coverage by checks and plan tasks: that of the spec's requirement
+// blocks, then the gaps of its conversation tree (withTreeGaps).
 func (s *Server) IssueCoverage(ctx context.Context, q core.Queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
-	return s.coverageBy(ctx, q, who, issueKey, []string{checkBlockType, planTaskBlockType}, trees)
+	coverage, err := s.coverageBy(ctx, q, who, issueKey, []string{checkBlockType, planTaskBlockType}, trees)
+	if err != nil {
+		return displaymodel.IssueCoverage{}, err
+	}
+	return s.withTreeGaps(ctx, q, who, coverage)
 }
 
 // CheckCoverage is the issue's coverage by checks alone, and names no document that it is owed plan

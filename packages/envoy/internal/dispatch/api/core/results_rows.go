@@ -1,7 +1,7 @@
 package core
 
-const CheckResultColumnsBeforeObserved = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
-	check_version, check_sha256, role, surface, run, `
+const CheckResultColumnsBeforeObserved = `select id::text, issue_key, check_issue_key, coalesce(check_artifact_id::text, ''), check_block_id,
+	check_version, check_revision, check_sha256, role, surface, run, `
 
 const CheckResultColumnsAfterObserved = `, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, check_results.created_at, event_seq, commit_repo,

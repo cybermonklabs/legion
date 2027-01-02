@@ -92,6 +92,13 @@
         "string"
       ]
     },
+    "moved_from": {
+      "description": "The references of the check or requirement blocks of documents the conversion moved to this requirement or check, dispatch://\u003cissue\u003e/artifact/\u003cslug\u003e#b-\u003cblock id\u003e, which no document holds now: each block whose moved_to chain reaches the node. Absent where none did.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "on": {
       "$ref": "#/components/schemas/IssueTreeOn"
     },

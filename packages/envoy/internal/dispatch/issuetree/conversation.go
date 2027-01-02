@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -227,7 +228,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
 	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
 	c.deleted_at, c.deleted_by,
-	responds.to_kind, responds.to_id
+	responds.to_kind, responds.to_id, moved.issues, moved.slugs, moved.blocks
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
@@ -250,6 +251,13 @@ var conversationBodies = `select k.position, k.kind, k.id,
 				where gone.artifact_id = d.id and gone.deleted_at is not null) as gone
 		from artifacts d where c.anchor is not null and d.id = ` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `
 	) document on true
+	left join lateral (
+		select array_agg(block.issue order by block.address) as issues, array_agg(block.slug order by block.address) as slugs,
+			array_agg(block.block order by block.address) as blocks
+		from (` + checknodes.MovedFromSQL(`(case when k.kind in ('`+graphstore.KindRequirement+`', '`+graphstore.KindCheck+`') then k.kind end)`, `k.id`) + `) block
+		join artifacts d on d.id = block.artifact::uuid
+		where ` + refs.VisibleKind("artifact", "d.ref_key", "$5") + ` and ` + access.DocumentClause("d", "$6") + `
+	) moved on true
 	left join lateral (
 		select jsonb_object_agg(v.kind, v.to_id) as stated from (
 			select distinct on (t.kind) t.kind, t.to_id, t.asserted from graph_tuples t
@@ -518,12 +526,12 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var editedAt, removedAt, deletedAt *time.Time
 		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
 		var askState, firstAnswered, revision, wordsRevision, respondsKind, respondsID *string
-		var serves, informedBy []string
+		var serves, informedBy, movedIssues, movedSlugs, movedBlocks []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
 			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &informedBy, &revision, &wordsRevision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
-			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
+			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID, &movedIssues, &movedSlugs, &movedBlocks); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
 		}
 		who, err := conversationActor(author)
@@ -570,6 +578,10 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		}
 		if revision != nil {
 			n.Revision = *revision
+		}
+		for index := range movedBlocks {
+			block := checknodes.MovedBlock{IssueKey: movedIssues[index], Slug: movedSlugs[index], BlockID: movedBlocks[index]}
+			n.MovedFrom = append(n.MovedFrom, block.Ref())
 		}
 		if wordsRevision != nil {
 			n.WordsRevision = *wordsRevision
