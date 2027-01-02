@@ -101,3 +101,52 @@ func TestAReceiptThatCannotBeWrittenOrReadFailsNoDelivery(t *testing.T) {
 		})
 	}
 }
+
+// receiptStallBucket holds each read of a receipt until stalled is closed, as a stream leader that
+// does not answer holds it until the bus's request timeout, and passes every other call, each
+// record's among them, to the bucket below.
+type receiptStallBucket struct {
+	Bucket
+	stalled chan struct{}
+}
+
+func (b *receiptStallBucket) GetFromLeader(key string) ([]byte, uint64, error) {
+	if strings.HasPrefix(key, receiptPrefix) {
+		<-b.stalled
+	}
+	return b.Bucket.GetFromLeader(key)
+}
+
+// Medium 4: main's Observe read no receipt, so a delivery's record had the webhook's whole work
+// time (about 15 s). A receipt read that the stream's leader does not answer waits for the bus's
+// request timeout (10 s), and two such reads, or one and the record's write, can pass the webhook's
+// deadline and answer GitHub 5xx for a delivery main answered. Here each receipt read stalls, and
+// a synchronize comes with 6 s left: Observe must give the receipt up after 1 s (receiptTime),
+// owe the pull request's read and answer within 3 s. Fails with the control that reads the receipt
+// unbounded again (controls/fd1/fd1-m4-unbounded-receipt.patch): Observe answers only once the read
+// is let go.
+func TestAStalledReceiptReadLeavesTheDeliveryItsTime(t *testing.T) {
+	t.Parallel()
+	l, mem, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+	stalled := make(chan struct{})
+	t.Cleanup(func() { close(stalled) })
+	l.Bucket = &receiptStallBucket{Bucket: mem, stalled: stalled}
+	seedOnMain(t, mem, testPR)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		answered <- l.Observe(ctx, "guid-sync", "pull_request", pullRequestBody("synchronize", "open", "main"))
+	}()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatalf("the synchronize answered %v, want no error: a receipt that cannot be read in time fails no delivery", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Observe did not answer within 3 s of a delivery with 6 s left while its receipt read stalled")
+	}
+	if got := owedSeq(t, mem, testPR); got != 1 {
+		t.Errorf("the synchronize owes %d reads, want 1, as main owes", got)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -80,7 +81,8 @@ type comparedHead struct {
 	unread      error
 }
 
-func runCICompare(ctx context.Context, databaseURL string, app *auth.AppConfig, gitHubAPIBase string, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper) int {
+func runCICompare(ctx context.Context, databaseURL string, app *auth.AppConfig, gitHubAPIBase string, natsClient *bus.Client, hook string,
+	out, errOut io.Writer, clk clock.Clock, network http.RoundTripper) int {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: open database: %v\n", err)
@@ -90,8 +92,10 @@ func runCICompare(ctx context.Context, databaseURL string, app *auth.AppConfig, 
 	var calls atomic.Int64
 	counter := githubrate.NewCounter()
 	counter.SetRecorder(func(githubrate.Call) { calls.Add(1) })
-	github, err := githubapp.New(app, gitHubAPIBase, githubapp.WithLimits(compareLimits{ratelimit.New(database.Pool)}), githubapp.WithRateCounter(counter),
-		githubapp.WithUserAgent(ciBackfillUserAgent), githubapp.WithHTTPClient(&http.Client{Transport: network}))
+	limits := ratelimit.New(database.Pool)
+	holds := newCompareAppHolds(natsClient, limits, hook)
+	holds.watch(ctx)
+	github, err := newCompareClient(app, gitHubAPIBase, limits, holds.read, counter, network)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 1
@@ -102,6 +106,26 @@ func runCICompare(ctx context.Context, databaseURL string, app *auth.AppConfig, 
 	}
 	run := &ciCompareRun{pool: database.Pool, github: github, clock: clk, calls: calls.Load, out: out, err: errOut}
 	return run.run(ctx)
+}
+
+// newCompareAppHolds is the App holds of the listener's sweep of hook for the comparison
+// (newListenerAppHolds), before they watch the hold: they hold each App limit the sweep still owes
+// Dispatch, as Dispatch's other App calls hold, and record and clear none (keepOnly), since the
+// comparison writes no record. Main's sweep wrote such a limit to the rate limits at the refusal,
+// which the comparison read before each App call. A carry that measures a limit's age writes the
+// bucket's probe of the NATS server's clock, as every carry does (redeliver.CarryAppHolds).
+func newCompareAppHolds(natsClient *bus.Client, limits *ratelimit.Store, hook string) *listenerAppHolds {
+	holds := newProcessAppHolds(natsClient, limits, hook, nil)
+	holds.keepOnly = true
+	return holds
+}
+
+// newCompareClient is the comparison's App client: it reads limits before each call and records
+// nothing there (compareLimits), and holds each App call for holds first (githubapp.WithAppHolds).
+func newCompareClient(app *auth.AppConfig, gitHubAPIBase string, limits *ratelimit.Store, holds githubapp.AppHolds,
+	counter *githubrate.Counter, network http.RoundTripper) (*githubapp.Client, error) {
+	return githubapp.New(app, gitHubAPIBase, githubapp.WithLimits(compareLimits{limits}), githubapp.WithRateCounter(counter),
+		githubapp.WithUserAgent(ciBackfillUserAgent), githubapp.WithHTTPClient(&http.Client{Transport: network}), githubapp.WithAppHolds(holds))
 }
 
 func (r *ciCompareRun) run(ctx context.Context) int {

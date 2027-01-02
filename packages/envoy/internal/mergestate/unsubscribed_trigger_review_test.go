@@ -33,7 +33,7 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			case "head":
 				delete(subs, testPR)
 				github.head, github.mergeable = "new-head", Conflicting
-				_, err = listener.headPushed("", listener.now(), testPR, "main")
+				_, err = listener.headPushed(context.Background(), "", listener.now(), testPR, "main")
 			case "base":
 				delete(subs, testPR)
 				err = listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")

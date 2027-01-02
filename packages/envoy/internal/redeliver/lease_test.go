@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -159,6 +160,51 @@ func TestAHolderThatLosesTheLeaseMidSweepSendsNoMoreRequests(t *testing.T) {
 				t.Errorf("the sweeper logged the lease lost %d times, want once:\n%s", lost, h.logs)
 			}
 		})
+	}
+}
+
+// A holder that loses the lease before its request for the one due delivery has not finished the
+// pass: main returned errLeaseLost as an error, so its finish did not run. The delivery stays due,
+// with no decision in the report, the pass writes no finished moment, and the sweeper that holds
+// the lease next asks GitHub for the delivery. Here replica-a lists one failed delivery, and right
+// after that page replica-b's lease is written over its own. Fails with the controls that finish
+// the pass after the lease is lost (controls/fd1/fd1-m6-finish-after-lost-lease.patch, whose pass
+// writes finished) and that report the stop with no outcome as a decision
+// (controls/fd1/fd1-m6-report-unsent.patch).
+func TestAPassThatLosesTheLeaseBeforeItsRequestDoesNotFinish(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	failed := h.fail("guid-sole-due", http.StatusServiceUnavailable, time.Minute)
+	sweeper := h.holding("replica-a")
+	sweeper.GitHub = &afterFirstPage{GitHub: h.client, then: func() {
+		taken := fmt.Sprintf(`{"holder":"replica-b","until":%q}`, h.clock.Now().Add(redeliver.LeaseFor).Format(time.RFC3339Nano))
+		if _, err := h.state.Put("lease", []byte(taken)); err != nil {
+			t.Errorf("write the other sweeper's lease: %v", err)
+		}
+	}}
+	report, err := sweeper.Sweep(context.Background())
+	if err != nil || !report.LeaseLost {
+		t.Fatalf("UNKNOWN: the sweep answered %v and lease_lost=%t, want its lease lost", err, report.LeaseLost)
+	}
+	if got := len(h.requests()); got != 0 {
+		t.Fatalf("the sweep that lost its lease sent %d redelivery requests, want none", got)
+	}
+	if slices.Contains(h.keys(), "finished") {
+		t.Fatalf("the pass that lost its lease before its request wrote finished, want no finished moment: %v", h.keys())
+	}
+	for _, decision := range report.Decisions {
+		if decision.GUID == failed.GUID {
+			t.Fatalf("the report names a decision %+v for the delivery the lost lease left unsent, want none", decision)
+		}
+	}
+	if claimed := h.record("", failed.GUID)["in_flight"]; claimed != nil {
+		t.Fatalf("the record of the unsent delivery holds in_flight %v, want its claim given back", claimed)
+	}
+	if _, err := h.holding("replica-b").Sweep(context.Background()); err != nil {
+		t.Fatalf("replica-b's sweep: %v", err)
+	}
+	if got := h.requests(); !slices.Equal(got, []int64{failed.ID}) {
+		t.Fatalf("after replica-b's sweep GitHub got redelivery requests %v, want the one due delivery %d", got, failed.ID)
 	}
 }
 

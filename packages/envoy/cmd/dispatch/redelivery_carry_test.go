@@ -1941,6 +1941,86 @@ func TestAnAppCallAdmittedWhileTheWatchWasCurrentIsCheckedAgainBeforeItGoesOut(t
 	}
 }
 
+// High 2: main's repair permit granted a call its turn and a place of the pass, and main's call
+// went out at that turn. An App call of the head admitted with no slot while the watch was current
+// must take the slot where the watch lapsed meanwhile, and that wait must come before the permit
+// decides, not after it: the permit here is a fake of the CI repair permit's order (awaitTurn,
+// then takePlace): its turn comes, it asks held, then checks the pass deadline, then takes a
+// place. The watch lapses and another App call holds the slot before the turn comes. While the
+// call waits for the slot, the permit must have taken no place; the pass deadline passes before
+// the slot is free, so the call must end unsent, with no place taken. Fails with the control that
+// drops the check in the permit (controls/fd1/fd1-h2-confirm-after-permit.patch): the permit takes
+// a place at once, and the call waits after it.
+func TestAnAppCallWaitsForTheSlotBeforeItsRepairPermitTakesAPlace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	limits := ratelimit.New(storetest.Open(t).Pool)
+	holds := newBucketAppHolds(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, limits, "", nil)
+	holds.view.Lock()
+	holds.confirmed = time.Now()
+	holds.view.Unlock()
+	github := newAppJWTGitHub(t)
+	errPassOver := errors.New("the repair pass's deadline has passed")
+	var places atomic.Int64
+	var passOver atomic.Bool
+	entered, turn := make(chan struct{}, 1), make(chan struct{})
+	permitted := githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context, _ githubapp.RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-turn
+		if err := held(); err != nil {
+			return nil, nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if passOver.Load() {
+			return nil, nil, errPassOver
+		}
+		places.Add(1)
+		return func(bool) {}, nil, nil
+	})
+	client := newAppClient(t, github.url, limits, holds.read)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := client.Installed(permitted, "acme", "widgets")
+		ended <- err
+	}()
+	testwait.Receive(t, "the App call, admitted with no slot, to ask its permit", entered)
+	holds.lapse()
+	other, err := holds.take(ctx)
+	if err != nil || other.Release == nil {
+		t.Fatalf("UNKNOWN: another App call's admission answered %v (slot taken: %t), want the slot", err, other.Release != nil)
+	}
+	queued := make(chan struct{}, 1)
+	holds.queued = func() {
+		select {
+		case queued <- struct{}{}:
+		default:
+		}
+	}
+	close(turn)
+	select {
+	case <-queued:
+	case err := <-ended:
+		t.Fatalf("the App call answered %v after GitHub got %d requests without waiting for the slot", err, github.requests.Load())
+	case <-time.After(5 * time.Second):
+		t.Fatal("the App call neither waited for the slot nor ended within 5 s of its turn")
+	}
+	if got := places.Load(); got != 0 {
+		t.Fatalf("the repair permit took %d places while the App call waited for the slot, want none before the wait ends", got)
+	}
+	passOver.Store(true)
+	other.Release()
+	err = testwait.Receive(t, "the App call to end once the slot was free", ended)
+	if err == nil || github.requests.Load() != 0 || places.Load() != 0 {
+		t.Fatalf("the App call answered %v after GitHub got %d requests and the permit took %d places, want the pass's end, none and none",
+			err, github.requests.Load(), places.Load())
+	}
+}
+
 // fb15 item 1: a beat that finds a revision of the hold the process has not carried ends the
 // watch's currency at once, not when its last confirmation ages past holdWatchCurrent (5 s): the
 // ends the process keeps may lack a limit that revision owes. Here a beat confirmed the process's

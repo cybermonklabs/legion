@@ -581,7 +581,10 @@ func (s *Sweeper) sweep(ctx context.Context, takeIdle bool) (Report, error) {
 		run.report.Complete = false
 	}
 	limited, err = run.requestDue(unlisted)
-	if err == nil && listErr == nil {
+	// A pass that lost its lease did not finish: the delivery it stopped at went unsent, so it
+	// counts in no backlog of a finished pass and writes no finished moment, as main's errLeaseLost
+	// skipped finish.
+	if err == nil && listErr == nil && !run.report.LeaseLost {
 		run.finish()
 	}
 	if limited || err != nil || listErr != nil {
@@ -616,6 +619,9 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 		report.Complete, report.LeaseLost = false, true
 	case errors.As(err, &struck):
 		s.reportStruck(report, struck.limited, struck.hold)
+	case isLimit && limited.Held:
+		// A hold the client met sent GitHub nothing, so it strikes nothing (main's Held case).
+		report.Complete, report.RateLimitedUntil = false, s.now().Add(limited.Wait)
 	case isLimit:
 		s.rateLimited(ctx, report, limited)
 	default:
@@ -798,6 +804,14 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 	}
 	err = s.GitHub.Redeliver(ctx, newest.ID)
 	var limited *githubapp.RateLimitError
+	if errors.As(err, &limited) && limited.Held {
+		// The client held the request and sent GitHub nothing: no strike, and the claim and its owed
+		// entry go back unsent, as main undid the claim of a held request.
+		s.paid(ctx, guid)
+		s.undoClaim(guid, unsent, claim, claimRevision, decision)
+		decision.Outcome = RateLimited
+		return decision, false, err
+	}
 	if errors.As(err, &limited) {
 		struck := s.strike(ctx, limited, guid)
 		s.undoClaim(guid, unsent, claim, claimRevision, decision)

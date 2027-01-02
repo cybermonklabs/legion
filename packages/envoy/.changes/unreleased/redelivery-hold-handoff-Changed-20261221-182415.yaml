@@ -9,8 +9,9 @@ body: |-
   does it at start and every 30 seconds, with no lease, for the hook `DISPATCH_REDELIVERY_HOOK`
   names (unset, the App hook; the setting is read again, and a value that is not a valid hook
   refuses startup naming it). A limit of an earlier Dispatch sweep's backoff (scope `redelivery`,
-  or `redelivery.<hook>`) still in force, or ended less than an hour ago, which keeps its run of
-  strikes going, or a limit of the App (scope `app`) still in force, by the database's clock, goes
+  or `redelivery.<hook>`) still in force, or ended less than an hour ago, whose run of strikes the
+  next strike keeps while its last strike is at most an hour old, as the earlier build's did, or a
+  limit of the App (scope `app`) still in force, by the database's clock, goes
   into the bucket's `hold` (`<hook>.hold` for a named hook), which the listener's sweep reads,
   from the bucket stream's leader, before every request. The bucket's `hold` goes into the
   backoff's scope alone, which a Dispatch rolled back to a build that ran the sweep reads before

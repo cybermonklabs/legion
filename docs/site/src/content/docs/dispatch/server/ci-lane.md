@@ -261,7 +261,7 @@ No repair and no backfill reads a merge group's head for that: one that `status_
 
 ## An outage nobody planned
 
-Two lines of Dispatch at ERROR name this section ([Webhook redelivery](/legion/dispatch/server/webhook-redelivery/) describes them):
+The Envoy listener runs the webhook redelivery sweep, and two lines of the listener at ERROR name this section ([Webhook redelivery](/legion/dispatch/server/webhook-redelivery/) describes them):
 
 - `webhook redelivery cannot bring every delivery back in time`: the repeats will not bring back everything that the listener refused.
   Follow [The listener was down for too long](#the-listener-was-down-for-too-long) at once.

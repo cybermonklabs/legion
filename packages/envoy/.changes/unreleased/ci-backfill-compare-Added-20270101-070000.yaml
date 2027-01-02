@@ -6,8 +6,11 @@ body: |-
   context, and prints one line for each difference that is still there a minute later. A head for
   which GitHub lists more or fewer results than it counts, twice in a row, counts as not read. The
   command also names the deliveries that the receipts say were lost since the activation. It writes
-  nothing, and exits 1 if a head differs or was not read, or if something was lost. Its requests
-  count under the caller kind `ci_compare`.
+  no record, and exits 1 if a head differs or was not read, or if something was lost. Its requests
+  count under the caller kind `ci_compare`. It connects to NATS as the server does, and its App
+  calls hold for each App limit that the listener's webhook redelivery sweep still owes Dispatch,
+  as Dispatch's own App calls do; it records and clears no such limit, and its one write is the
+  redelivery bucket's probe of the NATS server's clock, which a carry makes to measure a limit's age.
 time: 2027-01-01T07:00:00Z
 custom:
   Issue: ci-backfill-compare

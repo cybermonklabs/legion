@@ -332,8 +332,14 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 	started := time.Unix(100, 0)
 	pushed := started.Add(20 * time.Second)
 	pushes := []pass{
-		{"push to the head", func(l *Listener) error { _, err := l.headPushed("", l.now(), testPR, "main"); return err }},
-		{"close", func(l *Listener) error { _, err := l.closePushed("", l.now(), testPR, "main", false); return err }},
+		{"push to the head", func(l *Listener) error {
+			_, err := l.headPushed(context.Background(), "", l.now(), testPR, "main")
+			return err
+		}},
+		{"close", func(l *Listener) error {
+			_, err := l.closePushed(context.Background(), "", l.now(), testPR, "main", false)
+			return err
+		}},
 	}
 	for _, p := range slices.Concat(passes, pushes) {
 		for _, stays := range []bool{false, true} {
@@ -382,7 +388,7 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 	seedRecord(t, bucket, Record{PullRequest: testPR, OwedSeq: 3, Observed: []string{"s1"}})
 	listener.Bucket = &retirementRaceBucket{Bucket: bucket, beforeRetire: func() {
 		delete(subs, testPR)
-		if _, err := listener.headPushed("", listener.now(), testPR, "main"); err != nil {
+		if _, err := listener.headPushed(context.Background(), "", listener.now(), testPR, "main"); err != nil {
 			t.Error(err)
 		}
 	}}

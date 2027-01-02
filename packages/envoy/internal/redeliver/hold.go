@@ -92,9 +92,13 @@ func (h hold) stamped(written time.Time) hold {
 	return h
 }
 
+// struck is h after a limit the sweep met at now, for which GitHub asks wait: one strike more, and
+// a hold until the later of its end and now plus wait, or backoff doubled for each strike before
+// this one (up to 64 times). A run whose last strike is more than strikeReset before now starts
+// again at one strike, as main's ledger counted from struck_at (ratelimit.StrikeReset).
 func (h hold) struck(now time.Time, wait, backoff time.Duration) hold {
 	strikes := h.Strikes
-	if h.StruckAt.IsZero() || now.Sub(h.Until) > strikeReset {
+	if h.StruckAt.IsZero() || now.Sub(h.StruckAt) > strikeReset {
 		strikes = 0
 	}
 	h.Until = later(h.Until, now.Add(max(wait, backoff<<min(strikes, 6))))

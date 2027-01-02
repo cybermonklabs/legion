@@ -274,7 +274,9 @@ a fact with no such time counts as before.
 ## Comparing the record with GitHub
 
 `envoy-dispatch ci-backfill --compare` shows, before Dispatch answers from its own record, where that record differs from GitHub.
-It writes nothing to the database, to NATS or to GitHub.
+It writes nothing to the database or to GitHub.
+It connects to NATS as the server does: its App calls hold for each App limit that the listener's [webhook redelivery](/legion/dispatch/server/webhook-redelivery/) sweep still owes Dispatch, as Dispatch's own App calls do.
+It records and clears no such limit; its one write to NATS is the redelivery bucket's probe of the NATS server's clock, which a carry makes to measure a limit's age.
 It takes no other flag, needs no activation, and starts as a Job as [Starting a run](#starting-a-run) says.
 
 It takes the head of every open pull request, whole or not, in every repository that Dispatch stores one of.

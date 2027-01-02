@@ -33,6 +33,20 @@ func ciBackfillClient(environment func(string) (string, bool)) []bus.ConnectOpti
 	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-ci-backfill"), bus.WithPromptReconnect()}
 }
 
+// connectCIBackfill connects the command to NATS as the server does, over envoyConfig's servers
+// with the credential env names.
+func connectCIBackfill(env settingValues, envoyConfig *config.EnvoyConfig, natsLog *slog.Logger) (*bus.Client, error) {
+	credential, err := subcommandBusCredential(env)
+	if err != nil {
+		return nil, err
+	}
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential, bus.WithLogger(natsLog))...)
+	if err != nil {
+		return nil, fmt.Errorf("connect NATS: %w", err)
+	}
+	return natsClient, nil
+}
+
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), http.DefaultTransport.(*http.Transport).Clone(), slog.Default())
 }
@@ -51,7 +65,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintln(errOut, "Opens DATABASE_URL, NATS as the server does, and signs as the App DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64 name.")
 		fmt.Fprintln(errOut, "One backfill runs at a time: a second one reads nothing and exits 2, or 0 with --needed.")
 		fmt.Fprintln(errOut, "A run that reads many commits pauses while the event store, which reads the same stream, is behind; --needed and --head do not.")
-		fmt.Fprintln(errOut, "With --compare it writes nothing, and names each place where the record of an open pull request's head differs from GitHub.")
+		fmt.Fprintln(errOut, "With --compare it writes no record, and names each place where the record of an open pull request's head differs from GitHub; its App calls hold for an App limit the listener's webhook redelivery sweep still owes Dispatch.")
 		flags.PrintDefaults()
 	}
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
@@ -144,13 +158,21 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: load app credentials: %v\n", err)
 		return 1
 	}
-	if *compare {
-		return runCICompare(ctx, databaseURL, app, gitHubAPIBase, out, errOut, clk, network)
-	}
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: load NATS configuration: %v\n", err)
 		return 1
+	}
+	if *compare {
+		// The comparison's App calls hold for an App limit the listener's sweep still owes Dispatch,
+		// as the backfill's do below, which its own App holds carry over NATS (newCompareAppHolds).
+		natsClient, err := connectCIBackfill(env, envoyConfig, natsLog)
+		if err != nil {
+			fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
+			return 1
+		}
+		defer natsClient.Close()
+		return runCICompare(ctx, databaseURL, app, gitHubAPIBase, natsClient, redeliveryHookSetting, out, errOut, clk, network)
 	}
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -158,14 +180,9 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return 1
 	}
 	defer database.Pool.Close()
-	credential, err := subcommandBusCredential(env)
+	natsClient, err := connectCIBackfill(env, envoyConfig, natsLog)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
-		return 1
-	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential, bus.WithLogger(natsLog))...)
-	if err != nil {
-		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1
 	}
 	defer natsClient.Close()

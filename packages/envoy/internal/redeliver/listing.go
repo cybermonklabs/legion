@@ -800,7 +800,11 @@ func (r *sweepRun) act(candidate deliveryCandidate, delivered bool) (left, limit
 		r.countLate(decision, *below)
 	}
 	if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
-		r.report.Decisions = append(r.report.Decisions, decision)
+		// A lost lease stops the pass before the request with no outcome: the delivery stays due,
+		// and the report names no decision for it, as main's errLeaseLost named none.
+		if decision.Outcome != "" {
+			r.report.Decisions = append(r.report.Decisions, decision)
+		}
 		return true, true, nil
 	}
 	switch {
