@@ -25,7 +25,7 @@ func checkAfterABreak(config *pgxpool.Config) {
 	var broke atomic.Pointer[time.Time]
 	config.BeforeClose = func(conn *pgx.Conn) {
 		// One that the pool itself closes is still open here.
-		if conn.IsClosed() && conn.PgConn().CustomData()[callerEnded] == nil {
+		if conn.IsClosed() && conn.PgConn().CustomData()[callerEnded] != nil {
 			now := time.Now()
 			broke.Store(&now)
 		}
