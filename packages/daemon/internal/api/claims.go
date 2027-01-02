@@ -141,9 +141,19 @@ func (s *server) registerWorker(ctx context.Context, decided func(), m *supervis
 		return claim.RegisterResponse{}, ended, err
 	}
 	c := m.Claim()
-	if s.claimRegistered != nil {
-		s.claimRegistered(c)
-	}
+	// The caller runs decided once it has answered. A panic in claimRegistered would leave the claim
+	// deciding for ever, since the caller's own cleanup is not installed yet.
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				decided()
+				panic(p)
+			}
+		}()
+		if s.claimRegistered != nil {
+			s.claimRegistered(c)
+		}
+	}()
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", session, "agent", agent, "pluginContract", pluginContract)
 	return claim.RegisterResponse{
