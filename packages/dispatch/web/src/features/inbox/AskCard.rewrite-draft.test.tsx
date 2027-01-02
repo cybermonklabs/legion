@@ -11,8 +11,8 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import { inboxKey } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskCard } from "./AskCard";
 import { installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 

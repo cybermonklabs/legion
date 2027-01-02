@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/githubauthorityevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -404,7 +405,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 		(window || slices.ContainsFunc(cancels, func(entry cancel.Entry) bool { return subjectNamesRepo(tokens, entry.Repo) }))
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
-	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
+	authority := len(tokens) == 5 && githubauthorityevents.IsKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
 	readiness := len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind &&
 		(window || tokens[3] == contracts.GithubOrganizationSegment && slices.ContainsFunc(windowRepos, func(repo string) bool {
@@ -451,8 +452,8 @@ func subjectKey(subject string, tokens []string) string {
 		return "merge_group " + tokens[2] + "/" + tokens[3]
 	case contracts.GithubReadinessKind:
 		return "readiness " + tokens[2] + "/" + tokens[3]
-	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+	case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
+		githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject

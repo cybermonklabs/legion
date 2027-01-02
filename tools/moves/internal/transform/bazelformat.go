@@ -208,15 +208,13 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 }
 
 func movedPackages(m manifest.Manifest, before, after []gitx.Entry) []movedPackage {
-	if m.Kind != manifest.FileRename {
-		return nil
-	}
 	var moved []movedPackage
-	for i, source := range m.Sources {
+	sources, destinations := m.Folders()
+	for i, source := range sources {
 		if !slices.ContainsFunc(before, func(e gitx.Entry) bool { return strings.HasPrefix(e.Path, source+"/") }) {
 			continue
 		}
-		destination := m.Destinations[i]
+		destination := destinations[i]
 		for _, e := range after {
 			if path.Base(e.Path) != buildFile {
 				continue

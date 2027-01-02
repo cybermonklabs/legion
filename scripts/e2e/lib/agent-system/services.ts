@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { answers, freePort, type Processes, run, tell, until } from "./processes";
 
@@ -84,7 +85,8 @@ async function makeDatabases(postgres: string): Promise<Services["databases"]> {
   const names = ["dispatch", "legion", "sessions", "broker"] as const;
   for (const name of names) {
     await run(["psql", postgres, "-qAtc", `create database ${name}`]);
-    const extensions = "create extension if not exists vector; create extension if not exists pg_textsearch";
+    const extensions =
+      "create extension if not exists vector; create extension if not exists pg_textsearch";
     if (name === "dispatch") await run(["psql", at(name), "-qAtc", extensions]);
   }
   return Object.fromEntries(names.map((name) => [name, at(name)])) as Services["databases"];
@@ -92,17 +94,42 @@ async function makeDatabases(postgres: string): Promise<Services["databases"]> {
 
 export const near = (listen: string) => (listen === "0.0.0.0" ? "127.0.0.1" : listen);
 
+/** natsd takes loopback alone, so a run that pods reach gets a door in front of it. */
+async function natsPort(listen: string, port: number): Promise<number> {
+  if (listen === near(listen)) return port;
+  const behind = await freePort();
+  const door = createServer((client) => {
+    const server = connect(behind, "127.0.0.1");
+    for (const [one, other] of [
+      [client, server],
+      [server, client],
+    ]) {
+      one.on("error", () => other.destroy());
+      one.on("close", () => other.destroy());
+      one.pipe(other);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    door.once("error", reject);
+    door.listen(port, listen, resolve);
+  });
+  door.unref();
+  return behind;
+}
+
 /** Starts PostgreSQL and NATS, which every other service needs. */
 export async function startStores(settings: ServicesSettings) {
   const { processes, built, directory, listen, ports } = settings;
   const postgres = settings.postgres ?? (await startPostgres(processes, directory));
   const store = join(directory, "nats");
   const nats = `nats://${near(listen)}:${ports.nats}`;
-  const ready = () => run([join(built, "bin/fixturebuckets"), "-url", nats, "-ci-evidence", "-private-projects"]);
+  const natsAt = `${await natsPort(listen, ports.nats)}`;
+  const ready = () =>
+    run([join(built, "bin/fixturebuckets"), "-url", nats, "-ci-evidence", "-private-projects"]);
   const [databases] = await Promise.all([
     makeDatabases(postgres),
     processes.start("nats", {
-      argv: [join(built, "bin/natsd"), "-a", listen, "-p", `${ports.nats}`, "-store_dir", store],
+      argv: [join(built, "bin/natsd"), "-a", near(listen), "-p", natsAt, "-store_dir", store],
       healthy: ready,
     }),
   ]);
@@ -181,7 +208,9 @@ export async function startServices(
     if (!answer.ok) throw new Error(`${method} ${path} answered ${answer.status}: ${text}`);
     return text;
   };
-  await until("the project", 30, () => call("POST", "/api/v1/projects", { key: project, name: project }));
+  await until("the project", 30, () =>
+    call("POST", "/api/v1/projects", { key: project, name: project })
+  );
   await call("PATCH", `/api/v2/projects/${project}`, { default_repository: repository });
   tell(`Dispatch serves ${dispatch} with the project ${project} of ${repository}`);
   return { ...stores, listener, listenerToken, dispatch, dispatchToken };

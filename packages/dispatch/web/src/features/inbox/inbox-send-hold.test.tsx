@@ -55,7 +55,7 @@ import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery } from "./AskThread";
 import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
-import { useListSendHold } from "./Inbox";
+import { useListSendHold } from "./InboxAskWrites";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {

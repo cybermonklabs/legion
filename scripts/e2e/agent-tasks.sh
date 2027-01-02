@@ -5,9 +5,10 @@
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
-# next-task, told-by-others, cancelled, pause or pause-kept; the guide scripts/e2e/docs/agent-tasks.md says what each
-# does. task-start stops the daemon of the project, and pause and pause-kept pause the project, so each of them must be
-# the only run there. Only the conversations of Claude Code can be read.
+# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or idle-dropped; the guide
+# scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the project, and pause and
+# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code can be
+# read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -17,6 +18,10 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=scripts/e2e/lib/agent-run.sh
 . "$root/scripts/e2e/lib/agent-run.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-child.sh
+. "$root/scripts/e2e/lib/agent-tasks-child.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-idle.sh
+. "$root/scripts/e2e/lib/agent-tasks-idle.sh"
 
 judge_message() {
   local file files=()
@@ -296,6 +301,10 @@ not_shown() {
     told-by-others | cancelled)
       printf '   UNKNOWN control: it needs a Dispatch that accepts a report without a comparison of its launch, so this group has no control on staging. Only --self-test gives the judge a late report that ends the new attempt.\n'
       ;;
+    live-child | live-child-unseen)
+      printf '   NOT SHOWN: a launch that waits while a child of the agent lives on. The launcher ends that child itself within seconds.\n'
+      printf '   UNKNOWN control: it needs a launcher that takes the end of the program as the end of all its processes. live-child-unseen has a process that the launcher cannot see in its place.\n'
+      ;;
   esac
 }
 end_case() {
@@ -325,9 +334,15 @@ self_test() {
       judge_silence) said=$(judge_silence "$work/run" mark-1 X-1) ;;
       judge_told) said=$(judge_told "$work/run" mark-1) ;;
       busy-verdict | busy-held | busy-halves) said=$(judge_busy "$work/run" mark-1 "${judge#busy-}") ;;
+      child) said=$(judge_child "$work/run") ;;
+      idle-first) said=$(judge_idle "$work/run" 0) ;;
+      idle-second) said=$(judge_idle "$work/run" 1) ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
+  }
+  same() {
+    [ "$2" = "$3" ] || { printf 'FAIL self-test, %s: want "%s", got "%s"\n' "$1" "$3" "$2" >&2; faults=1; }
   }
   files() {
     mkdir "$work/$one"
@@ -563,6 +578,8 @@ self_test() {
     'the second task was launched in the pause|UNKNOWN the end of the pause was ignored, and the judge did not say that the task did not start: the second task was launched in the pause' 'UNKNOWN x|UNKNOWN x'; do
     [ "$(judged_kept "${other%%|*}")" = "${other#*|}" ] || { printf 'FAIL self-test judged_kept of "%s"\n' "${other%%|*}" >&2; faults=1; }
   done
+  test_child
+  test_idle
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -582,6 +599,7 @@ done
 case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
+  live-child | live-child-unseen | idle | idle-dropped) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
@@ -646,9 +664,22 @@ late_answer() { keep reports answered && jq -e --slurpfile disk "$dir/disk.json"
 late_end() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != "the new task has no report" ]]; }
 late_read() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != *"cancelled launch is not in the conversation" && $wrong != *"after the message of the cancelled launch" ]]; }
 
+agent_runs() {
+  within 3600 "Dispatch has the start of an implementer" works_now || unknown "no implementer started"
+  within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
+}
+at_work() {
+  agent_runs
+  within 900 "the implementer has its task" began || unknown "the implementer did not get its task"
+}
+
 read_program='' agents=''
 mark=mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 begin_run "agent-tasks-$program-$case"
+case $case in
+  live-child*) run_child ;;
+  idle*) run_idle ;;
+esac
 if [ "$case" = one-message ]; then
   faulty=yes began_at=$(date +%s)
   staging on "$issue" dispatch status:503 --from pod --match '^GET /api/internal/agents/[^/]+/task([?]|$)' || unknown "the fault did not start"
@@ -719,9 +750,7 @@ if [ "$case" = cancelled ]; then
   end_case "$program $case" "$wrong"
 fi
 
-within 3600 "Dispatch has the start of an implementer" works_now || unknown "no implementer started"
-within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
-within 900 "the implementer has its task" began || unknown "the implementer did not get its task"
+at_work
 if [ "$case" = task-start ]; then
   stopped=yes stopped_at=$(date +%s)
   staging "do" "$issue" daemon stop || unknown "the daemon did not stop"

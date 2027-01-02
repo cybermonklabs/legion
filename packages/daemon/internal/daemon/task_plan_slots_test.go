@@ -47,7 +47,7 @@ func TestThePlanAgentsOfAnIssueNameTheSlotOfEachOpenTaskItsOwnTeamRuns(t *testin
 	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "check", Key: "plan-1/check", Role: "tester"},
 		dispatch.WorkflowTaskSlot{ID: "fix", Key: "plan-1/fix", Role: "implementer"}, dispatch.WorkflowTaskSlot{ID: "unplanned", Key: "plan-1/unplanned"})
 
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	agents, err := st.PlanAgents(ctx, "legion", custodyTestIssue)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestThePlanAgentsOfAnIssueNameTheSlotOfEachOpenTaskItsOwnTeamRuns(t *testin
 	for i := range snapshot.Tasks {
 		snapshot.Tasks[i].ClosedAt = &closed
 	}
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	if agents, err = st.PlanAgents(ctx, "legion", custodyTestIssue); err != nil || len(agents) != 0 {
 		t.Fatalf("once every task closed the plan agents are %v (%v), want none", agents, err)
 	}
