@@ -11,8 +11,7 @@
 // over again when it comes back or the reconcile replays it (eventApply.push).
 //
 // An access grant, as a push does, records the architecture sources it reaches with the claim of
-// its delivery. A failed grant mark retries within the delivery bound. An authority end that could
-// not commit keeps retrying because no later repair ends the authority it names.
+// its delivery. Failed access writes are saved and retried outside the live intake's delivery slots.
 package delivery
 
 import (
@@ -26,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,19 +53,24 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {
-	pool        *store.Pool
-	github      *githubapp.Client
-	events      *events.Broker
-	windowRepos []string
-	windowCI    CIRecords
-	cancels     []cancel.Entry
-	pushes      ArchitectureImports
-	settings    *SettingsCache
-	attributor  *Attributor
-	records     heldRecordWatch
-	openHeads   openHeadMarks
-	projections *ProjectionTimer
-	outcomes    *EventOutcomes
+	pool             *store.Pool
+	github           *githubapp.Client
+	events           *events.Broker
+	windowRepos      []string
+	windowCI         CIRecords
+	cancels          []cancel.Entry
+	pushes           ArchitectureImports
+	settings         *SettingsCache
+	attributor       *Attributor
+	records          heldRecordWatch
+	openHeads        openHeadMarks
+	projections      *ProjectionTimer
+	outcomes         *EventOutcomes
+	sharedAuthority  bool
+	authorityFrom    atomic.Uint64
+	authoritySaved   chan struct{}
+	authorityWake    <-chan struct{}
+	authorityRetries sync.WaitGroup
 	heldDurable
 }
 
@@ -75,16 +80,14 @@ func (in *Intake) readTime() time.Time {
 	}
 	return in.clock.Now()
 }
+
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
+	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, authoritySaved: make(chan struct{}, 1)}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		if tuning.repository != "" {
-			tokens := strings.SplitN(msg.Subject, ".", 5)
-			if len(tokens) < 5 || !subjectNamesRepo(tokens, tuning.repository) {
-				return "", nil, false
-			}
+		if !tuning.admitsRepository(msg.Subject) {
+			return "", nil, false
 		}
-		return intakeKey(msg, in.windowRepos, in.cancels)
+		return intakeKeyWithAuthority(msg, in.windowRepos, in.cancels, in.authorityFrom.Load())
 	}, in.deliver)
 	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
@@ -223,12 +226,18 @@ func (in *Intake) Run(ctx context.Context) {
 		return
 	}
 	in.bound = func() {
-		in.openHeads.start(ctx, in.hold)
-		in.records.start(ctx, in.hold)
+		if in.name != bus.DispatchAuthorityDurable {
+			in.openHeads.start(ctx, in.hold)
+			in.records.start(ctx, in.hold)
+		}
+		if !in.sharedAuthority {
+			in.startAuthorityRetries(ctx)
+		}
 	}
 	in.run(ctx)
 	in.openHeads.running.Wait()
 	in.records.running.Wait()
+	in.authorityRetries.Wait()
 }
 
 // routeWithinHold routes envelope under ctx, which ends at the message's deadline. handling is the
@@ -246,6 +255,10 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 	}
 	raw := envelope.Payload
 	if raw == "" {
+		if in.name == bus.DispatchAuthorityDurable {
+			failed(partEnvelope, fmt.Errorf("%w: empty GitHub authority payload", errMalformedPayload))
+			return false, failures
+		}
 		failed(partMergeWindow, in.applyWindow(ctx, envelope, nil, nil))
 		return false, failures
 	}
@@ -263,6 +276,10 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 	}
 	if in.name == bus.DispatchPullRequestDurable && kind != "pr" {
 		failed(partEnvelope, fmt.Errorf("%w: pull request subject carries kind %q", errMalformedPayload, kind))
+		return false, failures
+	}
+	if in.name == bus.DispatchAuthorityDurable && !githubauthorityevents.IsKind(kind) {
+		failed(partEnvelope, fmt.Errorf("%w: GitHub authority subject carries kind %q", errMalformedPayload, kind))
 		return false, failures
 	}
 	ctx = withWebhookEvent(ctx, kind)

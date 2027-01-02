@@ -47,6 +47,11 @@ func AdvanceGeneration(ctx context.Context, db LeaseReader, name string) (Fence,
 	return fence, nil
 }
 
+// FirstGeneration reports whether advancing the hold created its generation record.
+func (f Fence) FirstGeneration() bool {
+	return f.generation == 1
+}
+
 type fenceKey struct{}
 
 type heldFence struct {
