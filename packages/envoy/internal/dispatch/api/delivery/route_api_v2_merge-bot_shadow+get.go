@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:    routing.SightOpenOnly,
 		Resource: "shadow", Kind: routing.KindReport, Read: core.ReadNoHistory,
-		Description: mergebotops.Shadow.Huma.Description,
+		Description: mergebotops.ShadowReport,
 		Handler:     (&Server{Server: s}).getMergeBotShadow,
 		Query:       mergeBotDayQuery{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
