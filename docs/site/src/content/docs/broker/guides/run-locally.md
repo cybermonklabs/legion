@@ -623,7 +623,7 @@ ok   POST /v1/oauth/introspect [machine login's read token with a cut] validity:
 ok   POST /v1/oauth/introspect [machine login's read token with a cut] authority: read_only=true projects=[] (want read_only=true projects=[])
 ok   POST /v1/oauth/introspect [machine login's read token with a cut] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
-ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
+ok   GET /api/v2/me [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token with a cut]: 404 NOT_FOUND (want 404)
 ok   GET /api/v1/issues/EXAMPLE-1/references [machine login's read token with a cut]: 403 AS_OF_TOKEN_NOT_SERVED (want 403 AS_OF_TOKEN_NOT_SERVED)
 ok   GET /ws/live [machine login's read token with a cut]: 403 AS_OF_TOKEN_NOT_SERVED (want 403 AS_OF_TOKEN_NOT_SERVED)
@@ -641,7 +641,7 @@ whole seconds, at most six, no later than a second before the expiry or than a n
 deadline, and rounded down, on the script's clock. It holds the answer's `authority` apart too:
 each member must be in its form, `read_only` must be true and `projects` must be the answer's.
 It checks that `on_behalf_of` is present and is 1 to 512 bytes of visible ASCII, but neither compares nor prints its text.
-It sends the first token a read and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
+It sends the first token a read and a `GET /ws/live`, and sends the cut token its `GET /api/v2/me`, the issue read, a read of
 the issue's references and a `GET /ws/live`. The issue read answers `404`, because the script
 made the issue after the cut. The references hold no past answer. It prints one line for each
 request, with its status and its code, and exits 1
@@ -686,13 +686,13 @@ against it. Then, from `packages/dispatch`:
 ```console
 $ <the variables that line prints> AGENT_SECRETS_URL=$AGENT_SECRETS_URL DEV_BROKER_DIR=$DEV_BROKER_DIR bun e2e/job-token-live.ts
 seeded EXAMPLE
-ok   [job pod] GET /api/v1/whoami: exit 0 -, owner null, service system:serviceaccount:example-ns:example-job, session example-job-session, project EXAMPLE (want exit 0 -, owner null, service system:serviceaccount:example-ns:example-job, session example-job-session, project EXAMPLE)
+ok   [job pod] GET /api/v2/me: exit 0 -, person null, service system:serviceaccount:example-ns:example-job, session example-job-session, project EXAMPLE (want exit 0 -, person null, service system:serviceaccount:example-ns:example-job, session example-job-session, project EXAMPLE)
 ok   [job pod] POST /api/v1/issues (EXAMPLE, body on standard input): exit 0 -, key EXAMPLE-1 (want exit 0 -, a key)
 ok   [job pod] GET /api/v1/issues/EXAMPLE-1/events: exit 0 -, issue.created by session:example-job-session, service system:serviceaccount:example-ns:example-job, owner none (want exit 0 -, issue.created by session:example-job-session, service system:serviceaccount:example-ns:example-job, owner none)
 ok   [job pod] POST /api/v1/issues (OPS, body on standard input): exit 0 - (want the person entry's: exit 0 -)
 ok   [job workflow] POST /api/v1/issues/EXAMPLE-1/comments (body from a file): exit 0 - (want exit 0 -)
-ok   [job workflow] GET /api/v1/whoami: exit 0 -, owner null, service example-org/example-repo/.github/workflows/example-job.yaml@refs/heads/main, session example-workflow-session, project null (want exit 0 -, owner null, service example-org/example-repo/.github/workflows/example-job.yaml@refs/heads/main)
-ok   [person entry] GET /api/v1/whoami: exit 0 -, owner ada@example.com, service null, session example-worker-session, project EXAMPLE (want exit 0 -, owner ada@example.com)
+ok   [job workflow] GET /api/v2/me: exit 0 -, person null, service example-org/example-repo/.github/workflows/example-job.yaml@refs/heads/main, session example-workflow-session, project null (want exit 0 -, person null, service example-org/example-repo/.github/workflows/example-job.yaml@refs/heads/main)
+ok   [person entry] GET /api/v2/me: exit 0 -, person ada@example.com, service null, session example-worker-session, project EXAMPLE (want exit 0 -, person ada@example.com)
 ```
 
 The script creates project `EXAMPLE` as alice, then runs this checkout's `dispatch api`
@@ -706,7 +706,7 @@ person's named token for `EXAMPLE`, gets there, and the line wants exactly that 
 public, so both tokens create it as a token that names no project does: `exit 0 -`.
 The workflow's run (`github-actions`, with the actions request URL and token and no
 `DISPATCH_HOST` or session id) comments on that issue from a file. The example entry's token, the
-control, names its person as the owner. It exits 1 when any answer is not the one it wants.
+control, names its person. It exits 1 when any answer is not the one it wants.
 Project `EXAMPLE` then exists, so a second run needs `bun run dispatch:local` started again.
 
 ## Read the log and the metrics

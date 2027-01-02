@@ -55,6 +55,27 @@ func FileTextColumns(content []byte) (state string, text *string) {
 	return "not_text", nil
 }
 
+// SearchedFileText is the SQL of the part of a file text that a search reads, in brackets: its first
+// filetext.SearchLimit bytes, cut back to the end of the last whole character, and a text of no more
+// bytes whole. text is the SQL of the stored text, such as f.text, which the answer names several
+// times. The file's search item, the snippet of its hit and the test for an exact number all read the
+// text through it, so a hit shows nothing that the search did not read.
+func SearchedFileText(text string) string {
+	return fmt.Sprintf(`(case when octet_length(%[1]s) <= %[2]d then %[1]s
+	      else (select convert_from(substring(head.bytes for %[2]d - case
+	              when get_byte(head.bytes, %[2]d) & 192 <> 128 then 0
+	              when get_byte(head.bytes, %[2]d - 1) & 192 <> 128 then 1
+	              when get_byte(head.bytes, %[2]d - 2) & 192 <> 128 then 2
+	              else 3 end), 'UTF8')
+	         from (select convert_to(left(%[1]s, %[2]d + 1), 'UTF8') as bytes offset 0) head) end)`, text, filetext.SearchLimit)
+}
+
+// FileTextIsCut is the SQL of whether a search reads only the first part of a file text, so that an
+// ask there can be open at its end.
+func FileTextIsCut(text string) string {
+	return fmt.Sprintf("octet_length(%s) > %d", text, filetext.SearchLimit)
+}
+
 // FileObjectOpener opens the object a file store holds under the hash sha: its body, which the
 // caller closes, and the length the store declares for it. documents.RunFileTextExtractor makes one
 // of the deployment's files.Store, or passes nil where none is configured. It is a function here
@@ -177,13 +198,13 @@ type FileTextBatchResult struct {
 
 // ExtractFileTexts runs one batch of lane of the file text extractor: it claims up to 16 owed rows of
 // file_text on lane's side of its Since (FileTextLane), and one for the backlog lane, whose turn
-// pauses by the text of the file it read (RunFileTextBacklogTurn). It reads one file at a time, up to
-// 25 MiB each (files.MaxObjectSize), so 16 keep a batch well inside the claim's minute. For each
-// row it reads the version's bytes as serving the version reads them -
-// from the row where the row holds them, and otherwise from objects by the row's hash - applies
-// the text test (filetext.Text, filetext.ReadText) and writes the result (WriteFileText), which
-// writes nothing where the row has moved to a newer version since the claim. It answers what the
-// batch claimed and wrote (FileTextBatchResult).
+// pauses by what a search reads of that file's text (RunFileTextBacklogTurn). It reads one file at
+// a time, up to 25 MiB each (files.MaxObjectSize), so 16 keep a batch well inside the claim's
+// minute. For each row it reads the version's bytes as serving the version reads them - from the
+// row where the row holds them, and otherwise from objects by the row's hash - applies the text
+// test (filetext.Text, filetext.ReadText) and writes the result (WriteFileText), which writes
+// nothing where the row has moved to a newer version since the claim. It answers what the batch
+// claimed and wrote (FileTextBatchResult).
 //
 // No transaction is open, and no connection held, while it reads a file: the claim is a statement
 // of its own, the read of the row's bytes another, and each write a third, and the read from the
@@ -232,38 +253,53 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 		result.Wrote = append(result.Wrote, claim.artifactID)
 		if text != nil {
 			result.Texts = append(result.Texts, claim.artifactID)
-			result.TextBytes += int64(len(*text))
+			result.TextBytes += int64(min(len(*text), filetext.SearchLimit))
 		}
 	}
 	return result, nil
 }
 
-const queueOwedFileSearchItemQuery = `
-	with taken as (
-	  delete from file_text_search_owed
-	   where artifact_id = (
-	         select o.artifact_id from file_text_search_owed o left join file_text f using (artifact_id)
-	          order by f.owed_at desc nulls last, o.artifact_id
-	          limit 1
-	            for update of o skip locked)
-	  returning artifact_id),
-	queued as (
-	  insert into search_items_queue (kind, item_id) select 'document', artifact_id::text from taken)
-	select t.artifact_id::text, coalesce(octet_length(f.text), 0)
-	  from taken t left join file_text f on f.artifact_id = t.artifact_id`
+const (
+	fileTextBacklogTurnFiles = 100
+	fileTextBacklogTurnBytes = 1 << 20
+)
 
-func (s *Store) queueOwedFileSearchItem(ctx context.Context) (FileTextBatchResult, error) {
+var queueOwedFileSearchItemsQuery = fmt.Sprintf(`
+	with newest as materialized (
+	  select o.artifact_id, f.owed_at, least(coalesce(octet_length(f.text), 0), %[1]d) as bytes
+	    from file_text_search_owed o left join file_text f using (artifact_id)
+	   order by f.owed_at desc nulls last, o.artifact_id
+	   limit %[2]d
+	     for update of o skip locked),
+	summed as (
+	  select *, sum(bytes) over (order by owed_at desc nulls last, artifact_id) as through from newest),
+	taken as (
+	  delete from file_text_search_owed o using summed s
+	   where o.artifact_id = s.artifact_id and s.through <= %[3]d
+	  returning s.*),
+	queued as (
+	  insert into search_items_queue (kind, item_id)
+	  select 'document', artifact_id::text from taken order by owed_at desc nulls last, artifact_id)
+	select artifact_id::text, bytes from taken order by owed_at desc nulls last, artifact_id`,
+	filetext.SearchLimit, fileTextBacklogTurnFiles, fileTextBacklogTurnBytes)
+
+func (s *Store) queueOwedFileSearchItems(ctx context.Context) (FileTextBatchResult, error) {
+	var result FileTextBatchResult
+	rows, err := s.Pool.Query(ctx, queueOwedFileSearchItemsQuery)
+	if err != nil {
+		return FileTextBatchResult{}, fmt.Errorf("queue the items of files owed their search items: %w", err)
+	}
 	var id string
 	var size int64
-	switch err := s.Pool.QueryRow(ctx, queueOwedFileSearchItemQuery).Scan(&id, &size); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return FileTextBatchResult{}, nil
-	case err != nil:
-		return FileTextBatchResult{}, fmt.Errorf("queue the item of a file owed its search item: %w", err)
-	}
-	result := FileTextBatchResult{Wrote: []string{id}, TextBytes: size}
-	if size > 0 {
-		result.Texts = result.Wrote
+	if _, err := pgx.ForEachRow(rows, []any{&id, &size}, func() error {
+		result.Wrote = append(result.Wrote, id)
+		if size > 0 {
+			result.Texts = append(result.Texts, id)
+			result.TextBytes += size
+		}
+		return nil
+	}); err != nil {
+		return FileTextBatchResult{}, fmt.Errorf("queue the items of files owed their search items: %w", err)
 	}
 	return result, nil
 }
@@ -297,9 +333,9 @@ func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 }
 
 const (
-	fileTextBacklogTurnHold    = 2 * time.Minute
-	fileTextBacklogTurnEndWait = 5 * time.Second
-	fileTextBacklogPausePerMiB = 30 * time.Second
+	fileTextBacklogTurnHold       = 2 * time.Minute
+	fileTextBacklogTurnEndWait    = 5 * time.Second
+	fileTextBacklogBytesPerSecond = 250_000
 )
 
 // RunFileTextBacklogTurn runs one batch of the backlog lane in the turn that the backlog lanes of
@@ -309,18 +345,20 @@ const (
 // their batches one after another, paced together, as one process's does. A lane calls it only once
 // FileTextDue has answered that it has work, so a lane with nothing to do writes nothing.
 //
-// With FileSearchAll the batch queues the search item of one file of file_text_search_owed, the one
-// whose latest version is the newest (file_text.owed_at), so a file uploaded during a roll never
-// waits behind the files stored before it. Where none is owed, and with every other FileSearch, it
-// reads one file owed before since (ExtractFileTexts, which opens a file with objects). For a queued
-// item it answers the file in Wrote, in Texts where it still has text, the bytes of its text in
-// TextBytes, and Claimed 0.
+// With FileSearchAll the batch queues the search items of files of file_text_search_owed, those whose
+// latest versions are the newest (file_text.owed_at), so a file uploaded during a roll never waits
+// behind the files stored before it. It takes at most 100, and no more than hold 1 MiB of text that a
+// search reads (SearchedFileText). Where none is owed, and with every other FileSearch, it reads one
+// file owed before since (ExtractFileTexts, which opens a file with objects). For queued items it
+// answers the files in Wrote, those that still have text in Texts, the bytes of their text that a
+// search reads in TextBytes, and Claimed 0.
 //
 // Taking the turn holds it for two minutes, longer than a batch of one file can take
 // (fileReadTimeout, the claim and the write), so no other process's lane runs beside it, and a turn
-// that a stopped process held comes back within minutes. Its end closes the turn for 30 s
-// for each MiB of text that the batch wrote or queued, and writes nothing where the hold has passed
-// and another lane has taken the turn since.
+// that a stopped process held comes back within minutes. Its end closes the turn for a second for each
+// 250,000 bytes of TextBytes, and writes nothing where the hold has passed and another lane has taken
+// the turn since. pg_textsearch takes files no faster beside other writes: at 1.4 million characters a
+// second a new comment waited two minutes for its search item.
 func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOpener, since time.Time) (FileTextBatchResult, error) {
 	heldUntil, took, err := s.takeFileTextBacklogTurn(ctx)
 	if err != nil || !took {
@@ -328,14 +366,14 @@ func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOp
 	}
 	var result FileTextBatchResult
 	if s.FileSearch == FileSearchAll {
-		result, err = s.queueOwedFileSearchItem(ctx)
+		result, err = s.queueOwedFileSearchItems(ctx)
 	}
 	if err == nil && len(result.Wrote) == 0 {
 		result, err = s.ExtractFileTexts(ctx, objects, FileTextLane{Since: since, Backlog: true})
 	}
 	endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fileTextBacklogTurnEndWait)
 	defer cancel()
-	pause := time.Duration(result.TextBytes) * fileTextBacklogPausePerMiB / (1 << 20)
+	pause := time.Duration(result.TextBytes) * time.Second / fileTextBacklogBytesPerSecond
 	if endErr := s.endFileTextBacklogTurn(endCtx, heldUntil, pause); err == nil {
 		err = endErr
 	}

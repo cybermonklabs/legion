@@ -68,6 +68,10 @@
     },
     "task_state_known": {
       "type": "boolean"
+    },
+    "under_way": {
+      "description": "Whether the task is under way: it is not done, and one of its runs past planning began. A check-in report gives each such task a line.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -77,6 +81,7 @@
     "needs",
     "in_plan",
     "done_at",
+    "under_way",
     "runs",
     "outputs"
   ],

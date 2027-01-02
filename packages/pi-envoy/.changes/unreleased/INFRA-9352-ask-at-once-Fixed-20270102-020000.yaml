@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  On Envoy's native path, a session asks Envoy at once for a topic that it follows and that Envoy's list
+  lacks, for example one that it followed on the listener's relay before. Until now it asked with the
+  next heartbeat, up to 90 seconds later by default, and a message of that time could be missing.
+  Where Envoy's answer leaves such a topic out, the agent is now told that the session no longer
+  follows it. Until now it heard nothing where Envoy gave no reason.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-9352

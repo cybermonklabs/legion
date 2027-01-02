@@ -45,9 +45,6 @@ var ApplyCoat = routing.Declare(Operations, routing.Operation[ApplyCoatInput, Co
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-coats", Description: "Apply a coat, wet or dry.",
 		DefaultStatus: http.StatusCreated,
-		RequestBody: &huma.RequestBody{Content: map[string]*huma.MediaType{
-			"application/json": {Schema: coatRequestSchema()},
-		}},
 	},
 	Policy: projectWrite,
 	Body:   routing.BodyForm{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"wet": reflect.TypeFor[WetCoat](), "dry": reflect.TypeFor[DryCoat]()}},
@@ -170,19 +167,3 @@ var ReadDrying = routing.Declare(Operations, routing.Operation[ReadDryingInput, 
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	},
 })
-
-func requestSchemaWithFinish(body any) *huma.Schema {
-	registry := routing.NewRegistry(nil)
-	types := []reflect.Type{reflect.TypeOf(body), reflect.TypeFor[Finish]()}
-	schema := registry.Schema(types[0], false, "")
-	routing.FinishSchemas(registry, 2, routing.SchemaSets{Requests: types})
-	schema.Properties["finish"] = registry.Schema(types[1], false, "")
-	return schema
-}
-
-func coatRequestSchema() *huma.Schema {
-	return &huma.Schema{Extensions: map[string]any{"oneOf": routing.KeyedMembers([]routing.UnionArm{
-		{Ref: map[string]any{"$ref": routing.SchemaPrefix + "DryCoat"}, Picks: []string{"dry"}},
-		{Ref: map[string]any{"allOf": []any{requestSchemaWithFinish(WetCoat{})}}, Picks: []string{"wet"}},
-	}, "state")}}
-}

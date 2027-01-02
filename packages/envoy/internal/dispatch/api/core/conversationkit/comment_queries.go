@@ -260,11 +260,12 @@ func (s *Server) loadOwnedComment(
 func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
 	var author, anchor, resolvedBy, suggestion, deletedBy []byte
-	var resolvedAt, editedAt, deletedAt *time.Time
+	var resolvedAt, editedAt, deletedAt, checkInDueAt *time.Time
+	var checkInID *string
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
-		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note,
+		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note, &checkInID, &checkInDueAt,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {
@@ -299,6 +300,9 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 			return model.Comment{}, fmt.Errorf("decode comment suggestion: %w", err)
 		}
 		comment.Suggestion = &value
+	}
+	if checkInID != nil && checkInDueAt != nil {
+		comment.CheckInReport = &model.CheckInReportMark{CheckInID: *checkInID, DueAt: checkInDueAt.UTC()}
 	}
 	comment.Mentions = []model.Mention{}
 	comment.Deliveries = []model.CommentDelivery{}

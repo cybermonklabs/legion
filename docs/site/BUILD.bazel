@@ -2,6 +2,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 load(":cipher_reference.bzl", "cipher_reference", "cipher_refusals_test")
 
 bun_script_test(
@@ -151,7 +152,8 @@ cipher_reference(
     deps = _BROKER_COMMANDS,
 )
 
-build_test(
+command_rule_test(
+    build_test,
     name = "broker_reference_test",
     size = "small",
     targets = [":broker_reference"],
@@ -181,28 +183,10 @@ exports_files(
 
 exports_files(
     [
-        "src/content/docs/dispatch/server/access-log.md",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/accesslog:__pkg__",
-    ],
-)
-
-exports_files(
-    [
         "src/content/docs/dispatch/server/ask-comparison.md",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/asks/compare:__pkg__",
-    ],
-)
-
-exports_files(
-    [
-        "src/content/docs/dispatch/server/ci-repair.md",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/duty:__pkg__",
     ],
 )
 

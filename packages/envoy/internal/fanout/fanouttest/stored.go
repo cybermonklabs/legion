@@ -81,17 +81,17 @@ func readCopies(ctx context.Context, mailboxes readStream, after, last uint64) (
 // ends before the newest entries, so only the leader's word ends a read.
 type readStream struct {
 	jetstream.Stream
-	leader *look.StreamLeader
-	within time.Duration
+	leader           *look.StreamLeader
+	within, patience time.Duration
 }
 
 func openRead(ctx context.Context, js jetstream.JetStream, name string) (readStream, error) {
 	stream, err := openStream(ctx, js, name)
-	return readStream{Stream: stream, leader: look.NewStreamLeader(js, name), within: js.Options().DefaultTimeout}, err
+	return readStream{Stream: stream, leader: look.NewStreamLeader(js, name), within: js.Options().DefaultTimeout, patience: answerWithin}, err
 }
 
-// ofLeader asks for the stream's state once. While the stream has no leader another of its servers answers, with its own
-// clock and with the entries that it has itself.
+// ofLeader takes no other server's answer: while the stream has no leader another one answers, with its own clock and
+// with the entries that it has itself.
 func (s readStream) ofLeader(ctx context.Context) (*jetstream.StreamInfo, error) {
 	info, err := s.Info(ctx)
 	if err == nil {
@@ -100,10 +100,10 @@ func (s readStream) ofLeader(ctx context.Context) (*jetstream.StreamInfo, error)
 	return info, err
 }
 
-// state waits up to answerWithin for the leader's answer: a stream has none for some seconds after its server stopped, and
-// one lost answer must not cost a play.
+// state asks again: a stream has no leader for some seconds after its server stopped, and one lost answer must not cost
+// a play.
 func (s readStream) state(ctx context.Context) (*jetstream.StreamInfo, error) {
-	ctx, stop := context.WithTimeout(ctx, answerWithin)
+	ctx, stop := context.WithTimeout(ctx, s.patience)
 	defer stop()
 	return untilAnswered(ctx, s.within, s.ofLeader)
 }
@@ -118,9 +118,7 @@ func (s readStream) eachHeader(ctx context.Context, from, to uint64, take takeEn
 	return s.eachEntry(ctx, jetstream.OrderedConsumerConfig{HeadersOnly: true, FilterSubjects: []string{">"}}, from, to, take)
 }
 
-// eachEntry gives take the entries under the one subject of of.FilterSubjects, each once. It reads on past a lost answer,
-// and ends with it where no entry came for answerWithin. By itself the client makes a lost consumer again for as long as
-// that fails, whatever ctx says, so each try here is one of the read's own.
+// eachEntry makes a lost consumer again by itself: the client would do so for as long as that fails, whatever ctx says.
 func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) error {
 	of.MaxResetAttempts = 1
 	for came := time.Now(); from <= to; {
@@ -134,13 +132,16 @@ func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerC
 			}
 		}
 		isLost := unanswered.Is(err) || errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+		isOver := time.Since(came) > s.patience
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return nil
-		case err != nil && (!isLost || time.Since(came) > answerWithin):
+		case err != nil && (!isLost || isOver):
 			return fmt.Errorf("read the entries of %s from %d on: %w", s.CachedInfo().Config.Name, from, err)
 		case from > to:
 			return nil
+		case isOver:
+			return fmt.Errorf("read the entries of %s: the stream's leader holds %d, and for %s no server gave it", s.CachedInfo().Config.Name, from, s.patience)
 		}
 		select {
 		case <-time.After(100 * time.Millisecond):
@@ -151,7 +152,6 @@ func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerC
 	return nil
 }
 
-// entriesOfOneServer reads until that server has nothing more, and returns the number after the last one it gave.
 func (s readStream) entriesOfOneServer(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) (uint64, error) {
 	of.DeliverPolicy, of.OptStartSeq = jetstream.DeliverByStartSequencePolicy, from
 	consumer, err := unanswered.Ask(ctx, s.within, func(ctx context.Context) (jetstream.Consumer, error) { return s.OrderedConsumer(ctx, of) })

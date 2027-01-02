@@ -416,6 +416,7 @@ export async function postSlackReply(
     reply.threadTs === undefined
       ? `slack_post: new message in Slack channel ${reply.channel}`
       : `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
+  // arch: sends id=agent-slack-post in="Agents (their plugins and worker shim)" to="Slack" via="HTTP or HTTPS Slack Web API" crosses="Slack channel posts and replies sent by the agent’s posting child" direction="two-way" when="SLACK_POST_SECRET_NAME"
   const child = Bun.spawn(
     [
       client,

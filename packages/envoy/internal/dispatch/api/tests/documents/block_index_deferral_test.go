@@ -133,7 +133,7 @@ func TestAnEditThroughTheAPILooksUpTheParentOfItsNewBlockAlone(t *testing.T) {
 	artifactID := apitest.CreateInteractionIssue(t, handler, "TEST", "Edited in one place", strings.Repeat("A paragraph that stays.\n\n", paragraphs)).PrimaryArtifactID
 	apitest.RequireIndexedAt(t, database, artifactID, 1)
 	lookups.take()
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": added}},
 	})
 	lookedUp := lookups.take()

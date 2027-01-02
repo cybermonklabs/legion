@@ -160,7 +160,7 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary string) *standa
 	fixture.at = at.Format(standaloneTime)
 	standaloneAfter(t, ctx, database, at)
 	for _, spec := range fixture.specs {
-		fixture.call(t, "edit-"+spec.project, http.MethodPost, "/api/v1/artifacts/"+spec.id+"/edits", encodeJSON(t, map[string]any{
+		fixture.call(t, "edit-"+spec.project, http.MethodPost, "/api/v2/artifacts/"+spec.id+"/edits", encodeJSON(t, map[string]any{
 			"ops":   []any{map[string]any{"op": "insert", "after": "end", "markdown": standaloneSecond}},
 			"actor": standaloneJSON[any](t, []byte(standaloneActor)),
 		}), http.StatusOK)
