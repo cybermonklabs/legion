@@ -2529,6 +2529,18 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		}
 		return nil
 	})
+	call("ReadCheckResults", true, func() error {
+		read, err := client.ReadCheckResults(ctx, refs.delivery)
+		if err != nil {
+			return err
+		}
+		if read.Issue != refs.delivery || !slices.ContainsFunc(read.Checks, func(check dispatch.CheckWithResults) bool {
+			return check.BlockID == "delivered" && check.When == dispatch.CheckDefaultBranch && check.PassStands.Answer == dispatch.PassStandsYes
+		}) {
+			return fmt.Errorf("the checks of %s read %+v, want its passing default-branch check delivered", refs.delivery, read)
+		}
+		return nil
+	})
 	call("RequestClose", false, func() error {
 		closed, err := client.RequestClose(ctx, refs.delivery,
 			dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: issue.LastSeq})
@@ -2684,6 +2696,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ProjectEvent":               fmt.Sprintf("/api/v2/events?after=%d&limit=1", projectEvent-1),
 		"IssueEvent on " + r.qIssue:  fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
 		"ReadVerificationCloseState": fmt.Sprintf("/api/v2/issues/%s/close?verification=all", daemon.tasks.delivery),
+		"ReadCheckResults":           fmt.Sprintf("/api/v2/issues/%s/checks?results=standing&comparisons=none&limit=200&offset=0", daemon.tasks.delivery),
 	}
 	for _, write := range withP {
 		session := role.session

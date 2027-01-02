@@ -52,6 +52,7 @@ type architectWaiter struct {
 	snapshot                  dispatch.WorkflowSnapshot
 	ended                     []report.TaskWaitEnd
 	row                       record.OutboxRow
+	checks                    dispatch.CheckResults
 }
 
 func newArchitectWaitRig(t *testing.T) *architectWaitRig {
@@ -150,7 +151,9 @@ func (r *architectWaitRig) architect(issue, attempt, waitID, session, waitingOn 
 		edit(&snapshot)
 	}
 	waiter := &architectWaiter{issue: issue, session: session, waitingOn: waitingOn, attempt: attempt, waitID: waitID,
-		take: take, launch: launch, snapshot: snapshot}
+		take: take, launch: launch, snapshot: snapshot, checks: dispatch.CheckResults{Issue: issue, Checks: []dispatch.CheckWithResults{{
+			BlockID: "after-merge", Issue: issue, When: dispatch.CheckAfterMerge, PassStands: dispatch.CheckPassStanding{Answer: dispatch.PassStandsNo},
+		}}}}
 	r.mu.Lock()
 	r.issues[issue] = waiter
 	r.nextRow++
@@ -168,6 +171,9 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == prefix+"/workflow":
 			_ = json.NewEncoder(w).Encode(waiter.snapshot)
+			return
+		case req.Method == http.MethodGet && req.URL.Path == prefix+"/checks":
+			_ = json.NewEncoder(w).Encode(waiter.checks)
 			return
 		case req.Method == http.MethodGet && req.URL.Path == prefix+"/runs/"+waiter.attempt+"/launches/1":
 			if req.URL.Query().Get("task") != "@plan" || req.Header.Get("X-Dispatch-Task-Session") != waiter.session ||

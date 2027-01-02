@@ -142,8 +142,12 @@ type ResultBasis struct {
 	MergeCommit string `json:"merge_commit"`
 }
 
-// ResultAtBasis is the answer of a result whose commit stands at its check's basis.
-const ResultAtBasis = "at_basis"
+// ResultAtBasis is the answer of a result whose commit stands at its check's basis, and ResultPass the verdict of a
+// passing result.
+const (
+	ResultAtBasis = "at_basis"
+	ResultPass    = "pass"
+)
 
 // CheckResultsReader reads the checks of an issue with their standing results.
 type CheckResultsReader interface {

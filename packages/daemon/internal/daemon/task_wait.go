@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,8 +48,126 @@ func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispat
 		}); err != nil {
 			return err
 		}
+		if err := w.expediteMatchedTaskWait(ctx, snapshot, taskWait, issue); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func (w *workflowRuntime) expediteMatchedTaskWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait, issue string) error {
+	if _, matched, err := readTaskWaitPass(ctx, w.dispatch, snapshot, taskWait); err != nil || !matched {
+		if err != nil {
+			w.log.Warn("the daemon could not read whether the check a wait waits for passed; the wait keeps its deadline",
+				"issue", snapshot.Issue, "wait", taskWait.ID, "error", err)
+		}
+		return nil
+	}
+	moved := false
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var id int64
+		err := tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = $2 and payload->>'id' = $3`,
+			issue, string(record.OutboxKindWaitDue), taskWait.ID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		moved, err = w.records.ExpediteOutbox(ctx, tx, record.OutboxRow{ID: id, Kind: record.OutboxKindWaitDue, Issue: issue}, w.clockNow())
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("bring forward the wait %s of %s, whose check passed: %w", taskWait.ID, snapshot.Issue, err)
+	}
+	if moved {
+		w.wakeOutbox(issue, record.OutboxKindWaitDue)
+	}
+	return nil
+}
+
+type taskWaitPass struct {
+	check  string
+	result dispatch.CheckResult
+	open   []string
+}
+
+func protectedMerges(snapshot dispatch.WorkflowSnapshot) map[string]bool {
+	merges := make(map[string]bool)
+	for _, pull := range snapshot.PullRequests {
+		if pull.State == "merged" && pull.Protected && pull.Merge != "" {
+			merges[pull.Merge] = true
+		}
+	}
+	return merges
+}
+
+func waitsForAfterMergeCheck(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) bool {
+	plan := snapshot.PlanTask
+	if !taskWait.Current || plan == nil || plan.Key != taskWait.Task || plan.Attempt != taskWait.Attempt || len(protectedMerges(snapshot)) == 0 {
+		return false
+	}
+	attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+	if !found || !attempt.Current || attempt.Report != nil || attempt.TaskKey != taskWait.Task || len(attempt.Launches) == 0 {
+		return false
+	}
+	launch := attempt.Launches[len(attempt.Launches)-1]
+	return !launch.Retired && launch.Number == taskWait.Launch && launch.Session == taskWait.Session
+}
+
+func readTaskWaitPass(ctx context.Context, client any, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) (taskWaitPass, bool, error) {
+	reader, ok := client.(dispatch.CheckResultsReader)
+	if !ok || !waitsForAfterMergeCheck(snapshot, taskWait) {
+		return taskWaitPass{}, false, nil
+	}
+	read, err := reader.ReadCheckResults(ctx, snapshot.Issue)
+	if dispatch.Missing(err) {
+		return taskWaitPass{}, false, nil
+	}
+	if err != nil {
+		return taskWaitPass{}, false, fmt.Errorf("read the checks of %s for wait %s: %w", snapshot.Issue, taskWait.ID, err)
+	}
+	pass, matched := matchedTaskWaitPass(snapshot, taskWait, read)
+	return pass, matched, nil
+}
+
+func matchedTaskWaitPass(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait, read dispatch.CheckResults) (taskWaitPass, bool) {
+	merges := protectedMerges(snapshot)
+	var pass taskWaitPass
+	matched := false
+	for _, check := range read.Checks {
+		if check.Issue != snapshot.Issue || check.When != dispatch.CheckAfterMerge {
+			continue
+		}
+		if check.PassStands.Answer != dispatch.PassStandsYes {
+			pass.open = append(pass.open, check.BlockID)
+			continue
+		}
+		for _, result := range check.Results {
+			stands := result.CommitStands
+			if !slices.Contains(check.PassStands.Results, result.ID) || result.Verdict != dispatch.ResultPass ||
+				result.CheckIssue != snapshot.Issue || result.Check != check.BlockID ||
+				stands == nil || stands.Answer != dispatch.ResultAtBasis || stands.Basis == nil || !merges[stands.Basis.MergeCommit] ||
+				!result.CreatedAt.After(taskWait.DeclaredAt) || result.CreatedAt.After(taskWait.WakeAt) {
+				continue
+			}
+			if !matched || result.CreatedAt.After(pass.result.CreatedAt) {
+				pass.check, pass.result, matched = check.BlockID, result, true
+			}
+		}
+	}
+	return pass, matched
+}
+
+func matchedTaskWaitText(issue string, taskWait report.TaskWait, pass taskWaitPass) string {
+	text := fmt.Sprintf("What your wait %s waited for came: the after-merge check %s of %s passed on the protected merge %s (result %s).\n"+
+		"You waited on this: %s\n", taskWait.ID, pass.check, issue, pass.result.CommitStands.Basis.MergeCommit, pass.result.ID, taskWait.WaitingOn)
+	if len(pass.open) == 0 {
+		text += fmt.Sprintf("Every after-merge check of %s has a standing pass now.", issue)
+	} else {
+		text += fmt.Sprintf("These after-merge checks of %s have no standing pass yet: %s.", issue, strings.Join(pass.open, ", "))
+	}
+	return text + "\nContinue the work as it stands. If you must wait more, declare a new wait."
 }
 
 // endTaskWaits ends each standing wait that is over and belongs to a launch of this daemon, and gives the snapshot in which
@@ -235,7 +354,15 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
 	if !taskWait.Current {
 		return taskWaitNotCurrent(snapshot, taskWait)
 	}
-	if taskWait.WakeAt.After(r.now()) {
+	due := !taskWait.WakeAt.After(r.now())
+	pass, matched, err := readTaskWaitPass(ctx, r.dispatch, snapshot, taskWait)
+	switch {
+	case err != nil && !due:
+		return err
+	case err != nil:
+		r.log.Warn("the daemon could not read whether the check a wait waits for passed; its deadline wakes it",
+			"issue", snapshot.Issue, "wait", taskWait.ID, "error", err)
+	case !due && !matched:
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
 	}
 	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, snapshot.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
@@ -246,6 +373,21 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
 	// the launch for ever.
 	if _, over, err := endTaskWaitThatIsOver(ctx, r.pool, client, r.agentRuns, snapshot, taskWait, launch, r.now(), r.log); over || err != nil {
 		return err
+	}
+	end := report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndDeadline}
+	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
+	key := "legion-task-wait/" + taskWait.ID
+	if matched {
+		gone, err := store.TaskProcessEnded(ctx, r.pool, launch)
+		if err != nil {
+			return err
+		}
+		end.EndReason = report.WaitEndMatched
+		if gone {
+			_, err := client.EndTaskWait(ctx, snapshot.Issue, taskWait.ID, end)
+			return err
+		}
+		text, key = matchedTaskWaitText(snapshot.Issue, taskWait, pass), "legion-task-wait-matched/"+taskWait.ID
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
@@ -273,12 +415,11 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
 	if r.reportSender == nil {
 		return fmt.Errorf("cannot deliver task wait %s without a session sender", taskWait.ID)
 	}
-	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
 	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-		Text: text, IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true}); err != nil {
+		Text: text, IdempotencyKey: key, LiveOnly: true}); err != nil {
 		return err
 	}
-	_, err = client.EndTaskWait(ctx, snapshot.Issue, taskWait.ID, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndDeadline})
+	_, err = client.EndTaskWait(ctx, snapshot.Issue, taskWait.ID, end)
 	return err
 }
 
