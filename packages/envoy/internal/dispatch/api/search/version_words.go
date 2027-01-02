@@ -97,7 +97,7 @@ func (b *versionWordsBuilder) pass(ctx context.Context) time.Time {
 			}
 			continue
 		}
-		if more, next := b.documents.storeOne(ctx, b.first); !more {
+		if more, next := b.documents.storeOne(ctx, true); !more {
 			return earliest(b.failedUntil, others, next)
 		}
 	}

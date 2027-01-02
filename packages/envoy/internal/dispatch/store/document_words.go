@@ -66,7 +66,7 @@ var (
 	wordsOfTheirVersionQuery = `
 	           select u.lexeme, u.positions, u.weights
 	             from document_search d
-	             join artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.words_version
+	             join artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.number - 1
 	            cross join lateral unnest(` + versions.SearchOf("v") + `) u
 	            where d.artifact_id = $1::uuid`
 

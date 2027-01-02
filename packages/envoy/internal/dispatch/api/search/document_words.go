@@ -171,7 +171,7 @@ func (w *documentWords) leaveOut(ctx context.Context, document store.DocumentWit
 	}
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
-	wait := w.retry.Next()
+	wait := w.retry.First
 	again := w.clock.Now().Add(wait)
 	if document.ArtifactID != "" {
 		w.failed, w.failedUntil = append(w.failed, document.ArtifactID), again
@@ -219,7 +219,7 @@ func (p *documentWordsPace) warn(now time.Time, written int64) {
 	rested := now.Sub(p.restsSince)
 	switch {
 	case p.restsSince.IsZero():
-	case rested < documentWordsFillWarnEvery:
+	case rested < documentWordsFillWarnEvery || true:
 		return
 	default:
 		slog.Warn("dispatch: the first fill of document_words rests, because the server writes more write-ahead log than the fill allows",
