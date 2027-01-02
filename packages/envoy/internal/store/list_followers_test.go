@@ -1183,6 +1183,37 @@ func TestAListThatTheLeaderDoesNotReturnIsAskedForAgainByEachComparison(t *testi
 	lists.follows(t, "the leader returns it again", false, widgetsJob)
 }
 
+func TestAListAfterOneThatTheLeaderDidNotReturnIsNotLostWhereTheComparisonFails(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	leader := bustest.StartUnreadableReads(t, url)
+	holding, next, named, release := holdsStoredAnswer(t, leader.URL())
+	failing, fails := failsStoredReads(t, holding, "ses_b")
+	leader.Fail(bustest.LastRead, native.SessionListPrefix+"ses_a", -1)
+	fails.Store(true)
+	lists := newSessionListsOn(t, url, failing)
+	lists.store(t, "ses_a", listentry.List{})
+	lists.store(t, "ses_b", listentry.List{})
+	lists.open(t)
+	lists.warned(t, "a comparison that fails after the list that the leader does not return", time.Second, 2)
+	leader.Heal()
+	fails.Store(false)
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
+	next.Store(true)
+	lists.clock.Advance(time.Second)
+	testwait.Receive(t, "the leader to answer the next comparison with that list", named)
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+	lists.store(t, "ses_later", listentry.List{})
+	testwait.Until(t, "the later lists to be brought", func() (uint64, bool) {
+		_, reached := lists.reading()
+		return reached, reached == 5
+	})
+	release()
+	lists.clock.AwaitArmedAt(t, "the pause after the next comparison", lists.clock.Now().Add(time.Minute))
+	lists.follows(t, "a list that came while the leader answered with the one before", true, widgetsJob)
+	lists.holds(t, "a list that came while the leader answered with the one before", following("ses_a", widgetsCI))
+}
+
 func TestAComparisonThatFailsIsNamedOnceUntilOneSucceeds(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -1297,6 +1328,48 @@ func TestAReplacedLogIsReadAnewBeforeAnAnswer(t *testing.T) {
 	}
 	if said := lists.said.String(); strings.Contains(said, "session_id=") {
 		t.Fatalf("the index named a session beside a replaced log, want none:\n%s", said)
+	}
+}
+
+func TestAListOfAReplacedLogDoesNotHideOneOfTheNewLog(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	leader := bustest.StartUnreadableReads(t, url)
+	holding, next, named, release := holdsStoredAnswer(t, leader.URL())
+	lists := newSessionListsOn(t, url, holding)
+	leader.Fail(bustest.LastRead, native.SessionListPrefix+"ses_a", -1)
+	for range 3 {
+		lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
+	}
+	lists.open(t)
+	lists.warned(t, "a list that the leader does not return", time.Minute, 1)
+	before, _ := lists.reading()
+	leader.Heal()
+	if err := lists.js.DeleteStream(testwait.Context(t), bus.Stream); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lists.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{everySessionList}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := lists.known.List(t.Context()); !errors.Is(err, ErrListsBehind) {
+		t.Fatalf("the index of the log before answered %+v, %v, want ErrListsBehind", got, err)
+	}
+	lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
+	next.Store(true)
+	lists.clock.Advance(time.Second)
+	testwait.Receive(t, "the first comparison to have the names and ask for the newest list", named)
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+	lists.store(t, "ses_later", listentry.List{})
+	testwait.Until(t, "both lists of the new log to be brought", func() (uint64, bool) {
+		reading, reached := lists.reading()
+		return reached, reading != nil && reading != before && reached == 2
+	})
+	release()
+	lists.clock.AwaitArmedAt(t, "the pause after the first comparison", lists.clock.Now().Add(time.Minute))
+	lists.follows(t, "a list of the new log", true, widgetsJob)
+	lists.holds(t, "a list of the new log", following("ses_a", widgetsCI))
+	if said := lists.said.String(); strings.Count(said, "session_id=ses_a") != 1 {
+		t.Fatalf("the index named ses_a again in the new log, want it named for the log before alone:\n%s", said)
 	}
 }
 

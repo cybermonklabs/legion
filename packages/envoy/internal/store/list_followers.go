@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -71,7 +70,7 @@ type keptList struct {
 }
 
 type unreadList struct {
-	warnedIn   *listReading
+	reading    *listReading
 	mayLieUpTo uint64
 }
 
@@ -300,9 +299,9 @@ func (f *ListFollowers) apply(reading *listReading, session string, place uint64
 			return
 		}
 		reading.brought = max(reading.brought, place)
-		held := f.lists[session]
+		held, unread := f.lists[session], f.unread[session]
 		switch {
-		case !returned && place <= f.unread[session].mayLieUpTo:
+		case !returned && unread.reading == reading && place <= unread.mayLieUpTo:
 			return
 		case held.reading == reading && held.place >= place:
 			held.returned = held.returned || returned
@@ -312,7 +311,7 @@ func (f *ListFollowers) apply(reading *listReading, session string, place uint64
 		taken = true
 		f.forget(session)
 		if err != nil {
-			f.unread[session] = unreadList{warnedIn: reading}
+			f.unread[session] = unreadList{reading: reading}
 		}
 		if len(kept.topics) > 0 {
 			f.index.set(session, Interest{Topics: kept.topics})
@@ -341,7 +340,7 @@ func (f *ListFollowers) learn(update func()) {
 				continue
 			}
 			f.forget(session)
-			f.unread[session] = unreadList{warnedIn: f.reading}
+			f.unread[session] = unreadList{reading: f.reading}
 			f.lists[session] = keptList{place: place, reading: f.reading}
 			passed[session] = place
 		}
@@ -529,13 +528,10 @@ func (f *ListFollowers) compare(ctx context.Context, reading *listReading) (newe
 				f.forget(session)
 			}
 		}
-		for session, unread := range f.unread {
+		for session := range f.unread {
 			_, held := f.lists[session]
 			if _, names := slices.BinarySearch(named, native.SessionListPrefix+session); !held && !names {
 				delete(f.unread, session)
-			} else if unread.mayLieUpTo == math.MaxUint64 {
-				unread.mayLieUpTo = max(reading.seen, reading.brought)
-				f.unread[session] = unread
 			}
 		}
 		reading.compared = true
@@ -572,8 +568,11 @@ func (f *ListFollowers) readMissing(ctx context.Context, reading *listReading, n
 }
 
 func (f *ListFollowers) readNewest(ctx context.Context, reading *listReading, session string) error {
+	var last uint64
+	api := f.reads()
+	api.Indexed = func(index bus.StreamInfo) { last = max(last, index.State.LastSeq) }
 	newest, err := bus.AskLeader(ctx, func(ctx context.Context) (bus.StreamValue, error) {
-		return bus.LastValue(ctx, f.reads(), bus.Stream, native.SessionListPrefix+session, "")
+		return bus.LastValue(ctx, api, bus.Stream, native.SessionListPrefix+session, "")
 	})
 	if newest.Seq > 0 {
 		f.apply(reading, session, newest.Seq, newest.Data, true)
@@ -588,9 +587,9 @@ func (f *ListFollowers) readNewest(ctx context.Context, reading *listReading, se
 		switch {
 		case f.reading != reading:
 		case unreadable:
-			first = f.unread[session].warnedIn != reading
+			first = f.unread[session].reading != reading
 			f.forget(session)
-			f.unread[session] = unreadList{warnedIn: reading, mayLieUpTo: math.MaxUint64}
+			f.unread[session] = unreadList{reading: reading, mayLieUpTo: max(last, reading.seen, reading.brought)}
 		case f.lists[session].reading != reading:
 			delete(f.unread, session)
 		}
