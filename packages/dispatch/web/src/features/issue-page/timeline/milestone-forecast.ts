@@ -106,17 +106,17 @@ function workOf(read: IssueTimeline, now: number, named?: readonly string[]): Fo
   }
   const targets =
     named === undefined ? own : own.filter((task) => named.includes(milestoneTaskId(task)));
+  const open = targets.filter((task) => !taskDone(task));
+  if (open.length > 0 && read.omitted_tasks > 0) {
+    const count = read.omitted_tasks;
+    return { missing: `${read.issue_key} has ${count} ${count === 1 ? "task" : "tasks"} left out` };
+  }
   if (named !== undefined && targets.length < new Set(named).size) {
     return { missing: `${read.issue_key} does not show every task on the milestone` };
   }
-  const open = targets.filter((task) => !taskDone(task));
   if (open.length === 0) {
     if (named !== undefined) return undefined;
     return { missing: `${read.issue_key} has no ${own.length > 0 ? "open steps" : "steps yet"}` };
-  }
-  if (read.omitted_tasks > 0) {
-    const count = read.omitted_tasks;
-    return { missing: `${read.issue_key} has ${count} ${count === 1 ? "task" : "tasks"} left out` };
   }
   const measured = own.flatMap((task) => measuredDurations(task, now)).sort((a, b) => a - b);
   const middle = Math.floor(measured.length / 2);

@@ -823,16 +823,15 @@ test("a named milestone has no forecast when only some of its tasks can be sched
   );
 });
 
-test("a named milestone has no forecast when the timeline leaves out a task", () => {
+test.each([
+  ["a prerequisite", [timelineTask("prepare"), timelineTask("deliver", { needs: ["prepare"] })]],
+  ["a named task", [timelineTask("prepare")]],
+] as const)("a named milestone has no forecast when the timeline leaves out %s", (_kind, tasks) => {
   const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
-  const timeline = timelineRead(
-    [
-      ...measuredTimelineTasks([1, 2, 3]),
-      timelineTask("prepare"),
-      timelineTask("deliver", { needs: ["prepare"] }),
-    ],
-    { issue_key: CORE, omitted_tasks: 1 }
-  );
+  const timeline = timelineRead([...measuredTimelineTasks([1, 2, 3]), ...tasks], {
+    issue_key: CORE,
+    omitted_tasks: 1,
+  });
   expect(milestoneForecastWords(askForecast([active], { [CORE]: timeline }).get("deliver"))).toBe(
     "No forecast: CORE-1 has 1 task left out"
   );
