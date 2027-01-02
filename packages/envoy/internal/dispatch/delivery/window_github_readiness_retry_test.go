@@ -657,3 +657,53 @@ func TestACensusCountsAConflictAtTheTipOnlyWithItsRules(t *testing.T) {
 		t.Fatalf("the read of a conflict at the tip left out its rules or head checks: %v", got)
 	}
 }
+
+// A conflict at the tip counts as read with its rules alone, so a failed read of its head checks
+// does not keep the census of every other pull request incomplete. The facts then hold the conflict
+// and its rules and no head checks: the window keeps the pull request out as a conflict, and the
+// merge bot, after a clean own merge, reads its required checks as not read and waits (mergebot's
+// TestALandingWaitsForAFactNotReadOfAMemberWhoseOwnMergeIsClean). The read that an invalidation owed
+// is done, so the repair does not read it again at once: the next census reads the head checks.
+//
+// Fails where a conflict at the tip whose head checks were not read stays owed or leaves the read
+// incomplete, or where its facts hold head checks that no read gave.
+func TestACensusCountsAConflictAtTheTipWhoseHeadChecksWereNotRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "base")
+	pull["baseRefOid"] = "base"
+	fake.pulls = []map[string]any{pull}
+	primeReadiness(t, r)
+	fake.mu.Lock()
+	maps.Copy(pull, readinessTestPull("CONFLICTING", "base"))
+	pull["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"}, "contexts": map[string]any{
+		"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "1"}, "nodes": []any{map[string]any{
+			"__typename": "CheckRun", "id": "run-1", "databaseId": 11, "name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS"}}}}
+	fake.readinessPageRefused = true
+	fake.mu.Unlock()
+	invalidateReadinessTest(t, r, 7)
+	_, err := r.refreshGitHubReadiness(ctx)
+	var failed readinessUnreadFailure
+	if errors.Is(err, errReadinessIncomplete) || !errors.As(err, &failed) || failed.fact != "github_readiness_head_checks" || readinessOwedTest(t, r) {
+		t.Fatalf("the repair's read of a conflict at the tip whose head checks failed = %v, facts owed %t; want #7 covered and the failed read of its head checks reported", err, readinessOwedTest(t, r))
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "CONFLICTING" || got["base"] != "base" || got["rules"] == nil || got["head_checks"] != nil {
+		t.Fatalf("the facts of a conflict at the tip whose head checks failed = %v; want the conflict and its rules at base, with no head checks", got)
+	}
+	if _, admission := readinessSnapshotOfSeven(t, ctx, r); admission.Ready || admission.Reason != "GitHub answers that #7 conflicts with main" {
+		t.Fatalf("the window reads #7 as %+v; want it kept out as a conflict", admission)
+	}
+	fake.mu.Lock()
+	fake.readinessPageRefused = false
+	fake.readinessPages = map[string]map[string]any{"head-7:1": {"commit": map[string]any{"oid": "head-7"}, "contexts": map[string]any{
+		"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{map[string]any{
+			"__typename": "CheckRun", "id": "run-2", "databaseId": 12, "name": "CodeQL", "status": "COMPLETED", "conclusion": "SUCCESS"}}}}}
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the next census = %v; want it complete", err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "CONFLICTING" || got["rules"] == nil || got["head_checks"] == nil {
+		t.Fatalf("the next census left out the head checks of the conflict at the tip: %v", got)
+	}
+}
