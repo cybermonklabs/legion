@@ -1,5 +1,4 @@
 import { sameEnds, selectionEnds } from "../../components/selection-ends";
-import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
   acrossTheBox,
   scrollportTop,
@@ -7,14 +6,15 @@ import {
   thePageWillScroll,
   whatScrolls,
   whereTheReaderIs,
-} from "./readers-place";
+} from "../../lib/readers-place";
 import {
   aPressIsHeldNow,
   followThePress,
   movesTheReader,
   THE_READERS_EVENTS,
   thePageMovedIt,
-} from "./readers-scroll";
+} from "../../lib/readers-scroll";
+import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 
 const LIMIT_MS = 30_000;
 
