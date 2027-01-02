@@ -13,6 +13,7 @@ var (
 	IssueUpdated                       = declareEventPayloadRead("issue.updated", readIssueEventPayload)
 	IssueClosed                        = declareEventPayloadRead("issue.closed", readIssueEventPayload)
 	IssueClaimed                       = declareEventPayload[IssueClaimEventPayload]("issue.claimed")
+	IssueClaimPlanChanged              = declareEventPayload[struct{}](IssueClaimPlanChangedEventType)
 	IssueReleased                      = declareEventPayload[IssueClaimEventPayload]("issue.released")
 	IssueStopped                       = declareEventPayload[IssueStoppedEventPayload](contracts.DispatchIssueStopped)
 	IssueRoleHoldersChanged            = declareEventPayload[IssueRoleHoldersChangedEventPayload]("issue.role_holders_changed")
@@ -22,6 +23,8 @@ var (
 	IssuePullRequestAttributionChanged = declareEventPayload[IssuePullRequestAttributionEventPayload]("issue.pull_request_attribution_changed")
 	IssuePullRequestClosed             = declareEventPayload[IssuePullRequestClosedEventPayload]("issue.pull_request_closed")
 )
+
+const IssueClaimPlanChangedEventType = "issue.claim_plan_changed"
 
 // These declarations bind the writers and readers of the events a child's write appends on its
 // parent to their payload types.

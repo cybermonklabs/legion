@@ -7,6 +7,12 @@
       },
       "type": "array"
     },
+    "claim_tasks": {
+      "items": {
+        "$ref": "#/components/schemas/StepTask"
+      },
+      "type": "array"
+    },
     "conversation_sessions": {
       "items": {
         "type": "string"

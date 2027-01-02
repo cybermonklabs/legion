@@ -1,5 +1,8 @@
 {
   "properties": {
+    "claim_plan": {
+      "$ref": "#/components/schemas/StepClaimPlan"
+    },
     "document": {
       "anyOf": [
         {
