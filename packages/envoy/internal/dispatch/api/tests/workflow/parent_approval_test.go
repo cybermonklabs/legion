@@ -392,6 +392,56 @@ func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
 	})
 }
 
+// A child check that the parent architect approved becomes CI's: the next Verification version
+// gives it a ci_check and drops its run, with its words and negative control unchanged, as a check
+// proved by CI carries no run. The parent architect approves that version with no person and no ask.
+// A version that also changes the check's negative control still needs a person.
+func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
+	const control = ` negative_control="Break the read and watch it fail."`
+	for _, row := range []struct {
+		name  string
+		taken bool
+	}{
+		{"the same words and negative control", true},
+		{"another negative control", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewParentApprovalFixture(t)
+			child := f.Child(t, f.ParentRequirementRef())
+			ordinary := strings.Replace(f.Check("read-check", apitest.ParentApprovalReadCheck), "}\n", control+"}\n", 1)
+			first := f.Verification(t, child.Key, ordinary)
+			apitest.RequireTaken(t, "parent approves the ordinary check",
+				f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
+			converted := strings.Replace(ordinary, ` run="Read the archive entry."`, ` ci_check="`+apitest.CiCheckRun+`"`, 1)
+			if !row.taken {
+				converted = strings.Replace(converted, control, ` negative_control="Watch the read pass."`, 1)
+			}
+			next := f.Verification(t, child.Key, converted)
+			if next.Version.Number != 2 || !strings.Contains(testserver.DocumentMarkdown(t, f.Rig.Handler, first.Artifact.ID), `ci_check="`+apitest.CiCheckRun+`"`) {
+				t.Fatalf("the converted Verification = version %d, want version 2 holding the ci_check", next.Version.Number)
+			}
+			response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": next.Version.Number})
+			reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID)
+			f.RequireNoAsk(t, child.Key)
+			if !row.taken {
+				apitest.RequireTaken(t, "a person approves a check whose negative control changed", response, http.StatusConflict)
+				if code, reason := testserver.RefusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" || !strings.Contains(reason, `"read-check"`) {
+					t.Fatalf("the changed negative control = %s: %s, want PARENT_APPROVAL_NEEDS_PERSON naming read-check", code, reason)
+				}
+				if len(reviews) != 1 || reviews[0].Version != 1 {
+					t.Fatalf("the refusal changed the Verification reviews: %+v, want the parent's review of version 1 alone", reviews)
+				}
+				return
+			}
+			apitest.RequireTaken(t, "the parent architect approves the check that became CI's", response, http.StatusCreated)
+			if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" {
+				t.Fatalf("the check that became CI's should have one new parent review of version 2: %+v", reviews)
+			}
+		})
+	}
+}
+
 func requireParentApprovalNotice(t *testing.T, response *httptest.ResponseRecorder, parts ...string) {
 	t.Helper()
 	apitest.RequireTaken(t, "report why no approval was recorded", response, http.StatusOK)

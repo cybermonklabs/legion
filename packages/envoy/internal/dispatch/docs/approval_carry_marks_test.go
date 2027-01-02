@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -324,6 +325,73 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 			}
 			requireCarriesVersion(t, database, artifactID, approved+2, approved)
 			requireCarriedReason(approved+2, fmt.Sprintf(carriedChainReasonEnd, approved+1))
+		})
+	}
+}
+
+func checkNodeOf(t *testing.T, attributes, words string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.Parse(":::check{#c-first " + attributes + "}\n" + words + "\n:::\n")
+	if err != nil {
+		t.Fatalf("parse the check {%s}: %v", attributes, err)
+	}
+	var check *pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "check" && check == nil {
+			check = node
+		}
+		return check == nil
+	})
+	if check == nil {
+		t.Fatalf("the check {%s} parses to no check block", attributes)
+	}
+	return check
+}
+
+// A check keeps the assertion a parent architect approved when it only becomes CI's: it gains a
+// ci_check it lacked and, as a check proved by CI carries no run, drops its run, with its words, its
+// negative control and every other attribute unchanged. Any other change of its ci_check, its
+// negative control, its words or its other attributes needs a person.
+func TestACheckThatOnlyBecomesCIsKeepsItsApprovedAssertion(t *testing.T) {
+	t.Parallel()
+	const (
+		control  = ` negative_control="Break the first check and watch it fail."`
+		ordinary = firstCheck + control
+		runless  = `surface="cli" when="before_merge"` + control
+		ci       = runless + ` ci_check="go-test"`
+		reworded = "The first check passes twice."
+	)
+	for _, row := range []struct {
+		name              string
+		approved, version string
+		words             string
+		keeps             bool
+	}{
+		{"the check is unchanged", ordinary, ordinary, firstWords, true},
+		{"the check gains a ci_check and drops its run", ordinary, ci, firstWords, true},
+		{"a check with no run gains a ci_check", runless, ci, firstWords, true},
+		{"the check becomes CI's and gains both marks", ordinary, ci + gainedMarks, firstWords, true},
+		{"the check gains a ci_check and keeps its run", ordinary, ordinary + ` ci_check="go-test"`, firstWords, false},
+		{"the check becomes CI's and its negative control changes", ordinary, `surface="cli" when="before_merge" negative_control="Watch it pass." ci_check="go-test"`, firstWords, false},
+		{"a check with no negative control becomes CI's with one", firstCheck, ci, firstWords, false},
+		{"the check becomes CI's and its words change", ordinary, ci, reworded, false},
+		{"the check becomes CI's and its surface changes", ordinary, `surface="browser" when="before_merge"` + control + ` ci_check="go-test"`, firstWords, false},
+		{"the check becomes CI's and gains a ci_repo", ordinary, ci + ` ci_repo="acme/widgets"`, firstWords, false},
+		{"the check becomes CI's under ci-ok", ordinary, runless + ` ci_check="ci-ok"`, firstWords, false},
+		{"the check becomes CI's after the merge", ordinary, `surface="cli" when="after_merge"` + control + ` ci_check="go-test"`, firstWords, false},
+		{"a CI check names another job", ci, runless + ` ci_check="go-vet"`, firstWords, false},
+		{"a CI check loses its ci_check and takes a run", ci, ordinary, firstWords, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			approved, version := checkNodeOf(t, row.approved, firstWords), checkNodeOf(t, row.version, row.words)
+			before := maps.Clone(version.Attrs.Block)
+			if keeps := CheckKeepsApprovedAssertion(approved, version); keeps != row.keeps {
+				t.Fatalf("CheckKeepsApprovedAssertion({%s}, {%s} %q) = %t, want %t", row.approved, row.version, row.words, keeps, row.keeps)
+			}
+			if !maps.Equal(before, version.Attrs.Block) {
+				t.Fatalf("the judgement changed the version's attributes from %v to %v", before, version.Attrs.Block)
+			}
 		})
 	}
 }
