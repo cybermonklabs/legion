@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { type DocumentJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -136,6 +137,29 @@ test.each([
 test("a paragraph stands apart from a tight list in a quote, as the server writes it", () => {
   const document = engine.parseMarkdown("* > - a\n  >\n  p").toJSON() as DocumentJSON;
   expect(write(document)).toBe("*\n  > * a\n\n  p\n");
+});
+
+interface SharedList {
+  readonly name: string;
+  readonly pm_json: DocumentJSON;
+  readonly page: string;
+  readonly server: string;
+}
+
+const SHARED_LISTS: readonly SharedList[] = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../envoy/internal/dispatch/pmdoc/testdata/lists-made-in-the-page.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+);
+
+test.each(SHARED_LISTS)("$name reads back as the server's text does", ({ pm_json, ...text }) => {
+  const written = write(pm_json);
+  expect(written).toBe(text.page);
+  expect(read(written)).toBe(read(text.server));
 });
 
 describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {

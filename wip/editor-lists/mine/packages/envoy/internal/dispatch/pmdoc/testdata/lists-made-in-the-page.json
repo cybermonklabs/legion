@@ -1,0 +1,313 @@
+[
+  {
+    "name": "two quotes in an item that is not spaced",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {},
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "blockquote",
+                  "attrs": {},
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {},
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "blockquote",
+                  "attrs": {},
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {},
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "c"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page": "* a\n  > b\n\n  > c\n",
+    "server": "- a\n  > b\n\n  > c\n"
+  },
+  {
+    "name": "two quotes in an item of a quote, the first ending in a list",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "blockquote",
+          "attrs": {},
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {},
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "blockquote",
+                      "attrs": {},
+                      "content": [
+                        {
+                          "type": "bullet_list",
+                          "attrs": {
+                            "spread": false
+                          },
+                          "content": [
+                            {
+                              "type": "list_item",
+                              "attrs": {
+                                "label": "•",
+                                "listType": "bullet",
+                                "spread": false,
+                                "checked": null
+                              },
+                              "content": [
+                                {
+                                  "type": "paragraph",
+                                  "attrs": {},
+                                  "content": [
+                                    {
+                                      "type": "text",
+                                      "text": "b"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "blockquote",
+                      "attrs": {},
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {},
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "c"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page": "> * a\n>   > * b\n>\n>   > c\n",
+    "server": "> - a\n>   > - b\n>\n>   > c\n"
+  },
+  {
+    "name": "a spaced empty item that ends a quote in a footnote",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "footnote_definition",
+          "attrs": {
+            "label": "n"
+          },
+          "content": [
+            {
+              "type": "blockquote",
+              "attrs": {},
+              "content": [
+                {
+                  "type": "bullet_list",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": true,
+                        "checked": null
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "attrs": {}
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page": "[^n]: > *\n    >\n    >\n",
+    "server": "[^n]: > - \n    >\n    >\n"
+  },
+  {
+    "name": "a spaced empty item that ends a quote in an item of a footnote",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "footnote_definition",
+          "attrs": {
+            "label": "n"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {},
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "o"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "blockquote",
+                      "attrs": {},
+                      "content": [
+                        {
+                          "type": "bullet_list",
+                          "attrs": {
+                            "spread": false
+                          },
+                          "content": [
+                            {
+                              "type": "list_item",
+                              "attrs": {
+                                "label": "•",
+                                "listType": "bullet",
+                                "spread": false,
+                                "checked": null
+                              },
+                              "content": [
+                                {
+                                  "type": "paragraph",
+                                  "attrs": {},
+                                  "content": [
+                                    {
+                                      "type": "text",
+                                      "text": "w"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "list_item",
+                              "attrs": {
+                                "label": "•",
+                                "listType": "bullet",
+                                "spread": true,
+                                "checked": null
+                              },
+                              "content": [
+                                {
+                                  "type": "paragraph",
+                                  "attrs": {}
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page": "[^n]: * o\n      > * w\n      > *\n",
+    "server": "[^n]: - o\n      > - w\n      > - \n"
+  }
+]

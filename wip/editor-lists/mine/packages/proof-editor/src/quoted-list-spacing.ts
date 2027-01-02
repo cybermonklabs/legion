@@ -109,6 +109,7 @@ function isUnderlined(block: Block): boolean {
 }
 
 function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
+  if (above.type === "blockquote" && block.type === "blockquote") return true;
   if (OPENS_BELOW_WORDS.has(block.type) || isAnHtmlBlock(block, "words\n")) return false;
   if (block.type === "heading" && !isUnderlined(block)) return false;
   return (
@@ -139,6 +140,7 @@ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undef
   const item = ending && lastItemOf(ending.list);
   if (ending === undefined || item === undefined) return undefined;
   const { stack: within } = ending;
+  if (stack.includes("listItem") && holdNothing(item.children)) return undefined;
   const last = item.children?.at(-1);
   const endsInAFootnote = last?.type === "footnoteDefinition";
   const endsInNothing = endsInAFootnote && holdNothing(last.children);
