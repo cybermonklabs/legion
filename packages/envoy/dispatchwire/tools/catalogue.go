@@ -3,7 +3,6 @@ package tools
 import "slices"
 
 var declarations = []func() Declaration{
-	dispatchAcceptSuggestion,
 	dispatchAnswer,
 	dispatchAnswers,
 	dispatchApi,
