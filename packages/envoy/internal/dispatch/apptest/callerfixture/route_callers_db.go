@@ -31,14 +31,10 @@ func (w *CallerWorld) Probe(t *testing.T, mount CallerMount, request *http.Reque
 	mux := http.NewServeMux()
 	switch {
 	case !mount.Socket:
-		route := mount.Route
+		route := w.MountedRoute(t, mount)
 		route.Handler = counter
 		if route.AuthorizeRequestKey != nil {
 			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
-		}
-		// A module's hook asks the server that mounted the module, and no server mounted mount.Route.
-		if route.Hooks.Project != nil {
-			route.Hooks = w.servedRoute(t, mount).Hooks
 		}
 		if mount.At != nil {
 			route = w.servedRoute(t, mount)
