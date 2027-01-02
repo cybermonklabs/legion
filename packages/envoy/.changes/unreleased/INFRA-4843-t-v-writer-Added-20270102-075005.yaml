@@ -10,7 +10,8 @@ body: |-
   texts, indexed versions, reviews and retirement, issue and project settings, step records, task
   runs, attempts, failure rounds, merge inclusions, reports with their handoffs and launches,
   blocker links, CI attesters, CI evidence and checks maps, the design gate, head rows, former
-  heads, default branches, opening references, issue links, fork facts and stacked bases.
+  heads, default branches, opening references, finalized pull request outcomes, issue links, fork
+  facts and stacked bases.
 
   Each round reads the open heads for all owed issues together, including heads whose last
   stored decision names a former owner. An unowned pull request fails verification. A head passes
