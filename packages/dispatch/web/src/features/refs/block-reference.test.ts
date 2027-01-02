@@ -56,20 +56,32 @@ test.each([
   ["a whole callout", ':::callout{#b1 title="Watch the relay"}\nShip it.\n:::', undefined, true],
   ["a callout cut inside its title", ':::callout{#b1 title="Watch the re', undefined, false],
   [
+    "a plan task cut inside its opener",
+    `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`,
+    undefined,
+    false,
+  ],
+  [
+    "a plan task cut inside its opener, whose body opens with literal colons",
+    `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`,
+    "\\:::plan_task{unfinished. See dispatch://RR-1.",
+    true,
+  ],
+  [
     "a plan task the engine refuses",
     ':::plan_task{#b1 serves=" CORE-1"}\nShip it.',
     undefined,
-    false,
+    true,
   ],
   ["a plan task with its body's tree", ":::plan_task{#b1}\nShip it.\n:::", "Ship it.", true],
   [
     "a callout with its body's tree",
     ':::callout{#b1 title="Watch it"}\nShip it.\n:::',
     "Ship it.",
-    false,
+    true,
   ],
 ] as const)(
-  "%s keeps its tree only where the tree draws the words it names",
+  "%s keeps its tree unless the tree draws its own cut opener",
   (_, text, body, drawn) => {
     const tree = displayTree(body ?? text);
     const shown = blockExcerpt({ text, text_tree: tree });
@@ -83,6 +95,19 @@ test.each([
       tree: undefined,
       words: blockWords(text),
     });
+  }
+);
+
+test.each([":::plan_task{#t1}", ':::callout{#t1 title="Watch it"}\nShip it.\n:::'])(
+  "text that is not a block's keeps its words and its tree: %s",
+  (text) => {
+    const tree = displayTree(text);
+    expect(blockExcerpt({ text, text_tree: tree }, false)).toEqual({
+      markdown: text,
+      tree,
+      words: text,
+    });
+    expect(blockExcerpt({ text }, false)).toEqual({ markdown: text, tree: undefined, words: text });
   }
 );
 
@@ -139,7 +164,7 @@ test.each([
 test.each([
   ["a callout", MARKED, undefined, "Title punctuation.", false],
   ["a callout with its body's tree", MARKED, "Title punctuation.", "Title punctuation.", true],
-  ["a callout with its whole tree", MARKED, MARKED, "Title punctuation.", false],
+  ["a callout with its whole tree", MARKED, MARKED, "Title punctuation.", true],
   [
     "a callout whose title starts its body",
     ':::callout{#b1 title="Extra words"}\nStart of the callout. See dispatch://RR-1.\n\nMore.\n:::',
@@ -169,6 +194,20 @@ test.each([
     "Ship it on Friday.",
     "",
     true,
+  ],
+  [
+    "a plan task cut inside its opener, whose body opens with literal colons",
+    `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`,
+    "\\:::plan_task{unfinished. See dispatch://RR-1.",
+    "",
+    true,
+  ],
+  [
+    "a plan task cut inside its opener, with the tree of that cut opener",
+    `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`,
+    `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`,
+    "",
+    false,
   ],
   [
     "a callout cut inside its title, with its body's tree",

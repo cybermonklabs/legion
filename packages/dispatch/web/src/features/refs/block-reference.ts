@@ -128,7 +128,7 @@ function opensBlock(line: string, cut: boolean): boolean {
 }
 
 interface TypedParts {
-  readonly type: string;
+  readonly cut: boolean;
   readonly title: string;
   readonly shownTitle: string;
   readonly body: string;
@@ -142,9 +142,9 @@ function typedParts(text: string): TypedParts | undefined {
   const title = openerTitle(opener);
   return {
     body: lines.join("\n").trim(),
+    cut: typedBlockOpening(opener) === undefined,
     shownTitle: escapeLineStart(escapeMarkdownText(title)),
     title,
-    type: opener.slice(opener.search(/[^:]/), typedFenceBrace(opener, 0)),
   };
 }
 
@@ -162,14 +162,15 @@ function firstChild(node: DisplayTree | undefined): DisplayTree | undefined {
   return Array.isArray(content) ? (content[0] as DisplayTree | undefined) : undefined;
 }
 
-function drawsOpener(tree: DisplayTree): boolean {
+function drawsCutOpener(text: string, parts: TypedParts, tree: DisplayTree): boolean {
   const first = firstChild(tree);
   const line = first?.type === "paragraph" ? firstChild(first)?.text : undefined;
-  return typeof line === "string" && opensBlock(line.split("\n", 1)[0] ?? "", true);
-}
-
-function keepsTree(parts: TypedParts, tree: DisplayTree): boolean {
-  return !drawsOpener(tree) && (parts.title === "" || firstChild(tree)?.type === parts.type);
+  return (
+    parts.cut &&
+    typeof line === "string" &&
+    line.length > typedFenceBrace(text, 0) + 1 &&
+    text.startsWith(line)
+  );
 }
 
 export interface BlockExcerpt {
@@ -180,15 +181,15 @@ export interface BlockExcerpt {
 
 type StoredText = { readonly text?: string; readonly text_tree?: DisplayTree | null } | undefined;
 
-export function blockExcerpt(excerpt: StoredText): BlockExcerpt {
+export function blockExcerpt(excerpt: StoredText, block = true): BlockExcerpt {
   const text = excerpt?.text ?? "";
   const tree = excerpt?.text_tree ?? undefined;
-  const parts = typedParts(text);
+  const parts = block ? typedParts(text) : undefined;
   if (parts === undefined) return { markdown: text, tree, words: text };
   const words = joined(parts.title, parts.body);
-  return tree !== undefined && keepsTree(parts, tree)
-    ? { markdown: text, tree, words }
-    : { markdown: joined(parts.shownTitle, parts.body), tree: undefined, words };
+  return tree === undefined || drawsCutOpener(text, parts, tree)
+    ? { markdown: joined(parts.shownTitle, parts.body), tree: undefined, words }
+    : { markdown: text, tree, words };
 }
 
 export function blockStatement(excerpt: StoredText): {
@@ -199,13 +200,9 @@ export function blockStatement(excerpt: StoredText): {
   const tree = excerpt?.text_tree ?? undefined;
   const parts = typedParts(text);
   if (parts === undefined) return { text, text_tree: tree };
-  const first = firstChild(tree);
-  return tree !== undefined &&
-    first !== undefined &&
-    first.type !== parts.type &&
-    !drawsOpener(tree)
-    ? { text: parts.body, text_tree: tree }
-    : { text: parts.body || parts.shownTitle, text_tree: undefined };
+  return tree === undefined || drawsCutOpener(text, parts, tree)
+    ? { text: parts.body || parts.shownTitle, text_tree: undefined }
+    : { text: parts.body, text_tree: tree };
 }
 
 export function blockHeadline(

@@ -2,7 +2,7 @@ import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "@legi
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
-import { blockStatement, blockWords } from "../refs/block-reference";
+import { blockStatement } from "../refs/block-reference";
 import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
@@ -107,8 +107,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     if (target.kind === "issue") {
       return { taskComments: WHOLE_TEXT, tree: titleReading(titles.get(reference) ?? target.name) };
     }
-    const words = blockWords(target.name);
-    return words === "" ? undefined : { words };
+    return target.name === "" ? undefined : { words: target.name };
   };
   const chips = new Map<string, NodeChip>();
   return {
@@ -138,7 +137,8 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     },
     excerptOf: (reference: string): string => {
       const target = names.get(reference);
-      return target === undefined || target.gone ? "" : blockStatement({ text: target.name }).text;
+      if (target === undefined || target.gone) return "";
+      return target.kind === "block" ? blockStatement({ text: target.name }).text : target.name;
     },
     key,
     nodeIdOf: nodeIdOfReference,
