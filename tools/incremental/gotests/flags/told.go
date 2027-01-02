@@ -428,8 +428,8 @@ var allHooks = []hook{
 	{"os", "fileStat", "ModTime", false, with(`legionHears("T", %[1]s.name); `, receiver)},
 	{"os", "fileStat", "Sys", false, with(`legionHears("U", %[1]s.name); `, receiver)},
 	{"os", "", "SameFile", false, with(`if legionSame() { for _, one := range [...]FileInfo{%[1]s, %[2]s} { if one, ok := one.(*fileStat); ok { legionHears("U", one.name) } } }; `, params(2))},
-	{"os", "File", "Fd", false, with("legionHolds(%[1]s); ", receiver)},
-	{"os", "File", "SyscallConn", false, with("legionHolds(%[1]s); ", receiver)},
+	{"os", "File", "Fd", false, with("if legionSame() { legionHolds(%[1]s) }; ", receiver)},
+	{"os", "File", "SyscallConn", false, with("if legionSame() { legionHolds(%[1]s) }; ", receiver)},
 	// The program itself chooses this name for a file that it opened before, by another name or by none.
 	{"os", "", "NewFile", false, with(`if %[1]s > 2 { legionHears("W", "/"+%[2]s) }; `, params(2))},
 	// Package protobuf reads a part of its own program at the start, and by that puts more or fewer spaces into its texts, so that nobody relies on
