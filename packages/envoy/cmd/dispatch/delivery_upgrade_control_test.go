@@ -28,8 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -45,8 +47,8 @@ const (
 	upgradeOtherHead    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	upgradeBase         = "cccccccccccccccccccccccccccccccccccccccc"
 	upgradeMerge        = "dddddddddddddddddddddddddddddddddddddddd"
-	upgradeIntake       = "20270101183147_issue_blocker_deliveries_ordered_bases"
-	upgradeLaunch       = "20270102035055_signed_launch_observation"
+	upgradeIntake       = "_issue_blocker_deliveries_ordered_bases.up.sql"
+	upgradeLaunch       = "_signed_launch_observation.up.sql"
 )
 
 type deliveryUpgradeRig struct {
@@ -60,14 +62,19 @@ type deliveryUpgradeRig struct {
 
 func newDeliveryUpgradeRig(t *testing.T) *deliveryUpgradeRig {
 	t.Helper()
-	old, candidate := os.Getenv("DISPATCH_UPGRADE_OLD_BINARY"), os.Getenv("DISPATCH_UPGRADE_CANDIDATE_BINARY")
-	if old == "" || candidate == "" {
-		t.Fatal("set DISPATCH_UPGRADE_OLD_BINARY and DISPATCH_UPGRADE_CANDIDATE_BINARY to absolute binary paths")
+	release, candidate := os.Getenv("DISPATCH_UPGRADE_OLD_BUILD"), os.Getenv("DISPATCH_UPGRADE_CANDIDATE_BINARY")
+	if !filepath.IsAbs(release) || !filepath.IsAbs(candidate) {
+		t.Fatal("delivery_upgrade_control_test must declare the old release and candidate executable")
 	}
-	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Fatal("set DISPATCH_TEST_DATABASE_URL to isolated PostgreSQL 18")
-	}
+	old := filepath.Join(release, "envoy-dispatch")
 	dsn := storetest.Empty(t)
+	bootstrapEnv := migrateEnv(t, dsn)
+	bootstrapEnv["DISPATCH_NATS_DISABLED"], bootstrapEnv["GOMAXPROCS"] = "1", "2"
+	migrate := dispatchCommand(t, old, bootstrapEnv, "migrate")
+	if output, err := migrate.CombinedOutput(); err != nil {
+		t.Fatalf("bootstrap with the old release: %v\n%s", err, output)
+	}
+	pauseKeyFillBeforeFirstStart(t, old, dsn, bootstrapEnv)
 	pg, err := pgx.Connect(t.Context(), dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +110,34 @@ func newDeliveryUpgradeRig(t *testing.T) *deliveryUpgradeRig {
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "upgrade-broker-account", uuid.NewString()),
 	})
 	return &deliveryUpgradeRig{t: t, old: old, candidate: candidate, dsn: dsn, nats: nats, pg: pg, broker: broker, env: env}
+}
+
+func (r *deliveryUpgradeRig) stageUnrelatedMigrations() []pgmigrate.Migration {
+	r.t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var rollback []pgmigrate.Migration
+	for _, migration := range slices.Backward(migrations) {
+		if strings.HasSuffix(migration.Name, upgradeIntake) || strings.HasSuffix(migration.Name, upgradeLaunch) {
+			if migration.DownName == "" {
+				r.t.Fatalf("%s has no rollback migration", migration.Name)
+			}
+			rollback = append(rollback, migration)
+		}
+	}
+	database, err := store.Open(r.t.Context(), r.dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer database.Pool.Close()
+	if _, err := database.MigrateLoaded(r.t.Context(), store.EmbeddedMigrations, func(version int) bool {
+		return !slices.ContainsFunc(rollback, func(migration pgmigrate.Migration) bool { return migration.Version == version })
+	}); err != nil {
+		r.t.Fatalf("apply the candidate's unrelated migrations: %v", err)
+	}
+	return rollback
 }
 
 func stopUpgradeDispatch(t *testing.T, p *dispatchProcess) {
@@ -326,43 +361,56 @@ func (r *deliveryUpgradeRig) records(issue string) string {
 	return result
 }
 
-func (r *deliveryUpgradeRig) migrationApplied(migration string) bool {
+func (r *deliveryUpgradeRig) migrationApplied(migration pgmigrate.Migration) bool {
 	r.t.Helper()
 	var found bool
-	version, _, _ := strings.Cut(migration, "_")
-	if err := r.pg.QueryRow(r.t.Context(), `select exists (select from schema_migrations where version = $1::text::bigint)`, version).Scan(&found); err != nil {
+	if err := r.pg.QueryRow(r.t.Context(), `select exists (select from schema_migrations where version = $1)`, migration.Version).Scan(&found); err != nil {
 		r.t.Fatal(err)
 	}
 	return found
 }
 
-func (r *deliveryUpgradeRig) down(migration string) {
+func (r *deliveryUpgradeRig) down(migration pgmigrate.Migration) {
 	r.t.Helper()
-	path := filepath.Join(os.Getenv("DISPATCH_UPGRADE_MIGRATIONS"), migration+".down.sql")
-	body, err := os.ReadFile(path)
-	if err != nil {
-		r.t.Fatal(err)
+	body := migration.Down
+	if dir := os.Getenv("DISPATCH_UPGRADE_MIGRATIONS"); dir != "" {
+		data, err := os.ReadFile(filepath.Join(dir, migration.DownName))
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		body = string(data)
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(body))), "begin;") {
-		r.exec(string(body))
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(body)), "begin;") {
+		r.exec(body)
 	} else {
-		r.exec("begin;\n" + string(body) + "\ncommit;")
+		r.exec("begin;\n" + body + "\ncommit;")
 	}
-	version, _, _ := strings.Cut(migration, "_")
-	r.exec(`delete from schema_migrations where version = $1::text::bigint`, version)
+	r.exec(`delete from schema_migrations where version = $1`, migration.Version)
 }
 
 func (r *deliveryUpgradeRig) requireRetainedAPI(p *dispatchProcess, issue, title, attempt, session string, pull int) {
 	r.t.Helper()
 	path := "/api/v2/issues/" + issue
-	body := p.call(r.t, http.MethodGet, path+"?exclude=artifacts&include=timeline", "", http.StatusOK)
-	read := upgradeDecode[struct {
-		Key, Title string
-		Timeline   json.RawMessage
-	}](r.t, body)
-	url := fmt.Sprintf("https://github.com/%s/pull/%d", upgradeRepo, pull)
-	if read.Key != issue || read.Title != title || !strings.Contains(string(read.Timeline), url) {
-		r.t.Errorf("old reader lost the issue or delivery %s for %s: %s", url, issue, body)
+	body := p.call(r.t, http.MethodGet, path+"?exclude=artifacts", "", http.StatusOK)
+	read := upgradeDecode[struct{ Key, Title string }](r.t, body)
+	if read.Key != issue || read.Title != title {
+		r.t.Errorf("old reader lost issue %s: %s", issue, body)
+	}
+	type issueEvent struct {
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	events := upgradeDecode[struct{ Items []issueEvent }](r.t,
+		p.call(r.t, http.MethodGet, path+"/events", "", http.StatusOK))
+	if !slices.ContainsFunc(events.Items, func(event issueEvent) bool {
+		if event.Type != "pull_request.finalized" {
+			return false
+		}
+		final := upgradeDecode[model.PullRequestFinalizedEventPayload](r.t, event.Payload)
+		return final.Repository == upgradeRepo && final.Number == pull &&
+			final.Head == upgradeHead && final.Merge == upgradeMerge && final.State == "merged"
+	}) {
+		r.t.Errorf("old reader lost finalization for %s#%d on %s", upgradeRepo, pull, issue)
 	}
 	for _, held := range r.workflow(p, issue).Attempts {
 		if held.ID == attempt {
@@ -409,6 +457,7 @@ func TestDeliveryStoreRollback(t *testing.T) {
 	r.deliver(upgradePull{issue: oldIssue, number: 41, revision: upgradeHead, signed: true, merged: true, at: at})
 	r.requireRetainedAPI(old, oldIssue, oldTitle, oldAttempt, oldSession, 41)
 	stopUpgradeDispatch(t, old)
+	rollback := r.stageUnrelatedMigrations()
 	r.exec(`select pg_advisory_lock($1)`, store.IndexRetirementLockKey)
 	before := r.readCatalog()
 	oldRows := r.records(oldIssue)
@@ -416,7 +465,14 @@ func TestDeliveryStoreRollback(t *testing.T) {
 	candidate := r.start(r.candidate, "")
 	newIssue := r.issue(candidate, newTitle)
 	r.deliver(upgradePull{issue: newIssue, number: 42, revision: upgradeHead, signed: true, at: at})
-	hasLaunch := r.migrationApplied(upgradeLaunch)
+	for _, migration := range rollback {
+		if !r.migrationApplied(migration) {
+			t.Fatalf("the candidate did not apply %s", migration.Name)
+		}
+	}
+	hasLaunch := slices.ContainsFunc(rollback, func(migration pgmigrate.Migration) bool {
+		return strings.HasSuffix(migration.Name, upgradeLaunch)
+	})
 	if hasLaunch {
 		var witnessed bool
 		if err := r.pg.QueryRow(t.Context(), `select signed_launch_observation is not null
@@ -442,11 +498,9 @@ func TestDeliveryStoreRollback(t *testing.T) {
 	if len(stored.Heads) != 1 || len(stored.Launches) != 1 {
 		t.Fatalf("candidate writes must retain one pull and one launch before rollback: %s", newRows)
 	}
-	for _, migration := range []string{upgradeLaunch, upgradeIntake} {
-		if r.migrationApplied(migration) {
-			r.down(migration)
-			t.Logf("rolled back %s", migration)
-		}
+	for _, migration := range rollback {
+		r.down(migration)
+		t.Logf("rolled back %s", migration.DownName)
 	}
 
 	t.Run("catalog_and_rows", func(t *testing.T) {
