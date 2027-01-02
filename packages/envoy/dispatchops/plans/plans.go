@@ -109,7 +109,6 @@ var Write = routing.Declare(Operations, routing.Operation[WriteInput, WriteAnswe
 			{Condition: apicode.RunReportCallerWrong, Code: apicode.RunReportForbidden},
 			{Condition: apicode.RunReportDoesNotStand, Code: apicode.RunReportConflict},
 			{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict},
-			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 			{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable},

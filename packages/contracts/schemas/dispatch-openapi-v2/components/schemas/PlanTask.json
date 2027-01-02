@@ -9,8 +9,8 @@
         "$ref": "#/components/schemas/PlanAttester"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     },
     "attests": {
@@ -52,8 +52,8 @@
         "type": "string"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     },
     "pull_request": {
