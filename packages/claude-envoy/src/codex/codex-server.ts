@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process"
-import { unwatchFile, watchFile } from "node:fs"
+import { existsSync, unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -47,11 +47,13 @@ import {
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
+import { createCommandScope, type ShellHostAdapter } from "@legion/envoy-client/shell-host"
 import {
   createEnvoyClient,
   newClientInstanceID,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
+import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -89,6 +91,7 @@ import {
   startChannelSession,
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
+import { type HostEnvironment, hostProcessEnv } from "../host-process-env"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
 import {
   acceptManagedCodexAdmission,
@@ -135,7 +138,7 @@ import {
   isKeptHandoffOf,
   type ManagedHandoffs,
 } from "./codex-delivery"
-import { followRollout } from "./codex-history"
+import { followRollout, stopFollowing } from "./codex-history"
 import {
   type CodexHostRecords,
   codexHostRecordsFile,
@@ -206,6 +209,7 @@ import {
   watchRecord,
 } from "./codex-session-record"
 import { codexSessionsBefore } from "./codex-sessions-before"
+import { type CodexShellState, createCodexShellAdapter } from "./codex-shell-adapter"
 import { codexSourceReads, SOURCE_MAX_MS } from "./codex-source-reads"
 import {
   codexStandbyInstallRoot,
@@ -301,7 +305,7 @@ export function codexCardNotifier(
     notification: ChannelNotification,
     deliveryKey?: string,
   ): Promise<undefined> => {
-    const { content, eventId, dispatchMessageId, identity, status, session, line, cameBy } =
+    const { content, eventId, dispatchMessageId, identity, status, session, line, cameBy, shell } =
       notification
     const item: CodexInboxItem = {
       content,
@@ -309,6 +313,7 @@ export function codexCardNotifier(
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
       ...(status === true ? { status } : {}),
+      ...(shell === true ? { shell } : {}),
       ...(notification.githubWithheld === true ? { githubWithheld: true } : {}),
       ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
@@ -316,6 +321,35 @@ export function codexCardNotifier(
     await deliver(item, deliveryKey, session)
   }
   return { notification: give, card: give }
+}
+
+function codexShellContextInject(
+  state: CodexShellState,
+  notifier: ChannelNotifier,
+): (sessionId: string, report: string, messageId: string) => Promise<void> {
+  return async (sessionId, report, _messageId) => {
+    if (!state.isThreadOpen(sessionId)) {
+      throw new Error("shell context inject skipped: thread is no longer open")
+    }
+    const text = shellCommandMessage(report)
+    await notifier.notification({ content: text, status: true, shell: true })
+    if (!state.isThreadOpen(sessionId)) {
+      const message = "shell context inject landed after thread ended"
+      throw new Error(message)
+    }
+  }
+}
+
+export function createCodexShellHostAdapter(
+  state: CodexShellState,
+  notifier: ChannelNotifier,
+  hostEnv: HostEnvironment,
+): ShellHostAdapter {
+  return createCodexShellAdapter(
+    state,
+    { onContextInject: codexShellContextInject(state, notifier) },
+    hostEnv,
+  )
 }
 
 export function callingThread(meta: unknown): string | undefined {
@@ -412,6 +446,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   check: SESSION_COMMAND,
+  "check-in": SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
   config: SESSION_COMMAND,
@@ -1579,6 +1614,8 @@ function startCodexThreadRuntime(
     stopping.signal.throwIfAborted()
   }
 
+  const commandScope = createCommandScope()
+
   const run = async (): Promise<void> => {
     const marker = process.env["LEGION_CODEX_THREAD_FILE"]
     const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
@@ -2374,6 +2411,23 @@ function startCodexThreadRuntime(
         await deliver({ eventId, content, status: true, retentionGap: true }, undefined, thread)
         await checkGap(thread)
       }
+      const currentThread = (sid: string): boolean =>
+        !stopping.signal.aborted &&
+        !recordEnded &&
+        sessionOf(record.session_id) === sid &&
+        (legacy === undefined ||
+          !existsSync(codexEndedFile(stateDirectory, codexPid, record.session_id)))
+      const codexShell = createCodexShellHostAdapter(
+        {
+          threadId: () => sessionOf(record.session_id),
+          isShuttingDown: () => stopping.signal.aborted,
+          isThreadOpen: currentThread,
+          isThreadCurrent: currentThread,
+          workingDirectory: () => record.cwd,
+        },
+        notifier,
+        () => hostProcessEnv(codexPid),
+      )
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,
@@ -2454,6 +2508,10 @@ function startCodexThreadRuntime(
             runningSession: () => sessionOf(runningSession()),
             sessionId: () => id.id,
             warn,
+            shellCommand: (command, line, messageId, sessionId) =>
+              commandScope.executeCommand(codexShell, sessionId, command, line, {
+                messageId,
+              }),
           })
         },
         ...(native === undefined ? { reopen } : { native }),
@@ -2499,9 +2557,9 @@ function startCodexThreadRuntime(
     })
     .finally(async () => {
       stop()
+      await commandScope.stopAll()
       stopWatchingRecord()
-      follower?.stop()
-      stream?.stop()
+      await stopFollowing(follower, stream)
       stopNatsKeeper()
       const settled = await Promise.allSettled([
         delivery?.stop(),

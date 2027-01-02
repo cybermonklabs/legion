@@ -29,6 +29,9 @@ func main() {
 }
 
 func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == changeGroup {
+		return runChangeGroup(ctx, args[1:], environ, stdout, stderr)
+	}
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	slog.SetDefault(logger)
 	var flagOutput bytes.Buffer
@@ -60,7 +63,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	lines.Watch(ctx, func(arrived time.Time) time.Time { return arrived.Add(stopGrace) })
 	eventline.Start(eventline.RoleService, replica)
 	defer lines.StopLog()
-	if err := server.Run(ctx, values, logger); err != nil {
+	if err := server.Run(ctx, values, lines.Begin, logger); err != nil {
 		logger.Error("role service failed", "error", err)
 		return 1
 	}
@@ -68,7 +71,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "usage: %s\n\nSay who holds each role, keep its messages, and pass a send or a question about any other role on to a listener.\nThe service reads only these settings:\n\n", name)
+	fmt.Fprintf(w, "usage: %[1]s\n       %[1]s %[2]s [flags]\n\nSay who holds each role, keep its messages, and pass a send or a question about any other role on to a listener.\n%[2]s changes the record that says who serves a group; its --help lists its flags.\nThe service reads only these settings:\n\n", name, changeGroup)
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, row := range server.Settings() {
 		fmt.Fprintf(table, "  %s\t%s (default: %s; %s)\n", row.Name, row.Description, row.Default, row.RuleText)

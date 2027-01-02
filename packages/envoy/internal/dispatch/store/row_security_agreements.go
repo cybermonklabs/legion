@@ -5,13 +5,12 @@ package store
 import "strings"
 
 func beforeAgreements(source RowSecurityList) RowSecurityList {
-	classes := beforeEventTypes(beforeCommentActs(leftThrough(source, "")), milestoneRecordType)
+	classes := beforeEventTypes(beforeCommentActs(source), milestoneRecordType)
 	agreements, decisions := classes["agreements"], classes["decision_keeps"]
 	decisions.LockOrder = 0
 	classes["decision_keeps"] = decisions
 	classes["answer_agreements"] = RowSecurityTable{
-		Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Surface: "content", Activated: true,
-		onePlan: agreements.onePlan, primaryKeyRead: agreements.primaryKeyRead,
+		GeneratorMarks: agreements.GeneratorMarks, Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Surface: "content", Activated: true,
 	}
 	classes["agreements"] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes

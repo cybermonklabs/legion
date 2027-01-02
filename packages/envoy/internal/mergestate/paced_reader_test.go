@@ -103,7 +103,7 @@ func (r *pacedRig) at() time.Duration { return r.now.Sub(r.began) }
 func (r *pacedRig) owe(pulls ...PullRequest) {
 	r.t.Helper()
 	for _, p := range pulls {
-		if _, _, err := update(r.bucket, p, true, func(rec *Record) error { rec.Owe("main"); return nil }); err != nil {
+		if _, _, err := update(r.bucket, p, true, func(rec *Record) error { rec.oweAt("main", r.now); return nil }); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -352,17 +352,21 @@ func TestAFailingPullRequestIsAskedAloneAndLessOften(t *testing.T) {
 				}
 				return r.all(asked, Mergeable), nil
 			}
-			waits := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 8 * time.Minute}
-			for len(alone) <= len(waits) {
-				r.query()
+			waits := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, FailedWait}
+			for len(alone) <= len(waits) && r.at() < 3*time.Hour {
+				r.pass()
 				if len(r.queries) == 20 && len(answered) != size-1 {
 					t.Fatalf("20 queries answered %d of the %d others", len(answered), size-1)
 				}
+			}
+			if len(alone) <= len(waits) {
+				t.Fatalf("#%s was asked alone %d times in %s, want %d", bad.Number, len(alone), r.at(), len(waits)+1)
 			}
 			for i, wait := range waits {
 				requireBetween(t, fmt.Sprintf("the wait after failure %d alone", i+1), alone[i+1]-alone[i], wait, wait+lookLate)
 			}
 			fails = false
+			r.owe(bad)
 			r.query()
 			r.owe(pulls...)
 			for range (size + QueryChunk - 1) / QueryChunk {
@@ -480,7 +484,13 @@ func TestARateLimitRestsTheInstallationUntilItEnds(t *testing.T) {
 		}
 		return r.all(pulls, Unknown), nil
 	}
-	r.runUntil(limit-time.Second, nil)
+	var owed time.Duration
+	r.runUntil(limit-time.Second, func() {
+		if r.at()-owed >= LadderWait {
+			owed = r.at()
+			r.owe(pullsOf("well", 1)...)
+		}
+	})
 	asked := map[string]int{}
 	for _, q := range r.queries {
 		asked[q.pulls[0].Owner]++
@@ -1057,7 +1067,8 @@ func TestAReaderThatLostGitHubLeavesTheHoldInTime(t *testing.T) {
 
 func TestTwoProcessesWithoutGitHubKeepAsking(t *testing.T) {
 	t.Parallel()
-	const most = 10 * time.Minute
+	const most, runs = FailedWait + time.Minute, 3 * time.Hour
+	const asks = FailedMost + 2 + int(runs/FailedWait)
 	for _, due := range []int{1, 2} {
 		inBubble(t, func(t *testing.T, ctx context.Context) {
 			pulls := pullsOf("acme", due)
@@ -1067,11 +1078,14 @@ func TestTwoProcessesWithoutGitHubKeepAsking(t *testing.T) {
 					g.answer = func([]PullRequest) (Read, error) { return Read{}, errors.New("502") }
 				})
 			}
-			const runs = 3 * time.Hour
 			_ = loadWait(ctx, runs)
 			for _, p := range pulls {
+				asked := r.queries(func(q runQuery) bool { return q.names(p) })
+				if len(asked) > asks {
+					t.Errorf("with %d due #%s was asked %d times in %s without GitHub, want at most %d", due, p.Number, len(asked), runs, asks)
+				}
 				last := time.Duration(0)
-				for _, q := range append(r.queries(func(q runQuery) bool { return q.names(p) }), runQuery{start: runs}) {
+				for _, q := range append(asked, runQuery{start: runs}) {
 					if gap := q.start - last; gap > most {
 						t.Errorf("with %d due #%s was not asked for %s before %s", due, p.Number, gap, q.start)
 					}
@@ -1091,13 +1105,27 @@ func TestANewHoldStartsWithoutTheOldWaits(t *testing.T) {
 		})
 		_ = loadWait(ctx, time.Hour)
 		taken := r.noted(&r.taken)
-		if len(taken) < 5 {
+		if len(taken) < 3 {
 			t.Fatalf("the hold was taken %d times in an hour without GitHub", len(taken))
 		}
 		for _, take := range taken {
 			if asked := r.queries(func(q runQuery) bool { return q.start >= take.start }); len(asked) > 0 {
 				requireBetween(t, "the first ask of a new hold", asked[0].start-take.start, QueryTimeout, QueryTimeout+lookLate)
 			}
+		}
+		asked := r.queries(func(runQuery) bool { return true })
+		if len(asked) < FailedMost {
+			t.Fatalf("GitHub was asked %d times in an hour without GitHub, want %d or more", len(asked), FailedMost)
+		}
+		parked := asked[FailedMost-1].start
+		i := slices.IndexFunc(taken, func(take runQuery) bool { return take.start > parked })
+		if i < 0 {
+			t.Fatalf("the hold was not taken again after the failure at %s that parked the record", parked)
+		}
+		if !slices.ContainsFunc(asked, func(q runQuery) bool {
+			return q.start >= taken[i].start && q.start <= taken[i].start+QueryTimeout+lookLate
+		}) {
+			t.Errorf("the hold taken at %s, after the failure at %s that parked the record, did not try it", taken[i].start, parked)
 		}
 	})
 }

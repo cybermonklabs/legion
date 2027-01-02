@@ -352,6 +352,34 @@ func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
 	}
 }
 
+// TestTheHumaPartStatesAnAnswerOfJSONOrEvents: the JSON has the schema of the type that the output names,
+// and the event stream beside it has none.
+func TestTheHumaPartStatesAnAnswerOfJSONOrEvents(t *testing.T) {
+	set := routing.NewSet("drafts", routing.Policy{NoSession: true})
+	routing.Declare(set, routing.Operation[struct{}, routing.JSONOrEvents[note]]{
+		Huma:    huma.Operation{Method: http.MethodGet, Path: "/drafts", Description: "Read a draft."},
+		Answers: routing.AnswerForm{Opaque: "the events of a draft", OpaqueContentTypes: []string{routing.EventStreamType}},
+	})
+	for reader, facts := range map[string]routing.OperationFacts{"Huma": set.Operations()[0], "the decoder": servedBefore(set)[0]} {
+		inputs := testInputs(2)
+		inputs.Operations = []Operation{{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{
+			{Status: facts.Answers.Status, Bodies: []routing.StatusBody{{Body: facts.Answers.Response}}, ContentTypes: facts.Answers.OpaqueContentTypes},
+		}}}
+		part, err := Build(2, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read struct {
+			Responses json.RawMessage `json:"responses"`
+		}
+		if err := json.Unmarshal(part.Paths["/api/v2/drafts"]["get"], &read); err != nil {
+			t.Fatal(err)
+		}
+		requireJSON(t, "the operation that "+reader+" reads", read.Responses, `{"200":{"description":"OK",`+namesCaller+`"content":{
+			"application/json":{"schema":{"$ref":"#/components/schemas/Note"}},"text/event-stream":{}}},"default":`+defaultRefusal+`}`)
+	}
+}
+
 // TestTheDocumentsOwnSchemasFollowTheVersionsRules builds a part whose operations name neither a write's
 // recipients nor the plain refusal: the two schemas that the document adds follow the rules of the
 // version as every other does, open in /api/v1 with no keyword and closed in /api/v2.
@@ -680,7 +708,6 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 			"session":  sessionParameter,
 		}
 		if decodes {
-			want["limit"] = `{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}`
 			want["issue"] = `{"name":"issue","in":"query","schema":{"type":"string"}}`
 			want["labels"] = `{"name":"labels","in":"query","x-comma-list":true,"schema":{"type":"array","items":{"type":"string"}}}`
 			delete(want, "If-Match")

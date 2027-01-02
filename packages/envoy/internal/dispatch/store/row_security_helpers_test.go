@@ -63,11 +63,6 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 		}
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if event, owed := contentSeedEvents[table.name]; owed {
-			if _, err := tx.Exec(ctx, event); err != nil {
-				return fmt.Errorf("seed the event behind %s: %w", table.name, err)
-			}
-		}
 		for i, values := range rows {
 			row := maps.Clone(values)
 			if row == nil {
@@ -89,12 +84,6 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 		}
 		return facts.Follow(ctx, tx)
 	})
-}
-
-var contentSeedEvents = map[string]string{
-	"comment_thread_follows": `insert into events (issue_key, type, actor, payload, notify, seq)
-		select issue_key, 'thread.follower_added', '{"kind":"user","id":"carol"}', jsonb_build_object('comment_id', id, 'session_id', 'catalog-session'), false,
-			(select max(seq) + 1 from events) from comments where id = (select id from comments order by id limit 1)`,
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {
@@ -154,7 +143,7 @@ func plant(t *testing.T, database *Store, table string, values map[string]any) {
 				when 'N' then to_jsonb(0) when 'B' then to_jsonb(false) when 'A' then to_jsonb('{}'::text)
 				when 'D' then to_jsonb(now()) when 'U' then case t.typname
 					when 'uuid' then to_jsonb(gen_random_uuid()) when 'bytea' then to_jsonb(''::text) else '{}'::jsonb end
-				else to_jsonb('x'::text) end), '{}')::text
+				else to_jsonb(case when $1 ~ '(_nodes|_tuples|refs)$' then 'invented_x' else 'x' end) end), '{}')::text
 			from pg_attribute a join pg_type t on t.oid = a.atttypid
 			where a.attrelid = ('public.' || $1)::regclass and a.attnum > 0 and a.attnotnull and not a.atthasdef
 				and a.attidentity = '' and not a.attisdropped`, table).Scan(&defaults); err != nil {

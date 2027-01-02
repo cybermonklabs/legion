@@ -53,10 +53,17 @@ type hub struct {
 	asked        int
 	calls        map[string][]string
 	idle         func()
+	forks        bool
+	questions    []string
+	shell        func() (any, *acp.RequestError)
+	runs         []string
+	ran          map[string]any
+	turnedAway   int
 }
 
 type hubClient struct {
 	conn    net.Conn
+	copy    string
 	joined  bool
 	took    map[string]bool
 	prompts map[string]json.RawMessage
@@ -65,7 +72,7 @@ type hubClient struct {
 func startHub(t testing.TB) *hub {
 	h := &hub{
 		t: t, session: hubSession, starts: 1, texts: map[string]string{}, blocks: map[string][]acp.ContentBlock{}, writers: map[string]string{}, keys: map[string][]string{},
-		states: map[string]string{}, held: map[string]bool{}, told: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, calls: map[string][]string{},
+		states: map[string]string{}, held: map[string]bool{}, told: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, calls: map[string][]string{}, ran: map[string]any{},
 	}
 	t.Cleanup(h.stop)
 	return h
@@ -152,7 +159,22 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		if !h.noSteering {
 			answer.Meta = meta(h.t, legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true})
 		}
+		if h.forks {
+			answer.AgentCapabilities.SessionCapabilities.Fork = &acp.SessionForkCapabilities{}
+		}
+		if h.shell != nil {
+			answer.AgentCapabilities.Meta = meta(h.t, legionacp.KeyExtensions, legionacp.ExtensionSet{Methods: []string{legionacp.MethodShell}})
+		}
 		c.reply(id, answer, nil)
+	case acp.AgentMethodSessionFork:
+		if !h.shutLocked(c, id) {
+			c.copy = "copy-of-" + h.session
+			c.reply(id, acp.UnstableForkSessionResponse{SessionId: acp.SessionId(c.copy)}, nil)
+		}
+	case legionacp.MethodShell:
+		if !h.shutLocked(c, id) {
+			h.commandLocked(c, id, params)
+		}
 	case legionacp.MethodAttach:
 		var asked legionacp.AttachParams
 		h.read(params, &asked)
@@ -183,6 +205,10 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 			c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil)
 		}
 	case acp.AgentMethodSessionPrompt:
+		if c.copy != "" {
+			h.questionLocked(c, id, params)
+			return
+		}
 		message, known := h.message(c, method, id, params)
 		switch {
 		case known:
@@ -198,6 +224,61 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 	default:
 		h.t.Errorf("the program sent %s", method)
 	}
+}
+
+func (h *hub) questionLocked(c *hubClient, id, params json.RawMessage) {
+	var asked struct {
+		SessionID string             `json:"sessionId"`
+		Prompt    []acp.ContentBlock `json:"prompt"`
+	}
+	h.read(params, &asked)
+	if asked.SessionID != c.copy {
+		h.t.Errorf("a question to session %q", asked.SessionID)
+	}
+	h.questions = append(h.questions, asked.Prompt[0].Text.Text)
+	say := func(session string, update map[string]any) {
+		c.write(map[string]any{"jsonrpc": "2.0", "method": acp.ClientMethodSessionUpdate, "params": map[string]any{"sessionId": session, "update": update}})
+	}
+	words := func(text string) map[string]any {
+		return map[string]any{"sessionUpdate": updateMessageChunk, "content": acp.TextBlock(text)}
+	}
+	say(h.session, words("The main conversation goes on."))
+	say("a-subagent", words("The subagent works on."))
+	say(c.copy, words("On branch "))
+	say(c.copy, words("main."))
+	say(c.copy, map[string]any{"sessionUpdate": updateToolCall, "toolCallId": "t1", "title": "look"})
+	say(c.copy, words("It is clean."))
+	c.reply(id, acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil)
+}
+
+func (h *hub) commandLocked(c *hubClient, id, params json.RawMessage) {
+	var asked struct {
+		Command string            `json:"command"`
+		Meta    map[string]string `json:"_meta"`
+	}
+	h.read(params, &asked)
+	message := asked.Meta[legionacp.KeyDeliveryID]
+	if answer, known := h.ran[message]; known {
+		c.reply(id, answer, nil)
+		return
+	}
+	answer, refusal := h.shell()
+	if refusal != nil {
+		c.reply(id, nil, refusal)
+		return
+	}
+	h.runs, h.ran[message] = append(h.runs, message+" "+asked.Meta[legionacp.KeyActingFor]+" "+asked.Command), answer
+	if answer != nil {
+		c.reply(id, answer, nil)
+	}
+}
+
+func (h *hub) shutLocked(c *hubClient, id json.RawMessage) bool {
+	if h.closed {
+		h.turnedAway++
+		c.reply(id, nil, acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed}))
+	}
+	return h.closed
 }
 
 func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (string, bool) {

@@ -20,8 +20,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func onEachFollowVersion(t *testing.T, check func(t *testing.T, version string)) {
@@ -225,7 +228,7 @@ func TestACommentsAnswerNamesTheThreadItMadeTheSessionFollow(t *testing.T) {
 	}
 }
 
-func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
+func TestEachThreadFollowChangeIsOneEventAndOneLink(t *testing.T) {
 	t.Parallel()
 	onEachFollowVersion(t, func(t *testing.T, version string) {
 		f := testserver.NewAnswersFixture(t)
@@ -262,6 +265,14 @@ func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 		if want := []string{"thread.follower_removed", "thread.follower_added"}; !slices.Equal(seen, want) {
 			t.Fatalf("thread follow events = %v, want %v: a session that wrote in the thread already follows it, and each repeat changes nothing", seen, want)
 		}
+		links, _ := threadLinks(t, f, root, apitest.AnswersSession)
+		want := []threadLink{
+			{Follows: false, Who: apitest.AnswersSession, Cause: "thread.follower_removed"},
+			{Follows: true, Who: apitest.AnswersSession, Cause: "thread.follower_added"},
+		}
+		if !slices.Equal(links, want) {
+			t.Errorf("the links are %+v, want %+v", links, want)
+		}
 	})
 }
 
@@ -274,7 +285,7 @@ type threadLink struct {
 func threadLinks(t *testing.T, f *testserver.AnswersFixture, root, session string) ([]threadLink, []time.Time) {
 	t.Helper()
 	rows, err := f.Database.Pool.Query(t.Context(), `
-		select t.asserted, t.who->>'id', e.type, t.at
+		select t.asserted, `+store.TupleWriterSQL("t")+`->>'id', e.type, t.at
 		from graph_tuples t
 		join graph_nodes node on node.kind = t.to_kind and node.id = t.to_id
 		left join events e on e.id = t.source_event and e.payload->>'comment_id' = t.from_id and e.payload->>'session_id' = t.to_id
@@ -326,6 +337,39 @@ func TestEachFollowAndLeaveOfAThreadIsALinkOfItsFirstComment(t *testing.T) {
 	})
 }
 
+func TestALeaveThatWaitsForTheThreadStandsAfterACommentThatCommitsMeanwhile(t *testing.T) {
+	t.Parallel()
+	onEachFollowVersion(t, func(t *testing.T, version string) {
+		f := testserver.NewAnswersFixture(t)
+		ctx := t.Context()
+		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+		holder, err := f.Database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback(context.WithoutCancel(ctx))
+		if err := store.LockOwner(ctx, holder, store.IssueOwner(f.Issue)); err != nil {
+			t.Fatal(err)
+		}
+		left := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			left <- apitest.SessionRequest(t, f.Handler, http.MethodDelete, version+"/comments/"+root+"/followers/"+apitest.AnswersSession,
+				map[string]any{"actor": apitest.AnswersActor(apitest.AnswersSession)})
+		}()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		if _, err := holder.Exec(ctx, `
+			insert into comments (issue_key, author, body, reply_to, created_at)
+			values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Friday.', $3, clock_timestamp())`, f.Issue, apitest.AnswersSession, root); err != nil {
+			t.Fatalf("write in the thread while the leave waits: %v", err)
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		apitest.WantStatus(t, "the leave that waited", <-left, http.StatusNoContent)
+		f.RequireThreadFollowers(t, root, "after a leave that waited for a comment of the same session", []conversations.CommentThreadFollowerForTest{})
+	})
+}
+
 func TestWhoAThreadReachesIsReadFromItsLinks(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
@@ -335,11 +379,8 @@ func TestWhoAThreadReachesIsReadFromItsLinks(t *testing.T) {
 	f.Comment(t, map[string]any{"body": "Friday works.", "reply_to": root}, apitest.AnswersOther)
 	f.FollowThread(t, "/api/v1", http.MethodDelete, root, apitest.AnswersSession)
 	f.FollowThread(t, "/api/v1", http.MethodPut, root, follower)
-	if _, err := f.Database.Pool.Exec(t.Context(), `delete from comment_thread_follows`); err != nil {
-		t.Fatalf("empty the table that releases before this one read: %v", err)
-	}
 
-	f.RequireThreadFollowers(t, root, "with the links alone", []conversations.CommentThreadFollowerForTest{
+	f.RequireThreadFollowers(t, root, "after a leave and a follow", []conversations.CommentThreadFollowerForTest{
 		{SessionID: apitest.AnswersOther, How: recipients.HowWriter},
 		{SessionID: follower, How: recipients.HowExplicit},
 	})
@@ -355,6 +396,73 @@ func TestWhoAThreadReachesIsReadFromItsLinks(t *testing.T) {
 	f.FollowThread(t, "/api/v1", http.MethodPut, root, follower)
 	if now := apitest.CountRows(t, f.Database, `select count(*) from events where type like 'thread.%'`); now != events {
 		t.Errorf("a leave and a follow that stand already appended %d events, want none", now-events)
+	}
+}
+
+func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	written := func(t *testing.T, session string) string {
+		t.Helper()
+		writesItself := len(session) <= graphstore.MaxAddressBytes
+		var rows string
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			with link as (
+				select t.* from graph_tuples t
+				where t.from_kind = 'comment' and t.from_id = $1 and t.kind = 'followed_by' and t.to_id = $2 order by t.seq desc limit 1
+			), node as (
+				select node.* from graph_nodes node where node.kind = 'session' and node.id = $2
+			)
+			select jsonb_build_object(
+				'link', (select to_jsonb(link) - array['seq', 'at', 'who', 'source_event'] || jsonb_build_object('writer', case when $3 then `+store.TupleWriterSQL("link")+` end) from link),
+				'node', (select to_jsonb(node) - array['made_at', 'source_event'] || jsonb_build_object('made with the link', node.made_at = link.at) from node, link),
+				'stated', (select jsonb_agg(to_jsonb(stated) - array['seq', 'at', 'who', 'source_event']
+				                            || jsonb_build_object('writer', `+store.TupleWriterSQL("stated")+`, 'stated with the link', stated.at = link.at) order by stated.kind)
+				           from link, graph_tuples stated where stated.from_kind = 'session' and stated.from_id = $2)
+			)::text`, root, session, writesItself).Scan(&rows); err != nil {
+			t.Fatalf("read what the follow of %.40s wrote: %v", session, err)
+		}
+		return rows
+	}
+	forget := func(t *testing.T, session string) {
+		t.Helper()
+		for _, statement := range []string{
+			`delete from graph_tuples where kind = 'followed_by' and to_kind = 'session' and to_id = $1`,
+			`delete from graph_tuples where from_kind = 'session' and from_id = $1`,
+			`delete from graph_nodes where kind = 'session' and id = $1`,
+		} {
+			apitest.SeedExec(t, f.Database, "forget the session", statement, session)
+		}
+	}
+	for name, session := range map[string]string{
+		"a session": "session-of-the-command", "an id too long for a node": strings.Repeat("s", graphstore.MaxAddressBytes+1),
+	} {
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			fits := len(session) <= graphstore.MaxAddressBytes
+			if method == http.MethodPut && !fits {
+				continue
+			}
+			t.Run(method+" of "+name, func(t *testing.T) {
+				forget(t, session)
+				if fits {
+					f.FollowThread(t, "/api/v1", method, root, session)
+				} else {
+					answer := apitest.DispatchRequest(t, f.Handler, method, "/api/v1/comments/"+root+"/followers/"+session, nil, "alice")
+					apitest.WantStatus(t, method+" of "+name, answer, http.StatusNoContent)
+				}
+				program := written(t, session)
+				if strings.Contains(program, `"node": null`) == fits || !strings.Contains(program, `"kind": "followed_by"`) {
+					t.Fatalf("the command wrote %.2000s, want the link, and the session's node where its id fits", program)
+				}
+
+				forget(t, session)
+				storetest.FollowThreads(t, f.Database, storetest.ThreadFollow{Root: root, Session: session, Follows: method == http.MethodPut})
+				if fixture := written(t, session); fixture != program {
+					t.Errorf("the command wrote\n%.3000s\nand the fixture\n%.3000s", program, fixture)
+				}
+			})
+		}
 	}
 }
 
@@ -602,8 +710,8 @@ func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheC
 	for _, version := range versions {
 		inAsk := apitest.DispatchRequestBearer(t, f.Handler, version+"/comments/"+askReply+"/followers")
 		if inAsk.Code != http.StatusConflict || apitest.ResponseCode(t, inAsk) != "ASK_THREAD" ||
-			!strings.Contains(inAsk.Body.String(), "/api/v1/asks/"+askID+"/followers") {
-			t.Fatalf("%s: the followers of an ask thread's comment: status=%d body=%s, want 409 ASK_THREAD naming the ask's followers route",
+			!strings.Contains(inAsk.Body.String(), "GET /api/v2/asks/"+askID+"?include=thread") {
+			t.Fatalf("%s: the followers of an ask thread's comment: status=%d body=%s, want 409 ASK_THREAD naming the read of the ask that lists them",
 				version, inAsk.Code, inAsk.Body.String())
 		}
 		absent := apitest.DispatchRequestBearer(t, f.Handler, version+"/comments/"+missing+"/followers")

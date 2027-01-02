@@ -275,7 +275,7 @@ func TestAskAskedOf(t *testing.T) {
 		if retracted := testserver.ReadBlockAsk(t, handler, askID); retracted.State != "resolved" {
 			t.Fatalf("the ask whose block was deleted is %q, want the settlement to have retracted it", retracted.State)
 		}
-		if restoring := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits",
+		if restoring := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits",
 			map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}}},
 			"alice"); restoring.Code != http.StatusOK {
 			t.Fatalf("write the ask block back: status=%d body=%s", restoring.Code, restoring.Body.String())
@@ -341,7 +341,7 @@ func TestAskAskedOf(t *testing.T) {
 			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}); err != nil {
 			t.Fatalf("revise the document: %v", err)
 		}
-		if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+		if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 			map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 			t.Fatalf("name the revised version: status=%d body=%s", named.Code, named.Body.String())
 		}

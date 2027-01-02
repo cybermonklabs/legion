@@ -413,14 +413,12 @@ func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	return err == nil && len(left) == 0, err
 }
 
-func keyFillSteps() []string {
-	keyFills := rowSecurityKeyFills()
-	steps := make([]string, len(keyFills))
-	for index, fill := range keyFills {
-		steps[index] = fill.table
-		if fill.progress != "" {
-			steps[index] = fill.progress
-		}
+func keyFillSteps() []string { return stepsOf(rowSecurityKeyFills()) }
+
+func stepsOf(fills []keyFill) []string {
+	steps := make([]string, len(fills))
+	for index, fill := range fills {
+		steps[index] = cmp.Or(fill.progress, fill.table)
 	}
 	return steps
 }
@@ -449,7 +447,7 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 		}
 	}
 	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
-		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "decision_keeps"))
+		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "comment_thread_follows", "decision_keeps"))
 	if err != nil {
 		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
 	}

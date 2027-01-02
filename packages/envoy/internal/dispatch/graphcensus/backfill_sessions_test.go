@@ -138,6 +138,44 @@ func TestTheSessionCensusReadsWhoFollowsOrLeavesAThread(t *testing.T) {
 	}
 }
 
+func TestTheSessionCensusReadsASessionThatOnlyARowOfTheDroppedTableNamed(t *testing.T) {
+	const lastLinks = 20270102035540
+	ctx := context.Background()
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, lastLinks))
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('CENS', 'Census', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank, status) values ('CENS-1', 'CENS', 1, 'Followed', '{"kind":"user","id":"alice"}', 'U', 'todo')`,
+		`insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-0000000003a2', 'CENS-1', '{"kind":"user","id":"alice"}', 'Who follows?')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values ('CENS-1', 1, 'thread.follower_removed', '{"kind":"user","id":"alice"}',
+			'{"comment_id": "00000000-0000-4000-8000-0000000003a2", "session_id": "ses_whose_event_says_left"}', false, '2026-12-01Z')`,
+		`alter table comment_thread_follows disable trigger comment_thread_follows_link`,
+		`insert into comment_thread_follows (comment_id, session_id, follows, since)
+			select id, session, true, '2026-12-01Z' from comments, unnest(array['ses_without_an_event', 'ses_whose_event_says_left']) session`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireSessions := func(when string, rows, nodes int64) {
+		t.Helper()
+		held := censusKind(t, storeCensusOf(t, database), graphstore.KindSession)
+		if held.Rows != rows || held.Nodes != nodes || held.RowDifferences != 0 || held.NodeDifferences != nodes-rows {
+			t.Errorf("%s the session census reads %d rows and %d nodes, %+v and %+v, want %d and %d, and a difference for each node without a row",
+				when, held.Rows, held.Nodes, held.ReportedRows, held.ReportedNodes, rows, nodes)
+		}
+	}
+	requireSessions("after the upgrade", 2, 2)
+	if _, err := database.Pool.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select kind, 'ses_of_no_row', supertag, visibility, state, attributes, made_at, '{"kind":"system","id":"another-writer"}', 0 from graph_nodes
+		where kind = 'session' and id = 'ses_without_an_event'`); err != nil {
+		t.Fatal(err)
+	}
+	requireSessions("with a node of another writer", 2, 3)
+}
+
 func requireTheSessionBatchLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database

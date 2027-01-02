@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { WhoamiAgent, WhoamiUser } from "./dispatch-api.generated";
 import { lazySchema } from "./lazy-schema";
 
 export interface AuthenticatedUser {
@@ -11,8 +10,6 @@ export interface AuthenticatedUser {
   readonly principal_key?: string;
   readonly event_head: string;
 }
-
-export type WhoamiResponse = WhoamiUser | WhoamiAgent;
 
 export const UserIssueStateSchema = /* @__PURE__ */ lazySchema("UserIssueStateSchema", () =>
   z

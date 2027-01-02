@@ -233,3 +233,46 @@ func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
 	open.Word = false
 	says(open, true, h.Hear(session, false))
 }
+
+func TestARequestWithoutAPathGoesByWhatTheNewPathShows(t *testing.T) {
+	old, notOld, notKnown := sessionpath.Old, sessionpath.NotOld, sessionpath.NotKnown
+	for _, row := range []struct {
+		name                     string
+		read                     sessionpath.Read
+		seen                     sessionpath.Seen
+		nothing, unread, serving sessionpath.Side
+	}{
+		{"no record", sessionpath.Read{Found: sessionpath.NoRecord}, answered, old, notKnown, notOld},
+		{"a move that was given up", sessionpath.Read{Found: sessionpath.Recorded, Kept: true}, recorded, old, notKnown, notOld},
+		{"the right or the bucket is missing from the start", sessionpath.Read{Found: sessionpath.NoStore}, sessionpath.Seen{}, old, notKnown, notOld},
+		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Place: 2, Kept: true}, recorded, old, old, old},
+		{"a closed record on the new side", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideNative}, recorded, notOld, notOld, notOld},
+		{"an open record", sessionpath.Read{Found: sessionpath.Recorded, Open: true}, recorded, notOld, notOld, notOld},
+		{"a record that says unknown", sessionpath.Read{Found: sessionpath.SaysUnknown}, recorded, notKnown, notKnown, notKnown},
+		{"no answer after a whole scan", sessionpath.Read{Found: sessionpath.Unread}, answered, old, notKnown, notKnown},
+		{"no answer without a whole scan", sessionpath.Read{Found: sessionpath.Unread}, sessionpath.Seen{Answered: true}, notKnown, notKnown, notKnown},
+	} {
+		for there, want := range map[sessionpath.There]sessionpath.Side{sessionpath.NothingThere: row.nothing, sessionpath.ThereUnread: row.unread, sessionpath.ServedThere: row.serving} {
+			side, _ := sessionpath.Decide(row.read, &sessionpath.Told{There: there}, row.seen)
+			require.Equal(t, sideNames[want], sideNames[side], "%s, there %d", row.name, there)
+		}
+	}
+	never := moved("legacy", 0)
+	never.There = sessionpath.ServedThere
+	side, _ := sessionpath.Decide(sessionpath.Read{Found: sessionpath.NoRecord}, never, answered)
+	require.Equal(t, sessionpath.Old, side, "the session's own word comes before what the new path shows")
+}
+
+func TestWhatTheNewPathShowsHoldsUntilALookFindsNothing(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	there := func(shown sessionpath.There) *sessionpath.Told { return &sessionpath.Told{There: shown} }
+	elsewhere := sessionpath.Answer{Side: sessionpath.NotOld, Word: true}
+	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksList}, h.Ask(h.ctx, session, there(sessionpath.ThereUnread)))
+	require.Equal(t, elsewhere, h.Ask(h.ctx, session, there(sessionpath.ServedThere)))
+	require.Equal(t, elsewhere, h.Ask(h.ctx, session, nil), "a repair and a relay")
+	stands := elsewhere
+	stands.Lack = sessionpath.LacksList
+	require.Equal(t, stands, h.Ask(h.ctx, session, there(sessionpath.ThereUnread)))
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.Old}, h.Ask(h.ctx, session, there(sessionpath.NothingThere)))
+}
