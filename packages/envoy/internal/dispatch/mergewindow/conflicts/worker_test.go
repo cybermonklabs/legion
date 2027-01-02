@@ -30,6 +30,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestAnAnswerFromAWorkerBuiltBeforeBaseMergesOnlyDecidesWhatItCan(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		body    string
+		decides bool
+	}{
+		{`{"forward_merge_only":true,"conflict_merges":[]}`, true},
+		{`{"forward_merge_only":false,"conflict_merges":[]}`, true},
+		{`{"forward_merge_only":false,"conflict_merges":["` + strings.Repeat("c", 40) + `"]}`, false},
+		{`{"forward_merge_only":false}`, false},
+		{`{"forward_merge_only":false,"base_merges_only":true,"conflict_merges":["` + strings.Repeat("c", 40) + `"]}`, true},
+	} {
+		var answer conflicts.ForwardMergeAnswer
+		if err := json.Unmarshal([]byte(row.body), &answer); err != nil {
+			t.Fatalf("decode %s: %v", row.body, err)
+		}
+		if answer.DecidesBaseMergesOnly() != row.decides {
+			t.Errorf("%s decides base merges only = %t, want %t", row.body, !row.decides, row.decides)
+		}
+	}
+}
+
 func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	t.Parallel()
 	gitDir := t.TempDir()

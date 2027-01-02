@@ -206,7 +206,8 @@ var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWri
 var currentPullRequestsForCarryQuery = "with attributed as (" + headsAttributedWriterRead + "), claimed as (\n" + sharedPullRequestSource + `
 	and h.head_sha = $3
 )
-select h.* from attributed h where h.head_sha = $3 and exists (select from claimed)`
+select h.* from attributed h where h.head_sha = $3 and exists (select from claimed)
+order by exists (select from claimed c where c.repo = h.repo and c.number = h.number) desc, h.repo, h.number`
 
 func (a *Attributor) CurrentPullRequestsForCarry(ctx context.Context, q store.Queryer, issue, from, head string) ([]AttributedHead, error) {
 	rows, err := q.Query(ctx, currentPullRequestsForCarryQuery, issue, from, head)

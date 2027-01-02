@@ -112,9 +112,9 @@ func (s *Server) readResultCarryRange(ctx context.Context, q core.Queryer, issue
 	}
 	pull := pulls[0]
 	for _, other := range pulls[1:] {
-		if other.RowRepo() != pull.RowRepo() || other.Number != pull.Number {
+		if other.RowRepo() != pull.RowRepo() || other.BaseRef != pull.BaseRef {
 			return resultCarryRange{}, core.Errorf(apicode.CarryRangeNotConfirmed,
-				"cannot carry %s to %s: the target is the head of multiple pull requests", from, head)
+				"cannot carry %s to %s: the target is the head of multiple pull requests with different destinations", from, head)
 		}
 	}
 	r := resultCarryRange{
