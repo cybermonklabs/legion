@@ -48,8 +48,7 @@ const (
 // requirement takes informed_by: the asks, comments and constraints of its issue that
 // informed it beside its source, each one the writer reads. A check serves a requirement, that is
 // not gone, of its own issue or of an issue above it that the writer reads, and any other
-// requirement is refused as a missing one is; a write that adds a requirement of an issue above is
-// refused while no write may make such a link (ServesAboveOpen). after is the address of the node that
+// requirement is refused as a missing one is. after is the address of the node that
 // stands right above the node's place under its parent, or the parent's own address for the first
 // place, a rejected or withdrawn node included, since it stays on the page; a create without it
 // stands after every node under the parent made before it, and after each node an earlier op of the

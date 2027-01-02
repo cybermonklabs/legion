@@ -237,7 +237,6 @@ type TestServerOptions struct {
 	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
-	ServesAboveWrites      bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
 	PrepareOpenAPI         bool
@@ -405,7 +404,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached, ServesAboveWrites: options.ServesAboveWrites},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyDirectory:         options.EnvoyDirectory,

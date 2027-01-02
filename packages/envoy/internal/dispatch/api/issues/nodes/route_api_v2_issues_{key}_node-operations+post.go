@@ -38,9 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"under; a move to the parent the node already has, without after, changes nothing. An after that names no such node is " +
 			"400 UNDER_INPUT. serves names a requirement that is not gone, of this issue or of an issue above it that " +
 			"the writer reads; any other requirement, one of an unrelated issue, one that is gone and one the writer " +
-			"may not read alike, is 400 NODE_OPERATION_INPUT, each with the same words. No issue takes a check that serves a " +
-			"requirement of an issue above it yet: a create, or a set, that adds one the writer reads is 400 NODE_OPERATION_INPUT " +
-			"saying so, and a set that keeps such a link the check already holds is taken. A check of an issue below " +
+			"may not read alike, is 400 NODE_OPERATION_INPUT, each with the same words. A check of an issue below " +
 			"stands in its own issue's tree: under names a source of its own issue, or a requirement of its own issue it serves. " +
 			"In serves and under of a create, op:N names the node that op N of the same write made, N counting " +
 			"from 1, so one write proposes a requirement and the check that serves it. fields are a " +

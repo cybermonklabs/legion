@@ -49,16 +49,10 @@ type TestHooks struct {
 	// other hooks do (cmd/dispatch: processIDTestHook).
 	ProcessID              func() string
 	ListenerRosterUncached bool
-	ServesAboveWrites      bool
 }
 
 // On is Enabled, for a file of both builds: the production build's TestHooks has no field.
 func (hooks TestHooks) On() bool { return hooks.Enabled }
-
-// OpensServesAbove is ServesAboveWrites, for a file of both builds: a test server may open the
-// writes that make a check serve a requirement of an issue above its own
-// (conversationnodes.OpenServesAbove).
-func (hooks TestHooks) OpensServesAbove() bool { return hooks.ServesAboveWrites }
 
 type serverTestHooks struct {
 	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`

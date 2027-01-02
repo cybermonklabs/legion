@@ -114,7 +114,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		Store:                 raw,
 		Tracer:                tracer,
 		TestHooks:             true,
-		ServesAboveWrites:     true,
 		SearchItemsWorkerRuns: true,
 		IdentityCache:         identity.NewCache(world.Entries),
 		App:                   &auth.AppConfig{ClientID: apitest.DriveAppClientID, PEM: keys.AppPEM},

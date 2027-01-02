@@ -13,18 +13,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func newChildServesRig(t *testing.T) nodeOperationsRig {
-	t.Helper()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{ServesAboveWrites: true})
-	issue := apitest.CreateInteractionIssue(t, handler, "TREE", "A conversation tree", "The quick brown fox jumps.\n")
-	return nodeOperationsRig{t: t, handler: handler, database: database, issue: issue.Key}
-}
 
 func (r nodeOperationsRig) sourceIn(issue string) string {
 	r.t.Helper()
@@ -99,7 +91,7 @@ func conversationBody(t *testing.T, handler http.Handler, issue, login string) s
 // If this test fails because it is brittle, delete it.
 func TestACheckBelowServesAStatementAboveAndTheTreeDrawsItUnderEachOne(t *testing.T) {
 	t.Parallel()
-	rig := newChildServesRig(t)
+	rig := newNodeOperationsRig(t)
 	source := rig.source()
 	first := rig.requirement("alice", source)
 	second := rig.create("the second requirement", "alice", map[string]any{
@@ -163,7 +155,7 @@ var anyID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 // If this test fails because it is brittle, delete it.
 func TestACheckServesNoRequirementOutsideItsOwnIssueAndTheIssuesAboveIt(t *testing.T) {
 	t.Parallel()
-	rig := newChildServesRig(t)
+	rig := newNodeOperationsRig(t)
 	above := rig.requirement("alice", rig.source())
 	child := rig.newIssue("an issue under it", map[string]string{
 		"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue})
@@ -214,12 +206,55 @@ func TestACheckServesNoRequirementOutsideItsOwnIssueAndTheIssuesAboveIt(t *testi
 	}
 }
 
+// Once the issue above deletes a requirement that checks of an issue below serve, the issue below
+// takes a requirement of its own and a set of the check that serves the gone requirement beside one
+// of its own issue, which keeps both links. A set that adds the gone requirement to another check is
+// refused as a set that names one no node holds is.
+// If this test fails because it is brittle, delete it.
+func TestTheIssueBelowWritesOnOnceARequirementAboveItsChecksServeIsGone(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	above := rig.requirement("alice", rig.source())
+	child := rig.newIssue("an issue under it", map[string]string{
+		"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue})
+	childSource := rig.sourceIn(child)
+	own := rig.requirementIn(child, "The child's own statement.")
+	both := rig.checkMade("a check of the issue below serving both statements", child, "alice",
+		"It runs.", childSource, above.Address, own)
+	rig.checkMade("a check of the issue below serving the statement above alone", child, "alice",
+		"It runs too.", childSource, above.Address)
+	mine := rig.checkMade("a check of the issue below serving its own statement", child, "alice",
+		"It runs as well.", childSource, own)
+	rig.write("the issue above deletes the statement the checks below serve", "alice", nodeOp("delete", above))
+
+	if response := rig.sendTo(child, "alice", map[string]any{"op": "create", "kind": "requirement",
+		"text": "A write below goes on.", "under": childSource}); response.Code != http.StatusOK {
+		t.Errorf("a requirement of the issue below after the statement above went: status=%d body=%s, want 200",
+			response.Code, response.Body.String())
+	}
+	if response := rig.sendTo(child, "alice", nodeOp("set", both, "serves", []string{own, above.Address},
+		"fields", map[string]string{"when": "default_branch"})); response.Code != http.StatusOK {
+		t.Errorf("a set of the check below that keeps both links: status=%d body=%s, want 200",
+			response.Code, response.Body.String())
+	}
+	missing := rig.sendTo(child, "alice", nodeOp("set", mine, "serves", []string{own, "dispatch://requirement/" + uuid.NewString()}))
+	gone := rig.sendTo(child, "alice", nodeOp("set", mine, "serves", []string{own, above.Address}))
+	rig.refused("a set that adds a requirement no node holds", missing, http.StatusBadRequest, "NODE_OPERATION_INPUT")
+	rig.refused("a set that adds the gone statement above", gone, http.StatusBadRequest, "NODE_OPERATION_INPUT")
+	said := func(response *httptest.ResponseRecorder) string {
+		return anyID.ReplaceAllString(apitest.DecodeBody[apitest.RefusalAnswer](t, response).Error, "<id>")
+	}
+	if got, want := said(gone), said(missing); got != want {
+		t.Errorf("a set adding the gone statement above is refused with %q, want the words of one no node holds, %q", got, want)
+	}
+}
+
 // An issue sits at most 32 links below the issue at the top of its parent chain, and a check of an
 // issue that deep serves a requirement of the top one, whose tree draws it.
 // If this test fails because it is brittle, delete it.
 func TestACheckAtTheDeepestIssueServesARequirementOfTheTop(t *testing.T) {
 	t.Parallel()
-	rig := newChildServesRig(t)
+	rig := newNodeOperationsRig(t)
 	top := rig.requirement("alice", rig.source())
 	deepest := rig.issue
 	for range model.IssueDepthCap {
@@ -241,7 +276,7 @@ func TestACheckAtTheDeepestIssueServesARequirementOfTheTop(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheTreeDrawsNoCheckBelowTheReaderMayNotSee(t *testing.T) {
 	t.Parallel()
-	rig := newChildServesRig(t)
+	rig := newNodeOperationsRig(t)
 	statement := rig.requirement("alice", rig.source())
 	child := rig.newIssue("an issue under it", map[string]string{
 		"project": "TREE", "title": "A tree under it", "spec": "Its spec.\n", "parent": rig.issue})

@@ -15,11 +15,6 @@ type TestHooks struct{}
 // On reports whether the server serves its test hooks, which no server of the production build does.
 func (TestHooks) On() bool { return false }
 
-// OpensServesAbove reports whether the server opens the writes that make a check serve a
-// requirement of an issue above its own, which no server of the production build does
-// (conversationnodes.OpenServesAbove).
-func (TestHooks) OpensServesAbove() bool { return false }
-
 type serverTestHooks struct{}
 
 func (*serverTestHooks) RunBeforeDeliveryCommit(context.Context, pgx.Tx, DeliveryWrite) error {

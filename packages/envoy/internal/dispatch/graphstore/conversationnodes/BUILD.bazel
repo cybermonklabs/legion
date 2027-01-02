@@ -11,7 +11,6 @@ go_library(
         "operation_refusals.go",
         "operation_serves.go",
         "operations.go",
-        "serves_hold.go",
         "supersession.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes",

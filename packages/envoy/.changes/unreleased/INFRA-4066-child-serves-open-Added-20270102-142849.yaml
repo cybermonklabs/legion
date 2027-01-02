@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A check of an issue below may serve a statement of an issue above it. `POST
+  /api/v2/issues/{key}/node-operations` now takes in `serves` a requirement, that is not gone, of an
+  issue above this one that the writer reads, in a create and in a set, as it takes one of this
+  issue; it no longer refuses such a requirement 400 NODE_OPERATION_INPUT.
+time: 2027-01-02T14:28:49.000000Z
+custom:
+  Issue: INFRA-4066
