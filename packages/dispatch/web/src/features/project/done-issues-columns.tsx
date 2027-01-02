@@ -203,7 +203,7 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
           <>
             <span aria-hidden className="float-right h-5 w-0" />
             <span className="clear-both float-right flex h-5 max-w-full items-center justify-end gap-1 pl-2">
-              <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:py-0 empty:hidden">
+              <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:min-h-0 *:py-0 empty:hidden">
                 {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
                 <ProgressChips progress={issue.progress} />
               </span>
