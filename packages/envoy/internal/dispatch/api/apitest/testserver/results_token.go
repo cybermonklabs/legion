@@ -50,12 +50,11 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 			listedV2++
 		}
 		ran := 0
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		mux := http.NewServeMux()
+		mux.Handle(name, api.ServerRouteHandlerForTest(rig.Served, RunningInstead(route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusNoContent)
-		}
-		mux := http.NewServeMux()
-		mux.Handle(name, api.ServerRouteHandlerForTest(rig.Served, route))
+		})))
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, caller.presentingProbe(t, route, presented))
 		if token.Listed(route) {
@@ -156,4 +155,10 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
 	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, core.LiveSocketPatternForTest, token.Kind)
+}
+
+// RunningInstead is route with handler in place of its own.
+func RunningInstead(route core.ApiRouteForTest, handler http.HandlerFunc) core.ApiRouteForTest {
+	route.Handler = handler
+	return route
 }
