@@ -94,6 +94,7 @@ import {
   type SwitchAnswer,
   type SwitchRequest,
   switchMessageInput,
+  typedSwitch,
   useSessionSwitch,
 } from "./use-session-switch";
 import { TakeBackDialog, useTakeBack } from "./use-take-back";
@@ -463,9 +464,33 @@ export function AgentConversationPage({
     }
     return turns;
   }, [againReads, sends.pending]);
+  const runSwitch = useCallback(
+    (request: SwitchRequest) => {
+      void sessionSwitch
+        .run(request, () => switchWrite.mutateAsync({ request, session: sessionId }))
+        .catch(() => {});
+    },
+    [sessionId, sessionSwitch, switchWrite]
+  );
+  const settable = settings.reported ? settings.settings.settable : undefined;
+  const onPick = useCallback(
+    (picked: SwitchRequest) => runSwitch({ ...picked, settable }),
+    [runSwitch, settable]
+  );
   const onSend = useCallback(
     (body: string, again?: string, press?: Event) => {
       setStopPress((press) => (press?.result === undefined ? press : null));
+      const typed = typedSwitch(body, conversation.settings);
+      if (typed !== undefined) {
+        if ("notOffered" in typed) {
+          switchWrite.reset();
+          sessionSwitch.say(typed.notOffered);
+          if (again === undefined) views.setDraft(sessionId, body);
+        } else {
+          runSwitch(typed);
+        }
+        return;
+      }
       if (again === undefined) {
         sends.send(["agent-live", sessionId], body, mode, press, {
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -477,17 +502,7 @@ export function AgentConversationPage({
         });
       }
     },
-    [mode, sends, sessionId]
-  );
-  const settable = settings.reported ? settings.settings.settable : undefined;
-  const onPick = useCallback(
-    (picked: SwitchRequest) => {
-      const request = { ...picked, settable };
-      void sessionSwitch
-        .run(request, () => switchWrite.mutateAsync({ request, session: sessionId }))
-        .catch(() => {});
-    },
-    [sessionId, sessionSwitch, settable, switchWrite]
+    [conversation.settings, mode, runSwitch, sends, sessionId, sessionSwitch, switchWrite, views]
   );
   const switchRefusal =
     switchWrite.isError && switchWrite.variables?.session === sessionId ? switchWrite.error : null;
