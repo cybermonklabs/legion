@@ -49,7 +49,6 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		}
 		rows.walks[item.project] = read
 		if item.filtered != nil && q.markFiltered(item, read) {
-			q.causes = append(q.causes, SearchCauseFilterBudget)
 			rows.marked = append(rows.marked, item.project)
 		}
 		if item.arm.exactWhenShort && len(read) < q.walkDepth(item.arm) {
