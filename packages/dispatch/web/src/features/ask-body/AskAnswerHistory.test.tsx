@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { cleanup, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -36,6 +36,7 @@ test("an earlier answer's chosen options are drawn from the trees of their label
     </MemoryRouter>
   );
   try {
+    fireEvent.click(view.getByRole("button", { name: "Show 1 earlier answer" }));
     await waitFor(() =>
       expect(
         [...view.container.querySelectorAll("strong")].map((bold) => bold.textContent)

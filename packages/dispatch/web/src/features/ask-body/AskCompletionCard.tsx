@@ -100,7 +100,7 @@ function AskFold({
       <div className={`w-fit max-w-full font-medium ${tone}`}>
         <PaletteScope name={palette === "page" ? "page" : null}>
           <DisclosureButton
-            aria-controls={id}
+            aria-controls={open ? id : undefined}
             onClick={() => setOpen((was) => !was)}
             open={open}
             size="page"
@@ -109,9 +109,11 @@ function AskFold({
           </DisclosureButton>
         </PaletteScope>
       </div>
-      <div className="mt-2 space-y-3" data-ask-history={panel} hidden={!open} id={id}>
-        {children}
-      </div>
+      {open ? (
+        <div className="mt-2 space-y-3" data-ask-history={panel} id={id}>
+          {children}
+        </div>
+      ) : null}
     </>
   );
 }
