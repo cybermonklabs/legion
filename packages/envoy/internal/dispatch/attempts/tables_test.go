@@ -18,7 +18,6 @@ var (
 
 	// writersOutside are the files outside this package that write an attempt or one of the old tables.
 	writersOutside = []string{
-		// The copy before a server serves fills the attempts that stood before their columns send_*.
 		"internal/dispatch/store/attempt_sends_copy.go",
 		// The triggers of the old messages name the attempts that they write.
 		"internal/dispatch/store/moved_post_writers.go",
@@ -27,7 +26,6 @@ var (
 	// namersOfTheOldTables are the program's files that still name one of the tables that the attempt's row replaced.
 	namersOfTheOldTables = []string{
 		"cmd/dispatch-side-by-side/db.go",
-		// The copy before a server serves reads the rows that it brings to their attempts.
 		"internal/dispatch/store/attempt_sends_copy.go",
 		// Row security keeps the rules of a table for as long as the table exists, and its generated lists follow them.
 		"internal/dispatch/store/row_security_classes.go",
