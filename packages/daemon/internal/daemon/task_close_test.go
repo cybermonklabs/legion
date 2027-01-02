@@ -130,7 +130,7 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 			var mu sync.Mutex
 			current := deliveredSnapshot(issue, nil)
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/internal/issues/"+issue+"/workflow" {
 					http.NotFound(w, r)
 					return
 				}

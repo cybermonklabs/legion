@@ -385,7 +385,7 @@ export async function core(): Promise<void> {
     await markRead(key, read);
     const holders = await req(
       "PUT",
-      `/api/v2/issues/${key}/role-holder-set`,
+      `/api/internal/issues/${key}/role-holders`,
       { bearer: options.agentToken },
       { actor: daemon(), holders: [{ role: "implementer", session: "ses_implementer" }] }
     );

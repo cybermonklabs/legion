@@ -1096,7 +1096,7 @@ func (g *heldReturnRig) requireReturn(sent heldReturnRequest, revision int64) {
 		teamIssue = g.team
 	}
 	take, retry := sent.take, sent.take.Retry
-	if sent.path != "/api/v2/issues/"+g.source.Issue+"/tasks/a/take" || take.TeamRun != g.run || take.ReadinessRevision != revision ||
+	if sent.path != "/api/internal/issues/"+g.source.Issue+"/tasks/a/take" || take.TeamRun != g.run || take.ReadinessRevision != revision ||
 		take.TeamIssue != teamIssue || take.ArchitectSession != heldReturnArchitect || take.HeldAttempt != "" || take.RequestID == "" ||
 		retry == nil || retry.Attempt != heldReturnFailed || retry.Receipt != "a-report" || retry.Round == nil ||
 		retry.Round.ID != heldReturnRound || !slices.Equal(retry.Findings, []string{"r-report", "t-report"}) {

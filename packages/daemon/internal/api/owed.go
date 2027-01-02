@@ -291,7 +291,7 @@ func (s *server) nativeTaskOwed(ctx context.Context, c supervise.Claim) (OwedRes
 	for _, launch := range launches {
 		eligible, err := client.TaskLaunchEligible(ctx, launch.TaskLaunch, c.Session, launch.TaskLaunchProof)
 		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && (refusal.Status == http.StatusConflict || refusal.Status == http.StatusNotFound) {
+		if dispatch.Missing(err) || errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
 			continue
 		}
 		if err != nil {

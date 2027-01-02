@@ -136,7 +136,7 @@ func (r *parentWaitsLive) seedStandingWait() {
 func (r *parentWaitsLive) servedPositionalPlan() {
 	t := r.t
 	t.Helper()
-	answer, err := http.Get(r.board.url + "/api/v2/issues/" + r.key + "/workflow")
+	answer, err := http.Get(r.board.url + "/api/internal/issues/" + r.key + "/workflow")
 	if err != nil {
 		t.Fatalf("read the workflow the Dispatch stand-in serves for %s: %v", r.key, err)
 	}

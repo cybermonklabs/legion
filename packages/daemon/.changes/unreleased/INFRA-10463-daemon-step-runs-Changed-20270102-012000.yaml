@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon reads the runs of an issue's steps with `GET /api/v2/issues/{key}/runs`, and no longer calls `/api/v1` of Dispatch.
+  It needs a Dispatch of 1 January 2027 or later.
+time: 2027-01-02T01:20:00Z
+custom:
+  Issue: INFRA-10463

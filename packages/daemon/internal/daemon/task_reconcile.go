@@ -4420,7 +4420,7 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 			}
 			return err
 		}
-		if refusal.Code == "QUERY_KEY_UNKNOWN" {
+		if refusal.Code == "QUERY_KEY_UNKNOWN" || dispatch.NoRoute(err) {
 			return err
 		}
 		if refusal.Status != http.StatusConflict && refusal.Status != http.StatusForbidden &&
