@@ -839,15 +839,21 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.refused_message_end.ses_a",
 		"notifications.envoy.exceptions.notifications.role.PRIV.reviewer",
 		"envoy.private.direct_send.handled.ses_a.msg.1.stream.15.event",
+		"agentstream.ses_a.frames",
+		"$SYS.REQ.USER.INFO",
 	} {
 		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
 	}
+	for _, subject := range []string{
+		"agentstream.ses_a.control",
+		"agentstream.ses_a.frames.x",
+		"$SYS.REQ.USER.AUTH",
+		"$SYS.REQ.SERVER.PING",
+	} {
+		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
+	}
 	agentStream := func(entry string) bool { return natsgrant.SubjectsOverlap(entry, "agentstream.>") }
-	require.Equal(t, []string{"agentstream.*.frames"}, slices.DeleteFunc(slices.Clone(edge.Publish), func(entry string) bool {
-		return !agentStream(entry)
-	}))
 	require.False(t, slices.ContainsFunc(edge.Subscribe, agentStream), "Edge subscribes to an agent stream subject")
-	require.Contains(t, edge.Publish, "$SYS.REQ.USER.INFO")
 	for _, entry := range edge.Publish {
 		require.False(t, strings.HasPrefix(entry, "_INBOX"), "Edge publishes to the reply inboxes %q", entry)
 	}

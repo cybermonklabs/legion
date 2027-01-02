@@ -113,6 +113,7 @@ type relaySockets struct {
 	now                       func() time.Time
 	writeControl              func(conn *websocket.Conn, messageType int, data []byte, deadline time.Time) error
 	newExpiryTimer            func(time.Duration) clock.Timer
+	liveViewLogCauses         sync.Map
 
 	mu      sync.Mutex
 	open    map[string]map[*relaySocket]struct{}
@@ -239,10 +240,20 @@ func (s *relaySockets) grantedLiveViewSubject(ctx context.Context, session strin
 	defer cancel()
 	reply, err := s.client.RequestCore(ctx, natsgrant.LoginSubject, s.client.Connection().NewInbox(), nil)
 	if err != nil {
+		switch {
+		case errors.Is(err, bus.ErrPublishDenied), errors.Is(err, nats.ErrPermissionViolation):
+			s.logLiveViewDisabled(slog.LevelInfo, "login_info_refused")
+		case errors.Is(err, nats.ErrNoResponders):
+			s.logLiveViewDisabled(slog.LevelWarn, "login_info_no_responders")
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout), errors.Is(ctx.Err(), context.DeadlineExceeded):
+			s.logLiveViewDisabled(slog.LevelWarn, "login_info_timeout")
+		case !errors.Is(ctx.Err(), context.Canceled):
+			s.logLiveViewDisabled(slog.LevelWarn, "login_info_request_failed")
+		}
 		return ""
 	}
 	var login struct {
-		Data struct {
+		Data *struct {
 			Permissions struct {
 				Publish struct {
 					Allow []string `json:"allow"`
@@ -251,16 +262,24 @@ func (s *relaySockets) grantedLiveViewSubject(ctx context.Context, session strin
 			} `json:"permissions"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(reply.Data, &login); err != nil {
+	if err := json.Unmarshal(reply.Data, &login); err != nil || login.Data == nil {
+		s.logLiveViewDisabled(slog.LevelWarn, "login_info_unreadable")
 		return ""
 	}
 	subject := contracts.AgentStreamFramesSubject(session)
 	matches := func(pattern string) bool { return bus.SubjectContains(pattern, subject) }
 	publish := login.Data.Permissions.Publish
 	if !slices.ContainsFunc(publish.Allow, matches) || slices.ContainsFunc(publish.Deny, matches) {
+		s.logLiveViewDisabled(slog.LevelInfo, "publish_not_granted")
 		return ""
 	}
 	return subject
+}
+
+func (s *relaySockets) logLiveViewDisabled(level slog.Level, cause string) {
+	if _, logged := s.liveViewLogCauses.LoadOrStore(cause, struct{}{}); !logged {
+		s.logger.LogEvent(level, "relay live view disabled", slog.String("cause", cause))
+	}
 }
 
 func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {

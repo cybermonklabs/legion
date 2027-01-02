@@ -1126,8 +1126,6 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
 			require.NoError(t, err)
 			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", test.projects...), Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
-			require.Contains(t, decision.Grant.Publish, "agentstream.*.frames")
-			require.Contains(t, decision.Grant.Publish, "$SYS.REQ.USER.INFO")
 			for _, project := range test.projects {
 				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")

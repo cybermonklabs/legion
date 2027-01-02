@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -45,28 +46,31 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func relayWithNATSGrant(t *testing.T, change func(*natsgrant.Permissions)) (*relaySocketRig, *testnats.Granted) {
+func relayWithNATSGrant(t *testing.T, change func(*natsgrant.Permissions), options ...bus.ConnectOption) (*relaySocketRig, *testnats.Granted, func()) {
 	t.Helper()
 	const machine = "edge-live-view"
 	seed, public := testnats.User(t)
-	grant, err := natsgrant.Edge(machine, []string{relaySocketProject})
-	if err != nil {
-		t.Fatal(err)
+	user := func(change func(*natsgrant.Permissions)) testnats.GrantedUser {
+		grant, err := natsgrant.Edge(machine, []string{relaySocketProject})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if change != nil {
+			change(&grant)
+		}
+		return testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+		}}
 	}
-	if change != nil {
-		change(&grant)
-	}
-	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	}})
+	hub := testnats.StartGranted(t, user(change))
 	return newRelaySocketReplica(t, hub.URL(), relaySocketRigConfig{
 		checkEvery: time.Hour,
-		connectOptions: []bus.ConnectOption{
+		connectOptions: append([]bus.ConnectOption{
 			bus.WithEnvironment(testnats.SeedOnly(seed)),
 			bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)),
-		},
-	}), hub
+		}, options...),
+	}), hub, func() { hub.Regrant(t, user(nil)) }
 }
 
 func TestARelaySocketAdvertisesItsLiveViewGrantOnAnAdmittedUpgrade(t *testing.T) {
@@ -80,19 +84,21 @@ func TestARelaySocketAdvertisesItsLiveViewGrantOnAnAdmittedUpgrade(t *testing.T)
 		name   string
 		change func(*natsgrant.Permissions)
 		want   []string
+		cause  string
 	}{
 		{name: "granted", want: []string{"true"}},
 		{name: "old login", change: func(grant *natsgrant.Permissions) {
 			grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool {
 				return subject == "$SYS.REQ.USER.INFO" || subject == "agentstream.*.frames"
 			})
-		}},
+		}, cause: "login_info_refused"},
 		{name: "denied despite allow", change: func(grant *natsgrant.Permissions) {
 			grant.PublishDeny = append(grant.PublishDeny, subject)
-		}},
+		}, cause: "publish_not_granted"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig, _ := relayWithNATSGrant(t, row.change)
+			busLogs := &logtest.Buffer{}
+			rig, _, restoreGrant := relayWithNATSGrant(t, row.change, bus.WithLogger(slog.New(slog.NewTextHandler(busLogs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 			const token = "access-token-of-live-view"
 			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
 
@@ -119,13 +125,109 @@ func TestARelaySocketAdvertisesItsLiveViewGrantOnAnAdmittedUpgrade(t *testing.T)
 				}
 			}
 			t.Logf("admitted upgrade returned %d with %s = %q and kept its delivery subscription", response.StatusCode, header, response.Header.Values(header))
+			if row.name == "old login" {
+				const refusal = `Permissions Violation for Publish to \"$SYS.REQ.USER.INFO\"`
+				testwait.Eventually(t, "both NATS login probe refusals to be logged", func() bool {
+					return strings.Count(busLogs.String(), refusal) >= 2
+				})
+				lines := busLogs.Lines(refusal)
+				t.Logf("NATS login probe refusals:\n%s", lines)
+				if strings.Contains(lines, "level=ERROR") {
+					t.Errorf("the old login's expected probe refusal was logged at ERROR:\n%s", lines)
+				}
+				conn := rig.client.Connection()
+				reconnects := conn.Stats().Reconnects
+				restoreGrant()
+				_, reloaded, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol)
+				if err != nil || reloaded == nil || !slices.Equal(reloaded.Header.Values(header), []string{"true"}) {
+					t.Fatalf("an upgrade after a NATS reload answered %s with %v, want 101 with %s", describeUpgrade(reloaded), err, header)
+				}
+				if conn.Stats().Reconnects != reconnects || rig.client.Connection() != conn {
+					t.Fatal("the static login's NATS connection changed during the reload")
+				}
+				t.Log("a static grant reload enabled the header without reconnecting to NATS")
+			}
+			lines := strings.Count(rig.logs.String(), "relay live view disabled")
+			if row.cause == "" {
+				if lines != 0 {
+					t.Errorf("a granted login logged that live view was disabled:\n%s", rig.logs)
+				}
+			} else if lines != 1 || !strings.Contains(rig.logs.String(), `"cause":"`+row.cause+`"`) {
+				t.Errorf("want one live-view diagnostic with cause %q for two upgrades:\n%s", row.cause, rig.logs)
+			} else {
+				for _, line := range strings.Split(rig.logs.String(), "\n") {
+					if strings.Contains(line, "relay live view disabled") {
+						t.Log(line)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestARelaySocketLogsEachFailedLiveViewProbeOnce(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartConfig(t, "no_system_account: true", nil, true)
+	startStreamResponder(t, uri)
+	responder, err := natsgo.Connect(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(responder.Close)
+	rig := newRelaySocketReplica(t, uri, relaySocketRigConfig{
+		checkEvery: time.Hour,
+		connectOptions: []bus.ConnectOption{bus.WithEnvironment(func(key string) (string, bool) {
+			return "1", key == bus.StreamsOperatorMadeEnvVar
+		})},
+	})
+
+	for _, row := range []struct {
+		cause     string
+		listen    bool
+		replyBody string
+	}{
+		{cause: "login_info_no_responders"},
+		{cause: "login_info_timeout", listen: true},
+		{cause: "login_info_unreadable", listen: true, replyBody: "{"},
+	} {
+		t.Run(row.cause, func(t *testing.T) {
+			session, token := "ses_"+row.cause, "token-"+row.cause
+			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
+			if row.listen {
+				sub, err := responder.Subscribe("$SYS.REQ.USER.INFO", func(msg *natsgo.Msg) {
+					if row.replyBody != "" {
+						_ = msg.Respond([]byte(row.replyBody))
+					}
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := sub.Unsubscribe(); err != nil {
+						t.Error(err)
+					}
+				})
+				if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				_, response, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol)
+				if err != nil || response == nil || response.StatusCode != http.StatusSwitchingProtocols || len(response.Header.Values("Envoy-Relay-Live-View")) != 0 {
+					t.Fatalf("a failed probe led to %s with %v, want 101 without the live-view header", describeUpgrade(response), err)
+				}
+			}
+			diagnostic := `"cause":"` + row.cause + `"`
+			if strings.Count(rig.logs.String(), diagnostic) != 1 {
+				t.Errorf("want one live-view diagnostic with cause %q for two upgrades:\n%s", row.cause, rig.logs)
+			}
 		})
 	}
 }
 
 func TestARelaySocketPublishesOnlyItsSessionsLiveView(t *testing.T) {
 	t.Parallel()
-	rig, hub := relayWithNATSGrant(t, nil)
+	rig, hub, _ := relayWithNATSGrant(t, nil)
 	const (
 		session = "ses_edge_live_view"
 		own     = "agentstream.ses_edge_live_view.frames"
