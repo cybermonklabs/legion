@@ -201,7 +201,7 @@ func (r *roomRendering) framePart(origin any, view *crdt.ApplyView) (part crdt.F
 
 func (r *roomRendering) judgePart(view *crdt.ApplyView, message *waitingMessage) error {
 	ids := insertedIDsOf(view)
-	if ids.IsEmpty() {
+	if ids.IsEmpty() && r.messages.uncovered.none() {
 		return nil
 	}
 	r.messages.mu.Lock()

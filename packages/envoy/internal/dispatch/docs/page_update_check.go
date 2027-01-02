@@ -415,6 +415,9 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 		if pastWork(err) {
 			s.log().Warn("dispatch: a page's document update is not confirmed, since its work passes the bound on one message",
 				"room", info.Room, "connection", connection, "actor", actor, "error", LoggedError(err))
+		} else if errors.Is(err, errUncoveredText) {
+			s.log().Warn("dispatch: a page's deletion is not confirmed, since the text that it makes visible takes the document past its size limit",
+				"room", info.Room, "connection", connection, "actor", actor)
 		}
 		return answer
 	}
@@ -545,6 +548,7 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 		locations := membershipLocations{view: view, root: fragment, memo: make(map[crdt.SharedType]membershipLocation)}
 		var refusal pageUpdateRefusal
 		shown := 0
+		var uncovered uncoveredText
 		seen := make(map[crdt.SharedType]bool)
 		parents := view.ChangedTypes()
 		for at := 0; at < len(parents); at++ {
@@ -562,6 +566,7 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 					continue
 				}
 				shown += shownBytes(parent, item.Key, item.Content, item.Type)
+				uncovered.note(view, parent, item)
 				hooks.runPageCheckJudged(item)
 				var rule error
 				var inserted string
@@ -623,7 +628,8 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 			}
 		}
 		if judge != nil {
-			judge.messages.shown = shown
+			uncovered.finish(view)
+			judge.messages.shown, judge.messages.uncovered = shown, uncovered
 		}
 		refusal.failures = append(refusal.failures, namelessFields(view)...)
 		if len(refusal.failures) == 0 {
