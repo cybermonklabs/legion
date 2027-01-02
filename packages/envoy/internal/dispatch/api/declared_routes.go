@@ -38,7 +38,7 @@ func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 func DryRunRoutes(routes []core.Route) []MountedRoute {
 	var out []MountedRoute
 	for _, route := range composedRoutes(routes, nil) {
-		if query, err := core.CompileV2Query(route.Query); err == nil {
+		if query, err := route.QuerySchema(); err == nil {
 			if _, takes := query.Field("dry_run"); takes {
 				out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 			}

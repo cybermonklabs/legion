@@ -39,7 +39,7 @@ func (page OffsetPage) Query() routing.PageQuery {
 
 // ActorInput is the body of a write that says only who acts, such as a delete.
 type ActorInput struct {
-	Actor *model.Actor `json:"actor"`
+	Actor *model.Actor `json:"actor" doc:"The session that writes, for a caller with a bearer token."`
 }
 
 // OffsetRefusals are those of an OffsetPage, which Huma reads and checks by its tags.
@@ -55,12 +55,11 @@ var DecodedOffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
 }
 
-// List is the policy of GET of the kind's list, with the refusals of its page and its own in refusals.
-// Unless the kind says how it is read, the list writes nothing and answers no past time.
+// List is the policy of GET of the kind's list, with the refusals of its page and its own in refusals. The
+// kind says how the list is read (Policy.Read): a server does not start with a GET that says nothing of it.
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {
 	policy := kind.collection(refusals)
 	policy.Scope = ""
-	policy.Read = cmp.Or(policy.Read, routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory})
 	policy.List = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 	return policy
 }

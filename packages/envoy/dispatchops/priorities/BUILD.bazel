@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "priorities",
@@ -14,5 +14,17 @@ go_library(
         "//packages/envoy/internal/dispatch/platform/resource",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
+
+go_test(
+    name = "priorities_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["priorities_test.go"],
+    deps = [
+        ":priorities",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/platform/routing",
     ],
 )

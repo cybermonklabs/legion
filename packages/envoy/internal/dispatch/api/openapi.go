@@ -78,8 +78,10 @@ type OpenAPIFile struct {
 // bytes in both builds. Two runs on one tree write identical bytes: every map it walks is sorted and
 // every list it writes is the table's own order. These three are rendered in one call because the
 // emitter's own tables serve them all, and a row of them is stale only when no document reads it.
-func RenderOpenAPI() ([]OpenAPIFile, error) {
-	documents, err := openAPIDocuments()
+// It states the rows alone, and reads from composed, everything that the server serves, what the
+// modules' operations decide for a row (StampRoutes).
+func RenderOpenAPI(composed []core.Route) ([]OpenAPIFile, error) {
+	documents, err := openAPIDocuments(composed)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +93,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
 	}
-	return withOpenAPIHooks(files)
+	return withOpenAPIHooks(files, composed)
 }
 
 func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {

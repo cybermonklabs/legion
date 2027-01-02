@@ -57,12 +57,13 @@ var dashboardPath = routing.Mount(platformModule, routing.RouterMux, "", "/", "S
 var devSignInPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/_dev/signin", "Sets a session cookie without an issuer when local dev sign-in is enabled.")
 
 // TimedRoutes is every route that a request line can name, for the observer that times the requests
-// (accesslog.Observer): the routes of declared, the names the routes of dryRuns are observed under, and the
+// (accesslog.Observer): declared, which is every route that a server declares (app.DeclaredRoutes), the
+// names that the dry runs of tried are observed under (app.DryRunRoutes), and the
 // router's names for what no mount serves, which are an unmatched address, a refused request, a file
 // of another build and a script's source map. It leaves out the mounts that write no request line,
 // the process mux's and the dashboard's, because a count of 0 there would say that none of their
 // answers failed, and nothing counts them.
-func TimedRoutes(declared, dryRuns []api.MountedRoute) []accesslog.TimedRoute {
+func TimedRoutes(declared, tried []api.MountedRoute) []accesslog.TimedRoute {
 	sourceMap := platform.SourceMapRoute(&core.Server{})
 	timed := []accesslog.TimedRoute{
 		{Pattern: unmatchedRoute},
@@ -81,7 +82,7 @@ func TimedRoutes(declared, dryRuns []api.MountedRoute) []accesslog.TimedRoute {
 			timed = append(timed, accesslog.TimedRoute(route))
 		}
 	}
-	for _, route := range dryRuns {
+	for _, route := range tried {
 		timed = append(timed, accesslog.TimedRoute{Method: route.Method, Pattern: route.Pattern + accesslog.DryRunSuffix})
 	}
 	return timed
