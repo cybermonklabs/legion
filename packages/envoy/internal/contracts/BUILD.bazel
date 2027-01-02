@@ -84,7 +84,6 @@ go_test(
         "github_body_inputs_test.go",
         "github_body_test.go",
         "github_ci_test.go",
-        "github_ci_withdrawn_test.go",
         "github_rate_test.go",
         "github_snippet_event_compatibility_test.go",
         "golden_test.go",

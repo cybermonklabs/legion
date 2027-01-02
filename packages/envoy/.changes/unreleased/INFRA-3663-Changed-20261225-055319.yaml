@@ -33,22 +33,11 @@ body: |-
   than its own, as main's receipt takes every answer of its context. A loss range's membership, order and cursor use that exact copy
   sequence (`ci_receipt_exact_copy_seq`), and the loss pass reads every uncovered receipt whose
   exact copy lies in the range as soon as the range is ready, as it reads every other row. The
-  loss pass never reads a receipt whose delivery has no accepted copy. Such a receipt holds its
-  context as main's one receipt does at the same position of the receipt stream, and need 12 leaves
-  that context out, until the receipt intake applies a receipt published more than a minute after
-  the row's newest first receipt (`first_receipt_at`): a named limit, as main stores no receipt for
-  a copy that the broker never accepts. A receipt marked `withdrawn` ends that hold at once for the
-  first receipts of its delivery, object and copy stream published before it whose lower bound is at
-  or below its own: Dispatch records it in the insert-only `ci_receipt_withdrawals`, in whichever
-  order the intake applies the two, and the commit that ends a hold marks the head's check states
-  owed. A redelivery's first receipt stands after that withdrawal and holds again, from its own
-  publish, as main's receipt of that attempt would. Where no withdrawal and no later receipt end a
-  hold, the delivery reconcile's prune deletes the row 72 hours after it was stored and marks its
-  head's check states owed in the same commit; the view itself reads no clock. In a first receipt's
-  first minute in the record, the merge bot's stored runs and the GitHub proxy hold at it and read
-  GitHub, as main, whose receipt holds the head at the same position, does. After that minute its
-  listener is known to have ended between its two receipts, where main stores no receipt, so both
-  answer past it from the record, as main does, with no GitHub request. When the stream
+  loss pass never reads a receipt whose delivery has no accepted copy. Such a receipt holds no
+  context, in the check selection and in every reader (the merge bot's stored runs, the GitHub
+  proxy), and changes no head's check states: main publishes its one receipt after the broker
+  accepts the copy, so main's record holds no receipt there. The receipt of the accepted copy
+  holds its context from its commit until the copy applies, as main's receipt does. When the stream
   later accepts a copy of that delivery, the receipt
   owes the copy, as a copy-first listener's receipt does. Once the copy intake can
   no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and

@@ -611,15 +611,9 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	}
 	if c.stream == cievidence.ReceiptsStream {
 		seqs := make([]int64, 0, len(raws))
-		var newestApplied time.Time
 		for i, raw := range raws {
 			if results[i].Err == nil {
 				seqs = append(seqs, int64(raw.StreamSeq))
-			}
-			// Only a receipt the batch applied moves the hold's clock (recordAppliedReceipts).
-			if i < len(results) && results[i].Outcome == cievents.Acknowledge && results[i].Refused == "" && results[i].Parked == "" &&
-				raw.PublishedAt.After(newestApplied) {
-				newestApplied = raw.PublishedAt
 			}
 		}
 		if len(seqs) > 0 {
@@ -629,9 +623,6 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 				epoch, seqs); err != nil {
 				return nil, err
 			}
-		}
-		if err := recordAppliedReceipts(ctx, tx, c.positionKey, newestApplied); err != nil {
-			return nil, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

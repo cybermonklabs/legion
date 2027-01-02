@@ -338,7 +338,6 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_lane_covers":                       {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
 	"ci_lane_head_holds":                   {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
 	"ci_receipt_debts":                     {Class: RowSecurityServer, Holds: "a repository, a commit and a check", Requests: true},
-	"ci_receipt_withdrawals":               {Class: RowSecurityServer, Holds: "a repository, a commit and a check", Requests: true},
 	"ci_reconcile_passes":                  {Class: RowSecurityServer, Holds: "the repository that a pass reached", Requests: true},
 	"ci_repair_looks":                      {Class: RowSecurityServer, Holds: "a repository and a commit"},
 	"ci_repair_outbox":                     {Class: RowSecurityServer, Holds: "GitHub's answer about a check, with its repository and commit"},

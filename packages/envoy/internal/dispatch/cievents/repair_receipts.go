@@ -73,21 +73,15 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	}
 	object := lanerepair.Object{Kind: r.Kind, Repo: strings.ToLower(r.Repository.FullName), HeadSHA: r.HeadSHA,
 		ID: int64(r.ObjectID), Attempt: int(attempt), Name: r.Context}
-	if r.Withdrawn {
-		return withdrawReceipt(ctx, tx, msg, rawStream, object)
-	}
 	var claimed int64
 	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 			received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after,
-			status_created_at, status_id, claim_versioned, copy_seq, answered_status_created_at, answered_status_id, delivery_settled_at,
-			first_receipt_at, first_receipt_epoch, first_receipt_seq, first_receipt_stored_at)
+			status_created_at, status_id, claim_versioned, copy_seq, answered_status_created_at, answered_status_id, delivery_settled_at)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, coalesce(answer.through, 0), $12, $13, held.claimed_at,
 			held.lease_through, held.answer_after, $14, $15, held.versioned, $16, answer.status_created_at, answer.status_id,
 			case when `+deliverySettledElsewhere("$1", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$14::timestamptz", "$15::bigint")+`
-				then clock_timestamp() end,
-			case when $16::bigint = 0 then $11::timestamptz end, case when $16::bigint = 0 then $17::bigint end,
-			case when $16::bigint = 0 then $12::bigint end, case when $16::bigint = 0 then now() end
+				then clock_timestamp() end
 		from (
 			select coalesce(max(c.claimed_through), 0) as claimed, max(c.claimed_at) as claimed_at,
 				max(c.lease_through) as lease_through, max(c.answer_after) as answer_after,
@@ -112,7 +106,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		on conflict do nothing
 		returning claimed_through`,
 		object.Repo, int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID), r.Context, attempt, r.DeliveryGUID, r.RawEpoch,
-		int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream, statusCreated, statusID, copySeq, msg.StreamEpoch).Scan(&claimed)
+		int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream, statusCreated, statusID, copySeq).Scan(&claimed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if rawStream != cievidence.CopiesStream {
 			return applied, nil
@@ -122,7 +116,9 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	if err != nil {
 		return applied, err
 	}
-	applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
+	// A receipt with no accepted copy (copy_seq 0) holds no context (ci_receipt_uncovered), as main
+	// stores no receipt before the broker accepts the copy, so it changes no head's facts.
+	applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: copySeq == nil || *copySeq != 0}
 	if claimed == 0 {
 		return applied, nil
 	}
@@ -264,21 +260,10 @@ const receiptNamedCopy = `ci_receipt_exact_copy_seq($14::bigint, $9)`
 const receiptRawSeq = `(case when ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq) is not null or ` + receiptNamedCopy + ` is not null
 		then least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), ` + receiptNamedCopy + `) else least(d.raw_seq, $9) end)`
 
-// receiptFirstLater is true where learnReceipt's receipt is a first receipt ($14 copy_seq 0) that
-// stands later in the receipt stream ($15 its epoch, $10 its sequence) than the newest first receipt
-// of a row that names no accepted copy. The row takes its place and its publish time ($16,
-// first_receipt_at), so a withdrawal published before it no longer ends the row's hold and the
-// one-minute rule counts from it (ci_receipt_uncovered): the receipt is a later attempt's, which holds
-// its context as main's receipt of that attempt would. The row also takes the time the intake stores
-// it (first_receipt_stored_at), so the readers hold at it for its own first minute (readersHold).
-const receiptFirstLater = `(coalesce($14::bigint, -1) = 0 and coalesce(d.copy_seq, -1) = 0
-		and ($15::bigint, $10::bigint) > (coalesce(d.first_receipt_epoch, 0), coalesce(d.first_receipt_seq, 0)))`
-
 // learnReceipt applies a second receipt of a copy-stream delivery whose row applyReceipt's insert did
 // not store, under the object's lock, as the claims of the loss pass take it: the copy's lower bound
 // moves down (raw_seq) until an exact copy is known and then takes the lowest exact copy (receiptRawSeq),
-// the copy's own sequence fills in (copy_seq), the status version is learned, a later attempt's first
-// receipt takes the row's place in the receipt stream (receiptFirstLater), and a row whose
+// the copy's own sequence fills in (copy_seq), the status version is learned, and a row whose
 // answer does not prove the learned version is owed again (receiptReopens), giving back its claim
 // only where a later read could prove more (receiptReleasesClaim). A row that an answer in another
 // copy stream incarnation settled (delivery_settled_at) is owed again where it learns a status
@@ -296,16 +281,16 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
 		return Applied{}, err
 	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts d
+	// The row's facts change for its head only where the row holds its context: where its copy was
+	// accepted (ci_receipt_uncovered). A first receipt that leaves the row with no accepted copy
+	// changes nothing that any reader reads, as main stores no receipt there.
+	var holds bool
+	err := tx.QueryRow(ctx, `update ci_receipt_debts d
 		set raw_seq = `+receiptRawSeq+`,
 			receipt_seq = case when `+receiptRawSeq+` <> d.raw_seq then $10 else d.receipt_seq end,
 			copy_seq = coalesce(least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), `+receiptNamedCopy+`), 0),
 			status_created_at = coalesce(d.status_created_at, $12::timestamptz),
 			status_id = coalesce(d.status_id, $13::bigint),
-			first_receipt_at = case when `+receiptFirstLater+` then $16::timestamptz else d.first_receipt_at end,
-			first_receipt_epoch = case when `+receiptFirstLater+` then $15::bigint else d.first_receipt_epoch end,
-			first_receipt_seq = case when `+receiptFirstLater+` then $10::bigint else d.first_receipt_seq end,
-			first_receipt_stored_at = case when `+receiptFirstLater+` then now() else d.first_receipt_stored_at end,
 			answered_through = case when `+receiptReopens+` then 0 else d.answered_through end,
 			claimed_through = case when `+receiptReleasesClaim+` then 0 else d.claimed_through end,
 			claimed_at = case when `+receiptReleasesClaim+` then null else d.claimed_at end,
@@ -325,13 +310,17 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 					and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
 			and ($9 < d.raw_seq or `+receiptLearnsVersion+`
 				or (coalesce($14::bigint, 0) > 0 and d.copy_seq is distinct from $14::bigint)
-				or `+receiptCopyAccepted+` or `+receiptFirstLater+`)`,
+				or `+receiptCopyAccepted+`)
+		returning coalesce(d.copy_seq, 1) <> 0`,
 		object.Repo, object.HeadSHA, object.Kind, object.ID, object.Name, int32(object.Attempt), r.DeliveryGUID, epoch,
-		int64(r.RawSequence), int64(msg.StreamSeq), rawStream, statusCreated, statusID, copySeq, msg.StreamEpoch, msg.PublishedAt)
-	if err != nil || tag.RowsAffected() == 0 {
+		int64(r.RawSequence), int64(msg.StreamSeq), rawStream, statusCreated, statusID, copySeq).Scan(&holds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Applied{}, nil
+	}
+	if err != nil {
 		return Applied{}, err
 	}
-	applied := Applied{Repo: object.Repo, SHA: object.HeadSHA, Changed: true}
+	applied := Applied{Repo: object.Repo, SHA: object.HeadSHA, Changed: holds}
 	if copySeq != nil && *copySeq == 0 {
 		return applied, nil
 	}

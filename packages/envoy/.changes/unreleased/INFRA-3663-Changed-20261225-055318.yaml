@@ -19,9 +19,8 @@ body: |-
   (`status_created_at`, `status_id`); the receipt a session follower's copy reference carries is
   unchanged. Where an attempt stores its first receipt and then no `copy_accepted` receipt (the
   copy publish fails, the copy stream's identity is not confirmed after the acknowledgement, or the
-  second receipt is not stored), the listener stores a third receipt marked `receipt_first` and
-  `withdrawn` that names the first receipt's lower bound, within 1 s of its own, since an earlier
-  release stores no receipt there. The receipt's new `receipt_first`, `copy_accepted`, `withdrawn`,
+  second receipt is not stored), the first receipt stays, and Dispatch holds nothing for it, as an
+  earlier release stores no receipt there. The receipt's new `receipt_first`, `copy_accepted`,
   `status_created_at` and `status_id` fields are optional, so an earlier Dispatch decodes them,
   though it keeps its own repair rules: roll Dispatch first.
 time: 2026-12-25T05:53:18Z
