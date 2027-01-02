@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -93,7 +94,7 @@ func searchAtCutVersionRowsRead(t *testing.T, database *store.Store, role, ask s
 func TestASearchAtAPastTimeKeepsItsIndexesUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutRoleWord: apitest.QueryVector()}}
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsOn})
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	seenIssue := apitest.CreateInteractionIssue(t, handler, "SEEN", "Seen work", "").Key
 	hiddenIssue := apitest.CreateInteractionIssue(t, handler, "HIDDEN", "Hidden work", "").Key
