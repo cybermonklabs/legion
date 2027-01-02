@@ -34,24 +34,7 @@ func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
 	if !plainTable(before) || !plainTable(after) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
 		return nil, nil, false
 	}
-	old, next := before.Children, after.Children
-	was, now = make([]bool, len(old)), make([]bool, len(next))
-	if len(old) == len(next) {
-		for index := range old {
-			same := old[index].EqualWithBlockIDs(next[index])
-			was[index], now[index] = same, same
-		}
-		return was, now, true
-	}
-	shorter := min(len(old), len(next))
-	start := 0
-	for start < shorter && old[start].EqualWithBlockIDs(next[start]) {
-		was[start], now[start] = true, true
-		start++
-	}
-	for end := 1; end <= shorter-start && old[len(old)-end].EqualWithBlockIDs(next[len(next)-end]); end++ {
-		was[len(old)-end], now[len(next)-end] = true, true
-	}
+	was, now = keptInOrder(before.Children, after.Children)
 	return was, now, true
 }
 
@@ -128,12 +111,7 @@ func holdsLineEnd(row *Node) bool {
 
 func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
 	rows := rowsToRead(kept, other)
-	small := *table
-	small.Children = []*Node{table.Children[0]}
-	for _, row := range rows {
-		small.Children = append(small.Children, table.Children[row])
-	}
-	read := ReadBackBlock(&small)
+	read := ReadBackBlock(tableOfRows(table, rows))
 	if read.Read != nil || read.Shape != nil || read.Block == nil {
 		return BlockReadBack{}, false
 	}
@@ -146,6 +124,67 @@ func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
 	}
 	read.Block = &whole
 	return read, true
+}
+
+func tableOfRows(table *Node, rows []int) *Node {
+	small := *table
+	small.Children = []*Node{table.Children[0]}
+	for _, row := range rows {
+		small.Children = append(small.Children, table.Children[row])
+	}
+	return &small
+}
+
+func (d documentText) ofRows(rows []int) (part documentText, same []string, ok bool) {
+	lines := rowLines(d)
+	if lines == nil {
+		return documentText{}, nil, false
+	}
+	var text strings.Builder
+	text.WriteString(lines[0])
+	same, left := lines[:1], rows
+	for row := 1; row < len(lines); row++ {
+		if len(left) == 0 || left[0] != row {
+			same = append(same, lines[row])
+			continue
+		}
+		left = left[1:]
+		text.WriteByte('\n')
+		text.WriteString(lines[row])
+	}
+	return documentText{doc: tableOfRows(d.doc, rows), markdown: text.String()}, same, true
+}
+
+func rowsToCompare(kept, stays []bool) (old, next []int) {
+	old, next = rowsToRead(kept, stays), rowsToRead(stays, kept)
+	with := func(rows []int, row int) []int {
+		if at, found := slices.BinarySearch(rows, row); !found {
+			return slices.Insert(rows, at, row)
+		}
+		return rows
+	}
+	for was, now := range rowPairs(kept, stays) {
+		switch {
+		case was == old[0]:
+			return old, with(next, now)
+		case now == next[0]:
+			return with(old, was), next
+		}
+	}
+	return old, next
+}
+
+func rowLines(table documentText) []string {
+	head := strings.IndexByte(table.markdown, '\n') + 1
+	delimiter := strings.IndexByte(table.markdown[head:], '\n')
+	if delimiter < 0 {
+		return nil
+	}
+	lines := strings.Split(table.markdown[head+delimiter+1:], "\n")
+	if len(lines) != len(table.doc.Children)-1 {
+		return nil
+	}
+	return slices.Insert(lines, 0, table.markdown[:head+delimiter])
 }
 
 func unchangedRowLines(before, after, written *Node, markdown string) map[*Node]string {
