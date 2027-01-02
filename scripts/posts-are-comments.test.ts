@@ -20,7 +20,6 @@ const MESSAGE_ROUTES = [
 
 const LEFT_OUT = {
   "e2e/daemon-writes.ts": ["dispatch_message"],
-  "e2e/dispatch-historical-search-two-builds.sh": ["issues/$meaning_key/messages"],
   "e2e/dispatch-references-two-builds.sh": [
     "issues/$pub2_key/messages",
     "issues/$pub2_key/messages",
