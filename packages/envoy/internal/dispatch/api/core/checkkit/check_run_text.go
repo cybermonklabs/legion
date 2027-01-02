@@ -20,16 +20,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+type saidRun struct {
+	result *displaymodel.CheckResult
+	run    *displaymodel.CheckRunText
+}
+
 func (s *Server) withholdCheckRunTexts(ctx context.Context, checks []displaymodel.CheckBlock) error {
-	var results []*displaymodel.CheckResult
+	var said []saidRun
 	for i := range checks {
 		for j := range checks[i].Results {
-			if result := &checks[i].Results[j]; result.CheckRuns != nil && result.CheckRuns.Said != "" {
-				results = append(results, result)
+			result := &checks[i].Results[j]
+			for k := range result.CheckRuns {
+				if run := &result.CheckRuns[k]; run.Said != "" {
+					said = append(said, saidRun{result, run})
+				}
 			}
 		}
 	}
-	if len(results) == 0 {
+	if len(said) == 0 {
 		return nil
 	}
 	misses, err := core.CallerMissesProject(ctx, s.Deps.Store.Pool)
@@ -37,28 +45,41 @@ func (s *Server) withholdCheckRunTexts(ctx context.Context, checks []displaymode
 		return err
 	}
 	return store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerJudgesChecks, func(q store.Queryer) error {
-		withheld, err := checkRunTextsWithheld(ctx, q, results)
-		for i, result := range results {
-			if err == nil && withheld[i] {
-				result.Observed = result.CheckRuns.Bare
+		withheld, err := checkRunTextsWithheld(ctx, q, said)
+		if err != nil {
+			return err
+		}
+		for i, text := range said {
+			if withheld[i] {
+				text.run.Observed = text.run.Bare
+				text.result.Observed = observedOf(text.result.CheckRuns)
 			}
 		}
-		return err
+		return nil
 	})
 }
 
-func checkRunTextsWithheld(ctx context.Context, q store.Queryer, results []*displaymodel.CheckResult) ([]bool, error) {
-	tested, err := readCheckRunCommits(ctx, q, results)
+func checkRunTextsWithheld(ctx context.Context, q store.Queryer, said []saidRun) ([]bool, error) {
+	tested, err := readCheckRunCommits(ctx, q, said)
 	if err != nil {
 		return nil, err
 	}
-	own, named, keys := make([]delivery.PullRequestKey, len(results)), make([][]delivery.PullRequestKey, len(results)), make([][]string, len(results))
+	type names struct {
+		own   delivery.PullRequestKey
+		pulls []delivery.PullRequestKey
+		keys  []string
+	}
+	named := make([]names, len(said))
 	var pulls []delivery.PullRequestKey
 	var issues []string
-	for i, result := range results {
-		own[i] = delivery.PullRequestKey{Repo: *result.CommitRepo, Number: result.CheckRuns.PullRequest}
-		named[i], keys[i] = itemsNamed(*result.CommitRepo, result.CheckRuns.Said)
-		pulls, issues = append(append(pulls, own[i]), named[i]...), append(issues, keys[i]...)
+	for i, text := range said {
+		repositories := []string{text.run.Repo}
+		if ran := *text.result.CommitRepo; !strings.EqualFold(ran, text.run.Repo) {
+			repositories = append(repositories, ran)
+		}
+		named[i].own = delivery.PullRequestKey{Repo: text.run.Repo, Number: text.run.PullRequest}
+		named[i].pulls, named[i].keys = itemsNamed(text.run.Said, repositories...)
+		pulls, issues = append(append(pulls, named[i].own), named[i].pulls...), append(issues, named[i].keys...)
 	}
 	viewer, _ := core.ViewerFrom(ctx)
 	sights, err := core.PullRequestSights(ctx, q, viewer, pulls)
@@ -69,27 +90,30 @@ func checkRunTextsWithheld(ctx context.Context, q store.Queryer, results []*disp
 	if err != nil {
 		return nil, err
 	}
-	withheld := make([]bool, len(results))
-	for i := range results {
-		sight, stored := sights[own[i]]
-		withheld[i] = tested[i] || !stored || sight.Hidden ||
-			slices.ContainsFunc(named[i], func(pull delivery.PullRequestKey) bool { return sights[pull].Hidden }) ||
-			slices.ContainsFunc(keys[i], func(key string) bool { return !seen[key] })
+	withheld := make([]bool, len(said))
+	for i, name := range named {
+		own, stored := sights[name.own]
+		withheld[i] = tested[i] || !stored || own.Hidden ||
+			slices.ContainsFunc(name.pulls, func(pull delivery.PullRequestKey) bool { return sights[pull].Hidden }) ||
+			slices.ContainsFunc(name.keys, func(key string) bool { return !seen[key] })
 	}
 	return withheld, nil
 }
 
-func readCheckRunCommits(ctx context.Context, q store.Queryer, results []*displaymodel.CheckResult) ([]bool, error) {
+func readCheckRunCommits(ctx context.Context, q store.Queryer, said []saidRun) ([]bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	repos, commits := make([]string, len(results)), make([]string, len(results))
-	for i, result := range results {
-		repos[i], commits[i] = *result.CommitRepo, result.CommitSHA
+	repos, commits := make([]string, len(said)), make([]string, len(said))
+	for i, text := range said {
+		repos[i], commits[i] = *text.result.CommitRepo, text.result.CommitSHA
 	}
 	rows, err := q.Query(ctx, `
-		select exists (select 1 from merge_window_merge_groups held where held.repo in (asked.repo, lower(asked.repo)) and held.head_sha = asked.commit)
-				or exists (select 1 from ci_workflow_runs run where lower(run.repo) = lower(asked.repo) and run.head_sha = asked.commit and run.event = 'merge_group'),
-			array(select distinct run.head_branch from ci_workflow_runs run where lower(run.repo) = lower(asked.repo) and run.head_sha = asked.commit)
-		from unnest($1::text[], $2::text[]) with ordinality asked(repo, commit, place) order by asked.place`, repos, commits)
+		select coalesce(runs.grouped, false)
+				or exists (select 1 from merge_window_merge_groups held where held.repo in (asked.repo, lower(asked.repo)) and held.head_sha = asked.commit),
+			coalesce(runs.branches, '{}')
+		from unnest($1::text[], $2::text[]) with ordinality asked(repo, commit, place) cross join lateral (
+			select bool_or(run.event = 'merge_group') as grouped, array_agg(distinct run.head_branch) as branches
+			from ci_workflow_runs run where lower(run.repo) = lower(asked.repo) and run.head_sha = asked.commit
+		) runs order by asked.place`, repos, commits)
 	if err != nil {
 		return nil, fmt.Errorf("read what the commits of check runs are: %w", err)
 	}
@@ -107,18 +131,24 @@ func readCheckRunCommits(ctx context.Context, q store.Queryer, results []*displa
 	return tested, nil
 }
 
+const (
+	repositoryNamed = `([a-z0-9][a-z0-9_.-]*)/+([a-z0-9_.-]+)`
+	blank           = `[ \t\x{A0}]`
+)
+
 var (
 	percentEncoded = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
-	pullAddress    = regexp.MustCompile(`(?i)((?:github\.com\.?(?::[0-9]+)?|repos)/+)?(?:([a-z0-9_.-]+)/+([a-z0-9_.-]+)/+)?(?:pulls?|issues)/+([0-9]+)`)
-	pullReference  = regexp.MustCompile(`(?i)(?:([a-z0-9_.-]+)/([a-z0-9_.-]+))?#([0-9]+)`)
-	pullWord       = regexp.MustCompile("(?i)(?:^|[^a-z0-9])(?:prs?|gh|pull[ _-]?requests?)(?:\\s+(?:no\\.?|numbers?))?[\\s:#(\\[*_`\"'-]*" +
-		`([0-9]+(?:\s*(?:,\s*and|,|;|&|\+|/|and|or)\s*#?[0-9]+)*)`)
+	pullAddress    = regexp.MustCompile(`(?i)((?:github\.com\.?(?::[0-9]+)?|repos)/+)?(?:` + repositoryNamed + `/+)?(?:pulls?|issues)/+([0-9]+)`)
+	pullReference  = regexp.MustCompile(`(?i)(?:` + repositoryNamed + `)?#([0-9]+)`)
+	pullWord       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:gh` + blank + `+pr` + blank + `+[a-z]+(?:` + blank + `+-[a-z-]+)*|` +
+		`(?:prs?|gh|pull[ _-]?requests?)(?:[_-]|` + blank + `)*(?:no\.?|num(?:ber)?s?)?)(?:` + blank + "|[:=/#(\\[*_`\"'-])*" +
+		`([0-9]+(?:` + blank + `*(?:,` + blank + `*and|,|;|&|\+|/|and|or)` + blank + `*#?[0-9]+)*)`)
 	digits = regexp.MustCompile(`[0-9]+`)
 )
 
-func itemsNamed(repository, text string) (pulls []delivery.PullRequestKey, issues []string) {
+func itemsNamed(text string, repositories ...string) (pulls []delivery.PullRequestKey, issues []string) {
 	text = unescaped(text)
-	return pullRequestsNamed(repository, text), attributiontext.Keys(strings.ToUpper(text))
+	return pullRequestsNamed(text, repositories), attributiontext.Keys(strings.ToUpper(strings.ReplaceAll(text, "_", " ")))
 }
 
 func unescaped(text string) string {
@@ -136,31 +166,33 @@ func unescaped(text string) string {
 	return text
 }
 
-func pullRequestsNamed(repository, text string) []delivery.PullRequestKey {
+func pullRequestsNamed(text string, repositories []string) []delivery.PullRequestKey {
 	var named []delivery.PullRequestKey
-	add := func(repo, digits string) {
+	add := func(digits string, repos ...string) {
 		if number, err := strconv.ParseInt(digits, 10, 64); err == nil && number > 0 && number <= math.MaxInt32 {
-			named = append(named, delivery.PullRequestKey{Repo: repo, Number: int(number)})
+			for _, repo := range repos {
+				named = append(named, delivery.PullRequestKey{Repo: repo, Number: int(number)})
+			}
 		}
 	}
 	for _, match := range pullAddress.FindAllStringSubmatch(text, -1) {
 		if match[2] != "" {
-			add(match[2]+"/"+strings.TrimSuffix(strings.ToLower(match[3]), ".git"), match[4])
+			add(match[4], match[2]+"/"+strings.TrimSuffix(strings.ToLower(match[3]), ".git"))
 		}
 		if match[1] == "" || match[2] == "" {
-			add(repository, match[4])
+			add(match[4], repositories...)
 		}
 	}
 	for _, match := range pullReference.FindAllStringSubmatch(text, -1) {
 		if match[1] != "" {
-			add(match[1]+"/"+match[2], match[3])
+			add(match[3], match[1]+"/"+match[2])
 		} else {
-			add(repository, match[3])
+			add(match[3], repositories...)
 		}
 	}
 	for _, match := range pullWord.FindAllStringSubmatch(text, -1) {
 		for _, number := range digits.FindAllString(match[1], -1) {
-			add(repository, number)
+			add(number, repositories...)
 		}
 	}
 	return named

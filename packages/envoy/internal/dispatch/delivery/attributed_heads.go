@@ -235,11 +235,21 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 
 // NewestHead is the one pull request head the results read derives a check CI proves at: the
 // repository of its head commit (the row's own, or for a parent's pull request the fork it was
-// learned through, read_via), the pull request's number and its head commit.
+// learned through, read_via), the pull request's number and its head commit. PullRepo is as an
+// AttributedHead's, and "" too where the read that gives the head asks nothing of the row.
 type NewestHead struct {
-	Repo    string
-	Number  int
-	HeadSHA string
+	Repo     string
+	PullRepo string
+	Number   int
+	HeadSHA  string
+}
+
+// RowRepo is the repository head's row is keyed under, as an AttributedHead's.
+func (head NewestHead) RowRepo() string { return cmp.Or(head.PullRepo, head.Repo) }
+
+// Newest is head as the results read derives a check at it.
+func (head AttributedHead) Newest() NewestHead {
+	return NewestHead{Repo: head.Repo, PullRepo: head.PullRepo, Number: head.Number, HeadSHA: head.HeadSHA}
 }
 
 // NewestPullRequestHead is the head of the open pull request of the highest number attributed
@@ -263,7 +273,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 		row = q.QueryRow(ctx, newestPullRequestHeadAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
 	var head NewestHead
-	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA)
+	err := row.Scan(&head.Repo, &head.PullRepo, &head.Number, &head.HeadSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NewestHead{}, false, nil
 	}
@@ -274,7 +284,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 }
 
 const newestPullRequestHeadQuery = `
-	select coalesce(read_via, repo), number, head_sha from pull_request_heads
+	select coalesce(read_via, repo), case when read_via is null then '' else repo end, number, head_sha from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`

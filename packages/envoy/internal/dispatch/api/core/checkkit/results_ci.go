@@ -147,7 +147,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			for key, subject := range bridgeSubjects {
 				if key.commit == reader.at && (p.scope == "" || p.scope == key.repo) &&
 					HasCIAbsenceAt(p.check, key.repo, key.commit) {
-					p.heads = withCIHead(p.heads, delivery.NewestHead{Repo: subject.Repo, Number: subject.PullRequests[0].Number, HeadSHA: key.commit})
+					p.heads = withCIHead(p.heads, delivery.NewestHead{Repo: subject.Repo, PullRepo: subject.PullRequests[0].RowRepo, Number: subject.PullRequests[0].Number, HeadSHA: key.commit})
 				}
 			}
 			sortCIHeads(p.heads)
@@ -706,7 +706,11 @@ func ciHeadKeyOf(repo, commit string) CiHeadKey {
 func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
 	named := make([]delivery.NewestHead, 0, len(subjects))
 	for _, subject := range subjects {
-		named = append(named, delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit})
+		head := delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit}
+		if subject.basis.HeadRepo != "" {
+			head.PullRepo = subject.basis.Repo
+		}
+		named = append(named, head)
 	}
 	return distinctCIHeads(named)
 }
@@ -769,7 +773,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		var heads []delivery.NewestHead
 		for _, head := range attributed {
 			if head.Open {
-				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+				heads = append(heads, head.Newest())
 			}
 		}
 		if len(heads) > 0 {
@@ -785,7 +789,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		if scope != "" || reader.gateHeads != nil {
 			if newest := newestMergedHead(attributed); newest >= 0 {
 				head := attributed[newest]
-				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+				heads = append(heads, head.Newest())
 			}
 			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 		}
@@ -803,7 +807,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
 	for _, head := range attributed {
 		if head.HeadSHA == at {
-			heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+			heads = withCIHead(heads, head.Newest())
 		}
 	}
 	return heads
@@ -1008,8 +1012,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 				run.Name, run.Conclusion, at, check.BlockID)), nil
 	}
 	result := ciDerivedResult(check, head, core.CiResultIDPrefix+strconv.FormatInt(run.Id, 10), run.Name,
-		ciObserved(*run, CiObservedOutputRunes), proof.Verdict, run.App.Slug, run.CompletedAt)
-	result.CheckRuns = &displaymodel.CheckRunText{PullRequest: head.Number, Said: ciOutput(*run), Bare: ciObserved(*run, 0)}
+		[]displaymodel.CheckRunText{checkRunText(head, *run, "", CiObservedOutputRunes)}, proof.Verdict, run.App.Slug, run.CompletedAt)
 	return ciVerdict(check, name, head, proof.Verdict, run.Conclusion,
 		fmt.Sprintf("CI run %s concluded %s at %s.", run.Name, run.Conclusion, at), run.HtmlURL, result)
 }
@@ -1034,14 +1037,12 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 	share := CiObservedOutputRunes / len(concluded)
 	ids := make([]string, len(concluded))
 	names := make([]string, len(concluded))
-	observed, said, bare := make([]string, len(concluded)), make([]string, len(concluded)), make([]string, len(concluded))
+	said := make([]displaymodel.CheckRunText, len(concluded))
 	var createdAt time.Time
 	for index, run := range concluded {
 		ids[index] = strconv.FormatInt(run.Id, 10)
 		names[index] = run.Name
-		observed[index] = "CI run " + run.Name + "\n" + ciObserved(*run, share)
-		said[index] = ciOutput(*run)
-		bare[index] = "CI run " + run.Name + "\n" + ciObserved(*run, 0)
+		said[index] = checkRunText(head, *run, "CI run "+run.Name+"\n", share)
 		if run.CompletedAt.After(createdAt) {
 			createdAt = run.CompletedAt
 		}
@@ -1050,21 +1051,17 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 	if len(concluded) == 1 {
 		jobURL = concluded[0].HtmlURL
 	}
-	result := ciDerivedResult(check, head, core.CiResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
-		strings.Join(observed, "\n\n"), verdict, concluded[0].App.Slug, createdAt)
-	result.CheckRuns = &displaymodel.CheckRunText{
-		PullRequest: head.Number, Said: strings.TrimSpace(strings.Join(said, "\n")), Bare: strings.Join(bare, "\n\n"),
-	}
-	return result, jobURL
+	return ciDerivedResult(check, head, core.CiResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
+		said, verdict, concluded[0].App.Slug, createdAt), jobURL
 }
 
-func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id, run, observed, verdict, appSlug string, createdAt time.Time) displaymodel.CheckResult {
+func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id, run string, said []displaymodel.CheckRunText, verdict, appSlug string, createdAt time.Time) displaymodel.CheckResult {
 	return displaymodel.CheckResult{
 		ID:       id,
 		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: check.Version, CheckSHA256: check.SHA256,
-		Role: core.CiResultRole, Surface: check.Surface, Run: run, Observed: observed,
+		Role: core.CiResultRole, Surface: check.Surface, Run: run, Observed: observedOf(said), CheckRuns: said,
 		CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: verdict,
 		Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: appSlug},
 		CreatedAt: createdAt,
@@ -1112,6 +1109,21 @@ func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string) str
 		tail = lineMark
 	}
 	return line + " " + tail
+}
+
+func checkRunText(head delivery.NewestHead, run core.CiRun, label string, outputRunes int) displaymodel.CheckRunText {
+	return displaymodel.CheckRunText{
+		Repo: head.RowRepo(), PullRequest: head.Number, Said: ciOutput(run),
+		Observed: label + ciObserved(run, outputRunes), Bare: label + ciObserved(run, 0),
+	}
+}
+
+func observedOf(runs []displaymodel.CheckRunText) string {
+	observed := make([]string, len(runs))
+	for i, run := range runs {
+		observed[i] = run.Observed
+	}
+	return strings.Join(observed, "\n\n")
 }
 
 func ciOutput(run core.CiRun) string {

@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  For a reader who does not see every project, the result that CI gives a check leaves out the title and the summary of its check run where they can name something that this reader does not see. Both are left out at the commit of a merge group or of a merge bot's staging, and where the run's own pull request is hidden or unknown to Dispatch. They are also left out where they name a hidden pull request by its number or its address, or a hidden issue by its key. The conclusion and the address of the run stay, and so does every other text. A reader who sees every project reads the results as before.
+  For a reader who does not see every project, the result that CI gives a check leaves out the title and the summary of a check run where they can name something that this reader does not see. Both are left out at the commit of a merge group or of a merge bot's staging, and where the run's own pull request is hidden or unknown to Dispatch. They are also left out where they name a hidden pull request by its number or its address, or a hidden issue by its key. In a result of several check runs, each run is judged by itself, so the texts of the others stay. The conclusion and the address of the run stay, and so does every other text. A reader who sees every project reads the results as before.
 time: 2027-01-02T06:45:00Z
 custom:
   Issue: INFRA-10020
