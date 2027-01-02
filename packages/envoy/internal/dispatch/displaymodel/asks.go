@@ -122,6 +122,13 @@ type AskV2 struct {
 	Mark   *AskMarkV2 `json:"mark,omitempty"`
 }
 
+// AskReadV2 is the answer to the read of one ask on /api/v2: the ask as the lists answer it, and the
+// item it became where its kind changed.
+type AskReadV2 struct {
+	AskV2
+	MovedTo string `json:"moved_to,omitempty" description:"The canonical dispatch:// address of the item this ask became by a change of its kind, the last of a chain of such changes; absent where its kind never changed or the caller may not see that item."`
+}
+
 type AskMarkV2 struct {
 	Kind         string  `json:"kind"`
 	ID           string  `json:"id"`

@@ -1,6 +1,7 @@
 /** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, which
- *  labels a done issue shows and where in its row, and where its tables end, with and without the bar
- *  of a selection: what the browser draws of a fixed answer. */
+ *  labels a done issue shows and where in its row, where its tables end, with and without the bar
+ *  of a selection, and the count over a closed column of the Board: what the browser draws of a
+ *  fixed answer. */
 import { expect, type Page } from "@playwright/test";
 
 import type { Result } from "../web/src/api/paths";
@@ -98,6 +99,8 @@ const rows = [
   done("WAREHOUSES-9", {}),
 ];
 
+const CLOSED_COLUMNS: Readonly<Record<string, number>> = { done: 220, icebox: 1204 };
+
 const cut = (text: string) => ({ cut: true, inside: true, text });
 const whole = (text: string) => ({ cut: false, inside: true, text });
 const LABELS_DRAWN: Readonly<Record<string, readonly ReturnType<typeof cut>[]>> = {
@@ -127,6 +130,17 @@ const test = fixtured(
         };
       },
       ["include", "limit", "offset", "project", "sort", "status"]
+    ),
+    getEndpoint(
+      "/api/v2/projects/{key}/issues",
+      (_world, ask) => ({
+        items: [],
+        limit: Number(ask.query.get("limit")),
+        next: null,
+        offset: 0,
+        total: CLOSED_COLUMNS[ask.query.get("status") ?? ""] ?? 0,
+      }),
+      ["limit", "offset", "status"]
     ),
   ],
   {
@@ -196,6 +210,11 @@ const drawnRows = (page: Page) =>
           }
         ),
         lineHeight: Number.parseFloat(getComputedStyle(title).lineHeight),
+        presses: [...row.querySelectorAll("button[aria-haspopup=dialog]")].map((button) => {
+          const pressed = button.getBoundingClientRect();
+          const room = button.closest("td")?.getBoundingClientRect() ?? pressed;
+          return Math.min(pressed.bottom, room.bottom) - Math.max(pressed.top, room.top);
+        }),
         whole: (dot ?? keyBox).right <= cell.getBoundingClientRect().right,
       };
     })
@@ -233,6 +252,11 @@ for (const view of ["Done", "Open"] as const) {
             expect.soft(row.counts, `${name}: a count is drawn`).toContain("whole");
           expect.soft(row.labels, `${name}: two labels and a count`).toEqual(LABELS_DRAWN[row.key]);
           const target = hasTouch || size.width < 768 ? TOUCH_TARGET : 0;
+          expect.soft(row.presses, `${name}: the rating can be pressed`).toHaveLength(1);
+          if (hasTouch)
+            expect
+              .soft(Math.min(...row.presses), `${name}: a press on the rating counts on 44 px`)
+              .toBeGreaterThanOrEqual(TOUCH_TARGET);
           if (target > 0)
             expect
               .soft(Math.max(...row.labelsOffMiddle), `${name}: each label is in the row's middle`)
@@ -333,4 +357,30 @@ test("Open goes down to the foot of the page until a row is ticked, and the row 
     "a tick at the foot moves the rows by what the bar takes"
   ).toBeGreaterThan(0);
   expect(atFoot.scrolled).toBeLessThanOrEqual(open.bottom - atFoot.bottom);
+});
+
+test("a closed column of the Board shows its whole count, of three digits and of four @webkit", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/issues?*open=true*", (route) => route.fulfill({ json: [] }));
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/projects/WAREHOUSES/issues");
+  await page.getByRole("button", { name: "Board" }).click();
+  for (const [name, count] of [
+    ["Done (collapsed)", "220"],
+    ["Icebox (collapsed)", "1204"],
+  ] as const) {
+    const words = page.getByRole("region", { name }).getByText(count, { exact: true });
+    await expect(words).toBeVisible();
+    const drawn = await words.evaluate((node) => {
+      const chip = node.parentElement?.getBoundingClientRect();
+      const rail = node.closest("[data-testid=board-column-rail]")?.getBoundingClientRect();
+      if (chip === undefined || rail === undefined) throw new Error("no chip in the rail");
+      return {
+        cut: node.scrollWidth > node.clientWidth,
+        inRail: chip.left >= rail.left && chip.right <= rail.right,
+      };
+    });
+    expect(drawn, name).toEqual({ cut: false, inRail: true });
+  }
 });

@@ -61,7 +61,8 @@ const (
 	// ProjectScopeDeploys is a token that may record deploys and nothing else: it names a deploy
 	// entry's workflow as its service, no person and no project, and holds the OAuth scope
 	// oauthwire.ScopeDeploys, which a resource server lists its routes for as it lists
-	// ProjectScopeResults'. It is issued only to a deploy entry's pinned reusable recorder
+	// ProjectScopeResults'. It is issued only to a deploy entry's pinned recorder job: a reusable
+	// workflow its caller calls, or a job of the caller itself in a listed environment
 	// (BROKER_EXCHANGE_DEPLOY_WORKFLOWS).
 	ProjectScopeDeploys
 )

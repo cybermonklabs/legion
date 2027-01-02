@@ -238,7 +238,7 @@ func TestLoadAcross(t *testing.T) {
 		})
 	}
 	t.Run("nothing of an issue the caller cannot read is in the load or the answer", func(t *testing.T) {
-		keys := []string{"BB-7", "AA-6"}
+		keys := []string{"BB-7", "AA-6", "BB-8"}
 		loaded, err := LoadAcross(t.Context(), snapshot(t, db), keys, public)
 		if err != nil || loaded.Unread != nil {
 			t.Fatalf("LoadAcross: unread = %+v, error = %v", loaded.Unread, err)

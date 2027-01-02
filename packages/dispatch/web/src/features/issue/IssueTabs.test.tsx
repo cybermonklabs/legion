@@ -89,9 +89,10 @@ test("a count that goes keeps its room for the issue it was shown for, and keeps
   const view = render(row("CORE-1", 2));
 
   try {
-    const kept = () => screen.getByRole("tab", { name: "Artifacts" }).querySelector("[data-kept]");
+    const kept = () =>
+      screen.getByRole("tab", { name: "Artifacts" }).querySelector("[data-chip-size]");
     view.rerender(row("CORE-1", 0));
-    expect(kept()).toHaveAttribute("data-kept", "2");
+    expect(kept()).toHaveAttribute("data-chip-size", "2");
     view.rerender(row("CORE-2", 0));
     expect(kept()).toBeNull();
   } finally {

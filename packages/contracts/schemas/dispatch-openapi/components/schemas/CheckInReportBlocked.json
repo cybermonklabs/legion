@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "cause": {
+      "description": "What it waits for, and who must act.",
+      "type": "string"
+    },
+    "what": {
+      "description": "The task's id, other words, or empty where the cause says it all.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "what",
+    "cause"
+  ],
+  "type": "object"
+}

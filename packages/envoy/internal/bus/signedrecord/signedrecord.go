@@ -45,11 +45,10 @@ func (e *UnlistedKeyError) Error() string {
 func (e *UnlistedKeyError) Unwrap() error { return ErrBadSignature }
 
 const (
-	holdRowTag         = "nats-hold-v1"
-	recordTag          = "nats-hold-record-v1"
-	recordDeleteTag    = "nats-hold-record-delete-v1"
-	cutoverTag         = "nats-cutover-v1"
-	recordsManifestTag = "envoy-kv-records-manifest-v1"
+	holdRowTag      = "nats-hold-v1"
+	recordTag       = "nats-hold-record-v1"
+	recordDeleteTag = "nats-hold-record-delete-v1"
+	cutoverTag      = "nats-cutover-v1"
 )
 
 func HoldRow(gen uint64, phase, holdID string, signedAt time.Time) []string {
@@ -71,11 +70,6 @@ func RecordDelete(holdID, kind, key string, gen uint64) []string {
 
 func Cutover(family, state, holdID string, holdGen uint64) []string {
 	return []string{cutoverTag, family, state, holdID, strconv.FormatUint(holdGen, 10)}
-}
-
-func RecordsManifest(manifest []byte) []string {
-	sum := sha256.Sum256(manifest)
-	return []string{recordsManifestTag, hex.EncodeToString(sum[:])}
 }
 
 func Canonical(value []byte) ([]byte, error) {

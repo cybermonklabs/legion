@@ -436,13 +436,18 @@ func threadListRows(t *testing.T, h http.Handler, target, route string) map[stri
 func seedPageMessage(t *testing.T, db *store.Store, key string, author model.Actor, parent, target *string, n int) string {
 	t.Helper()
 	var id string
-	err := db.Pool.QueryRow(t.Context(), `insert into messages (issue_key, author, body, in_reply_to, target, created_at)
-  values ($1,$2,$3,$4,$5,$6) returning id::text`, key, author, fmt.Sprintf("Message %d", n), parent, target, fixtureTime(n)).Scan(&id)
+	err := db.Pool.QueryRow(t.Context(), `
+		insert into comments (issue_key, author, body, reply_to, answers, created_at, moved)
+		values ($1, $2, $3, coalesce((select reply_to from comments where id = $4::uuid), $4::uuid), $4::uuid, $5, true)
+		returning id::text`, key, author, fmt.Sprintf("Message %d", n), parent, fixtureTime(n)).Scan(&id)
 	if err != nil {
 		t.Fatalf("seed message: %v", err)
 	}
 	if target != nil {
-		if _, err := db.Pool.Exec(t.Context(), `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', '', 'failed')`, id); err != nil {
+		apitest.SeedExec(t, db, "the message's mention", `insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'btw')`, id, *target)
+		if _, err := db.Pool.Exec(t.Context(), `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, queues_unknown_session)
+			values ($1, $2, 1, 'btw', 'failed', true)`, id, *target); err != nil {
 			t.Fatalf("seed message %s's first attempt: %v", id, err)
 		}
 	}

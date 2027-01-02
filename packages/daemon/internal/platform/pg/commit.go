@@ -138,6 +138,7 @@ type commitScope struct {
 	unknown           []func()
 	beforeRelease     []func()
 	releasing         bool
+	guards            map[any]func()
 	tx                pgx.Tx
 	pool              BeginPool
 	options           pgx.TxOptions
@@ -153,6 +154,43 @@ func scopeOf(ctx context.Context) *commitScope {
 func OnCommit(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommit")
 	scope.hooks = append(scope.hooks, fn)
+}
+
+// HoldForCommit acquires a write guard once for this transaction. The guard
+// leaves after commit or rollback, before any commit callback runs. When the
+// commit's reply is lost, the guard leaves only when the store says whether the
+// transaction committed, or when the pool closes first.
+func HoldForCommit(ctx context.Context, key any, acquire func() (func(), bool)) bool {
+	scope := writingScope(ctx, "pg.HoldForCommit")
+	if _, held := scope.guards[key]; held {
+		return true
+	}
+	release, ok := acquire()
+	if !ok {
+		return false
+	}
+	if scope.guards == nil {
+		scope.guards = make(map[any]func())
+	}
+	scope.guards[key] = release
+	return true
+}
+
+func (s *commitScope) releaseGuards() {
+	for key, release := range s.guards {
+		delete(s.guards, key)
+		release()
+	}
+}
+
+func (s *commitScope) takeGuards() func() {
+	guards := s.guards
+	s.guards = nil
+	return func() {
+		for _, release := range guards {
+			release()
+		}
+	}
 }
 
 func OnCommitFirst(ctx context.Context, fn func()) {
@@ -241,9 +279,9 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	defer stopBound()
 	committing, stop := commitContext(ctx)
 	defer stop()
-	defer func() { _ = tx.Rollback(committing) }()
-
 	scope := &commitScope{tx: tx, pool: pool, options: options}
+	defer scope.releaseGuards()
+	defer func() { _ = tx.Rollback(committing) }()
 	own, _ := tx.(*storeTx)
 	var opened []CommandTag
 	if own != nil {
@@ -284,12 +322,14 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	stop()
 	switch {
 	case err == nil:
+		scope.releaseGuards()
 		runHooks(hooks)
 		return nil
 	case fault.TransactCommitReply(err) != fault.CommitAmbiguous:
+		scope.releaseGuards()
 		return err
 	default:
-		return settleLostReply(ctx, pool, xid, hooks, scope.unknown, err)
+		return settleLostReply(ctx, pool, xid, hooks, scope.unknown, scope.takeGuards(), err)
 	}
 }
 
@@ -409,8 +449,9 @@ func ProjectOf(pool BeginPool) string {
 	return ""
 }
 
-func settleLostReply(ctx context.Context, pool BeginPool, xid string, hooks, unknown []func(), lost error) error {
+func settleLostReply(ctx context.Context, pool BeginPool, xid string, hooks, unknown []func(), release func(), lost error) error {
 	if xid == "" {
+		release()
 		runHooks(hooks)
 		return nil
 	}
@@ -421,15 +462,17 @@ func settleLostReply(ctx context.Context, pool BeginPool, xid string, hooks, unk
 	case outcomeCommitted:
 		logOf(pool).Warn("store: a commit's reply was lost; the store says the transaction committed",
 			"transaction", xid, "error", lost)
+		release()
 		runHooks(hooks)
 		return nil
 	case outcomeAborted:
+		release()
 		return &notCommittedError{xid: xid, lost: lost}
 	default:
 		logOf(pool).Warn("store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can",
 			"transaction", xid, "hooks", len(hooks), "error", lost, "status_error", statusErr)
 		runHooks(unknown)
-		go watchOutcome(ForConcurrentWorker(context.WithoutCancel(ctx)), pool, xid, hooks)
+		go watchOutcome(ForConcurrentWorker(context.WithoutCancel(ctx)), pool, xid, hooks, release)
 		return &outcomeUnknownError{xid: xid, lost: lost, status: statusErr}
 	}
 }
@@ -522,9 +565,11 @@ func readOutcome(ctx context.Context, pool BeginPool, xid string) (outcome, erro
 	}
 }
 
-func watchOutcome(ctx context.Context, pool BeginPool, xid string, hooks []func()) {
+func watchOutcome(ctx context.Context, pool BeginPool, xid string, hooks []func(), release func()) {
 	log := logOf(pool)
-	switch result, _ := pollOutcome(ctx, pool, xid, outcomeRetryFirst); result {
+	result, _ := pollOutcome(ctx, pool, xid, outcomeRetryFirst)
+	release()
+	switch result {
 	case outcomeCommitted:
 		log.Warn("store: a transaction whose outcome was unknown committed; its commit hooks run now",
 			"transaction", xid, "hooks", len(hooks))
