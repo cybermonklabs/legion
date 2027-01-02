@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -116,7 +117,7 @@ type reasonReader struct {
 }
 
 type reasonWorld struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	listener                                         *reasonListener
 	member, outsider, restricted, agent, inside, own reasonReader
 }
@@ -137,13 +138,13 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	w.inside = newReasonAgent(t, rig, "a member's agent for the agent's project", uuid.NewString(), apitest.SightHidden)
 	w.inside.told = true
 	w.own = newReasonAgent(t, rig, "the agent itself", own, apitest.SightSeen)
-	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		w.SightFixture = f
 		apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $4), ($2, $5), ($3, $5)`,
 			reasonOpenAgent, reasonOtherAgent, own, apitest.SightSeen, apitest.SightHidden)
 		apitest.SeedExec(t, rig.Database, "the open agent is the limited member's own", `insert into agent_sessions (id, person) values ($1, $2)
 			on conflict (id) do update set person = excluded.person`, reasonOpenAgent, apitest.SightRestricted)
-		apitest.SeedExec(t, rig.Database, "tie the open agent to a person", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightOutsider)
+		apitest.SeedExec(t, rig.Database, "the limited member signed in to the open agent", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightRestricted)
 		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
 			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
 		}

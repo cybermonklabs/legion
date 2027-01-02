@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An agent's history (`GET /api/v2/agents/{session_id}/stream/history`, and its `/api/v1` address) asks on the server's request pool whether its caller may read the agent. No answer changes.
+time: 2027-01-02T01:00:00Z
+custom:
+  Issue: INFRA-10018

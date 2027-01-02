@@ -106,14 +106,18 @@ func (i including) showing() asking.Showing {
 
 func (h *Routes) heldAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
+	return id, h.holds(w, r, id, NoAsk(id))
+}
+
+func (h *Routes) holds(w http.ResponseWriter, r *http.Request, id string, missing error) bool {
 	held, err := h.Asks.Reads.Held(r.Context(), id)
 	switch {
 	case err != nil:
 		h.Kit.Refuse(w, r, fmt.Errorf("read whether the ask exists: %w", err))
 	case !held:
-		h.Kit.Refuse(w, r, NoAsk(id))
+		h.Kit.Refuse(w, r, missing)
 	}
-	return id, held
+	return held
 }
 
 func (h *Routes) readableAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
