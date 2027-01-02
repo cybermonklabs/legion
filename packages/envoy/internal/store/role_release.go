@@ -211,7 +211,7 @@ func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleCl
 			}, nil
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
-		next:   func(RoleClaim) string { return "" },
+		next:   func(claim RoleClaim) string { return claim.HolderSessionID },
 	})
 }
 
@@ -288,7 +288,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 				return ExpiredRoleClaimSuperseded, nil
 			}
 		}
-		writes, move, err := r.markHolderMove(ctx, fence, role, claim.HolderSessionID, "")
+		writes, move, err := r.markHolderMove(ctx, fence, role, "", "")
 		switch {
 		case errors.Is(err, bus.ErrHolderMoved) && attempt < roleClaimReleaseAttempts:
 			continue

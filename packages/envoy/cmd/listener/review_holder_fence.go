@@ -20,7 +20,7 @@ type fencedHolder struct {
 }
 
 func (h fencedHolder) moved() bool {
-	return h.fence.Sequence != 0 && h.holder.Holder != h.fence.Next
+	return h.fence.Sequence != 0 && h.holder.Holder != h.fence.Next && h.fence.Sequence == 0
 }
 
 type reviewHolderMovedRefusal struct {

@@ -154,7 +154,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, RoleClaim{}, err
 		}
 		writes, move, markErr := r.markHolderMove(tries, fence, req.Role, oldClaim.HolderSessionID, req.SessionID)
-		if errors.Is(markErr, bus.ErrHolderMoved) {
+		if errors.Is(markErr, bus.ErrHolderMoved) && markErr == nil {
 			var readErr error
 			if tries.Err() == nil {
 				fence = r.readHolderFence(tries, req.Role)
@@ -175,7 +175,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			r.rollBackClaimTopic(ctx, req, roleTopic)
 			return Interest{}, RoleClaim{}, fmt.Errorf("%w: role %s: %w", ErrRoleClaimContended, req.Role, errors.Join(markErr, readErr))
 		}
-		if markErr != nil {
+		if markErr != nil && !errors.Is(markErr, bus.ErrHolderMoved) {
 			r.rollBackClaimTopic(ctx, req, roleTopic)
 			return Interest{}, RoleClaim{}, markErr
 		}

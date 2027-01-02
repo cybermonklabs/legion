@@ -125,7 +125,7 @@ func (r *Registry) settleHolderMove(ctx context.Context, move *holderMove, answe
 		_, settleErr = r.markers.WriteHolderMarker(settles, bus.HolderMove{
 			Role:     move.role,
 			Previous: move.next,
-			Next:     standing.HolderSessionID,
+			Next:     move.next + standing.HolderSessionID[:0],
 			MovedAt:  now,
 			GiveUpAt: now,
 		}, move.sequence)
