@@ -2882,15 +2882,19 @@ function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | u
         async stopTurn(turn) {
           const records = vars.recordDelivery
           const outcome = await stopHost.stopTurn(turn)
+          const results = vars.native?.stopResults()
           const onNative = vars.native?.stopped(
             outcome,
-            async (attempts) => (await records?.newestOf(attempts)) ?? [],
+            async (known) => (await records?.namesOf(known)) ?? [],
           )
           if (outcome.outcome !== "stopped" || options.hostRecords === undefined) {
             await onNative
             return outcome
           }
-          const named = await Promise.all([onNative, records?.savedWithdrawals(outcome.withdrawn)])
+          const named = await Promise.all([
+            onNative,
+            records?.savedWithdrawals(outcome.withdrawn, results),
+          ])
           const withdrawn = [...new Set(named.flatMap((ids) => ids ?? []))]
           return {
             outcome: "stopped",
@@ -6771,6 +6775,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       : undefined
   const claude: ModSession = modSession({
     sessionId: () => identity.id,
+    followsSessionId: configuredValue(overrideSessionId) === undefined,
     ...(paneInput === undefined ? {} : { pane: paneInput }),
     link: {
       request: (call, args, requestOptions) => {

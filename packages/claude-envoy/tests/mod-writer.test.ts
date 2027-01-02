@@ -1,4 +1,4 @@
-import { expect, setSystemTime, test } from "bun:test"
+import { describe, expect, setSystemTime, test } from "bun:test"
 import type {
   PromptSubmitArgs,
   PromptSubmitResult,
@@ -1159,6 +1159,110 @@ test("a Stop during the save of a held message takes its words back too", async 
     expect.stringContaining("The person withdrew 1 message"),
   ])
 }, 5_000)
+
+describe("a Stop where a message was sent twice", () => {
+  const words = "Not that file."
+  const ended = { token: "turn", withdrawn: [] }
+
+  test("does not name the message while Claude Code still writes one of the two", async () => {
+    const { arm, frame, holdAppends, older, pass, stop, writer } = rig(
+      MOD_TURN_PROMPT_CLAUDE_VERSION,
+    )
+    writer.turnStarted("turn")
+    await frame("evt-1", "m1", words)
+    older(true)
+    const release = holdAppends()
+    const second = frame("evt-2", "m1", words)
+    await settled()
+    older(false)
+    arm("turn")
+    stop()
+    const stopped = writer.turnEnded("turn", "aborted")
+    await pass()
+    release()
+    await second
+    expect(await stopped).toEqual(ended)
+  })
+
+  test("does not name the message that a request has", async () => {
+    const { arm, frame, older, stop, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    older(true)
+    await frame("evt-1", "m1", words)
+    older(false)
+    writer.stepBegins()
+    await frame("evt-2", "m1", words)
+    arm("turn")
+    stop()
+    expect(await writer.turnEnded("turn", "aborted")).toEqual(ended)
+  })
+
+  test("does not name the message that the turn has taken and not written yet", async () => {
+    const { arm, frame, stop, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    await frame("evt-1", "m1", words)
+    submits[0]?.answer({ text: words })
+    await settled()
+    await frame("evt-2", "m1", words)
+    arm("turn")
+    stop()
+    expect(await writer.turnEnded("turn", "aborted")).toEqual(ended)
+  })
+
+  test("does not name the message while Claude Code has not given one of the two back", async () => {
+    const { arm, frame, pass, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    await frame("evt-1", "m1", words)
+    await frame("evt-2", "m1", words)
+    arm("turn")
+    submits[1]?.answer({ drop: DROPPED })
+    const stopped = writer.turnEnded("turn", "aborted")
+    await pass()
+    expect(await stopped).toEqual(ended)
+  })
+
+  test("does not name the message while its held line is written, and takes that line's words back", async () => {
+    const { appends, arm, frame, holdAppends, keepRows, older, pass, writer } =
+      rig(LAST_BEFORE_TURN_PROMPTS)
+    older(true)
+    writer.turnStarted("first")
+    await frame("evt-1", "m1", words)
+    keepRows()
+    await writer.turnEnded("first", "aborted")
+    const release = holdAppends()
+    const entering = writer.promptEnters()
+    await settled()
+    writer.turnStarted("turn")
+    const second = frame("evt-2", "m1", words)
+    await settled()
+    arm("turn")
+    const stopped = writer.turnEnded("turn", "aborted")
+    await pass()
+    let writtenAtNote = 0
+    const noted = writer.notePending()?.then(() => {
+      writtenAtNote = appends.length
+    })
+    await settled()
+    release()
+    await Promise.all([entering, second, noted])
+    expect(await stopped).toEqual(ended)
+    expect(writtenAtNote).toBe(3)
+    expect(appends.slice(1)).toEqual([
+      expect.stringContaining(words),
+      expect.stringContaining("The person withdrew 1 message"),
+    ])
+  })
+
+  test("names the message once where both came back", async () => {
+    const { arm, frame, stop, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    await frame("evt-1", "m1", words)
+    await frame("evt-2", "m1", words)
+    arm("turn")
+    stop()
+    expect(await writer.turnEnded("turn", "aborted")).toEqual({ token: "turn", withdrawn: ["m1"] })
+  })
+})
 
 test("a card behind another append is not written once the session has ended", async () => {
   const { appends, card, holdAppends, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)

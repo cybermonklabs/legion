@@ -75,6 +75,7 @@ import {
   type Unavailable,
 } from "@legion/envoy-client/host/records"
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
+import type { StoppedMessage } from "@legion/envoy-client/host/session-mail-host"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import { isCommandBody } from "@legion/envoy-client/shell-host"
@@ -90,6 +91,7 @@ import {
 import {
   CLAUDE_STOP_NOT_KNOWN,
   isBeforeStop,
+  namedByStop,
   readAttempt,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
@@ -987,8 +989,11 @@ export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
     lifetime: DeliveryLifetime,
   ): Promise<boolean>
   showOwed(): Promise<void>
-  savedWithdrawals(withdrawn: readonly string[]): Promise<readonly string[]>
-  newestOf(withdrawn: readonly DispatchDelivery[]): Promise<readonly string[]>
+  savedWithdrawals(
+    withdrawn: readonly string[],
+    onNative?: Promise<readonly StoppedMessage[]>,
+  ): Promise<readonly string[]>
+  namesOf(results: readonly StoppedMessage[]): Promise<readonly string[]>
   listed(rendered: RenderInboundResult, identity: HandledIdentity, now: number): void
 }
 
@@ -1812,13 +1817,11 @@ export function createClaudeRecordDelivery(
       }
     },
 
-    async savedWithdrawals(withdrawn) {
+    async savedWithdrawals(withdrawn, onNative) {
       const runtime = input.runtime()
       const recipient = input.identity.id
       const named = new Set(withdrawn)
-      const saved = new Map<string, number>()
       const takenBack: DispatchDelivery[] = []
-      let view: RecordView | undefined
       const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined || isSinceStop(entry)) return []
@@ -1831,26 +1834,24 @@ export function createClaudeRecordDelivery(
         return entry.saved.then(
           (held) => {
             pending.delete(entry)
-            if (!held) return
-            saved.set(entry.id, Math.max(entry.attempt, saved.get(entry.id) ?? 0))
-            takenBack.push(entry.delivery)
+            if (held) takenBack.push(entry.delivery)
           },
           () => pending.delete(entry),
         )
       })
       const bound = new AbortController()
-      await Promise.race([
+      const names: readonly string[] = await Promise.race([
         Promise.all(saves).then(async () => {
-          if (saved.size > 0) view = await runtime?.read()
+          if (takenBack.length === 0) return []
+          const results = (await onNative) ?? []
+          const own = takenBack.map((each) => ({ delivery: each, end: "not-run" as const }))
+          return await delivery.namesOf([...results, ...own])
         }),
-        delay(WITHDRAWAL_SAVE_MS, undefined, { signal: bound.signal }).catch(() => undefined),
+        delay(WITHDRAWAL_SAVE_MS, [], { signal: bound.signal }).catch(() => []),
       ])
       bound.abort()
       for (const entry of pending) entry.leftOut()
-      const answer = withdrawn.filter((id) => {
-        const attempt = saved.get(id)
-        return attempt !== undefined && view !== undefined && isNewest(view, id, attempt)
-      })
+      const answer = withdrawn.filter((id) => names.includes(id))
       if (runtime !== undefined) {
         void tellUnmarkedWithdrawn(
           {
@@ -1872,10 +1873,11 @@ export function createClaudeRecordDelivery(
       return answer
     },
 
-    async newestOf(withdrawn) {
-      const view = withdrawn.length === 0 ? undefined : await input.runtime()?.read()
+    async namesOf(results) {
+      const isAsked = results.some(({ end }) => end === "not-run")
+      const view = isAsked ? await input.runtime()?.read() : undefined
       if (view === undefined) return []
-      return withdrawn.flatMap(({ id, attempt }) => (isNewest(view, id, attempt) ? [id] : []))
+      return namedByStop(results, ({ id, attempt }) => isNewest(view, id, attempt))
     },
 
     async notice(content, addressed, identity, session = input.identity.id) {

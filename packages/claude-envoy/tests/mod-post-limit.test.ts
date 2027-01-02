@@ -371,8 +371,8 @@ test("the last snapshot of a step of too many long parts arrives as one text tha
   expect(refused).toEqual([])
 })
 
-async function timedSession() {
-  const { clock, passes } = heldClock({ limitsAnswers: true })
+async function timedSession(rig: { readonly holdsLooks?: boolean } = {}) {
+  const { clock, passes } = heldClock({ ...rig, limitsAnswers: true })
   const session = await startSession({ clock })
   const { directory, events, run } = session
   const starts = async () => {
@@ -438,14 +438,16 @@ test("a request that comes with a late answer to a poll still runs", async () =>
   const model = server.request("session.model", undefined, { taken: () => taken.resolve() })
   await settled("the request in the poll's answer", taken.promise)
 
+  const repeat = holdsAnswer(engine, MOD_ROUTE_REQUESTS, { reaches: false })
   passes(MOD_POLL_ANSWER_MS)
+  await until("the repeat of the poll", repeat.isHeld)
   goesOn()
 
   expect(await settled("the answer to the late request", model)).toBe(await engine.session.model())
 })
 
-test("a command whose poll loses its answer comes again and runs once", async () => {
-  const { engine, passes, server, starts } = await timedSession()
+test("a command whose poll loses its answer comes again before the server gives the mod up, and runs once", async () => {
+  const { engine, passes, server, starts } = await timedSession({ holdsLooks: true })
   const ran: string[] = []
   engine.command.run = async ({ command }) => {
     ran.push(command)
@@ -464,4 +466,91 @@ test("a command whose poll loses its answer comes again and runs once", async ()
 
   expect(answers).toEqual([{ text: "done" }])
   expect(ran).toEqual(["cost"])
+})
+
+test.each(["command.run", "model.fork"] as const)(
+  "a %s runs only in the session that it was sent to",
+  async (call) => {
+    const { engine, server, starts } = await timedSession()
+    const ran: unknown[] = []
+    engine.command.run = async ({ command }) => {
+      ran.push(command)
+      return { text: "done" }
+    }
+    engine.model.fork = async ({ prompt }) => {
+      ran.push(prompt)
+      return { isAnswered: true, text: "done" }
+    }
+    await starts()
+    const sessionId = await engine.session.id()
+    const sends = (words: string) =>
+      call === "command.run"
+        ? server.request(call, { command: words }, { sessionId })
+        : server.request(call, { prompt: words }, { sessionId })
+
+    expect(await sends("here")).toMatchObject({ text: "done" })
+    engine.session.id = async () => "the session that a person resumed"
+    await expect(sends("there")).rejects.toThrow(/^Claude Code went on to another session/)
+    expect(ran).toEqual(["here"])
+  },
+)
+
+test.each([
+  ["config.set", { key: "model", value: "opus" }],
+  ["set-effort", { effort: "high" }],
+  ["composer.prepare", { token: "t", deadline: 0, recovery: { kind: "prompt" } }],
+  ["composer.run", { token: "t" }],
+] as const)("a %s for a session that Claude Code has left is refused", async (call, args) => {
+  const { engine, server, starts } = await timedSession()
+  await starts()
+  const sessionId = await engine.session.id()
+  engine.session.id = async () => "the session that a person resumed"
+  await expect(server.request(call, args as never, { sessionId })).rejects.toThrow(
+    "went on to another session",
+  )
+})
+
+test("a command for a session that has ended does not run while Claude Code still names that session", async () => {
+  const { engine, passes, run, server, starts } = await timedSession()
+  const ran: string[] = []
+  engine.command.run = async ({ command }) => {
+    ran.push(command)
+    return { text: "done" }
+  }
+  await starts()
+  const sessionId = await engine.session.id()
+  await run("session.end", { reason: "clear" })
+  const ends: unknown[] = []
+  const command = { command: "cost" }
+  const takes = (end: unknown): number => ends.push(end)
+  void server.request("command.run", command, { sessionId }).then(takes, takes)
+  await settled("a later request", server.request("session.model", undefined))
+
+  engine.session.id = async () => "the session after a /clear"
+  await untilItComes(passes, () => ends.length > 0)
+  expect(ends).toEqual([
+    expect.objectContaining({ message: expect.stringContaining("went on to another session") }),
+  ])
+  expect(ran).toEqual([])
+})
+
+test("a command for the session after a /clear waits until Claude Code names that session, and runs there", async () => {
+  const { engine, passes, run, server, starts } = await timedSession()
+  const ran: string[] = []
+  engine.command.run = async ({ command }) => {
+    ran.push(`${command} in ${await engine.session.id()}`)
+    return { text: "done" }
+  }
+  await starts()
+  const next = "the-session-after-a-clear"
+  await run("session.end", { reason: "clear" })
+  const ends: unknown[] = []
+  const takes = (end: unknown): number => ends.push(end)
+  void server.request("command.run", { command: "cost" }, { sessionId: next }).then(takes, takes)
+  await settled("a later request", server.request("session.model", undefined))
+
+  engine.session.id = async () => next
+  await untilItComes(passes, () => ends.length > 0)
+  expect(ends).toEqual([expect.objectContaining({ text: "done" })])
+  expect(ran).toEqual([`cost in ${next}`])
 })

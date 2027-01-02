@@ -410,7 +410,9 @@ import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   acceptUnlessStopped,
+  attemptsTakenBack,
   isBeforeStop,
+  namedByStop,
   OMP_STOP_NOT_KNOWN,
   readAttempt,
   returnsLog,
@@ -425,8 +427,6 @@ import {
   type UntoldWithdrawalsHost,
   untoldStops,
   untoldWithdrawals,
-  type WithdrawnAttempts,
-  withdrawnNatively,
 } from "@legion/pi-shared/stop-told";
 import {
   confirmSessionSave,
@@ -7311,6 +7311,11 @@ interface StopWithdrawal {
   readonly saved: DispatchDelivery[];
 }
 
+interface WithdrawnAttempts {
+  readonly attempts: readonly DispatchDelivery[];
+  readonly names: string[];
+}
+
 const NOTHING_WITHDRAWN: WithdrawnAttempts = { attempts: [], names: [] };
 
 function withdrawnAttempts(
@@ -7318,18 +7323,19 @@ function withdrawnAttempts(
   { pressedAt, saved }: Pick<StopWithdrawal, "pressedAt" | "saved">,
   onNative: readonly StoppedMessage[]
 ): WithdrawnAttempts {
-  const attempts = [
-    ...withdrawnNatively(onNative).attempts,
-    ...saved.filter(({ id, attempt }) => seen?.get(id)?.get(attempt)?.copiesNotWithdrawn === 0),
-  ];
-  const isNewest = ({ id, attempt }: DispatchDelivery): boolean =>
-    !onNative.some(({ delivery }) => delivery.id === id && delivery.attempt > attempt) &&
-    ![...(seen?.get(id) ?? [])].some(
-      ([other, { madeAt }]) => other > attempt && isBeforeStop(madeAt, pressedAt)
-    );
-  const named = new Set(attempts.filter(isNewest).map(({ id }) => id));
-  const names = [...named].slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
-  return { attempts, names };
+  const onRelay = saved.flatMap((delivery) => {
+    const attempt = seen?.get(delivery.id)?.get(delivery.attempt);
+    return attempt?.copiesNotWithdrawn === 0 ? [{ delivery, end: "not-run" as const }] : [];
+  });
+  const results = [...onNative, ...onRelay];
+  const names = namedByStop(
+    results,
+    ({ id, attempt }) =>
+      ![...(seen?.get(id) ?? [])].some(
+        ([other, { madeAt }]) => other > attempt && isBeforeStop(madeAt, pressedAt)
+      )
+  );
+  return { attempts: attemptsTakenBack(results), names };
 }
 
 function takeBack(owner: Relay | undefined, input: PendingDispatchInput): void {
