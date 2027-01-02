@@ -1,0 +1,20 @@
+Fault: Leave an accepted check report waiting on the old pull request head.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/close_waits_for_original_receipt still sees waiting after the exact assigned pass.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -33,7 +33,12 @@
+ 			launch.Placement.Revision != delivery.Revision || launch.Placement.PullRequest != 0 {
+ 			continue
+ 		}
+-		decision, err := authoredCheckDecision(ctx, tx, workflow.Issue, launch.Session, *check, *delivery)
++		wrong := *delivery
++		if err := tx.QueryRow(ctx, `select head_sha from pull_request_heads where repo = $1 and number = $2`,
++			delivery.Repository, delivery.PullRequest).Scan(&wrong.Revision); err != nil {
++			return nil, err
++		}
++		decision, err := authoredCheckDecision(ctx, tx, workflow.Issue, launch.Session, *check, wrong)
+ 		if err != nil {
+ 			return nil, err
+ 		}

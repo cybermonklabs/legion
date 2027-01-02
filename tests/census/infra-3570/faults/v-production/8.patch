@@ -1,0 +1,16 @@
+Fault: Require every check task to state a role.
+Expect: TestSignedAuthoredCheckDefaultsOnlyTheOmittedRole sees a refusal to select the omitted-role check.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -783,6 +783,9 @@
+ 				}
+ 			}
+ 			tasks[i].Check = &report.PlanCheck{Reference: check, Issue: checkRef.IssueKey, Block: checkRef.Block, Merger: merger}
++			if tasks[i].Role == "" && role == "" {
++				return core.Errorf(apicode.PlanInput, "task %s needs a role for its check", tasks[i].ID)
++			}
+ 			tasks[i].Role = cmp.Or(tasks[i].Role, role, "reviewer")
+ 		}
+ 	}

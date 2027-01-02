@@ -1,0 +1,16 @@
+Fault: Settle a pending accepted report against the check in the newly selected plan.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/initial observes settlement when only the other check passed.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -32,6 +32,9 @@
+ 			launch.Placement.RepositoryID != delivery.RepositoryID || launch.Placement.Repository != delivery.Repository ||
+ 			launch.Placement.Revision != delivery.Revision || launch.Placement.PullRequest != 0 {
+ 			continue
++		}
++		if selected := workflow.Plan.TaskByKey(attempt.TaskKey); selected != nil && selected.Check != nil {
++			check = selected.Check
+ 		}
+ 		decision, err := authoredCheckDecision(ctx, tx, workflow.Issue, launch.Session, *check, *delivery)
+ 		if err != nil {

@@ -1,0 +1,15 @@
+Fault: Accept an unassigned recorder for the original check receipt.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/architect_result_on_the_assigned_revision settles after the architect substitutes for the assigned reporter.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -67,7 +67,7 @@
+ 	}
+ 	var exact []displaymodel.CheckResult
+ 	for _, result := range results[check.Block] {
+-		if result.Session != session || result.CIAbsent || result.CommitSHA != delivery.Revision ||
++		if result.CIAbsent || result.CommitSHA != delivery.Revision ||
+ 			result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
+ 			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {
+ 			continue

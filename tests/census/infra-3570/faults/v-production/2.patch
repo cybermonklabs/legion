@@ -1,0 +1,18 @@
+Fault: Use the pull request head when an assigned check report omits its commit.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/initial rejects the response to the report with no commit.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -925,6 +925,11 @@
+ 		}
+ 		if authored {
+ 			input.Commit = launch.Placement.Revision
++			if err := write.tx.QueryRow(ctx, `select head_sha from pull_request_heads
++				where repo = $1 and merge_commit_sha = $2 order by number limit 1`,
++				launch.Placement.Repository, launch.Placement.Revision).Scan(&input.Commit); err != nil {
++				return nil, err
++			}
+ 		}
+ 	}
+ 	if output := input.PullRequest; output != nil {

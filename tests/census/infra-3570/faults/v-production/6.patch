@@ -1,0 +1,21 @@
+Fault: Use a pass on any other check serving the same requirement when the assigned check has no result.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/initial observes early settlement from the other check.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -66,7 +66,13 @@
+ 		return "", err
+ 	}
+ 	var exact []displaymodel.CheckResult
+-	for _, result := range results[check.Block] {
++	candidates := results[check.Block]
++	for block, rows := range results {
++		if block != check.Block {
++			candidates = append(candidates, rows...)
++		}
++	}
++	for _, result := range candidates {
+ 		if result.Session != session || result.CIAbsent || result.CommitSHA != delivery.Revision ||
+ 			result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
+ 			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {

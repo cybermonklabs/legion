@@ -1,0 +1,28 @@
+Fault: Choose the first direct merger and ignore any other direct merger.
+Expect: TestProductionCheckWritersRequireOneDirectMerge/architect/two_direct_merges_a_first rejects the accepted ambiguous plan.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -775,10 +775,9 @@
+ 				}
+ 				for _, task := range tasks {
+ 					if task.ID == slug && task.MergeOf != "" {
+-						if merger != "" {
+-							return core.Errorf(apicode.PlanInput, "task %s needs exactly one named merger for its check", tasks[i].ID)
++						if merger == "" {
++							merger = task.ID
+ 						}
+-						merger = task.ID
+ 					}
+ 				}
+ 			}
+@@ -851,7 +850,7 @@
+ 			continue
+ 		}
+ 		if candidate.TaskKey() != merger.TaskKey() {
+-			return core.Errorf(apicode.PlanInput, "task %s needs exactly one named merger for its check", task.ID)
++			continue
+ 		}
+ 		found = true
+ 	}

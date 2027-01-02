@@ -1,0 +1,15 @@
+Fault: Ignore an explicit implementation role and always select reviewer for a check.
+Expect: TestSignedAuthoredCheckDefaultsOnlyTheOmittedRole loses the explicit implementation role.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -783,7 +783,7 @@
+ 				}
+ 			}
+ 			tasks[i].Check = &report.PlanCheck{Reference: check, Issue: checkRef.IssueKey, Block: checkRef.Block, Merger: merger}
+-			tasks[i].Role = cmp.Or(tasks[i].Role, role, "reviewer")
++			tasks[i].Role = cmp.Or("reviewer", tasks[i].Role, role)
+ 		}
+ 	}
+ 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)

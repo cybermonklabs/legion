@@ -1,0 +1,15 @@
+Fault: Treat the reported verdict as a pass on an empty check set for an authored check.
+Expect: TestSignedAuthoredCheckSettlesItsOriginalReceipt/omitted_role and explicit_implementer observe pass instead of waiting after the report.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -213,7 +213,7 @@
+ 		if facts.Commit != delivery.Revision || facts.PullRequest != nil || len(facts.FailedTasks) != 0 {
+ 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the authored check report must name its protected revision %s without a pull request or failed task", delivery.Revision)
+ 		}
+-		result := core.TaskDecision{Decision: report.TaskWaiting, Tested: workflowstore.TestingResult{Head: delivery.Revision}}
++		result := core.TaskDecision{Decision: report.TaskPass, Tested: workflowstore.TestingResult{Head: delivery.Revision}}
+ 		if facts.Verdict != "" {
+ 			result.Notice = core.TesterVerdictNotice
+ 		}
