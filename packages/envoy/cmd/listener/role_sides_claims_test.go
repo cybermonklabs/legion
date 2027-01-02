@@ -506,6 +506,18 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 	}
 }
 
+func TestAClaimThatLandedAtTheServiceIsAnsweredAsItStandsWhereTheSessionsRowIsNotWritten(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLaneRig(t)
+	epoch := rig.takes(t, signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, "", "INFRA"), sidesHolder, sidesRole)
+	if lease := rig.lease(t, sidesRole); epoch == 0 || lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
+		t.Errorf("the claim is answered with epoch %d and the lease is %+v (holder %+v), want %s with that epoch", epoch, lease, lease.Holder, sidesHolder)
+	}
+	if row, _ := rig.deps.registry.Cached(sidesHolder); slices.Contains(row.Topics, contracts.RoleTopicPrefix+sidesRole) {
+		t.Errorf("UNKNOWN: the row follows %v, so its write did not fail", row.Topics)
+	}
+}
+
 func TestTheFormerHolderOfARoleOfTheServiceNamesItNoMore(t *testing.T) {
 	t.Parallel()
 	lane := contracts.LegionNoticeTopicPrefix + "infra" + contracts.ControllerNoticeSuffix

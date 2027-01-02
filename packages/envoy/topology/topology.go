@@ -10,6 +10,7 @@
 package topology
 
 import (
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -319,6 +320,7 @@ func Declared() []Store {
 			Stream: presenceStream(),
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
+		transfers(),
 		SessionRecords(),
 		{
 			Stream: &nats.StreamConfig{
@@ -376,7 +378,7 @@ func Declared() []Store {
 			}},
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
-	}, append(fanoutStores(), mailboxes())...)
+	}, slices.Concat(fanoutStores(), []Store{mailboxes()}, roleServiceStores())...)
 }
 
 func presenceStream() *nats.StreamConfig {
@@ -413,10 +415,11 @@ func (s Store) CarriesStreamID() bool {
 	case native.MailboxStream,
 		"KV_" + PrivateProjectsBucket,
 		"KV_" + SessionRecordsBucket,
+		"KV_" + native.TransfersBucket,
 		"KV_" + native.FanoutBucket:
 		return true
 	}
-	return false
+	return holdsRoleMail(s.Name())
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
