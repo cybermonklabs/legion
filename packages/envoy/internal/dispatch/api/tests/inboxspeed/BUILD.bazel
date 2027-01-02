@@ -6,6 +6,7 @@ go_test(
     name = "inboxspeed_test",
     size = "medium",  # keep
     srcs = ["inbox_speed_test.go"],
+    shards = 1,  # keep
     services = ["postgres_dispatch"],  # keep
     tags = ["resources:memory:6000"],  # keep
     tools = ["postgresql"],  # keep
