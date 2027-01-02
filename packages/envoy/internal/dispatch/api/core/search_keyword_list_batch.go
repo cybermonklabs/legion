@@ -17,7 +17,7 @@ const (
 	searchKeywordListBatchMost   = 100000
 )
 
-var searchKeywordListBatchRows = `select counted.here, counted.everywhere
+var searchKeywordListRowsHeldSQL = `select counted.here, counted.everywhere
   from (select 1 as part, coalesce(sum(held.items) filter (where held.project_key = any($2::text[])), 0)::bigint as here, sum(held.items)::bigint as everywhere
           from search_word_counts held
          where held.word = any(tsvector_to_array(to_tsvector('english', $1))) and ` + access.ProjectClause("held.project_key", "$3") + `
@@ -34,11 +34,23 @@ func searchKeywordListBatchOf(rows int) string {
 	return "set local pg_textsearch.default_limit = " + strconv.Itoa(min(rows, searchKeywordListBatchMost))
 }
 
+func (p SearchParameters) keywordListBatchRows(path searchBM25Path, engine searchEngine, depths searchKeywordListDepths) int {
+	switch {
+	case !p.countedBatch:
+		return 0
+	case depths.batched:
+		return depths.scan
+	case p.lists == searchOneKeywordList && path == searchBM25Narrow && p.namesProjects() && engine.parts() == searchWordsAlone && p.keywordListFirstBatch() == "":
+		return depths.kindScan
+	}
+	return 0
+}
+
 func (p SearchParameters) keywordListBatch(ctx context.Context, tx pgx.Tx, engine searchEngine, wanted int, until time.Time) (int, error) {
 	if !p.namesProjects() {
 		return searchKeywordListBatchFor(wanted, nil), nil
 	}
-	rows, err := tx.Query(ctx, searchKeywordListBatchRows, engine.ranked, p.readableProjects(), access.VisibilityArgument(p.Viewer))
+	rows, err := tx.Query(ctx, searchKeywordListRowsHeldSQL, engine.ranked, p.readableProjects(), access.VisibilityArgument(p.Viewer))
 	if err != nil {
 		return 0, fmt.Errorf("read how many rows hold each word of the search: %w", err)
 	}

@@ -715,17 +715,17 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	if err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
-	batch := 0
 	if counted {
 		depths = searchKeywordListCountedDepths
+		depths.batched = parameters.countedBatch
 		read.matched = new(int64(searchTotalCap + 1))
-		if parameters.countedBatch {
-			if batch, err = parameters.keywordListBatch(ctx, tx, read.engine, depths.scan, until); err != nil {
-				return searchBM25Read{path: read.path}, err
-			}
-			depths.batched = true
-		}
 		statement, _ = parameters.keywordListRead(path, depths, read.engine.parts())
+	}
+	batch := 0
+	if wanted := parameters.keywordListBatchRows(path, read.engine, depths); wanted > 0 {
+		if batch, err = parameters.keywordListBatch(ctx, tx, read.engine, wanted, until); err != nil {
+			return searchBM25Read{path: read.path}, err
+		}
 	}
 	for {
 		if batch > 0 {
