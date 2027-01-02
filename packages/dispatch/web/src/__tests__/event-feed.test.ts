@@ -916,7 +916,7 @@ const rules: Record<string, Rule> = {
     spares: ["otherSteps", "summary", "pinned"],
   },
   "a deploy leaves the issue's steps alone": {
-    event: event("issue.deployed", { number: 1, repo: "acme/widgets" }),
+    event: event("deploy.recorded", { program: "worker", repo: "acme/widgets" }),
     refreshes: ["detail", "log"],
     spares: ["steps", "collaborators"],
   },
@@ -3039,7 +3039,6 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "issue.claimed": event("issue.claimed", { key: "CORE-1" }),
   "issue.closed": event("issue.closed", issue({ status: "done" })),
   "issue.created": event("issue.created", issue()),
-  "issue.deployed": event("issue.deployed", { number: 1, repo: "acme/widgets" }),
   "deploy.recorded": event("deploy.recorded", {
     repo: "acme/widgets",
     program: "worker",
@@ -3459,7 +3458,7 @@ test("a write that moves neither the claimant nor the route refreshes no ask thr
       "issue.closed",
       issue({ changed: ["status", "closed_at"], closed_at: "2026-10-26T00:00:00Z", status: "done" })
     ),
-    event("issue.deployed", { number: 501, repo: "acme/widgets" }),
+    event("deploy.recorded", { program: "worker", repo: "acme/widgets" }),
   ];
   for (const incoming of elsewhere) {
     expect(askThreadsIssue(incoming)).toBeNull();

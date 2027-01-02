@@ -208,12 +208,6 @@ select pg_advisory_xact_lock(hashtext('dispatch-dashboard-assets')) \g /dev/null
 select 'dashboard-assets', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/delivery/groups.go:147
-begin;
-select pg_advisory_xact_lock(hashtext('delivery-session-groups')) \g /dev/null
-select 'delivery-session-groups', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/docs/copied_asks.go:238,250,300
 begin;
 select pg_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null

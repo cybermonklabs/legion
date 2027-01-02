@@ -7,8 +7,7 @@ package advisorystore
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
 // repository's default-branch lock, shared, and then its link-read lock, before any owner lock
-// (delivery.UpsertPullRequestHead), as the walk of stored merged pull requests takes its
-// repositories' and then its pull requests' (delivery.AttributePullRequests), and a write of a
+// (delivery.UpsertPullRequestHead), and a write of a
 // repository's default branch takes that lock exclusive before the owner locks of the finalized
 // pull requests it corrects (delivery's refreshRepositoryBranches); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
@@ -36,7 +35,7 @@ package advisorystore
 // by which a pull request finds an issue comes after those: the insert of an issue and of a link
 // takes it in its triggers, and a write of a pull request takes it shared
 // (lock_unfound_item_sources) after its repository's, its pull request's and its owners' locks and
-// before its first write of a head or a delivery row, whose triggers take the change log's lock; the priority
+// before its first write of a head; the priority
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
 // triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
 // takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
@@ -64,7 +63,7 @@ package advisorystore
 // dependency, owner and rank locks; an approved call holds it in a separate guard transaction
 // around its canonical write route (going.callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
-// (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
+// (delivery.RecordDeploy, delivery.RecordReceiptDeploy); a close takes the program set
 // exclusive, or the locks of the programs it checks shared, after a reversal's reviewed writes'
 // lock (delivery.LockCheckedDeploys). An issue's PATCH of a status or a
 // parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
@@ -154,7 +153,6 @@ var Order = []string{
 	StoretestTemplateBuild.Name,
 	StoretestRun.Name,
 	DashboardAssets.Name,
-	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,

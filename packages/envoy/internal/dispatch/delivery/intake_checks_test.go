@@ -104,7 +104,7 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	seedMarksIssues(t, ctx, pool)
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+		events.NewBroker(), NewAttributor())
 	intake.windowRepos = []string{marksRepo}
 	startIntake(t, intake)
 	awaitOpenHeadsMarked(t, logs, deliveryLines, 1)

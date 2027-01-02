@@ -97,7 +97,6 @@ const (
 	deployProgramShared      = `select pg_advisory_xact_lock_shared(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
 	deployProgramSetSQL      = `select pg_advisory_xact_lock(hashtextextended('deploy-program-set:' || $1, 0))`
 	deployProgramSetShared   = `select pg_advisory_xact_lock_shared(hashtextextended('deploy-program-set:' || $1, 0))`
-	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
@@ -122,7 +121,6 @@ const (
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
 	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
-	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`

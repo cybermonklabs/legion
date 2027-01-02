@@ -53,6 +53,30 @@ var retiredIndexes = []retiredIndex{{
 	build:      "(repo, run_id) where conclusion = 'failure'",
 }, {
 	schema:     "public",
+	table:      "delivery_run_jobs",
+	name:       "delivery_run_jobs_named",
+	definition: "CREATE INDEX %I ON public.delivery_run_jobs USING btree (repo, name, run_id) INCLUDE (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)",
+	build:      "(repo, name, run_id) include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)",
+}, {
+	schema:     "public",
+	table:      "delivery_run_jobs",
+	name:       "delivery_run_jobs_failing",
+	definition: "CREATE INDEX %I ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = ANY (ARRAY['failure'::text, 'timed_out'::text]))",
+	build:      "(repo, run_id) where conclusion in ('failure', 'timed_out')",
+}, {
+	schema:     "public",
+	table:      "delivery_pull_requests",
+	name:       "delivery_pull_requests_search_keys",
+	definition: "CREATE INDEX %I ON public.delivery_pull_requests USING gin (item_search_hashes(((((((item_claim_issue_keys || attribution_title_keys) || attribution_branch_keys) || attribution_commit_keys) || attribution_body_trailer_keys) || attribution_commit_trailer_keys) || attribution_title_only_keys))) WITH (fastupdate=off)",
+	build:      "using gin (item_search_hashes(item_claim_issue_keys || attribution_title_keys || attribution_branch_keys || attribution_commit_keys || attribution_body_trailer_keys || attribution_commit_trailer_keys || attribution_title_only_keys)) with (fastupdate = off)",
+}, {
+	schema:     "public",
+	table:      "delivery_changes",
+	name:       "delivery_changes_ref",
+	definition: "CREATE INDEX %I ON public.delivery_changes USING btree (ref) WHERE (kind = ANY (ARRAY['pull_request'::text, 'run'::text, 'run_job'::text]))",
+	build:      "(ref) where kind in ('pull_request', 'run', 'run_job')",
+}, {
+	schema:     "public",
 	table:      "issues",
 	name:       "issues_in_flight",
 	definition: "CREATE INDEX %I ON public.issues USING btree (key) WHERE ((closed_at IS NULL) AND (status = ANY (ARRAY['in_progress'::text, 'testing'::text, 'needs_review'::text, 'retro'::text])))",

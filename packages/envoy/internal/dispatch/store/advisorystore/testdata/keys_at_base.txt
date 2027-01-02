@@ -24,7 +24,6 @@ person-marks|shared|transaction|login=alice|advisory|1296126539|791529341|2|Shar
 test-hook|tried|session|pid=27724|advisory|1213157195|27724|2|ExclusiveLock
 dashboard-assets|shared|transaction||advisory|4294967295|4083964795|1|ShareLock
 dashboard-assets|exclusive|transaction||advisory|4294967295|4083964795|1|ExclusiveLock
-delivery-session-groups|exclusive|transaction||advisory|4294967295|4073764988|1|ExclusiveLock
 project-copies|exclusive|transaction|project=ACME|advisory|1129271385|3154950384|2|ExclusiveLock
 project-artifacts|exclusive|transaction|project=ACME|advisory|4294967295|2976180339|1|ExclusiveLock
 document-room|exclusive|transaction|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock

@@ -259,16 +259,22 @@ describe("config setting shapes through the CLI", () => {
     const read = await run("get", "new-issue");
     expect(read.code).toBe(0);
     expect(JSON.parse(read.stdout)).toEqual(value);
+    const back = await run("set", "new-issue", read.stdout);
+    expect(back.code, back.stdout + back.stderr).toBe(0);
     const unset = await run("unset", "new-issue");
     expect(unset.code, unset.stdout + unset.stderr).toBe(0);
     const cleared = await run("get", "new-issue");
     expect(cleared.code).toBe(0);
     expect(JSON.parse(cleared.stdout)).toEqual({ label: "environment", session: "env-session" });
-    expect(
-      requests
-        .filter(({ path, method }) => path === "/api/v2/settings/new-issue" && method !== "GET")
-        .map(({ method }) => method)
-    ).toEqual(["PUT", "DELETE"]);
+    const writes = requests.filter(
+      ({ path, method }) => path === "/api/v2/settings/new-issue" && method !== "GET"
+    );
+    expect(writes.map(({ method }) => method)).toEqual(["PUT", "PUT", "DELETE"]);
+    const written = {
+      ...value,
+      actor: expect.objectContaining({ kind: "session", id: actor }),
+    };
+    expect(writes.slice(0, 2).map(({ body }) => body)).toEqual([written, written]);
   });
 
   test("gated steps can be read but not changed by config", async () => {
@@ -395,18 +401,6 @@ describe("config setting shapes through the CLI", () => {
     expect(requests.find((request) => request.method === "PATCH")?.query).toBe(
       "?session=settings-session"
     );
-  });
-
-  test("writes back a new-issue read", async () => {
-    const value = { label: "intake", session: "session-1" };
-    newIssue = value;
-    const read = await run("get", "new-issue");
-    expect(read.code).toBe(0);
-    const set = await run("set", "new-issue", read.stdout);
-    expect(set.code, set.stdout + set.stderr).toBe(0);
-    expect(requests.filter(({ method }) => method === "PUT").map(({ body }) => body)).toEqual([
-      { ...value, actor: expect.objectContaining({ kind: "session", id: actor }) },
-    ]);
   });
 
   test.each([

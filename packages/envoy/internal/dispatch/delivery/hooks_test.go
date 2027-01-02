@@ -52,10 +52,6 @@ func setRetrying(_ testing.TB, tuning *intakeTuning, hook *func(*heldDurable, ti
 	tuning.retrying.Store(hook)
 }
 
-func setSettingsWaiting(_ testing.TB, tuning *intakeTuning, hook *func(bool)) {
-	tuning.settingsWaiting.Store(hook)
-}
-
 func setBeforeHandBackPublish(_ testing.TB, delivery *intakeDelivery, hook *func()) {
 	delivery.beforeHandBackPublish.Store(hook)
 }
@@ -112,7 +108,5 @@ func copyHooks(to, from *intakeTuning) {
 	to.attempted.Store(from.attempted.Load())
 	to.retrying.Store(from.retrying.Load())
 	to.checked.Store(from.checked.Load())
-	to.awaitingSettings.Store(from.awaitingSettings.Load())
-	to.settingsWaiting.Store(from.settingsWaiting.Load())
 	to.takeDeadline = from.takeDeadline
 }

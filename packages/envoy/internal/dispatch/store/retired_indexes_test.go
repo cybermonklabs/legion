@@ -86,10 +86,12 @@ var unpublishedIndexes = []string{"public.check_states_unpublished", "public.che
 
 var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}, unpublishedIndexes...)
 
+var recordIndexes = []string{"public.delivery_run_jobs_named", "public.delivery_run_jobs_failing", "public.delivery_pull_requests_search_keys", "public.delivery_changes_ref"}
+
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
 func withReplacedIndexes(names ...string) []string {
-	return slices.Concat(names, narrowIndexes, repeatKeyIndexes)
+	return slices.Concat(names, recordIndexes, narrowIndexes, repeatKeyIndexes)
 }
 
 func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ...string) {
@@ -119,7 +121,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-var listedRetiredIndexes = append(withReplacedIndexes(retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight"),
+var listedRetiredIndexes = append(slices.Concat([]string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed"},
+	recordIndexes, []string{"public.issues_in_flight"}, narrowIndexes, repeatKeyIndexes),
 	"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model",
 	"public.ci_merged_head_runs_pull_request")
 
@@ -606,7 +609,7 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		}
 	}
 	dropped, err := store.RetireIndexes(ctx)
-	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph}, narrowIndexes,
+	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph}, recordIndexes, narrowIndexes,
 		[]string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"})...)
 	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)

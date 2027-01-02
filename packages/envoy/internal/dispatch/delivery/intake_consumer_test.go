@@ -29,8 +29,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 
 	natsClient := intakeTestClient(t)
 
@@ -39,8 +38,8 @@ func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) 
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubjects: []string{
 			"notifications.github.*.*.pr.*",
-			contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), ">"),
-			contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.PRChecksWorkflowPath), ">"),
+			contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", ">"),
+			contracts.GithubWorkflowSubject("acme", "widgets", "pr-checks.yml", ">"),
 		},
 		AckPolicy: natsgo.AckExplicitPolicy,
 	}
@@ -53,7 +52,7 @@ func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) 
 			created.Config.AckWait, created.Config.MaxAckPending)
 	}
 
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
 
 	var info *natsgo.ConsumerInfo
@@ -310,19 +309,19 @@ func drain(t *testing.T, natsClient *envoybustest.Client, consumer, subject stri
 func TestBindReplacesAPluralFilterDurableAtItsOwnAckFloor(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	natsClient := intakeTestClient(t)
 
 	const acknowledged, unacknowledged = 5, 7
 	for i := range acknowledged + unacknowledged {
-		publishWorkflowEnvelope(t, natsClient, "acme", "widgets", settings.DeployWorkflowPath, int64(9000+i))
+		publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9000+i, mergedPullRequest(9000+i))
 	}
 
 	if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: consumernames.DispatchDeliveryDurable,
 		FilterSubjects: []string{
-			contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), ">"),
-			contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.PRChecksWorkflowPath), ">"),
+			"notifications.github.*.*.pr.*",
+			contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", ">"),
 		},
 		AckPolicy: natsgo.AckExplicitPolicy,
 	}); err != nil {
@@ -359,22 +358,18 @@ func TestBindReplacesAPluralFilterDurableAtItsOwnAckFloor(t *testing.T) {
 	}
 
 	var mu sync.Mutex
-	fetched := map[int64]int{}
+	fetched := map[string]int{}
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
-		if err != nil {
-			t.Errorf("parse run id %q: %v", r.PathValue("run_id"), err)
-		}
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		fetched[id]++
+		fetched[r.PathValue("number")]++
 		mu.Unlock()
-		mustEncode(t, w, smallRun(id, time.Now().UTC()))
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget"}}})
 	})
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
 
-	awaitRuns(t, ctx, pool, natsClient, unacknowledged)
+	awaitHeads(t, ctx, pool, natsClient, unacknowledged)
 	awaitAcknowledged(t, natsClient)
 	t.Log(intakeStateReport(t, natsClient))
 
@@ -388,12 +383,12 @@ func TestBindReplacesAPluralFilterDurableAtItsOwnAckFloor(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	for i := range acknowledged + unacknowledged {
-		id, got := int64(9000+i), fetched[int64(9000+i)]
+		number, got := 9000+i, fetched[strconv.Itoa(9000+i)]
 		if i < acknowledged && got != 0 {
-			t.Errorf("run %d was acknowledged on the old durable and replayed %d times by the replacement", id, got)
+			t.Errorf("pull request %d was acknowledged on the old durable and replayed %d times by the replacement", number, got)
 		}
 		if i >= acknowledged && got != 1 {
-			t.Errorf("run %d was unacknowledged on the old durable and delivered %d times by the replacement, want 1", id, got)
+			t.Errorf("pull request %d was unacknowledged on the old durable and delivered %d times by the replacement, want 1", number, got)
 		}
 	}
 }
@@ -403,39 +398,29 @@ const burstFetchLatency = 20 * time.Millisecond
 func TestIntakeKeepsUpWithABurstOfDeliveryEvents(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 
 	const burst = 30
 	var mu sync.Mutex
-	fetches := map[int64]int{}
+	fetches := map[string]int{}
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
-		if err != nil {
-			t.Errorf("parse run id %q: %v", r.PathValue("run_id"), err)
-		}
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		fetches[id]++
+		fetches[r.PathValue("number")]++
 		mu.Unlock()
 		testwait.Span(t, burstFetchLatency, "the span is the load, GitHub's latency on each fetch of the burst")
-		mustEncode(t, w, smallRun(id, time.Now().UTC()))
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "feat: a widget"}}})
 	})
 
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
-	duplicates := 0
 	for i := range burst {
-		if publishWorkflowEnvelope(t, natsClient, "acme", "widgets", settings.DeployWorkflowPath, int64(4000+i)) {
-			duplicates++
-		}
+		publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 4000+i, mergedPullRequest(4000+i))
 	}
-	if duplicates > 0 {
-		t.Fatalf("%d of %d publishes were duplicates the stream already held, so the burst never reached the consumer", duplicates, burst)
-	}
-	awaitRuns(t, ctx, pool, natsClient, burst)
+	awaitHeads(t, ctx, pool, natsClient, burst)
 	t.Log(intakeStateReport(t, natsClient))
 
 	awaitAcknowledged(t, natsClient)
@@ -450,11 +435,11 @@ func TestIntakeKeepsUpWithABurstOfDeliveryEvents(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(fetches) != burst {
-		t.Fatalf("distinct runs fetched = %d, want %d", len(fetches), burst)
+		t.Fatalf("distinct pull requests fetched = %d, want %d", len(fetches), burst)
 	}
-	for id, count := range fetches {
+	for number, count := range fetches {
 		if count != 1 {
-			t.Fatalf("run %d fetched %d times, want exactly 1 (a redelivery repeats its GitHub calls)", id, count)
+			t.Fatalf("pull request %s fetched %d times, want exactly 1 (a redelivery repeats its GitHub calls)", number, count)
 		}
 	}
 }
@@ -462,31 +447,22 @@ func TestIntakeKeepsUpWithABurstOfDeliveryEvents(t *testing.T) {
 func TestIntakeDrainsABacklogPublishedBeforeItBinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 
 	backlog := 3 * intakeMaxAckPending
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
-		if err != nil {
-			t.Errorf("parse run id %q: %v", r.PathValue("run_id"), err)
-		}
-		mustEncode(t, w, smallRun(id, time.Now().UTC()))
-	})
-
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	stopFirst := runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	stopFirst()
 	for i := range backlog {
-		publishWorkflowEnvelope(t, natsClient, "acme", "widgets", settings.DeployWorkflowPath, int64(5000+i))
+		publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 5000+i, mergedPullRequest(5000+i))
 	}
 
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	startIntake(t, intake)
 
-	awaitRuns(t, ctx, pool, natsClient, backlog)
+	awaitHeads(t, ctx, pool, natsClient, backlog)
 	t.Log(intakeStateReport(t, natsClient))
 }
 
@@ -494,8 +470,7 @@ func TestIntakeDrainsABacklogPublishedBeforeItBinds(t *testing.T) {
 func TestASecondProcessStandsByForADurableAnotherHolds(t *testing.T) {
 	t.Parallel()
 	logs, logger := captureTestLogs(t)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t, envoybustest.WithLogger(logger))
 
@@ -541,8 +516,7 @@ func TestASecondProcessStandsByForADurableAnotherHolds(t *testing.T) {
 func TestAConsumerAnotherProcessIsBoundToIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	logs, logger := captureTestLogs(t)
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	holder := intakeTestClient(t, envoybustest.WithLogger(logger))
 
@@ -551,7 +525,7 @@ func TestAConsumerAnotherProcessIsBoundToIsLeftAlone(t *testing.T) {
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubjects: []string{
 			"notifications.github.*.*.pr.*",
-			contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), ">"),
+			contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", ">"),
 		},
 		AckPolicy: natsgo.AckExplicitPolicy,
 	}
@@ -606,7 +580,6 @@ func TestABindWhoseLeaseIsHeldElsewhereChangesNothing(t *testing.T) {
 	t.Parallel()
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	leases := deliveryTestLeases(t, pool)
 	natsClient := intakeTestClient(t, envoybustest.WithLogger(logger))
 
@@ -632,7 +605,7 @@ func TestABindWhoseLeaseIsHeldElsewhereChangesNothing(t *testing.T) {
 	t.Cleanup(releaseLease)
 	testwait.Receive(t, fmt.Sprintf("the other caller to take the %s lease", consumerLease(consumernames.DispatchDeliveryDurable)), taken)
 
-	intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	tries := newHoldTries()
 	tries.on(intake)
 	startIntake(t, intake)
@@ -814,7 +787,7 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 		t.Fatalf("generation %d has no pinned rows; add them with the configs it ships", consumerConfigGeneration)
 	}
 	tuning := newIntakeTuning()
-	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, NewAttributor())
+	delivery := newIntake(tuning, nil, nil, nil, nil, nil, NewAttributor())
 	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning)} {
 		row, ok := rows[config.Durable]
 		if !ok {

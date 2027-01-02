@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,12 +82,7 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 					saved <- response
 				}
 				delivers := func() {
-					merged := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
-					headRepo := repo
-					delivered <- delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
-						Repo: repo, Number: 153, Title: "The work", URL: "https://github.com/" + repo + "/pull/153", Author: "octocat", MergedAt: &merged,
-						Attribution: &delivery.AttributionInputs{TitleKeys: []string{"GDGT-2"}, CitedIssues: links, HeadRepo: &headRepo},
-					})
+					delivered <- storeDeliveryOfAnEarlierServer(ctx, database, repo, 153, []string{"GDGT-2"}, links)
 				}
 				if held == otherEnds {
 					go delivers()
@@ -112,6 +107,21 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 			})
 		}
 	}
+}
+
+// storeDeliveryOfAnEarlierServer writes a delivery row as a server of the release before this one does, which can run beside it.
+func storeDeliveryOfAnEarlierServer(ctx context.Context, database *store.Store, repo string, number int, keys, cited []string) error {
+	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys,
+				attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
+				attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+			values ($1, $2, 'The work', 'https://github.com/' || $1 || '/pull/' || $2::integer, 'octocat', now(), $3, $4, '{}', '{}', '{}', '{}', '{}', $1)`,
+			repo, number, keys, cited); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2)`, repo, number)
+		return err
+	})
 }
 
 func linksGivenAgainstTheirOrder(t *testing.T, ctx context.Context, database *store.Store, repo string) []string {

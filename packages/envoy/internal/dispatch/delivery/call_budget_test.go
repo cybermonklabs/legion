@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + maxAttributionCalls*pageHeld() + githubapp.LimitRecordTimeout
+var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + observedItemReadCalls*pageHeld() + githubapp.LimitRecordTimeout
 
 func pageHeld() time.Duration {
 	return githubPageAttempts*githubapp.RequestTimeout + githubPageAttempts*(githubPageAttempts-1)/2*githubPageRetryWait
@@ -19,8 +19,8 @@ func pageHeld() time.Duration {
 const (
 	attributionTokenCalls = 2
 	reservationHeldWhy    = "callBudget arms no timer, and the read a reserve waits behind holds its reservation across its " +
-		"whole fetchAttributionFacts: attributionTokenCalls token calls (the installation lookup and the mint) and " +
-		"maxAttributionCalls pages, each read through readGitHubPage in up to githubPageAttempts attempts with " +
+		"whole readObservedItemClaims: attributionTokenCalls token calls (the installation lookup and the mint) and " +
+		"observedItemReadCalls pages, each read through readGitHubPage in up to githubPageAttempts attempts with " +
 		"githubPageRetryWait times the attempt just made between them, each call and attempt bounded by " +
 		"githubapp.RequestTimeout, and at most one write of a rate limit GitHub answered to the shared ledger, " +
 		"bounded by githubapp.LimitRecordTimeout, since such an answer ends the read: a reserve that gave up at a bound of its " +

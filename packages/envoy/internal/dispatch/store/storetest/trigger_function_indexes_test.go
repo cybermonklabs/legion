@@ -60,11 +60,6 @@ var triggerWholeReads = []triggerWholeRead{
 		reason: "a project's first or last gated step can change the checks of each of its issues that links a pull request", bound: changedProject,
 	},
 	{
-		table: "delivery_pull_requests", function: "projects_item_claims",
-		reason: "a project's new default repository marks the deliveries of the old and the new one that have no head row",
-		bound:  "read once when a person changes that setting of a project; in a pod 50,000 deliveries took 0.3 s",
-	},
-	{
 		table: "workflow_task_slots", function: "owe_workflow_task_readiness",
 		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request", bound: "one row per task of an issue's plan",
 	},

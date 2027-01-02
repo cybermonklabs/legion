@@ -270,6 +270,7 @@ describe("dispatch config through the CLI", () => {
     { args: ["set", "legion-daemon", "https://daemon.internal.example"] },
     { args: ["set", "architecture-sources/owner/repo", " ", "--project", "CORE"] },
     { args: ["set", "new-issue", "[]"] },
+    { args: ["set", "new-issue", '{"label":"intake"}'] },
     { args: ["get", "delivery"] },
     { args: ["set", "delivery", "{}"] },
     { args: ["unset", "default-assignee", "--project", "CORE"] },

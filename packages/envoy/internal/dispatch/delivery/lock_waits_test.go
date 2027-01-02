@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,30 +33,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		AttributionRuleVersion); err != nil {
 		t.Fatalf("seed the head row whose read is kept: %v", err)
 	}
-	for _, statement := range []string{
-		`insert into pull_request_heads (repo, number, head_sha, state) values ('example/wait', 9, 'head-9', 'merged')`,
-		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
-			values ('example/wait', 9, 'Waited for', 'https://github.com/example/wait/pull/9', 'octocat', now())`,
-		`insert into pull_request_items (repo, number) values ('example/wait', 9) on conflict do nothing`,
-		`insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url)
-			values ('example/wait', 90, 'pr_checks', 9, 'head-9', now(), now(), 'https://github.com/example/wait/actions/runs/90')`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("seed the rows that a write of a delivery locks: %v", err)
-		}
-	}
-	heldRow := func(table, column string, number int) func(context.Context, pgx.Tx) error {
-		return func(ctx context.Context, tx pgx.Tx) error {
-			held, err := tx.Exec(ctx, `select 1 from `+table+` where repo = 'example/wait' and `+column+` = $1 for update`, number)
-			if err == nil && held.RowsAffected() != 1 {
-				err = fmt.Errorf("the test holds %d rows of %s, want 1", held.RowsAffected(), table)
-			}
-			return err
-		}
-	}
-	pullRequestRows := func(ctx context.Context, tx pgx.Tx) error {
-		return lockPullRequestRows(ctx, tx, PullRequestKey{Repo: "example/wait", Number: 9})
-	}
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
@@ -66,12 +41,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	checkedPrograms := func(ctx context.Context, tx pgx.Tx) error {
 		return LockCheckedDeploys(ctx, tx, "example/wait", []string{"renderer"})
-	}
-	changes := func(ctx context.Context, tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		var locks advisorystore.Batch
-		queueLockChanges(batch, &locks)
-		return locks.Send(ctx, tx, batch).Close()
 	}
 	headLinkRead := func(ctx context.Context, tx pgx.Tx) error { return lockHeadLinkReadOf(ctx, tx, "example/wait", 7) }
 	headUpsert := func(ctx context.Context, tx pgx.Tx) error {
@@ -88,9 +57,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockPullRequestHeads(ctx, tx, "example/wait", []int64{7, 8})
-	}
-	storedHeads := func(ctx context.Context, tx pgx.Tx) error {
-		return lockStoredPullRequestHeads(ctx, tx, []string{"example/wait"}, []int{7})
 	}
 	facts := func(ctx context.Context, tx pgx.Tx) error {
 		return lockWindowFacts(ctx, tx, "example/wait", 7)
@@ -115,20 +81,13 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "a close's check of a repository's deploys behind a deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedProgramSet},
 		{Name: "a close's check of a program's deploys behind its deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedPrograms},
-		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
-		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
 		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
 		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
 		{Name: "the park's link reads behind a head write (store.LockPullRequestHeads)", Hold: headUpsert, Wait: parks},
-		{Name: "the stored pull requests' heads (lockStoredPullRequestHeads)", Hold: storedHeads, Wait: storedHeads},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
-		{Name: "a delivery's head (lockPullRequestRows)", Hold: heldRow("pull_request_heads", "number", 9), Wait: pullRequestRows},
-		{Name: "a delivery's item (lockPullRequestRows)", Hold: heldRow("pull_request_items", "number", 9), Wait: pullRequestRows},
-		{Name: "a delivery's run (lockPullRequestRows)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: pullRequestRows},
-		{Name: "a delivery (lockPullRequestRows)", Hold: heldRow("delivery_pull_requests", "number", 9), Wait: pullRequestRows},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {

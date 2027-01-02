@@ -29,7 +29,6 @@ import (
 func TestTheStartedIntakeKeepsItsSubscription(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -79,10 +78,8 @@ func TestTheStartedIntakeKeepsItsSubscription(t *testing.T) {
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 7, map[string]string{
 		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
 	})
-	waitFor(t, func() bool {
-		settings, err := GetSettings(ctx, pool)
-		return err == nil && settings.LastEventAt != nil
-	}, func() string { return "the intake never handled the pull request published to it" })
+	waitFor(t, func() bool { return headRows(t, ctx, pool, 7) == 1 },
+		func() string { return "the intake never stored the head of the pull request published to it" })
 	awaitAcknowledged(t, publisher)
 	requireSubscription("after its message was handled")
 
@@ -97,7 +94,6 @@ func TestTheStartedIntakeKeepsItsSubscription(t *testing.T) {
 func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(ctx)
@@ -148,13 +144,13 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	t.Parallel()
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t, envoybustest.WithLogger(logger))
 	fake := newFakeGitHub(t)
 	entered, held := make(chan struct{}), make(chan struct{})
 	var enter sync.Once
-	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		enter.Do(func() { close(entered) })
 		<-held
 		w.WriteHeader(http.StatusNotFound)
@@ -192,9 +188,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 			info.PushBound, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumAckPending, info.NumRedelivered)
 	}
 
-	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 7, map[string]string{
-		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "7", "author": "octocat",
-	})
+	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 7, mergedPullRequest(7))
 	testwait.Receive(t, "the intake to fetch the merged pull request", entered)
 	cancel()
 	waitFor(t, func() bool {
@@ -234,7 +228,7 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	tuning.stopBudget = time.Second
 	ackWaitPastTheRun(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	fake := newFakeGitHub(t)
@@ -285,7 +279,7 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 		return fmt.Sprintf("pull request 1's events once stop returned = %q, want the held fetch given up", held.of("1"))
 	})
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor()))
 	awaitAcknowledged(t, publisher)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 1's events = %q, want %q: the next process redoes the message given up", events, want)
@@ -501,10 +495,9 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 		return "the other intake never bound its durable"
 	})
 
-	seedDeliverySettings(t, ctx, pool)
 	holdClock, stopClock := fakeIntakeClock(), fakeIntakeClock()
 	start := holdClock.Now()
-	intake := newIntake(tuningFor(t), shared, pool, dayLongHoldRows{leases}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), shared, pool, dayLongHoldRows{leases}, github, events.NewBroker(), NewAttributor())
 	intake.clock, intake.holdClock = stopClock, holdClock
 	stop := runIntake(t, intake)
 	t.Cleanup(func() {

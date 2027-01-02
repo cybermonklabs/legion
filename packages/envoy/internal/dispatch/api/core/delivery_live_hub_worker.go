@@ -120,12 +120,10 @@ type deliveryViewRead struct {
 
 func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
 	started := time.Now()
-	h.mu.Lock()
 	spec := view.spec
-	h.mu.Unlock()
 	h.hooks.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
-	read, err := h.read(g, view, spec)
+	read, err := h.read(g, view)
 	h.hooks.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause})
 
 	code, message, refused := liveReadRefusal(err)
@@ -150,7 +148,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				continue
 			}
 			sub.conn.Send(LiveRefusal(sub.id, code, message))
-			sub.told = code
+			sub.told, sub.needsSnapshot = code, true
 			sent++
 		}
 	case err != nil:
@@ -176,24 +174,19 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 
 var errViewLeft = errors.New("no subscriber of the live view may be sent its body")
 
-func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec) (deliveryViewRead, error) {
-	ctx := g.readContext()
+func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView) (deliveryViewRead, error) {
+	ctx, spec := g.readContext(), view.spec
 	var read deliveryViewRead
 	started := time.Now()
 	if err := h.holdSubs(g, view); err != nil {
 		return read, err
 	}
+	h.hooks.note(deliveryHubNote{what: "recompute marks", view: spec.key})
 	h.mu.Lock()
-	left := g.views[spec.key] != view
-	h.mu.Unlock()
-	if left {
+	if g.views[spec.key] != view {
+		h.mu.Unlock()
 		return read, errViewLeft
 	}
-	if spec.reader != nil {
-		ctx = model.WithSocketReader(ctx, *spec.reader)
-	}
-	h.hooks.note(deliveryHubNote{what: "recompute position", view: spec.key})
-	h.mu.Lock()
 	view.reading = true
 	for sub := range view.subs {
 		sub.awaitsRead = false
@@ -201,6 +194,9 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	view.dirty, view.immediate = false, false
 	read.marks, view.marks = view.marks, nil
 	h.mu.Unlock()
+	if spec.reader != nil {
+		ctx = model.WithSocketReader(ctx, *spec.reader)
+	}
 	now := h.Clock.Now()
 	body, err := spec.classes().read(h, ctx, spec, now, &read)
 	read.times.read = time.Since(started) - read.times.compute
@@ -301,7 +297,7 @@ func (h *DeliveryHub) answerLocked(sub *deliverySub) bool {
 	if !changed {
 		return false
 	}
-	delta.Sub, delta.Seq = sub.id, deliveryLiveSeq
+	delta.Sub = sub.id
 	sub.conn.Send(delta)
 	sub.revs = view.body.revs
 	return true

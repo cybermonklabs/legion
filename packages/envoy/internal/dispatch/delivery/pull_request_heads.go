@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -228,10 +229,9 @@ const storeWindowClaim = `
 //
 // The events are appended only where this write may replace the row's issue (AttributionComplete
 // above), and only where it did: the row's issue is read under its own lock before the write, and
-// the two are compared after it. A pull request without a head row is credited to the issue of its
-// delivery row, also where no read had that row's attribution inputs, since nothing else holds the
-// issue then (attributionBefore). The write first inserts a row with that issue, dated before every
-// event, so that its own event counts as newer than what stood before it. An incomplete write
+// the two are compared after it. A pull request without a head row is credited to no issue. The
+// write first inserts a row with none, dated before every event, so that its own event counts as
+// newer than what stood before it. An incomplete write
 // cannot move an attribution, a write the event-time guard refused changed no row, and a write that
 // stores the issue the row already held moved nothing — none of the three appends anything.
 //
@@ -246,8 +246,7 @@ const storeWindowClaim = `
 // issue changed outside that protocol, whose owner this write did not lock.
 //
 // An applied upsert batches its commit-key and read-input metadata, any claim of the attribution's
-// effect, the event appends and the unpark of the owed link read. A complete one then writes the
-// head row's issue to the pull request's delivery row (followHeadIssue) in a statement of its own.
+// effect, the event appends and the unpark of the owed link read.
 //
 // An event, a refresh or a results read-through also supplies the attribution inputs it read. After
 // taking the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -352,15 +351,7 @@ func prepareHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, head Pul
 	}
 	prepared := headPreparation{clears: credit.otherPull, credited: credit.issue}
 	completes := head.completes()
-	if credit.repo != "" {
-		head.Repo = credit.repo
-	} else if completes {
-		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
-		if err != nil {
-			return headPreparation{}, err
-		}
-		prepared.credited = before.issue
-	}
+	head.Repo = cmp.Or(credit.repo, head.Repo)
 	if broker != nil {
 		if prepared.owners, err = predictedFinalizationOwners(ctx, tx, head, credit); err != nil {
 			return headPreparation{}, err
@@ -472,15 +463,10 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 		}
 	}
 	left, stored, wasOpen := prepared.left, prepared.stored, prepared.wasOpen
-	var before creditBefore
 	var err error
 	if !stored {
-		if before, err = attributionBefore(ctx, tx, head.Repo, head.Number); err != nil {
-			return headWritten{}, err
-		}
-		left = before.issue
 		if !head.AttributionComplete {
-			head.IssueKey, head.AttributionSource = before.issue, before.source
+			head.IssueKey, head.AttributionSource = nil, string(sourceNone)
 		}
 	}
 	if (completes || prepared.clears) && !sameText(left, prepared.credited) {
@@ -493,7 +479,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 		credited, uncredited := head.attributionRules()
 		if _, err := tx.Exec(ctx, insertHeadForAttribution,
 			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-			head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
+			head.CheckedAt, credited, left, string(sourceNone), uncredited, head.EventAt != nil); err != nil {
 			return headWritten{}, err
 		}
 		if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -596,22 +582,6 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	}
 	if seedsBranch {
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
-			return headWritten{}, err
-		}
-	}
-	if head.Reopened && head.EventAt != nil {
-		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: head.Repo, Number: head.Number}); err != nil {
-			return headWritten{}, err
-		}
-		if _, err := tx.Exec(ctx, `
-			delete from delivery_pull_requests
-			where lower(repo) = lower($1) and number = $2
-				and coalesce(merge_event_at, merged_at) < $3
-		`, head.Repo, head.Number, head.EventAt); err != nil {
-			return headWritten{}, err
-		}
-	} else if applied && head.AttributionComplete {
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, err
 		}
 	}

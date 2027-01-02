@@ -173,12 +173,6 @@ func (h *DeliveryHub) untilSeeded(g *hubGeneration) bool {
 	return true
 }
 
-func (h *DeliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark string) {
-	for _, view := range g.views {
-		h.markDirtyLocked(g, view, now, mark)
-	}
-}
-
 func (h *DeliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
 	cause := deliveryCauseChange
 	if mark == deliveryCauseSubscribe {

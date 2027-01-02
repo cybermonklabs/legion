@@ -390,6 +390,7 @@ release_pass_receipts duty | which one-time passes of a release are done, and by
 repo_projects setting | which project a repository belonged to, as a person once set it | until a drop that also locks projects, then INFRA-10507 deletes it
 repository_default_branch_read_retries duty | when a repository may next be asked for its default branch
 repository_default_branches observation | the default branch of a repository
+repository_identity_cursor duty | the repository name for which the server last asked GitHub its number, so that the next pass goes on behind it | nearest github_repository_observations: it holds the numbers that GitHub gave, and this the name to go on behind
 request_invocation_steps link | the repeat keys that the steps of a self-named run of a command got
 request_invocations event | each run of a command that named itself, so that its repeats are known
 request_key_steps duty | the status changes that one request with a repeat key has already made, so that a later try goes on from them

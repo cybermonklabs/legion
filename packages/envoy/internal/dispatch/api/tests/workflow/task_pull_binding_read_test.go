@@ -1528,46 +1528,6 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 	}
 }
 
-// A finished pull request can have a delivery row and no head row. The plan's own read of GitHub
-// stores the head row under the issue of the delivery row.
-func TestAPlanBindingTakesTheIssueOfADeliveryRowWithoutAHead(t *testing.T) {
-	t.Parallel()
-	const repo = "acme/widgets"
-	for name, own := range map[string]bool{"another issue's": false, "the plan's own": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewTaskWorkflowRig(t)
-			rig.ServeRepositoryRead(repo)
-			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			credited := rig.Issue.Key
-			if !own {
-				credited = rig.RouteTour.Issue(t).Key
-			}
-			apitest.SeedExec(t, rig.Database, "store its delivery row", `
-				insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
-				values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'renovate[bot]', $2, $2, $3)`,
-				repo, time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC), credited)
-			task := map[string]any{"id": "check", "role": "reviewer", "pull_request": 73}
-			want := []string{credited}
-			if own {
-				rig.SetPlan(t, task)
-			} else {
-				want = nil
-				wantAnotherIssuesPullRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
-					map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{task}}))
-			}
-			rows, err := rig.Database.Pool.Query(t.Context(), `select coalesce(issue_key, 'nobody') from pull_request_heads where number = 73`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, want) {
-				t.Errorf("the head rows are credited to %q, %v; want %q", got, err, want)
-			}
-		})
-	}
-}
-
 func wantAnotherIssuesPullRefused(t *testing.T, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	apitest.WantStatus(t, "refuse another issue's pull request", answer, http.StatusBadRequest)

@@ -42,8 +42,7 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			logs := captureIntakeLogs(t)
-			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
+			pool, _ := deliveryTestPool(t)
 			uri, admin, seed := deniedIntakeServer(t, row.deny...)
 			if row.unbound {
 				unbound := deliveryConsumerConfig(tuningFor(t))

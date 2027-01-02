@@ -299,19 +299,6 @@ export type IssueEligibilityChangedEventPayload = z.output<
   typeof IssueEligibilityChangedEventPayloadSchema
 >;
 
-export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
-  "IssueDeployedEventPayloadSchema",
-  () =>
-    z.strictObject({
-      repo: z.string(),
-      number: z.number().int().positive(),
-      run_id: z.number().int().positive(),
-      completed_at: z.iso.datetime(),
-    })
-);
-
-export type IssueDeployedEventPayload = z.output<typeof IssueDeployedEventPayloadSchema>;
-
 /** The causes an `issue.stopped` notice may carry: envoy's `DispatchStopCauses`. */
 export const DISPATCH_STOP_CAUSES = ["backlog", "label_removed", "cancelled"] as const;
 

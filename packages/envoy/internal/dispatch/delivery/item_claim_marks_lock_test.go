@@ -18,25 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A new issue with a link locks its key and then the link's address, so a removal that locked them the other way round
-// could deadlock with it.
-func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
+// A new issue with a link locks its key and then the link's address, so a write that leaves marks and locked them the other
+// way round could deadlock with it. A server of the release before stores the two rows of one pull request here.
+func TestARowOfTheRecordLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/removed", 932
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
-	claimMarkExec(t, database.Pool, `alter table delivery_pull_requests disable trigger user`)
-	for spelled, words := range map[string]struct{ keys, cited []string }{
-		repo:          {keys: []string{hiddenIssueKey}, cited: []string{}},
-		repo + ".git": {keys: []string{}, cited: []string{"https://github.com/acme/removed/issues/9"}},
-	} {
-		claimMarkExec(t, database.Pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
-				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
-				attribution_title_only_keys, attribution_head_repo)
-			values ($1::text, $2, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', $3, $4, '{}', '{}', '{}', '{}', '{}', $1::text)`,
-			spelled, number, words.keys, words.cited)
-	}
-	claimMarkExec(t, database.Pool, `alter table delivery_pull_requests enable trigger user`)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -44,24 +32,29 @@ func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
 	claimMarkExec(t, holder, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issues", "$2::text")+`)`, store.ValueLockNamespace, hiddenIssueKey)
-	removed := make(chan error, 1)
+	stored := make(chan error, 1)
 	go func() {
-		removed <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		stored <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			if err := LockPullRequestHead(ctx, tx, repo, number); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
+			_, err := tx.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+					attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
+					attribution_title_only_keys, attribution_head_repo)
+				select spelled, $2::integer, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', keys, cited, '{}', '{}', '{}', '{}', '{}', spelled
+				from (values ($1::text, array[$3::text], '{}'::text[]), ($1::text || '.git', '{}'::text[], array['https://github.com/acme/removed/issues/9'])) stored(spelled, keys, cited)`,
+				repo, number, hiddenIssueKey)
 			return err
 		})
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
 	if early := sharedValueLocksHeld(t, database.Pool); early != 0 {
-		t.Errorf("the removal waits for the key that it leaves and holds %d locks on addresses, want none", early)
+		t.Errorf("the write waits for the key that it leaves and holds %d locks on addresses, want none", early)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the removal to commit", removed); err != nil {
+	if err := testwait.Receive(t, "the write to commit", stored); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -226,56 +219,46 @@ func TestTheWordsOfOnePullRequestTakeABoundedNumberOfLocks(t *testing.T) {
 	}
 }
 
-func TestItemClaimMarkOnlyLinkCommitsWhileItemChildAndGrandchildAreHeld(t *testing.T) {
+func TestItemClaimMarkOnlyLinkCommitsWhileItsItemIsHeld(t *testing.T) {
 	t.Parallel()
-	for _, held := range []struct{ name, sql string }{
-		{"item", `select from pull_request_items where repo = 'acme/gadgets' and number = 906 for update`},
-		{"child", `select from delivery_runs where repo = 'acme/gadgets' and run_id = 906 for update`},
-		{"grandchild", `select from delivery_run_jobs where repo = 'acme/gadgets' and run_id = 906 for update`},
-	} {
-		t.Run(held.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newItemProtectionRig(t)
-			claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source)
+	rig := newItemProtectionRig(t)
+	claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source)
 				values ($1,906,'held-closure','work','main','open',$2,'external_link')`, gadgetsRepo, rig.own)
-			database := &store.Store{Pool: rig.pool}
-			if err := database.SettleItemClaimMarks(rig.ctx, ""); err != nil {
-				t.Fatal(err)
-			}
-			rig.recordRun(t, 906)
-			holder, err := rig.pool.Begin(rig.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = holder.Rollback(context.Background()) }()
-			claimMarkExec(t, holder, held.sql)
-			writer, err := rig.pool.Begin(rig.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = writer.Rollback(context.Background()) }()
-			written := make(chan error, 1)
-			go func() {
-				_, err := writer.Exec(rig.ctx, `insert into issue_external_links(issue_key,url,kind)
+	database := &store.Store{Pool: rig.pool}
+	if err := database.SettleItemClaimMarks(rig.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	claimMarkExec(t, holder, `select from pull_request_items where repo = 'acme/gadgets' and number = 906 for update`)
+	writer, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	written := make(chan error, 1)
+	go func() {
+		_, err := writer.Exec(rig.ctx, `insert into issue_external_links(issue_key,url,kind)
 					values ($1,'https://github.com/acme/gadgets/pull/906/files','url')`, hiddenIssue)
-				if err == nil {
-					err = writer.Commit(rig.ctx)
-				}
-				written <- err
-			}()
-			if err := testwait.Receive(t, "the link to commit without acquiring a held "+held.name, written); err != nil {
-				t.Fatal(err)
-			}
-			if n := claimMarkCount(t, rig.pool); n == 0 {
-				t.Fatal("the unmarked link committed without a repair mark")
-			}
-			if err := holder.Rollback(rig.ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := database.SettleItemClaimMarks(rig.ctx, ""); err != nil {
-				t.Fatal(err)
-			}
-		})
+		if err == nil {
+			err = writer.Commit(rig.ctx)
+		}
+		written <- err
+	}()
+	if err := testwait.Receive(t, "the link to commit without acquiring the held item", written); err != nil {
+		t.Fatal(err)
+	}
+	if n := claimMarkCount(t, rig.pool); n == 0 {
+		t.Fatal("the unmarked link committed without a repair mark")
+	}
+	if err := holder.Rollback(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SettleItemClaimMarks(rig.ctx, ""); err != nil {
+		t.Fatal(err)
 	}
 }
 

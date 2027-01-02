@@ -121,7 +121,7 @@ func planInfra(spec Spec) infraHistory {
 	planned := make([]plannedIssue, count)
 	opened := make([]time.Time, count)
 	for i := range opened {
-		opened[i] = start.Add(within(rng, span))
+		opened[i] = start.Add(time.Duration(rng.Int64N(int64(span/time.Second))) * time.Second)
 	}
 	slices.SortFunc(opened, func(a, b time.Time) int { return a.Compare(b) })
 	life := make([]time.Duration, count)
@@ -313,29 +313,29 @@ func planEvents(spec Spec, history infraHistory) []plannedEvent {
 	return planned
 }
 
-func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) (infraHistory, error) {
+func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) error {
 	history := planInfra(spec)
 	if _, err := pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee, next_number, default_repo) values ($1, 'Infrastructure', 'alice', 1, $2)
 	`, Project, repos[0]); err != nil {
-		return infraHistory{}, fmt.Errorf("write the project %s: %w", Project, err)
+		return fmt.Errorf("write the project %s: %w", Project, err)
 	}
 	if err := copyIssues(ctx, pool, history); err != nil {
-		return infraHistory{}, err
+		return err
 	}
 	if err := copyEvents(ctx, pool, spec, history); err != nil {
-		return infraHistory{}, err
+		return err
 	}
 	if err := copyHandoffs(ctx, pool, history); err != nil {
-		return infraHistory{}, err
+		return err
 	}
 	if err := copyObservations(ctx, pool, history); err != nil {
-		return infraHistory{}, err
+		return err
 	}
 	if _, err := legion.PutSettings(ctx, pool, Project, spec.StateURL, actor); err != nil {
-		return infraHistory{}, fmt.Errorf("write INFRA's legion_settings: %w", err)
+		return fmt.Errorf("write INFRA's legion_settings: %w", err)
 	}
-	return history, nil
+	return nil
 }
 
 func copyRows(ctx context.Context, pool *store.Pool, table string, columns []string, rows pgx.CopyFromSource) error {

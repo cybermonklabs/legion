@@ -162,16 +162,11 @@ func windowTestPush(before, after, forced string, pushedAt time.Time) func(map[s
 
 func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	natsClient := intakeTestClient(t)
-	seedDeliverySettings(t, ctx, pool)
-	settings := loadedSettingsCache(t, ctx, pool)
-	if settings.Load() == nil {
-		t.Fatal("the intake's settings cache holds no settings in a database where a row is saved")
-	}
 	fake := newFakeGitHub(t)
 	pushes := &recordingPushes{}
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	intake.pushes = pushes
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -202,21 +197,6 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 		t.Fatalf("the importer was handed %+v once a push of a tag followed, want %+v: a tag starts no import", got, want)
 	}
 
-	stamped, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("read settings: %v", err)
-	}
-	if stamped.LastEventAt != nil {
-		t.Fatalf("last_event_at = %v after a push of a branch and one of a tag, want null: a push is no delivery fact", *stamped.LastEventAt)
-	}
-
-	publishWorkflowEnvelope(t, natsClient, "acme", "gadgets", ".github/workflows/deploy.yml", 1)
-	waitFor(t, func() bool {
-		stamped, err = GetSettings(ctx, pool)
-		return err == nil && stamped.LastEventAt != nil
-	}, func() string {
-		return fmt.Sprintf("last_event_at is still null after a workflow run of acme/gadgets, want its stamp: the check of the pushes above saw no row the intake writes (read: %v)", err)
-	})
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Fatalf("minted %d installation tokens, want none: no envelope of this test is one the intake reads GitHub for", mints)
 	}
@@ -224,14 +204,14 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 
 func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	natsClient := intakeTestClient(t)
 	pushes := &failingPushes{}
 	pushes.failures.Store(1)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+		NewAttributor())
 	intake.pushes = pushes
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -264,12 +244,12 @@ func TestAPushDeliveryThatComesBackIsNotHandedToTheImporterAgain(t *testing.T) {
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	first := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
 	for range 2 {
-		if _, failures := in.route(ctx, nil, &first); failures != nil {
+		if failures := in.route(ctx, &first); failures != nil {
 			t.Fatalf("route the push of delivery %s: %v", first.SourceEventID, joined(failures))
 		}
 	}
 	other := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
-	if _, failures := in.route(ctx, nil, &other); failures != nil {
+	if failures := in.route(ctx, &other); failures != nil {
 		t.Fatalf("route the push of delivery %s: %v", other.SourceEventID, joined(failures))
 	}
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
@@ -300,11 +280,11 @@ func TestAPushWhoseHandOffFailedIsHandedOverAtItsRedeliveryAndThenNoMore(t *test
 	pushes.failures.Store(1)
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
-	if _, failures := in.route(ctx, nil, &envelope); !errors.Is(joined(failures), errPushNotHandedOver) {
+	if failures := in.route(ctx, &envelope); !errors.Is(joined(failures), errPushNotHandedOver) {
 		t.Fatalf("the refused hand-off answered %v, want %v", joined(failures), errPushNotHandedOver)
 	}
 	for delivery := range 2 {
-		if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+		if failures := in.route(ctx, &envelope); failures != nil {
 			t.Fatalf("route redelivery %d of the push: %v", delivery+1, joined(failures))
 		}
 	}
@@ -366,7 +346,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			natsClient := intakeTestClient(t)
 			pushes := &recordingPushes{}
 			intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
-				loadedSettingsCache(t, ctx, pool), NewAttributor())
+				NewAttributor())
 			intake.pushes = pushes
 			intake.windowRepos = []string{"acme/widgets"}
 			startIntake(t, intake)
@@ -543,7 +523,7 @@ func TestARepairWritesNoLostBaseMoveOverAPushAppliedDuringItsRead(t *testing.T) 
 				}
 				routed = true
 				envelope := windowTestPushEnvelope(t, "main", "base", "after", row.forced)
-				if _, err := in.route(ctx, nil, &envelope); err != nil {
+				if err := in.route(ctx, &envelope); err != nil {
 					t.Errorf("route the push while the queue is read: %v", err)
 				}
 			}

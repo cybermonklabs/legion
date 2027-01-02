@@ -16,6 +16,10 @@ func (r *itemProtectionRig) admittedNumbers(t *testing.T, as context.Context) ([
 	if err := r.pool.QueryRow(r.ctx, `select array_agg(number order by number) from delivery_pull_requests where repo = $1`, gadgetsRepo).Scan(&numbers); err != nil {
 		t.Fatal(err)
 	}
+	return r.admittedOf(as, numbers)
+}
+
+func (r *itemProtectionRig) admittedOf(as context.Context, numbers []int) ([]int, error) {
 	rows, err := r.requests.Query(as, `select number
 		from public.pull_request_items_admission(array_fill($1::text, array[cardinality($2::integer[])]), $2::integer[])
 		where admitted order by number`, gadgetsRepo, numbers)
@@ -105,8 +109,8 @@ func TestAListReadAsksOnceWhoNamesItsRepository(t *testing.T) {
 	rig := newItemProtectionRig(t)
 	numbers := []int{941, 942, 943}
 	for _, number := range numbers {
-		claimMarkExec(t, rig.pool, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
-			values ($1, $2, 'Unread work', $3, 'octocat', $4)`, gadgetsRepo, number, firstSourceURL(number), firstSourceMerged)
+		claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, event_at)
+			values ($1, $2, $3, 'work', 'main', 'merged', 'Unread work', $4, $5)`, gadgetsRepo, number, firstSourceHead(number), firstSourceURL(number), firstSourceMerged)
 	}
 	rig.settle(t)
 	for _, statement := range []string{
@@ -132,8 +136,8 @@ func TestAListReadAsksOnceWhoNamesItsRepository(t *testing.T) {
 		return admitted, asked
 	}
 	listed, once := questions(func() (int, error) {
-		numbers, err := rig.admittedNumbers(t, rig.both)
-		return len(numbers), err
+		admitted, err := rig.admittedOf(rig.both, numbers)
+		return len(admitted), err
 	})
 	single, each := questions(func() (int, error) {
 		rows, err := rig.requests.Query(rig.both, `select a.admitted from unnest($1::integer[]) n

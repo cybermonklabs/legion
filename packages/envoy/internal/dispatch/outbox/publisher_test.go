@@ -370,7 +370,7 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 	}
 }
 
-func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
+func TestRunPublishesASystemEventOnTheIssueSubject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -378,20 +378,20 @@ func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"),
-		Type:     "issue.deployed",
-		Actor:    model.Actor{Kind: "system", ID: "delivery-timeline"},
-		Payload: model.IssueDeployedEventPayload{
-			Repo: "acme/widgets", Number: 501, RunID: 900, CompletedAt: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC),
+		Type:     "issue.pull_request_closed",
+		Actor:    model.Actor{Kind: "system", ID: "delivery"},
+		Payload: model.IssuePullRequestClosedEventPayload{
+			Repo: "acme/widgets", Number: 501, CommentID: 900, Since: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC),
 		},
 	})
 	if event.Notify {
-		t.Fatal("issue.deployed by the system actor must not notify")
+		t.Fatal("issue.pull_request_closed by the system actor must not notify")
 	}
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	waitFor(t, "issue.deployed publication", func() bool {
+	waitFor(t, "issue.pull_request_closed publication", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
@@ -399,10 +399,10 @@ func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
 		t.Fatalf("published %d envelopes, want the issue subject alone: %#v", len(items), items)
 	}
 	item := items[0]
-	if item.Source != "dispatch" || item.Topic != "notifications.dispatch.issue.TT.T-1.issue.deployed" {
-		t.Fatalf("source/topic = (%q, %q), want dispatch on notifications.dispatch.issue.TT.T-1.issue.deployed", item.Source, item.Topic)
+	if item.Source != "dispatch" || item.Topic != "notifications.dispatch.issue.TT.T-1.issue.pull_request_closed" {
+		t.Fatalf("source/topic = (%q, %q), want dispatch on notifications.dispatch.issue.TT.T-1.issue.pull_request_closed", item.Source, item.Topic)
 	}
-	if item.PayloadSummary != "T-1 issue deployed" {
+	if item.PayloadSummary != "T-1 issue pull_request_closed" {
 		t.Fatalf("payload summary = %q", item.PayloadSummary)
 	}
 	if err := item.Validate(); err != nil {
@@ -411,20 +411,20 @@ func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
 	var payload struct {
 		model.Event
 		Payload struct {
-			Repo        string `json:"repo"`
-			Number      int    `json:"number"`
-			RunID       int64  `json:"run_id"`
-			CompletedAt string `json:"completed_at"`
+			Repo      string `json:"repo"`
+			Number    int    `json:"number"`
+			CommentID int64  `json:"comment_id"`
+			Since     string `json:"since"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
 		t.Fatalf("decode event payload: %v", err)
 	}
-	if payload.ID != event.ID || payload.Seq != event.Seq || payload.Type != "issue.deployed" || payload.Actor != event.Actor || payload.Notify {
-		t.Fatalf("payload event = %#v, want id=%d seq=%d type=issue.deployed actor=%#v notify=false", payload.Event, event.ID, event.Seq, event.Actor)
+	if payload.ID != event.ID || payload.Seq != event.Seq || payload.Type != "issue.pull_request_closed" || payload.Actor != event.Actor || payload.Notify {
+		t.Fatalf("payload event = %#v, want id=%d seq=%d type=issue.pull_request_closed actor=%#v notify=false", payload.Event, event.ID, event.Seq, event.Actor)
 	}
-	if payload.Payload.Repo != "acme/widgets" || payload.Payload.Number != 501 || payload.Payload.RunID != 900 || payload.Payload.CompletedAt != "2024-01-01T02:10:00Z" {
-		t.Fatalf("event payload = %+v, want acme/widgets#501 shipped by run 900 at 2024-01-01T02:10:00Z", payload.Payload)
+	if payload.Payload.Repo != "acme/widgets" || payload.Payload.Number != 501 || payload.Payload.CommentID != 900 || payload.Payload.Since != "2024-01-01T02:10:00Z" {
+		t.Fatalf("event payload = %+v, want acme/widgets#501 with comment 900 and since 2024-01-01T02:10:00Z", payload.Payload)
 	}
 }
 

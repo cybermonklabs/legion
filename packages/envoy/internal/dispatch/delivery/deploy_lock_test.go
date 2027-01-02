@@ -90,14 +90,7 @@ func routeDeploy(program string, commit int) model.Deploy {
 func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	issue := seedLiveCheck(t, ctx, pool, 900, "")
-	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
-		t.Fatal(err)
-	}
-	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
 	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	finishesWithoutWaiting(t, holder, pool, "the route's deploy write", func(writer *store.Pool) error {
@@ -107,22 +100,15 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 		}
 		return err
 	})
-	finishesWithoutWaiting(t, holder, pool, "the delivery timeline's deploy write", func(writer *store.Pool) error {
-		recorded, err := RecordProductionDeploys(ctx, writer, events.NewBroker(), settings)
-		if err == nil && recorded != 1 {
-			err = fmt.Errorf("recorded %d deploys, want 1", recorded)
-		}
-		return err
-	})
 	var owed int
-	if err := pool.QueryRow(ctx, `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 2 {
-		t.Fatalf("%d deploys owe their events, %v: want both new deploys", owed, err)
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("%d deploys owe their events, %v: want the new deploy", owed, err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if appended, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil || appended != 2 {
-		t.Fatalf("the fan-out appended %d events, %v: want one for each deploy", appended, err)
+	if appended, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil || appended != 1 {
+		t.Fatalf("the fan-out appended %d events, %v: want one for the deploy", appended, err)
 	}
 }
 

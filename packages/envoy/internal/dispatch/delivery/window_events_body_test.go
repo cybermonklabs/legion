@@ -107,7 +107,7 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	route := func(step string) {
 		t.Helper()
 		for _, envelope := range envelopes {
-			if _, err := in.route(ctx, nil, envelope); err != nil {
+			if err := in.route(ctx, envelope); err != nil {
 				t.Fatalf("%s: route %s: %v", step, envelope.SourceEventID, err)
 			}
 		}
@@ -154,7 +154,7 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 		Topic: contracts.GithubTopicPrefix + "acme.widgets.pr.8", GithubEvent: "pull_request",
 		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "pull_request",
 			Action: "synchronize", Delivery: "delivery-marker", Repository: "acme/widgets", Number: "8", HeadSha: "head-8"}}
-	if _, err := in.route(ctx, nil, marker); err != nil {
+	if err := in.route(ctx, marker); err != nil {
 		t.Fatalf("route the marker: %v", err)
 	}
 	var facts int
@@ -215,7 +215,7 @@ func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 				if got := marker.GithubBodyOmitted.HeadSha; got != head {
 					t.Errorf("the marker names head %q, want %q", got, head)
 				}
-				if _, err := in.route(t.Context(), nil, &marker); err != nil {
+				if err := in.route(t.Context(), &marker); err != nil {
 					t.Fatalf("route the marker: %v", err)
 				}
 				var moved string
@@ -240,11 +240,11 @@ func TestAMalformedBodyReturnsItsWindowSourceWithoutParking(t *testing.T) {
 	envelope := &contracts.Envelope{EventID: "delivery-bad-labels", Source: "github", SourceEventID: "delivery-bad-labels",
 		Topic: contracts.GithubTopicPrefix + "acme.widgets.pr.7", GithubEvent: "pull_request",
 		GithubBody: `{"action":"labeled","number":7,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":7,"labels":"bug"}}`}
-	handled, failures := in.route(ctx, nil, envelope)
+	failures := in.route(ctx, envelope)
 	err := joined(failures)
 	var window *windowDeliveryError
-	if handled || !errors.Is(err, errWindowMalformed) || !errors.As(err, &window) {
-		t.Fatalf("route of a body whose view does not decode = %t, %v; want not handled and its malformed source", handled, err)
+	if !errors.Is(err, errWindowMalformed) || !errors.As(err, &window) {
+		t.Fatalf("route of a body whose view does not decode = %v; want its malformed source", err)
 	}
 	if window.source.repo != "acme/widgets" || window.source.number != 7 {
 		t.Fatalf("the malformed body returned source %+v, want acme/widgets#7", window.source)
@@ -266,7 +266,7 @@ func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	tuning.headWriteMaxDeliveries = 1
 	gate, message := storetest.NewStatementGate(), clocktest.New(time.Now())
 	in := newIntake(tuning, client, storetest.Traced(t, pool, gate, nil), deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+		events.NewBroker(), NewAttributor())
 	in.windowRepos, in.clock = []string{deliveryRepo}, message
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return writesWindowFacts.MatchString(data.SQL) }, func(ctx context.Context, _ *pgx.Conn) {
 		message.Advance(tuning.messageTimeout)

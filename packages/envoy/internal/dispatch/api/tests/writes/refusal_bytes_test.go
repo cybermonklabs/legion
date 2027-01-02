@@ -646,12 +646,6 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 		t.Errorf("the kept SOURCE_ACCESS was answered %q, then %q", first.Body, again.Body)
 	}
 	rows.RecordChanged(t, upstreamTextReplaced, "v1/kept-source-sync-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
-	rows.RecordChanged(t, upstreamTextReplaced, "v2/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
-			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
-			"production_job_names":    []string{"widgets-release / widgets-release"},
-			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
-		}, "alice"))
 }
 
 func apiCheckRunRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
@@ -946,19 +940,16 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 		{"legion-daemon-get", http.MethodGet, "/projects/NOPE/legion/daemon", "PROJECT_NOT_FOUND", 404, nil},
 		{"legion-daemon-put", http.MethodPut, "/projects/GOLD/legion/daemon", "LEGION_SETTING_INPUT", 400, map[string]any{"state_url": "not-a-url"}},
 		{"legion-daemon-delete", http.MethodDelete, "/projects/GOLD/legion/daemon", "NOT_FOUND", 404, nil},
-		{"delivery-settings-put", http.MethodPut, "/settings/delivery", "DELIVERY_SETTINGS_INPUT", 400, map[string]any{
-			"deploy_repo": "example-org/example-repo", "deploy_workflow_path": "deploy.yml", "pr_checks_workflow_path": "checks.yml",
-		}},
 	} {
 		rows.Record(t, "v2/infra979/"+row.name, row.code, row.status, apitest.DispatchRequest(t, handler, row.method, "/api/v2"+row.path, row.body, "alice"))
 	}
-	apitest.SeedExec(t, database, "unreadable delivery settings", `alter table delivery_settings rename to refusal_unreadable_settings`)
-	rows.Record(t, "v2/infra979/delivery-settings-get", "INTERNAL", 500, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice"))
+	apitest.SeedExec(t, database, "unreadable Legion daemons", `alter table legion_settings rename to refusal_unreadable_settings`)
+	rows.Record(t, "v2/infra979/legion-daemon-unreadable", "INTERNAL", 500, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/GOLD/legion/daemon", nil, "alice"))
 }
 
 func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler) {
 	t.Helper()
-	const settings = "/api/v2/settings/delivery"
+	const settings = "/api/v2/projects/GOLD/legion/daemon"
 	send := func(method, target string, body io.Reader, headers ...string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, target, body)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -979,14 +970,14 @@ func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http
 	rows.Record(t, "v2/infra979/going-run-not-found", "GOING_REQUEST_NOT_FOUND", 404, send(http.MethodPut, settings, empty(), contracts.GoingRunHeader, "no-run"))
 	rows.Record(t, "v2/infra979/json-content-type", "JSON_CONTENT_TYPE", 415, send(http.MethodPut, settings, empty(), "Content-Type", "text/plain"))
 	rows.Record(t, "v2/infra979/invalid-json", "INVALID_JSON", 400, send(http.MethodPut, settings, strings.NewReader("{")))
-	oversized := `{"deploy_repo":"` + strings.Repeat("a", int(core.MaxJSONRequestBytesForTest)) + `"}`
+	oversized := `{"state_url":"` + strings.Repeat("a", int(core.MaxJSONRequestBytesForTest)) + `"}`
 	rows.Record(t, "v2/infra979/request-too-large", "REQUEST_TOO_LARGE", 413, send(http.MethodPut, settings, strings.NewReader(oversized)))
-	rows.Record(t, "v2/infra979/nul-in-body", "NUL_CHARACTER", 400, send(http.MethodPut, settings, strings.NewReader(`{"deploy_repo":"a\u0000b"}`)))
+	rows.Record(t, "v2/infra979/nul-in-body", "NUL_CHARACTER", 400, send(http.MethodPut, settings, strings.NewReader(`{"state_url":"a\u0000b"}`)))
 }
 
 func apiINFRA979TokenRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	const settings = "/api/v2/settings/delivery"
+	const settings = "/api/v2/projects/GOLD/legion/daemon"
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{Store: database})
 	const results, machine = "infra979-results-token", "infra979-machine-token"
 	rig.Broker.Says(results, apitest.ResultsOnlyToken(rig.Caller.Jkt, apitest.ResultsTokenProject))

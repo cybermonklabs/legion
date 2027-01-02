@@ -35,7 +35,7 @@ func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOve
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	intake := newIntake(tuningFor(t), client, second.Pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
+		NewAttributor())
 	t.Cleanup(func() { intake.stop(testwait.Context(t)) })
 	return &takeOverAttempt{intake: intake, client: client}
 }
@@ -46,7 +46,6 @@ func TestTwoProcessesPollingOneDurableNeverBothBindIt(t *testing.T) {
 	t.Parallel()
 	t.Run("back to back", func(t *testing.T) {
 		pool, ctx := deliveryTestPool(t)
-		seedDeliverySettings(t, ctx, pool)
 		natsURL := testnats.URL(t)
 		publisher := intakeTestClient(t)
 		first, second := newTakeOverProcess(t, pool, natsURL), newTakeOverProcess(t, pool, natsURL)
@@ -59,7 +58,6 @@ func TestTwoProcessesPollingOneDurableNeverBothBindIt(t *testing.T) {
 
 	t.Run("at once", func(t *testing.T) {
 		pool, ctx := deliveryTestPool(t)
-		seedDeliverySettings(t, ctx, pool)
 		natsURL := testnats.URL(t)
 		publisher := intakeTestClient(t)
 		first, second := newTakeOverProcess(t, pool, natsURL), newTakeOverProcess(t, pool, natsURL)
@@ -100,7 +98,6 @@ func requireOneBinder(t *testing.T, publisher *envoybustest.Client, first, secon
 func TestADurableLookupAfterHoldLossEndsBeforeTheConnectionReturns(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	intakeTestClient(t)
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	process := newTakeOverProcess(t, pool, proxy.URL())
@@ -158,7 +155,6 @@ func TestADurableLookupAfterHoldLossEndsBeforeTheConnectionReturns(t *testing.T)
 func TestATakeOverReadMadeWhileDisconnectedReleasesItsConsumerLease(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
 		"$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable)
@@ -224,7 +220,6 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
 		"$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable)
@@ -277,8 +272,7 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 func TestAHolderThatStopsIsReplacedWithinTheBoundTheCodeStates(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -319,8 +313,7 @@ func TestAHolderThatStopsIsReplacedWithinTheBoundTheCodeStates(t *testing.T) {
 func TestATakeOverWhoseCreateNeverLandsGivesItsSubscriptionUp(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 

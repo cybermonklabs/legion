@@ -172,10 +172,10 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 		t.Fatal(err)
 	}
 	edited := first.Add(time.Second)
-	intake := newIntake(tuningFor(t), nil, r.pool, nil, r.github, nil, nil, a)
+	intake := newIntake(tuningFor(t), nil, r.pool, nil, r.github, nil, a)
 	fake.mu.Lock()
 	fake.beforeREST = func() {
-		if _, err := intake.recordPullRequestHead(ctx, map[string]string{
+		if err := intake.recordPullRequestHead(ctx, map[string]string{
 			"kind": "pr", "action": "edited", "state": "open", "merged": "false", "repo": repo,
 			"number": strconv.Itoa(number), "title": "fix: see LINK-1", "body": "Dispatch: LINK-1",
 			"head_ref": "branch-20", "head_repo": repo, "head_sha": "head-20", "base_ref": "main",

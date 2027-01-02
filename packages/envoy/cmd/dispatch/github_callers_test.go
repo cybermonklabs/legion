@@ -52,15 +52,11 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// Include CommitOnBranch when tracing GitHub reads: deploy attribution uses it to compare
-// a deploy commit with a pull request's merge commit.
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	cieventstest.ServeForTest(t, database.Pool)
-	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
-		update delivery_settings set population_authors = array['octocat'];
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into project_repository_ids (project, repo, repository_id) values ('CALL', 'acme/deploy', 4242);
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -80,7 +76,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		coreReset:      time.Now().Add(time.Hour).Unix(),
 		coreResetReady: make(chan struct{}),
 	}
-	var answered, requests, checkRunListings, workflowReads atomic.Int64
+	var answered, requests, checkRunListings atomic.Int64
 	var repair ciRepairCensus
 	var pathsMu sync.Mutex
 	paths := map[string]int{}
@@ -93,10 +89,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		requests.Add(1)
 		if r.URL.Path != "/rate_limit" {
 			answered.Add(1)
-		}
-		workflow, single := strings.CutPrefix(r.URL.EscapedPath(), "/repos/acme/deploy/actions/workflows/")
-		if r.Method == http.MethodGet && single && !strings.Contains(workflow, "/") {
-			workflowReads.Add(1)
 		}
 		pathsMu.Lock()
 		paths[r.URL.Path]++
@@ -369,13 +361,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"proxy", "the GitHub proxy, GET /api/github/rest/*", "proxy", func(t *testing.T) {
 			call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 		}},
-		{"api", "the delivery settings save and its GitHub access check and workflow reads", "api", func(t *testing.T) {
-			before := workflowReads.Load()
-			call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
-				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
-				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
-			if read := workflowReads.Load() - before; read != 2 {
-				t.Errorf("the delivery settings save read %d workflows, want two", read)
+		{"api", "the architecture source save and its GitHub access check and branch read", "api", func(t *testing.T) {
+			before := sentTo(serverBranchReadPath)
+			call(t, http.MethodPut, "/api/v2/projects/CALL/architecture-sources/acme/source", `{"branch":"main"}`, http.StatusOK)
+			if read := sentTo(serverBranchReadPath) - before; read != 1 {
+				t.Errorf("the architecture source save read its branch %d times, want once", read)
 			}
 		}},
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
@@ -514,13 +504,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					Run(ctx, reconcileLeases)
 			})
 		}},
-		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass, with no delivery settings row (delivery.ProjectAppCoverage)", delivery.AppCoverageCaller, func(t *testing.T) {
+		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass (delivery.ProjectAppCoverage)", delivery.AppCoverageCaller, func(t *testing.T) {
 			coverageDatabase := storetest.Open(t)
 			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
 				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
 				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
 			}
-			if err := delivery.RecordReconcileProgress(t.Context(), coverageDatabase.Pool, "repository-identities", "~", time.Now()); err != nil {
+			if _, err := coverageDatabase.Pool.Exec(t.Context(), `insert into repository_identity_cursor (repository) values ('~')`); err != nil {
 				t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
 			}
 			coverageCallers, err := coverageDatabase.Pool.Leases()

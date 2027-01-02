@@ -9,14 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const needsHooks = "this test sets a hook of the delivery package: run it with -tags testhooks"
@@ -75,11 +71,6 @@ func setRetrying(t testing.TB, _ *intakeTuning, _ *func(*heldDurable, time.Durat
 	t.Fatal(needsHooks)
 }
 
-func setSettingsWaiting(t testing.TB, _ *intakeTuning, _ *func(bool)) {
-	t.Helper()
-	t.Fatal(needsHooks)
-}
-
 func setBeforeHandBackPublish(t testing.TB, _ *intakeDelivery, _ *func()) {
 	t.Helper()
 	t.Fatal(needsHooks)
@@ -121,8 +112,6 @@ func hearRetries(*intakeTuning, func(*heldDurable, time.Duration)) { panic(needs
 
 func copyHooks(_, _ *intakeTuning) {}
 
-func UpsertPullRequest(context.Context, *store.Pool, DeliveryPullRequest) error { return errNeedsTag }
-
 func RecordWindowEnvelope(context.Context, *store.Pool, []string, string) (bool, error) {
 	return false, errNeedsTag
 }
@@ -136,34 +125,3 @@ func CaughtUpWindowEventFeed() WindowEventFeed { panic(errNeedsTag) }
 func RefreshRepositoryBranches(context.Context, *store.Pool, *events.Broker, *githubapp.Client) error {
 	return errNeedsTag
 }
-
-type SessionGroup struct {
-	ID        string
-	Name      string
-	Sessions  []string
-	UpdatedBy model.Actor
-	UpdatedAt time.Time
-}
-
-type SessionGroupUpdate struct {
-	Name        *string
-	Add, Remove []string
-}
-
-func CreateSessionGroup(context.Context, pgx.Tx, string, []string, model.Actor) (SessionGroup, error) {
-	return SessionGroup{}, errNeedsTag
-}
-
-func UpdateSessionGroup(context.Context, pgx.Tx, string, SessionGroupUpdate, model.Actor) (SessionGroup, error) {
-	return SessionGroup{}, errNeedsTag
-}
-
-func DeleteSessionGroup(context.Context, pgx.Tx, string) error { return errNeedsTag }
-
-func getSessionGroup(context.Context, store.Queryer, string) (SessionGroup, error) {
-	return SessionGroup{}, errNeedsTag
-}
-
-func lockSessionGroups(context.Context, pgx.Tx) error { return errNeedsTag }
-
-func queueLockChanges(*pgx.Batch, *advisorystore.Batch) { panic(errNeedsTag) }

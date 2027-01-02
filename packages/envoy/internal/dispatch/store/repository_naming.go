@@ -55,10 +55,6 @@ var (
 			held: "naming_head.issue_key is not null and naming_head.read_via is not null",
 		},
 		repositoryLink{
-			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
-			held: "naming_delivery.issue_key is not null",
-		},
-		repositoryLink{
 			rows: "public.pull_request_closes naming_close", project: issueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
 			held: `naming_close.closed_at is null and naming_close.dropped_at is null
 			and (exists (select from public.pull_request_heads naming_head where naming_head.repo = naming_close.repo and naming_head.number = naming_close.number)

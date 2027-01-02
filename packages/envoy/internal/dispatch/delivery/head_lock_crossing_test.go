@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -262,19 +259,10 @@ func TestAPushAndTheCIOfItsOldHeadDoNotDeadlock(t *testing.T) {
 	}
 }
 
-func seedOwedDeploy(t *testing.T, ctx context.Context, pool *store.Pool, settings DeliverySettings, pullRequest int) {
+func seedOwedDeploy(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
-		t.Fatalf("record the first deploy = %d, %v, want 1", recorded, err)
-	}
-	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := pool.Exec(ctx, `update delivery_runs set pr_number = $1 where run_id = 200`, pullRequest); err != nil {
-		t.Fatalf("name the pull request on the run: %v", err)
-	}
-	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
-		t.Fatalf("record the owed deploy = %d, %v, want 1", recorded, err)
+	if _, created, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil || !created {
+		t.Fatalf("record the owed deploy = %t, %v, want it recorded", created, err)
 	}
 }
 
@@ -301,13 +289,12 @@ func TestADeployFanOutAndAHeadsIssueMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const number = 142
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	from := seedLiveCheck(t, ctx, pool, 42, "")
 	to := seedGadgetsIssue(t, ctx, pool, 43)
 	if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, from, formerH0, formerHeadsAt(0))); err != nil {
 		t.Fatalf("seed the head: %v", err)
 	}
-	seedOwedDeploy(t, ctx, pool, settings, number)
+	seedOwedDeploy(t, ctx, pool)
 
 	var appended int
 	runCrossing(t, pool,
@@ -332,9 +319,8 @@ func TestADeployFanOutAndAHeadsIssueMoveDoNotDeadlock(t *testing.T) {
 func TestTwoFanOutsOfOneDeployAppendItsEventsOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	issue := seedLiveCheck(t, ctx, pool, 44, "")
-	seedOwedDeploy(t, ctx, pool, settings, 144)
+	seedOwedDeploy(t, ctx, pool)
 
 	var first, second int
 	runCrossing(t, pool,
@@ -361,8 +347,7 @@ func TestAFirstHeadTakesItsIssuesOwnerBeforeItsLinkReadRow(t *testing.T) {
 	rig.intake.pool = one
 	done := make(chan error, 1)
 	go func() {
-		_, err := rig.intake.handlePullRequestEnvelope(rig.ctx, nil, payload)
-		done <- err
+		done <- rig.intake.handlePullRequestEnvelope(rig.ctx, payload)
 	}()
 	if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, done); ended {
 		t.Fatalf("the first head was written (%v) while its issue's owner lock was held", err)
@@ -471,8 +456,7 @@ func TestALinkWriteAndAHeadWriteDoNotDeadlock(t *testing.T) {
 		payload := withTestIDs(envelopePayload(t, rig.webhook(deliveryRepo, number, opened(formerH0, formerHeadsAt(0)))), deliveryRepo, number)
 		crossWithLinkWrite(t, rig.ctx, rig.pool, number, rig.issue, crossingWriter{name: "the first head write", run: func(ctx context.Context, pool *store.Pool) error {
 			rig.intake.pool = pool
-			_, err := rig.intake.handlePullRequestEnvelope(ctx, nil, payload)
-			return err
+			return rig.intake.handlePullRequestEnvelope(ctx, payload)
 		}})
 		if got := readHead(t, rig.ctx, rig.pool, deliveryRepo, number); got.IssueKey != nil || got.CheckedAt != nil {
 			t.Errorf("the write that the link overtook left the head credited to %q and read at %v, want it uncredited and unread",
@@ -667,11 +651,10 @@ func TestADeployFanOutAndADropOfItsHeadDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const number = 152
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	checked := seedLiveCheck(t, ctx, pool, 52, "")
 	kept := seedHeadIssue(t, ctx, pool, 53)
 	storeForkHeadBesideItsParents(t, ctx, pool, number, kept, checked)
-	seedOwedDeploy(t, ctx, pool, settings, number)
+	seedOwedDeploy(t, ctx, pool)
 
 	var appended int
 	runCrossing(t, pool,
@@ -724,105 +707,6 @@ func TestAFanOutPassesOverADeployAnotherWriterHolds(t *testing.T) {
 	}
 	if got := deployEventsOf(t, ctx, pool)[issue]; got != 2 {
 		t.Errorf("%s holds %d deploy.recorded events, want one for each deploy", issue, got)
-	}
-}
-
-func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing.T) {
-	t.Parallel()
-	const (
-		number = 155
-		runID  = int64(100)
-	)
-	pool, _ := deliveryTestPool(t)
-	ctx := testwait.Context(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-	from, to := seedHeadIssue(t, ctx, pool, 55), seedGadgetsIssue(t, ctx, pool, 56)
-	deployed := fmt.Sprintf("%040d", runID)
-	if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, from, deployed, formerHeadsAt(0))); err != nil {
-		t.Fatalf("seed the head: %v", err)
-	}
-	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, runID, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-	passAt := base.Add(2 * time.Hour)
-	group := mergebot.Group{
-		Repo: deliveryRepo, ID: uuid.New(), PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt), BaseSHA: formerH2,
-		Mode:    mergebot.ModeStage,
-		LeftOut: []mergebot.LeftOut{{Number: number, Head: deployed, Reason: mergebot.LeftOutFromFork}},
-	}
-
-	hold := &statementHold{}
-	recorderPool, recorderPID := crossingPool(t, pool, hold, endsTheCycle)
-	moverPool, moverPID := crossingPool(t, pool, nil, leavesTheCycle)
-	botPool, botPID := crossingPool(t, pool, nil, leavesTheCycle)
-	reached, release := hold.arm(statementWith("public.owner_lock("))
-	defer release()
-	recorded, moved, grouped := make(chan error, 1), make(chan error, 1), make(chan error, 1)
-	go func() {
-		n, err := RecordProductionDeploys(ctx, recorderPool, events.NewBroker(), settings)
-		if err == nil && n != 1 {
-			err = fmt.Errorf("recorded %d deploys, want 1", n)
-		}
-		recorded <- err
-	}()
-	testwait.UntilBeforeAnswer(t, "the deploy recorder to reach its projects' owner lock", "the deploy recorder", recorded, func() (uint32, bool) {
-		select {
-		case pid := <-reached:
-			return pid, true
-		default:
-			return 0, false
-		}
-	})
-
-	database := &store.Store{Pool: pool}
-	go func() {
-		moved <- UpsertPullRequestHead(ctx, moverPool, events.NewBroker(), crossingHead(deliveryRepo, number, to, deployed, formerHeadsAt(20)))
-	}()
-	moveErr, moveEnded := storetest.WaitForQueuedBehindBackend(t, database, recorderPID, moverPID, moved)
-	go func() {
-		stored, err := RecordMergeBotGroup(ctx, botPool, group)
-		if err == nil && !stored {
-			err = errors.New("the group was not recorded")
-		}
-		grouped <- err
-	}()
-	groupErr, groupEnded := storetest.WaitForQueuedBehindBackend(t, database, moverPID, botPID, grouped)
-	t.Logf("the head's issue move queued behind the deploy recorder: %t; the merge bot's group queued behind the move: %t", !moveEnded, !groupEnded)
-
-	release()
-	recordErr := testwait.Receive(t, "the deploy recorder to end", recorded)
-	if !moveEnded {
-		moveErr = testwait.Receive(t, "the head's issue move to end", moved)
-	}
-	if !groupEnded {
-		groupErr = testwait.Receive(t, "the merge bot's group to end", grouped)
-	}
-	requireNotDeadlocked(t, "the deploy recorder", recordErr)
-	requireNotDeadlocked(t, "the head's issue move", moveErr)
-	requireNotDeadlocked(t, "the merge bot's group", groupErr)
-	if recordErr != nil || moveErr != nil || groupErr != nil {
-		t.FailNow()
-	}
-
-	var credited string
-	var deploys, written, groups, departures int
-	if err := pool.QueryRow(ctx, `select
-			(select issue_key from pull_request_heads where repo = $1 and number = $2),
-			(select count(*) from deploys where source = 'delivery_run' and run_id = $3),
-			(select count(*) from events where project_key = $4 and type = $5),
-			(select count(*) from events where project_key = $4 and type = $6),
-			(select count(*) from merge_bot_staging_left where repo = $1 and number = $2)`,
-		deliveryRepo, number, runID, deliveryProject, model.DeployWritten.Type(), model.GroupRecordedEventType).
-		Scan(&credited, &deploys, &written, &groups, &departures); err != nil {
-		t.Fatalf("read what the crossing committed: %v", err)
-	}
-	if credited != to {
-		t.Errorf("the head is credited to %q, want %s", credited, to)
-	}
-	if deploys != 1 || written != 1 {
-		t.Errorf("the recorder left %d deploys and %d %s events, want 1 of each", deploys, written, model.DeployWritten.Type())
-	}
-	if groups != 1 || departures != 1 {
-		t.Errorf("the merge bot left %d group events and %d departures, want 1 of each", groups, departures)
 	}
 }
 
@@ -1028,69 +912,4 @@ func TestASettledClosedHeadNeedsNoOwnerLockOrExtraStatement(t *testing.T) {
 	if got := finalizedPayloads(t, ctx, pool, issue); len(got) != 1 {
 		t.Errorf("the repeat left %d finalized events, want one", len(got))
 	}
-}
-
-func TestAStoredFinalizationAndACitedLinkWriterDoNotDeadlock(t *testing.T) {
-	t.Parallel()
-	m := newEveryMove(t)
-	claimMarkExec(t, m.pool, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/gadgets', 'main', 'base', '{}', now()) on conflict (repo) do update set default_branch = 'main'`)
-	const number = 2391
-	const cited = "https://github.com/acme/gadgets/issues/8391"
-	pull := &firstSourcePull{title: "Work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Work"}}
-	m.merge(number, pull)
-	m.link(m.issues.own, firstSourceURL(number))
-	dependent := seedGadgetsIssue(t, m.ctx, m.pool, 8392)
-	claimMarkExec(t, m.pool, `insert into issue_links (issue_key, target_key, kind) values ($1, $2, 'blocked_by')`,
-		dependent, m.issues.own)
-	claimMarkExec(t, m.pool, `update delivery_pull_requests
-		set attribution_cited_issues = array[$2::text], attribution_checked_at = null where number = $1`, number, cited)
-	hold := &statementHold{}
-	writer, writerPID := crossingPool(t, m.pool, hold, endsTheCycle)
-	requests := 0
-	reached, release := hold.arm(func(sql string, _ []any) bool {
-		if !strings.Contains(sql, "public.owner_lock(") {
-			return false
-		}
-		requests++
-		return requests == 2
-	})
-	defer release()
-	done := make(chan error, 1)
-	go func() {
-		_, err := NewAttributor().AttributePullRequests(m.ctx, writer, m.broker, AttributionResolveBatch)
-		done <- err
-	}()
-	early := testwait.UntilBeforeAnswer(t, "the stored pass's second owner request or its end", "the stored pass", done,
-		func() (bool, bool) {
-			select {
-			case <-reached:
-				return false, true
-			default:
-			}
-			select {
-			case err := <-done:
-				done <- err
-				return true, true
-			default:
-				return false, false
-			}
-		})
-	if early {
-		if err := testwait.Receive(t, "the stored pass", done); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		other, otherPID := crossingPool(t, m.pool, nil, leavesTheCycle)
-		linked := make(chan error, 1)
-		go func() { linked <- writeIssueLinkInPatchOrder(m.ctx, other, dependent, cited) }()
-		linkErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: m.pool}, writerPID, otherPID, linked)
-		release()
-		requireNotDeadlocked(t, "the stored finalization", testwait.Receive(t, "the stored pass", done))
-		if !ended {
-			linkErr = testwait.Receive(t, "the cited link writer", linked)
-		}
-		requireNotDeadlocked(t, "the cited link writer", linkErr)
-	}
-	m.credited(number, "the stored finalization", m.issues.own)
 }

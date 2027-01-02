@@ -50,16 +50,9 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	}
 }
 
-func keepKeysOutOfTheDeliveryLog(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `alter table delivery_runs disable trigger delivery_runs_changed`)
-	changeRow(t, database, `alter table delivery_run_jobs disable trigger delivery_run_jobs_changed`)
-}
-
 func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
-	keepKeysOutOfTheDeliveryLog(t, database)
+	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_window_files", "branch_commits")
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -68,18 +61,14 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	plant(t, database, "repo_projects", map[string]any{"repo": "org/owned", "project": "ALPHA"})
 	plant(t, database, "pull_request_heads", map[string]any{"repo": "Org/Owned", "number": 7, "issue_key": "BETA-1", "state": "open"})
 	plant(t, database, "pull_request_window_files", map[string]any{"repo": "org/owned", "number": 7})
-	plant(t, database, "delivery_runs", map[string]any{"repo": "org/owned", "run_id": 3, "pr_number": 7, "kind": "deploy"})
-	plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/owned", "run_id": 3, "name": "build"})
 	for sha := range 300 {
 		plant(t, database, "branch_commits", map[string]any{"repo": "org/owned", "branch": "main", "sha": fmt.Sprint(sha)})
 	}
 	plant(t, database, "branch_commits", map[string]any{"repo": "org/nobodys", "branch": "main", "sha": "a"})
-	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
+	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_files", "branch_commits")
 	wantBelongings(t, database, classes, map[string]string{
 		"pull_request_heads where number = 7":        "ALPHA - - BETA false {}",
 		"pull_request_window_files where number = 7": "ALPHA - - BETA false {}",
-		"delivery_runs where run_id = 3":             "ALPHA - - BETA false {}",
-		"delivery_run_jobs where run_id = 3":         "ALPHA - - BETA false {}",
 		"branch_commits where sha = '299'":           "ALPHA - -",
 		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
 	})
@@ -92,7 +81,6 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"pull_request_heads where number = 7":        "BETA - - BETA false {}",
 		"pull_request_window_files where number = 7": "BETA - - BETA false {}",
-		"delivery_run_jobs where run_id = 3":         "BETA - - BETA false {}",
 		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
 	})
 	var left int
@@ -112,8 +100,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 
 func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_reviews", "delivery_runs", "delivery_run_jobs")
-	keepKeysOutOfTheDeliveryLog(t, database)
+	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_reviews")
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -123,13 +110,10 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	for _, number := range []int{1, 2} {
 		plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": number, "state": "open"})
 		plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": number, "state": "APPROVED"})
-		plant(t, database, "delivery_runs", map[string]any{"repo": "org/repo", "run_id": number, "pr_number": number, "kind": "deploy"})
-		plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/repo", "run_id": number})
 	}
-	keyRows(t, database, classes, "pull_request_heads", "pull_request_reviews", "delivery_runs", "delivery_run_jobs")
+	keyRows(t, database, classes, "pull_request_heads", "pull_request_reviews")
 	wantBelongings(t, database, classes, map[string]string{
 		"pull_request_reviews where number = 1": "ALPHA - -  false {}",
-		"delivery_run_jobs where run_id = 1":    "ALPHA - -  false {}",
 	})
 
 	refused := errors.New("the write that moved the pull request failed")
@@ -153,11 +137,42 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"pull_request_reviews where number = 1": "ALPHA - - BETA false {}",
-		"delivery_runs where run_id = 1":        "ALPHA - - BETA false {}",
-		"delivery_run_jobs where run_id = 1":    "ALPHA - - BETA false {}",
 		"pull_request_reviews where number = 2": "ALPHA - -  false {}",
-		"delivery_run_jobs where run_id = 2":    "ALPHA - -  false {}",
 	})
+}
+
+// TestAStoredDeployOfADeliveryRunIsForReadersOfEveryProject: nothing says any more which project's pull request such a
+// deploy shipped. Every other deploy follows the project of its repository.
+func TestAStoredDeployOfADeliveryRunIsForReadersOfEveryProject(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "deploys")
+	seedContentProjects(t, database)
+	changeRow(t, database, `insert into repo_projects (repo, project, created_by) values ('acme/widgets', 'SEEDA', '{"kind":"user","id":"alice"}')`)
+	policy, err := rowSecurityPolicySQL(classes, "deploys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, policy+`grant select on deploys to dispatch_app`)
+	for program, source := range map[string]string{"delivery": "delivery_run", "web": "route"} {
+		plant(t, database, "deploys", map[string]any{"repo": "acme/widgets", "program": program, "source": source, "commit_sha": strings.Repeat("a", 40)})
+	}
+	keyRows(t, database, classes, "deploys")
+	wantBelongings(t, database, classes, map[string]string{
+		"deploys where program = 'delivery'": "SEEDA - - * false {}",
+		"deploys where program = 'web'":      "SEEDA - -  false {}",
+	})
+	changeRow(t, database, `update projects set visibility = 'private', owner = 'carol@example.com' where key = 'SEEDB'`)
+	for sees, want := range map[string]string{"SEEDB": "", "SEEDA": "web", "SEEDA,SEEDB,*": "delivery web"} {
+		readAsTextSearcher(t, database, Viewer{Person: "carol", Open: true}, func(tx pgx.Tx) {
+			var read string
+			if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', $1, true)`, sees); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.QueryRow(t.Context(), `select coalesce(string_agg(program, ' ' order by program), '') from deploys`).Scan(&read); err != nil || read != want {
+				t.Errorf("a full member who sees %s reads the deploys %q (%v), want %q", sees, read, err, want)
+			}
+		})
+	}
 }
 
 func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {

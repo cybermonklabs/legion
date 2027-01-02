@@ -25,8 +25,8 @@ import (
 // HeldRepositoryID is GitHub's id of the head repository a pull request held to its head
 // repository is attributed by (pullIdentity.storedHeldID: a parent's pull request read through the
 // fork its head is in), and 0 for every other pull request and where the read named no id of the
-// head. The write stores it as held_repository_id, null for 0, and the pass over stored rows holds
-// the pull request by it in place of PullRepositoryID (attributionRowColumns).
+// head. The write stores it as held_repository_id, null for 0, and it holds the pull request in
+// place of PullRepositoryID.
 type PullRequestHead struct {
 	Repo                     string
 	Number                   int
@@ -435,6 +435,21 @@ func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) erro
 func markPullRequestWriter(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
 	_, err := tx.Exec(ctx, store.PullRequestWritersMark, repos, numbers)
 	return err
+}
+
+var lockItemSources = `
+	select public.lock_unfound_item_sources($1::text[], $2::bigint[], $3::text[],
+		array(select ` + store.GitHubItemNamed("cited.url") + ` from unnest($4::text[]) cited(url) where ` + store.GitHubItemOfLink("cited.url") + ` is not null))`
+
+func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numbers []int, storing ...itemSources) error {
+	keys, cited := []string{}, []string{}
+	for _, sources := range storing {
+		keys, cited = append(keys, sources.keys...), append(cited, sources.cited...)
+	}
+	if _, err := tx.Exec(ctx, lockItemSources, repos, numbers, keys, cited); err != nil {
+		return fmt.Errorf("lock the issues and links that %d pull requests name before they are stored: %w", len(numbers), err)
+	}
+	return nil
 }
 
 func shareHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {

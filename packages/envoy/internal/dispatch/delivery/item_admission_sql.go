@@ -37,10 +37,10 @@ func pullRequestItemNamedSQL(observed, projects string) string {
 	)`
 }
 
-func pullRequestItemObserved(repo, number, heads, deliveries string) string {
+func pullRequestItemObserved(repo, number, heads string) string {
 	return `(exists (select from public.pull_request_items i where i.repo = ` + repo + ` and i.number = ` + number + `)
 				or exists (select from ` + heads + ` h where regexp_replace(lower(h.repo), '\.git$', '') = ` + repo + ` and h.number = ` + number + `)
-				or exists (select from ` + deliveries + ` d where regexp_replace(lower(d.repo), '\.git$', '') = ` + repo + ` and d.number = ` + number + `))`
+				or exists (select from public.pull_request_item_claim_marks m where m.repo = ` + repo + ` and m.number = ` + number + ` and m.head_sha is not null))`
 }
 
 func pullRequestItemAdmissionSQL() string {
@@ -61,7 +61,7 @@ begin
 			and not exists (select from public.pull_request_item_claim_marks m where m.repo = i.repo and m.number = i.number);
 	if not found then
 		return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread,
-			` + pullRequestItemObserved("p_repo", "p_number", "public.pull_request_heads", "public.delivery_pull_requests") + `
+			` + pullRequestItemObserved("p_repo", "p_number", "public.pull_request_heads") + `
 		from public.pull_request_item_claims(p_repo, p_number) c;
 	end if;
 end $$;

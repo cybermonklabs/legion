@@ -2,20 +2,17 @@ package store_test
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A settings write notifies delivery_changes and delivery_freshness (migration 0100), which reach a
-// listener that names them, and an event insert notifies nothing. The notification sent after the
+// A record of an attempt to read GitHub notifies dispatch_github_read_attempts, which reaches a
+// listener that names it, and an event insert notifies nothing. The notification sent after the
 // writes ends what they can have notified, since Postgres delivers in the order of the commits.
 //
 // The listener runs on a clocktest.Fake that never moves, so no idle period, ping or redial of its
@@ -27,7 +24,7 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 	connected, notes, stop := make(chan struct{}, 16), make(chan note, 64), make(chan struct{})
 	listener := &pglisten.Listener{
 		Dial:     database.Pool.Listener,
-		Channels: []string{"delivery_changes", "delivery_freshness", "dispatch_events", "listener_triggers_marker"},
+		Channels: []string{"dispatch_github_read_attempts", "dispatch_events", "listener_triggers_marker"},
 		OnConnected: func() {
 			select {
 			case connected <- struct{}{}:
@@ -56,14 +53,8 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 	})
 	testwait.Receive(t, "OnConnected first connection", connected)
 
-	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"widgets-release / widgets-release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("PutSettings: %v", err)
-	}
 	for _, statement := range []string{
+		`insert into github_read_attempts (read, at, succeeded) values ('ci_reconcile', now(), true)`,
 		`insert into projects (key, name, default_assignee) values ('LIVE', 'Live', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('LIVE-1', 'LIVE', 1, 'x', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify) values ('LIVE-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{}', false)`,
@@ -87,16 +78,7 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 	if payload, notified := heard["dispatch_events"]; notified {
 		t.Fatalf("the event write notified dispatch_events with payload %q, want no notification", payload)
 	}
-	if payload, notified := heard["delivery_changes"]; !notified || payload != "" {
-		t.Fatalf("delivery_changes payload = %q (notified %t), want an empty notification", payload, notified)
-	}
-	var freshness map[string]any
-	if err := json.Unmarshal([]byte(heard["delivery_freshness"]), &freshness); err != nil {
-		t.Fatalf("delivery_freshness payload %q is not JSON: %v", heard["delivery_freshness"], err)
-	}
-	for _, key := range []string{"last_event_at", "last_reconcile_at", "last_error"} {
-		if _, ok := freshness[key]; !ok {
-			t.Fatalf("delivery_freshness payload %q lacks %q", heard["delivery_freshness"], key)
-		}
+	if payload, notified := heard["dispatch_github_read_attempts"]; payload != "ci_reconcile" {
+		t.Fatalf("dispatch_github_read_attempts payload = %q (notified %t), want the read that the row records", payload, notified)
 	}
 }

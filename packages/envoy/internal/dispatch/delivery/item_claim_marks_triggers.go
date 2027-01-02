@@ -18,6 +18,9 @@ const (
 	itemClaimDeliveryKeys = `coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
                     || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
                     || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])`
+	itemClaimDeliveryUnread = `(d.attribution_inputs_stale or d.attribution_title_keys is null or d.attribution_body_trailer_keys is null
+                or d.attribution_head_repo is null or d.attribution_title_only_keys is null or d.attribution_commit_keys is null
+                or d.attribution_commit_trailer_keys is null)`
 	itemClaimHeadWrite = `jsonb_build_object('repo', regexp_replace(lower(h.repo), '\.git$', ''), 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)`
 )
 
@@ -54,7 +57,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
         ) n`
 }
 
-func itemClaimRemovedDeliveriesSQL(removed string) string {
+func itemClaimDeliveryWritesSQL(rows string) string {
 	return `select jsonb_agg(jsonb_build_object(
             'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', array(
@@ -62,20 +65,28 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
                 from public.pull_request_item_named_keys('', d.title) ak
                 cross join lateral unnest(
                     coalesce(ak.title_keys, '{}'::text[]) || ` + itemClaimDeliveryKeys + `
+                    || case when d.issue_key is null then '{}'::text[] else array[d.issue_key] end
                 ) k(key)
                 order by k.key
             ),
             'own_cited_issues', coalesce(d.attribution_cited_issues, '{}'::text[]),
-            'own_unread', n.unread or (coalesce(cardinality(d.attribution_cited_issues), 0) > 0
-                and not exists (select from public.pull_request_items s
+            'own_unread', n.unread or d.issue_key is not null and not n.own_decided,
+            'own_words_unread', case when n.unread or d.issue_key is not null and not n.own_decided
+                or not exists (select from public.pull_request_items s
                     where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsWhole + `
-                        and coalesce(s.own_inputs->'inputs'->'CitedIssues', '[]'::jsonb) @> to_jsonb(d.attribution_cited_issues))),
-            'own_words_unread', n.unread or not exists (select from public.pull_request_items s
-                where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsWhole + `)))
-        from jsonb_populate_recordset(null::public.delivery_pull_requests, ` + removed + `) d
+                        and s.item_claims_gone_since is null and not s.own_claims_unread and s.own_words_unread is not true) then true end))
+        from ` + rows + ` d
         cross join lateral (
-            select regexp_replace(lower(d.repo), '\.git$', '') as repo,
-                ` + itemClaimDeliveryUnread + ` as unread
+            select regexp_replace(lower(d.repo), '\.git$', '') as repo, ` + itemClaimDeliveryUnread + ` as unread,
+                regexp_replace(lower(coalesce(d.attribution_head_repo, '')), '\.git$', '') = regexp_replace(lower(d.repo), '\.git$', '')
+                and exists (
+                    select from public.pull_request_item_pick(
+                        d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
+                        d.attribution_commit_keys, regexp_replace(lower(d.repo), '\.git$', ''), d.attribution_body_trailer_keys,
+                        d.attribution_commit_trailer_keys, d.attribution_title_only_keys
+                    ) p
+                    where p.issue_key = d.issue_key and p.source in ` + itemClaimOwnSources + `
+                ) as own_decided
         ) n`
 }
 
@@ -222,29 +233,23 @@ end $$;
 create or replace function public.delivery_pull_requests_item_claims() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    v_writes jsonb;
-    v_removed jsonb;
+    v_rows jsonb;
 begin
+    -- Only a server of the release before writes this table, and nothing reads it. So the item gets what each written row names
+    -- and cites, and keeps it after the row is deleted, until a whole read.
     if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(d.repo), '\.git$', ''), 'number', d.number, 'head_sha', '')) into v_writes from new_rows d;
-    elsif tg_op = 'DELETE' then
-        select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o;
-    else
-        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(d.repo), '\.git$', ''), 'number', d.number, 'head_sha', '')) into v_writes from (
+        select jsonb_agg(to_jsonb(d)) into v_rows from new_rows d;
+    elsif tg_op = 'UPDATE' then
+        select jsonb_agg(to_jsonb(d)) into v_rows from (
             select ` + itemClaimDeliveryInputs + ` from new_rows
             except
             select ` + itemClaimDeliveryInputs + ` from old_rows
         ) d;
-        ` + itemClaimDroppedKeysSQL("attribution_commit_keys", "attribution_commit_trailer_keys") + `
-        ` + itemClaimLeftKeySQL("url", "issue_key", "attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys",
-		"attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys", "attribution_title_only_keys",
-		"attribution_head_repo", "attribution_inputs_stale") + `
     end if;
-    if v_removed is not null then
-        v_writes := coalesce(v_writes, '[]'::jsonb) || (
-        ` + itemClaimRemovedDeliveriesSQL("v_removed") + `);
+    if v_rows is not null then
+        perform public.maintain_pull_request_item_claims((
+        ` + itemClaimDeliveryWritesSQL("jsonb_populate_recordset(null::public.delivery_pull_requests, v_rows)") + `), true);
     end if;
-    perform public.maintain_pull_request_item_claims(v_writes, true);
     return null;
 end $$;
 
@@ -340,12 +345,6 @@ begin
         select regexp_replace(lower(h.repo), '\.git$', ''), h.number from named n join public.pull_request_heads h
             on public.item_search_hashes(h.item_claim_issue_keys || h.commit_keys || h.commit_trailer_keys) && n.hashes
         union
-        select regexp_replace(lower(d.repo), '\.git$', ''), d.number from public.delivery_pull_requests d where d.issue_key = any(v_keys)
-        union
-        select regexp_replace(lower(d.repo), '\.git$', ''), d.number from named n join public.delivery_pull_requests d
-            on public.item_search_hashes(d.item_claim_issue_keys || d.attribution_title_keys || d.attribution_branch_keys || d.attribution_commit_keys
-                || d.attribution_body_trailer_keys || d.attribution_commit_trailer_keys || d.attribution_title_only_keys) && n.hashes
-        union
         select i.repo, i.number from named n join public.pull_request_items i
             on public.item_search_hashes(i.own_issue_keys || i.item_claim_issue_keys) && n.hashes
         union
@@ -383,22 +382,8 @@ end $$;
 
 create or replace function public.projects_item_claims() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    v_writes jsonb;
 begin
-    -- Each event of a project updates its row, and the statement below reads the pull requests before it compares the setting.
-    if not exists (select from new_rows n join old_rows o on o.key = n.key where lower(n.default_repo) is distinct from lower(o.default_repo)) then
-        return null;
-    end if;
-    -- A default repository decides only whether the words of a pull request of that repository chose its issue. A head row says so
-    -- by itself, and without an issue there is nothing to say.
-    select jsonb_agg(distinct jsonb_build_object('repo', moved.repo, 'number', d.number)) into v_writes
-    from new_rows n join old_rows o on o.key = n.key
-    cross join lateral unnest(array[regexp_replace(lower(o.default_repo), '\.git$', ''), regexp_replace(lower(n.default_repo), '\.git$', '')]) moved(repo)
-    join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = moved.repo
-    where lower(n.default_repo) is distinct from lower(o.default_repo) and d.issue_key is not null
-        and not exists (select from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = moved.repo and h.number = d.number);
-    perform public.maintain_pull_request_item_claims(v_writes);
+    -- No item depends on a setting of a project. Only the old delivery record did, and this trigger goes with it.
     return null;
 end $$;
 `

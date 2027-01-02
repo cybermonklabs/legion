@@ -61,12 +61,7 @@ func requireSettingsRefusal(t *testing.T, what string, response *httptest.Respon
 
 func newSettingsScopeRig(t *testing.T) *testserver.ControllerAPIRig {
 	t.Helper()
-	fake := apitest.TwoSourceFake()
-	fake.Workflows = map[string]string{
-		".github/workflows/deploy.yaml": ".github/workflows/deploy.yaml",
-		".github/workflows/ci.yaml":     ".github/workflows/ci.yaml",
-	}
-	return testserver.NewControllerAPIRig(t, testserver.ArchitectureAppOptions(t, fake))
+	return testserver.NewControllerAPIRig(t, testserver.ArchitectureAppOptions(t, apitest.TwoSourceFake()))
 }
 
 // Every write of a setting in /api/v2, and of a spec source or a Legion daemon in /api/v1, refuses

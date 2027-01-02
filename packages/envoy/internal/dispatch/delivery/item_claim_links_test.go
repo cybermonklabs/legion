@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -115,44 +114,5 @@ func TestALinkedPullRequestIsHiddenUntilItsWordsAreRead(t *testing.T) {
 				t.Error("a reader of every project is not admitted")
 			}
 		})
-	}
-}
-
-func TestOneGroupOfMovesHoldsThePullRequestsOfManyRepositories(t *testing.T) {
-	t.Parallel()
-	var judged []storedJudgement
-	for index := range attributionMovesTogether + 5 {
-		repo := "acme/r" + string(rune('a'+index))
-		judged = append(judged, storedJudgement{repo: repo, number: 1, write: writeMoveHead}, storedJudgement{repo: strings.ToUpper(repo), number: 1})
-	}
-	together := movesTogether(judged)
-	if len(together) != 2*attributionMovesTogether {
-		t.Fatalf("one transaction takes %d of the %d rows, want the two rows of each of %d pull requests", len(together), len(judged), attributionMovesTogether)
-	}
-	for index, row := range together {
-		if other := together[index^1]; !strings.EqualFold(row.repo, other.repo) {
-			t.Errorf("%s is taken beside %s, want the rows of one pull request together", row.repo, other.repo)
-		}
-	}
-}
-
-func TestAPassThatMayLockFewIssuesKeepsTheRowsOfAPullRequestTogether(t *testing.T) {
-	t.Parallel()
-	off := func(repo string, number int, issue string) storedJudgement {
-		return storedJudgement{repo: repo, number: number, issue: &issue, write: writeMoveUnheaded}
-	}
-	judged := []storedJudgement{off("acme/a", 1, "A-1"), off("acme/a", 2, "A-2"), off("Acme/A", 1, "A-3"), off("acme/a", 3, "A-1")}
-	for most, want := range map[int][]string{
-		1: {"acme/a#1", "Acme/A#1"},
-		2: {"acme/a#1", "acme/a#2", "Acme/A#1"},
-		3: {"acme/a#1", "acme/a#2", "Acme/A#1", "acme/a#3"},
-	} {
-		var kept []string
-		for _, j := range pullRequestsUpToLocks(judged, most) {
-			kept = append(kept, fmt.Sprintf("%s#%d", j.repo, j.number))
-		}
-		if !slices.Equal(kept, want) {
-			t.Errorf("a pass that may lock %d issues keeps %v, want %v", most, kept, want)
-		}
 	}
 }

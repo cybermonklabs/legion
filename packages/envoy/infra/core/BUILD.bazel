@@ -222,7 +222,6 @@ go_test(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

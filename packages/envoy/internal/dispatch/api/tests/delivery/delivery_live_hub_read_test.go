@@ -23,7 +23,6 @@ type pausePoint struct {
 	match   func(core.DeliveryHubNoteForTest) bool
 	reached chan struct{}
 	reach   sync.Once
-	note    core.DeliveryHubNoteForTest
 	resume  chan struct{}
 	once    sync.Once
 }
@@ -40,10 +39,7 @@ func pauseNotes(hub *core.DeliveryHubForTest) *notePause {
 			return
 		}
 		pause.armed = nil
-		point.reach.Do(func() {
-			point.note = note
-			close(point.reached)
-		})
+		point.reach.Do(func() { close(point.reached) })
 		pause.mu.Unlock()
 		select {
 		case <-point.resume:
@@ -61,53 +57,41 @@ func (p *notePause) At(match func(core.DeliveryHubNoteForTest) bool) *pausePoint
 	return point
 }
 
-func (p *pausePoint) Wait(t *testing.T, what string) core.DeliveryHubNoteForTest {
+func (p *pausePoint) Wait(t *testing.T, what string) {
 	t.Helper()
 	testwait.Receive(t, "the hub's note "+what, p.reached)
-	return p.note
 }
 
 func (p *pausePoint) proceed() { p.once.Do(func() { close(p.resume) }) }
 
-func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
+func TestAMarkMadeBeforeAReadTakesTheMarksIsThatReadsToAnswer(t *testing.T) {
 	t.Parallel()
-	holds := []struct {
-		name  string
-		match func(core.DeliveryHubNoteForTest) bool
-	}{
-		{"before its position", testserver.RecomputeBegin(core.DeliveryCauseChangeForTest)},
-		{"past its position", testserver.NoteIs("recompute position")},
-	}
-	for _, hold := range holds {
-		t.Run(hold.name, func(t *testing.T) {
-			var pause *notePause
-			rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
-			apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
-			conn, snapshot := openBoard(t, rig)
-			held := snapshot.Body
-			rig.SettlePastQuiet(t)
+	var pause *notePause
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
+	conn, snapshot := openBoard(t, rig)
+	held := snapshot.Body
+	rig.SettlePastQuiet(t)
 
-			start := rig.Mark()
-			point := pause.At(hold.match)
-			patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "The first change"})
-			rig.PassQuiet(t)
-			point.Wait(t, hold.name)
-			patchHubIssue(t, rig.Handler, "HUB-5", map[string]any{"title": "The second change"})
-			rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the second change while the read is held")
-			point.proceed()
+	start := rig.Mark()
+	point := pause.At(testserver.NoteIs("recompute marks"))
+	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "The first change"})
+	rig.PassQuiet(t)
+	point.Wait(t, "recompute marks")
+	patchHubIssue(t, rig.Handler, "HUB-5", map[string]any{"title": "The second change"})
+	rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the second change while the read is held")
+	point.proceed()
 
-			delta := conn.Delta(t, "b")
-			testserver.RequireBoardTitles(t, "the recompute's delta", delta.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The second change"})
-			landsOnBoard(t, rig, held, delta)
-			rig.SettlePastQuiet(t)
-			if n := rig.RecomputesSince(start); n != 1 {
-				t.Fatalf("recomputes for two changes the one read holds = %d, want 1", n)
-			}
-		})
+	delta := conn.Delta(t, "b")
+	testserver.RequireBoardTitles(t, "the recompute's delta", delta.Set["columns"], map[string]string{"HUB-4": "The first change", "HUB-5": "The second change"})
+	landsOnBoard(t, rig, held, delta)
+	rig.SettlePastQuiet(t)
+	if n := rig.RecomputesSince(start); n != 1 {
+		t.Fatalf("recomputes for two changes the one read holds = %d, want 1", n)
 	}
 }
 
-func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
+func TestAChangeAfterAReadTookTheMarksRecomputesTheViewAgain(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
 	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })

@@ -41,7 +41,7 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 		{"the threads of the comments by their last activity", http.MethodGet, "/api/v1/issues/" + key + "/comments?order=activity", "/api/v2/issues/" + key + "/comment-threads"},
 		{"the threads of the messages by their last activity", http.MethodGet, "/api/v1/issues/" + key + "/messages?order=activity", "/api/v2/issues/" + key + "/message-threads"},
 		{"a refusal of a route of its own", http.MethodGet, "/api/v1/issues/LINK-404", "/api/v2/issues/LINK-404"},
-		{"a row the INFRA-979 tree serves in both versions", http.MethodGet, "/api/v1/settings/delivery", "/api/v2/settings/delivery"},
+		{"a row the INFRA-979 tree serves in both versions", http.MethodGet, "/api/v1/projects/LINK/legion/daemon", "/api/v2/projects/LINK/legion/daemon"},
 		{"the bodies of its handoffs", http.MethodGet, "/api/v1/issues/" + key + "/handoffs/bodies?ids=" + handoffs,
 			"/api/v2/issues/" + key + "/handoffs/bodies?ids=" + url.QueryEscape(handoffs)},
 		{"a project's spec check results", http.MethodGet, "/api/v1/projects/LINK/results?commit=" + apitest.HeadCommit,

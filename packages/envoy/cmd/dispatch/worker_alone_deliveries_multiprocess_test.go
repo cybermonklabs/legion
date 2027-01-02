@@ -536,13 +536,12 @@ func (r *workerAloneRig) checkRateReading() {
 	}
 }
 
-func (r *workerAloneRig) seedDeliverySettings() {
-	seedDeliverySettings(r.t, r.db)
-	addPopulationAuthor(r.t, r.db, mergedPullRequestAuthor)
+func (r *workerAloneRig) seedUnreadHead() {
+	seedUnreadHead(r.t, r.db, 10)
 }
 
 func (r *workerAloneRig) checkDeliveryReconcile() {
-	r.waitSQL(`select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`)
+	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 10 and state = 'merged')`)
 	r.waitFor("the delivery reconcile pass to finish", func() bool { return countLease(r.p, leaseRan, "delivery-reconcile") > 0 })
 	if lines := r.p.linesMatching(logLineStarting("dispatch delivery:").at("ERROR")); len(lines) != 0 {
 		r.t.Errorf("worker logged delivery errors:\n%s", rawLines(lines))
@@ -565,6 +564,10 @@ func (r *workerAloneRig) seedDeployFanOut() {
 	}); err != nil || !created {
 		r.t.Fatalf("seed the deploy whose live check needs an announcement: created %t, %v", created, err)
 	}
+}
+
+func (r *workerAloneRig) seedPullRequestRepository() {
+	r.exec(`insert into project_repository_ids (project, repo, repository_id) values ('ACME', 'acme/deploy', $1)`, mergedPullRequestRepositoryID)
 }
 
 func (r *workerAloneRig) publishDelivery() {

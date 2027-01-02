@@ -44,8 +44,8 @@ test("the list of routes that ignore the key names no route without such a PUT o
 
 test("a query is no part of the route, a longer path is another route, and /api/v1 reads no key", () => {
   expect({
-    longer: putOrDeleteReadsKey("/api/v2/settings/delivery/history"),
-    query: putOrDeleteReadsKey("/api/v2/settings/delivery?session=planner"),
+    longer: putOrDeleteReadsKey("/api/v2/projects/CORE/legion/daemon/history"),
+    query: putOrDeleteReadsKey("/api/v2/projects/CORE/legion/daemon?session=planner"),
     v1: putOrDeleteReadsKey("/api/v1/settings/new-issue"),
     v2: putOrDeleteReadsKey("/api/v2/settings/new-issue"),
   }).toEqual({ longer: true, query: false, v1: false, v2: true });

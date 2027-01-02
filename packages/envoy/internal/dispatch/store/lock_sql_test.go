@@ -39,7 +39,6 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('project-artifacts:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('lens-kind:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ci_lane_controls'))`,
-		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('delivery-session-groups'))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('search-coverage-counts'))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('priority-rank'))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('access_group:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`,

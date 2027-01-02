@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -149,25 +148,6 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 	service := "workflow"
 	if core.DeployRecorderRowsAllowsForTest(empty, model.Actor{Proven: true, Service: &service, ID: "session"}, "acme/widgets", "worker") {
 		t.Fatal("an unset policy admitted a recorder")
-	}
-}
-
-func TestDeployRecorderPolicyRefusesTheProgramTheDeliveryTimelineWrites(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{
-		"workflow=session=acme/widgets=delivery",
-		"workflow=session=acme/widgets=worker workflow=session=acme/gadgets=delivery",
-	} {
-		if rows, err := delivery.ParseDeployRecorderRows(value); err == nil || !strings.Contains(err.Error(), "program delivery") {
-			t.Errorf("ParseDeployRecorderRows(%q) = %v, %v; want a refusal naming the program delivery", value, rows, err)
-		}
-	}
-	for _, program := range []string{"worker", "delivery-api", "deliveryx"} {
-		rows, err := delivery.ParseDeployRecorderRows("workflow=session=acme/widgets=" + program)
-		owner, found := rows[core.DeployRecorderRow{Repo: "acme/widgets", Program: program}]
-		if err != nil || len(rows) != 1 || !found || owner != (core.DeployRecorderOwner{Service: "workflow", Session: "session"}) {
-			t.Errorf("ParseDeployRecorderRows of program %s = %v, %v; want its one row, owned by workflow and session", program, rows, err)
-		}
 	}
 }
 

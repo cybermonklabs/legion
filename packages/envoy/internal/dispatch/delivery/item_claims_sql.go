@@ -151,8 +151,8 @@ begin
 end $$;
 
 -- A transaction that settles takes the locks of all its settlements before its first write. One by one, it would take a link
--- of the first before an issue of the second, and a new issue with a link takes its own two the other way round. A write of a
--- delivery would also wait for them with the lock of the change log. p_keys and p_addresses are what it is about to store.
+-- of the first before an issue of the second, and a new issue with a link takes its own two the other way round. p_keys and
+-- p_addresses are what it is about to store.
 create or replace function public.lock_unfound_item_sources(p_repos text[], p_numbers bigint[], p_keys text[], p_addresses text[]) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -184,12 +184,6 @@ begin
             select pulls.repo, pulls.number, key
             from pulls join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = pulls.repo and h.number = pulls.number
             cross join lateral unnest(coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])) key
-            union all
-            select pulls.repo, pulls.number, key
-            from pulls join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = pulls.repo and d.number = pulls.number
-            cross join lateral public.pull_request_item_named_keys('', d.title) ak
-            cross join lateral unnest(coalesce(ak.title_keys, '{}'::text[])
-                    || ` + itemClaimDeliveryKeys + `) key
         ) stored
         where not exists (select from public.pull_request_items i
             where i.repo = stored.repo and i.number = stored.number and stored.key = any(i.unfound_issue_keys))
@@ -250,13 +244,6 @@ begin
     where i.repo = v_repo and i.number = p_number
         and (i.item_claim_issue_keys is distinct from v_keys or i.item_claims_unread is distinct from v_unread
             or i.item_own_claimed is distinct from v_own_claimed or i.item_words_unread is distinct from v_words_unread);
-
-    update public.delivery_pull_requests d
-    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
-        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
-    where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
-        and (d.item_claim_issue_keys is distinct from v_keys or d.item_claims_unread is distinct from v_unread
-            or d.item_own_claimed is distinct from v_own_claimed or d.item_words_unread is distinct from v_words_unread);
 end $$;
 
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void

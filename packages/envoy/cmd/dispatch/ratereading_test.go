@@ -1409,13 +1409,14 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelim
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedDeliverySettings(t, database)
+	seedUnreadHead(t, database, 12)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
+		insert into project_repository_ids (project, repo, repository_id) values ('ARCH', 'acme/deploy', 4242);
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 	`); err != nil {
-		t.Fatalf("seed the architecture source: %v", err)
+		t.Fatalf("seed the project, its repository's GitHub id and the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
 	releaseCoreRead := make(chan struct{})
@@ -1431,9 +1432,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
-	process.call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
-		"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
-		"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
+	process.call(t, http.MethodPut, "/api/v2/projects/ARCH/architecture-sources/acme/source", `{"branch":"main"}`, http.StatusOK)
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 
 	first := serverReading(t, process, "the reading at start", func(dispatchlog.Line) bool { return true })
@@ -1453,9 +1452,10 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	fake.mu.Unlock()
 	publishGitHubEvent(t, publisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
+		"pull_repository_id": "4242", "pull_request_id": "77",
 		"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
 	})
-	intakeReads := testwait.Until(t, "the GitHub intake's read of the pull request", func() (int, bool) {
+	intakeReads := testwait.Until(t, "the GitHub intake's read of the pull request's commits", func() (int, bool) {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
 		return fake.intakePulls, fake.intakePulls > 0
@@ -1502,10 +1502,10 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 	}
 	if own[intakeKind] < float64(intakeReads) {
-		t.Errorf("the reading counts %v calls of the intake, want at least its %d reads of the pull request: %v", own[intakeKind], intakeReads, own)
+		t.Errorf("the reading counts %v calls of the intake, want at least its %d reads of the pull request's commits: %v", own[intakeKind], intakeReads, own)
 	}
-	if own["api"] != 3 || own["proxy"] != 1 {
-		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's repository and two workflow reads and the proxy's one: %v", own["api"], own["proxy"], own)
+	if own["api"] != 2 || own["proxy"] != 1 {
+		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the architecture source save's repository and branch reads and the proxy's one: %v", own["api"], own["proxy"], own)
 	}
 	for kind := range own {
 		if kind == githubrate.Other || kind == "UNKNOWN" || strings.HasPrefix(kind, "source:") {
@@ -1588,6 +1588,8 @@ type serverRateGitHub struct {
 
 const serverCoreReadPath = "/repos/acme/widgets/actions/workflows"
 
+const serverBranchReadPath = "/repos/acme/source/git/ref/heads/main"
+
 func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1662,10 +1664,8 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"total_count":1,"repositories":[{"full_name":"acme/widgets"}]}`)
 	case r.Method == http.MethodGet && r.URL.Path == serverCoreReadPath:
 		_, _ = fmt.Fprint(w, `{"total_count":0,"workflows":[]}`)
-	case r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/deploy/actions/workflows/.github/workflows/deploy.yaml" ||
-		r.URL.Path == "/repos/acme/deploy/actions/workflows/.github/workflows/pr.yaml"):
-		_, path, _ := strings.Cut(r.URL.Path, "/actions/workflows/")
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": path})
+	case r.Method == http.MethodGet && r.URL.Path == serverBranchReadPath:
+		_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":"%040d"}}`, 12)
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
 		_ = json.NewEncoder(w).Encode(map[string]any{"resources": map[string]any{
 			"core":    map[string]any{"limit": limit, "used": 250, "remaining": limit - 250, "reset": g.coreReset},

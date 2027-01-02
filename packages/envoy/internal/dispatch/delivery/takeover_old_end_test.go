@@ -117,7 +117,6 @@ func TestATakeOverThatReadsAnOldEndOfTheStreamGoesOnAtItsPositionOnceTheTrueEndI
 			ackWaitPastTheRun(t)
 			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
 			publisher := intakeTestClient(t)
 			const acknowledged, waiting = 5, 4
 			durablePartWayThrough(t, ctx, publisher, acknowledged, waiting)
@@ -216,7 +215,6 @@ func TestATakeOverAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 
 func streamCreatedAgain(t *testing.T, ctx context.Context, pool *store.Pool) (publisher *envoybustest.Client, position uint64) {
 	t.Helper()
-	seedDeliverySettings(t, ctx, pool)
 	publisher = intakeTestClient(t)
 	const handled, since = 12, 2
 	for number := 1; number <= handled; number++ {
@@ -257,7 +255,6 @@ func TestATakeOverOfAConsumerWhoseAnswerShowsNoDeliveryStartsAtTheConsumersOwnSt
 	ackWaitPastTheRun(t)
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	publisher := intakeTestClient(t)
 	const owed = 2
 	for number := 1; number <= 5; number++ {
@@ -301,7 +298,7 @@ type openQueue struct {
 func queueWithAnOpenMessage(t *testing.T, ctx context.Context) *openQueue {
 	t.Helper()
 	pool, _ := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	q := &openQueue{publisher: intakeTestClient(t)}
 	const acknowledged, open = 5, 6
 	durablePartWayThrough(t, ctx, q.publisher, acknowledged, 1)
@@ -311,7 +308,7 @@ func queueWithAnOpenMessage(t *testing.T, ctx context.Context) *openQueue {
 	fake := newFakeGitHub(t)
 	held := make(chan struct{})
 	q.answer = sync.OnceFunc(func() { close(held) })
-	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("number") == fmt.Sprint(open) {
 			select {
 			case <-held:

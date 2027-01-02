@@ -514,9 +514,9 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	stop := runOutbox(t, database, client, broker)
 	defer stop()
 
-	deployed := func(key string, run int64) model.Event {
-		return model.IssueDeployed.New(model.Event{IssueKey: new(key)}, model.Actor{Kind: "system", ID: "delivery-timeline"},
-			model.IssueDeployedEventPayload{Repo: "acme/widgets", Number: 501, RunID: run, CompletedAt: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC)})
+	closed := func(key string, comment int64) model.Event {
+		return model.IssuePullRequestClosed.New(model.Event{IssueKey: new(key)}, model.Actor{Kind: "system", ID: "delivery"},
+			model.IssuePullRequestClosedEventPayload{Repo: "acme/widgets", Number: 501, CommentID: comment, Since: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC)})
 	}
 	committed := func(event model.Event) model.Event {
 		t.Helper()
@@ -528,12 +528,12 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 		t.Fatalf("begin Y's first write: %v", err)
 	}
 	defer open.Rollback(context.Background())
-	y1, err := broker.Append(ctx, open, deployed(y, 1))
+	y1, err := broker.Append(ctx, open, closed(y, 1))
 	if err != nil {
 		t.Fatalf("append Y's first event: %v", err)
 	}
-	x1 := committed(deployed(x, 2))
-	x2 := committed(deployed(x, 3))
+	x1 := committed(closed(x, 2))
+	x2 := committed(closed(x, 3))
 	if y1.ID >= x1.ID {
 		t.Fatalf("Y's open event drew id %d, not below X's committed %d, so this test proves nothing", y1.ID, x1.ID)
 	}
@@ -544,14 +544,14 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 		t.Fatalf("commit Y's first write: %v", err)
 	}
 	broker.Publish(y1)
-	y2 := committed(deployed(y, 4))
+	y2 := committed(closed(y, 4))
 	waitFor(t, "Y's second event published", func() bool {
 		return publishedAt(t, database, y2.ID) != nil
 	})
 
 	seqs, ids := issueSubjectOrder(t, url)
 	for _, key := range []string{x, y} {
-		subject := contracts.DispatchIssueSubject("TT", key, "issue.deployed")
+		subject := contracts.DispatchIssueSubject("TT", key, "issue.pull_request_closed")
 		if !slices.Equal(seqs[subject], []int{1, 2}) {
 			t.Fatalf("%s carried seqs %v, want [1 2]", subject, seqs[subject])
 		}

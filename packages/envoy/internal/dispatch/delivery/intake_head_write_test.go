@@ -27,7 +27,6 @@ import (
 func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
 	refuseBranchCommits(t, ctx, pool)
 
@@ -35,7 +34,7 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	ackWaitPastTheRun(t)
 	redeliverHeadWritesSoon(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
-		newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+		newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
@@ -106,7 +105,7 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	t.Cleanup(process.release)
 
 	process.intake = newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(),
-		loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
+		NewAttributor())
 	before(process.intake)
 	runIntake(t, process.intake)
 	return process
@@ -154,7 +153,6 @@ func answersOnceAcknowledged(t *testing.T, answers func() []string, acks int) []
 func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelopeOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
 	allowBranchCommits := refuseBranchCommits(t, ctx, pool)
 	natsURL := testnats.URL(t)

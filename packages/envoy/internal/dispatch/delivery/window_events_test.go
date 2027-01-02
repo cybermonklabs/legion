@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,23 +36,32 @@ func TestAQueueMoveWhoseTimeCannotBeReadIsJournalledWithItsRecordedTime(t *testi
 	seedWindowRepository(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
+	var asked atomic.Int64
 	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
 		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 	})
-	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	in.windowRepos = []string{deliveryRepo}
 	const row = "acme/widgets #24 added_to_merge_queue head=head-24 github: at=recorded"
-	for i, step := range []struct{ name, delivery, want string }{
-		{"an entry", "entry-1", row},
-		{"the same delivery again", "entry-1", row},
-		{"a later entry at the same head", "entry-2", row + "\n" + row},
+	for i, step := range []struct {
+		name, delivery, want string
+		again                bool
+	}{
+		{"an entry", "entry-1", row, false},
+		{"the same delivery again", "entry-1", row, true},
+		{"a later entry at the same head", "entry-2", row + "\n" + row, false},
 	} {
 		envelope := mergeGroupEnvelope(t, step.delivery, map[string]string{"kind": "pr", "action": "enqueued", "repo": deliveryRepo, "number": "24",
 			"head_sha": "head-24", "head_ref": "feature-24", "base_ref": "main", "state": "open", "draft": "false", "stack_read": "true",
 			"updated_at": "2026-01-01T00:55:00Z"})
 		envelope.Topic = contracts.GithubResourceSubject("acme", "widgets", "pr", "24")
-		if _, failures := in.route(ctx, nil, envelope); failures != nil {
+		before := asked.Load()
+		if failures := in.route(ctx, envelope); failures != nil {
 			t.Fatalf("%s: route returned the failures %v", step.name, failures)
+		}
+		if got := asked.Load() - before; (got == 0) != step.again {
+			t.Errorf("%s: the move asked GitHub %d times, want none only for a delivery that came before", step.name, got)
 		}
 		if got := journalRowsSince(t, ctx, pool, 0); got != step.want {
 			t.Errorf("%s: the journal holds\n%s\nwant\n%s", step.name, got, step.want)
@@ -120,7 +130,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{"nodes": nodes}}}}})
 	})
 	in := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+		events.NewBroker(), NewAttributor())
 	in.windowRepos, in.windowCI = []string{"acme/widgets"}, records
 	route := func(t *testing.T, fields map[string]any) {
 		t.Helper()
@@ -128,7 +138,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := in.route(ctx, nil, &contracts.Envelope{Payload: string(payload)}); err != nil {
+		if err := in.route(ctx, &contracts.Envelope{Payload: string(payload)}); err != nil {
 			t.Fatalf("route %s: %v", payload, err)
 		}
 	}
@@ -597,8 +607,8 @@ func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, failures := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(joined(failures), errWindowMalformed) || handled {
-		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and malformed", handled, failures)
+	if failures := in.route(ctx, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(joined(failures), errWindowMalformed) {
+		t.Fatalf("route of an approval the journal cannot record = %v; want malformed", failures)
 	}
 	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 0 {
 		t.Fatalf("%d gaps recorded before settling the malformed approval, want none", gaps)

@@ -388,7 +388,7 @@ func TestASlowViewDelaysNoOther(t *testing.T) {
 		observe, lifetime := *core.DeliveryHubObserveForTest(hub), core.DeliveryHubLifetimeForTest(hub)
 		*core.DeliveryHubObserveForTest(hub) = func(note core.DeliveryHubNoteForTest) {
 			observe(note)
-			if core.DeliveryHubNoteWhatForTest(&note) == "recompute position" && core.DeliveryHubNoteViewForTest(&note) == slow && armed.CompareAndSwap(true, false) {
+			if core.DeliveryHubNoteWhatForTest(&note) == "recompute marks" && core.DeliveryHubNoteViewForTest(&note) == slow && armed.CompareAndSwap(true, false) {
 				close(reading)
 				select {
 				case <-held.Done():

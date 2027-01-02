@@ -45,11 +45,6 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 		return false
 	}
 	spec.forReader(frame.Caller)
-	var held *DeliveryLiveRevs
-	if frame.Resume != nil {
-		held = &frame.Resume.Revs
-	}
-
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -71,9 +66,9 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 		g.leaveLocked(replaced)
 	}
 	view := g.viewLocked(spec)
-	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, needsSnapshot: held == nil}
-	if held != nil {
-		sub.revs = *held
+	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, needsSnapshot: frame.Resume == nil}
+	if frame.Resume != nil {
+		sub.revs = frame.Resume.Revs
 	}
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
@@ -427,7 +422,9 @@ func (h *DeliveryHub) dirtyAll(g *hubGeneration, mark string) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.dirtyAllLocked(g, now, mark)
+	for _, view := range g.views {
+		h.markDirtyLocked(g, view, now, mark)
+	}
 }
 
 func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {

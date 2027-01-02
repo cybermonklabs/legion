@@ -29,15 +29,12 @@ const (
 )
 
 type FakeGitHubApp struct {
-	Installations   map[string]string
-	TokenMints      int
-	Repos           map[string]*FakeArchitectureRepo
-	Workflows       map[string]string
-	WorkflowStatus  int
-	workflowMessage string
-	HeadReads       []string
-	Limited         bool
-	RepositoryRead  func()
+	Installations  map[string]string
+	TokenMints     int
+	Repos          map[string]*FakeArchitectureRepo
+	HeadReads      []string
+	Limited        bool
+	RepositoryRead func()
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -99,32 +96,6 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 			return
 		}
 		fmt.Fprint(w, `{"default_branch":"main"}`)
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
-			t.Errorf("workflow read used %q, want an installation token", r.Header.Get("Authorization"))
-		}
-		if f.WorkflowStatus != 0 {
-			if f.WorkflowStatus == http.StatusTooManyRequests {
-				w.Header().Set("Retry-After", "30")
-			}
-			message := f.workflowMessage
-			if message == "" {
-				message = "refused"
-			}
-			refused, err := json.Marshal(map[string]string{"message": message})
-			if err != nil {
-				t.Fatal(err)
-			}
-			http.Error(w, string(refused), f.WorkflowStatus)
-			return
-		}
-		path := f.Workflows[r.PathValue("workflow")]
-		if _, ok := f.Installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok || path == "" {
-			http.NotFound(w, r)
-			return
-		}
-		fmt.Fprintf(w, `{"path":%q}`, path)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		f.HeadReads = append(f.HeadReads, r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("branch"))

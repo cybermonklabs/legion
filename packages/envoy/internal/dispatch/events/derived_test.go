@@ -46,7 +46,7 @@ func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 		model.ArtifactRenamed.New(model.Event{ArtifactID: new(artifactID)}, alice, model.ArtifactRenamedEventPayload{}),
 		model.StepRecorded.New(model.Event{IssueKey: new("DV-1")}, alice, model.StepRecordedEventPayload{}),
 		model.ProjectUpdated.New(model.Event{ProjectKey: new("DV")}, alice, model.ProjectUpdatedEventPayload{}),
-		model.IssueDeployed.New(model.Event{IssueKey: new("DV-2")}, alice, model.IssueDeployedEventPayload{}),
+		model.IssuePullRequestClosed.New(model.Event{IssueKey: new("DV-2")}, alice, model.IssuePullRequestClosedEventPayload{}),
 		model.ArtifactRemoved.New(model.Event{ArtifactID: new(artifactID)}, alice, model.ArtifactRemovalEventPayload{}),
 		model.HandoffRecorded.New(model.Event{IssueKey: new("DV-1")}, alice, model.HandoffRecordedEventPayload{}),
 	}

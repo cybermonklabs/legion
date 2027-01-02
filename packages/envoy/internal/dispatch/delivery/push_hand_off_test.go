@@ -152,7 +152,7 @@ func TestAPushWhoseHandOffDoesNotCommitStartsNoImportAndItsRedeliveryStartsOne(t
 				t.Fatalf("make the database refuse the push's claim: %v", err)
 			}
 
-			_, failures := in.route(ctx, nil, &envelope)
+			failures := in.route(ctx, &envelope)
 			if started := pushes.imports(); len(started) != 0 {
 				t.Fatalf("the refused hand-off started %d imports; want none before the source claim and mark commit", len(started))
 			}
@@ -171,7 +171,7 @@ func TestAPushWhoseHandOffDoesNotCommitStartsNoImportAndItsRedeliveryStartsOne(t
 				t.Fatalf("let the database take the push's claim: %v", err)
 			}
 			for delivery := range 2 {
-				if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+				if failures := in.route(ctx, &envelope); failures != nil {
 					t.Fatalf("route delivery %d of the push: %v", delivery+2, joined(failures))
 				}
 				if got := unreadMark(); got != marked {
@@ -211,7 +211,7 @@ func TestAPushWhoseLostCloseWriteFailsStillImportsOnItsFirstDelivery(t *testing.
 	}}
 	client := intakeTestClient(t)
 	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+		NewAttributor())
 	in.pushes = pushes
 	envelope := closingPushEnvelope(t)
 	if _, err := pool.Exec(ctx, refuseLostCloseWrites); err != nil {
@@ -289,7 +289,7 @@ func TestAPushWhoseHeadExhaustsItsBudgetStillHandsOffItsSource(t *testing.T) {
 	pushes := &markingPushes{}
 	client := intakeTestClient(t)
 	in := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+		NewAttributor())
 	in.pushes = pushes
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
@@ -350,7 +350,7 @@ func TestAnUnkeyedPushWhoseLostCloseWriteFailsStillImportsAndIsHandedBack(t *tes
 		t.Fatalf("make the database refuse the lost-close write: %v", err)
 	}
 
-	_, failures := in.route(ctx, nil, &envelope)
+	failures := in.route(ctx, &envelope)
 	if len(failures) != 1 || failures[0].part != partPush || !strings.Contains(failures[0].err.Error(), "the test refuses the lost-close write") {
 		t.Fatalf("an unkeyed push with a refused lost-close update answered %v; want the push's refused lost-close write, so it is handed back", joined(failures))
 	}
@@ -376,7 +376,7 @@ func TestAPushWithAHandOffReceiptIsNotHandedOverAgain(t *testing.T) {
 	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, 'push_hand_off')`, envelope.SourceEventID); err != nil {
 		t.Fatalf("store the receipt of the earlier hand-off: %v", err)
 	}
-	if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+	if failures := in.route(ctx, &envelope); failures != nil {
 		t.Fatalf("redeliver a push with a hand-off receipt: %v", joined(failures))
 	}
 	if got := pushes.recorded(); len(got) != 0 {
@@ -415,7 +415,7 @@ func TestAPushWhoseClaimCannotBeWrittenIsHandedBackAndNotAcknowledgedUnclaimed(t
 	natsClient := intakeTestClient(t)
 	pushes := &markingPushes{}
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+		NewAttributor())
 	intake.pushes = pushes
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -476,7 +476,7 @@ func TestAPushHandOffOfAFormerHolderOfTheDurableWritesNothingAndStartsNoImport(t
 	}
 	former, successor := hold(), hold()
 
-	_, failures := in.route(former, nil, &envelope)
+	failures := in.route(former, &envelope)
 	if started := pushes.imports(); len(started) != 0 {
 		t.Fatalf("the former holder's push started %d imports; want none", len(started))
 	}
@@ -487,7 +487,7 @@ func TestAPushHandOffOfAFormerHolderOfTheDurableWritesNothingAndStartsNoImport(t
 		t.Fatalf("the former holder's push left %+v; want nothing written: the source not due, #81 not left unread, and no claim", got)
 	}
 
-	if _, failures := in.route(successor, nil, &envelope); failures != nil {
+	if failures := in.route(successor, &envelope); failures != nil {
 		t.Fatalf("control: the later holder's push: %v", joined(failures))
 	}
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}}

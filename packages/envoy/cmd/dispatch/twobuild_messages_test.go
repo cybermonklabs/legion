@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -190,7 +188,7 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"number":%d,"title":"A pull request","user":{"login":"octocat"},"labels":[{"name":"task"}],"merged_at":"2026-10-27T00:00:00Z","additions":1,"deletions":1}`, number)
+		_, _ = fmt.Fprintf(w, `{"number":%d,"title":"A pull request","user":{"login":"octocat"},"labels":[{"name":"non-task"}],"merged_at":"2026-10-27T00:00:00Z","additions":1,"deletions":1}`, number)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		number, err := strconv.Atoi(r.PathValue("number"))
@@ -201,7 +199,7 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 		f.mu.Lock()
 		gate := f.gate
 		held := gate != nil && gate.build == build && number >= gate.first && number <= gate.last
-		if r.URL.Query().Get("per_page") == "1" {
+		if r.URL.Query().Get("per_page") == "100" {
 			if held && gate.seen < pullsBeforeStop && len(f.done[number]) == 0 {
 				gate.seen++
 				if gate.seen == pullsBeforeStop {
@@ -258,16 +256,27 @@ func (f *pullRequestFake) handled() (done map[int][]handling, abandoned map[int]
 	return done, maps.Clone(f.abandoned)
 }
 
-func seedPullRequestSettings(t *testing.T, builds *twoBuilds) {
+func seedPullRequestDeliveries(t *testing.T, builds *twoBuilds) {
 	t.Helper()
-	if _, err := delivery.PutSettings(context.Background(), builds.database.Pool, delivery.DeliverySettings{
-		DeployRepo:           "acme/deploy",
-		DeployWorkflowPath:   ".github/workflows/deploy.yaml",
-		PRChecksWorkflowPath: ".github/workflows/pr.yaml",
-		ProductionJobNames:   []string{"production"},
-		PopulationAuthors:    []string{"octocat"},
-	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
+	migrateSQL(t, builds.database, `
+		insert into delivery_settings (deploy_repo, deploy_workflow_path, pr_checks_workflow_path, production_job_names, population_authors, updated_by)
+		values ('acme/deploy', '.github/workflows/deploy.yaml', '.github/workflows/pr.yaml', '{production}', '{octocat}', '{"kind":"user","id":"alice"}');
+		insert into projects (key, name, default_assignee) values ('DEPLOY', 'DEPLOY', 'alice');
+		insert into project_repository_ids (project, repo, repository_id) values ('DEPLOY', 'acme/deploy', 4242)`)
+}
+
+func requireRecordOfThePreviousBuildAlone(t *testing.T, builds *twoBuilds, done map[int][]handling) {
+	t.Helper()
+	recorded := queryRows(t, builds, "read the pull requests of the previous release's delivery record", `select number::text from delivery_pull_requests order by number`)
+	t.Logf("the previous release's delivery record holds %d pull requests", len(recorded))
+	for _, row := range recorded {
+		number, err := strconv.Atoi(row)
+		if err != nil {
+			t.Fatalf("read the number of a recorded pull request: %v", err)
+		}
+		if !slices.ContainsFunc(done[number], func(h handling) bool { return h.build == builds.previousName() }) {
+			t.Errorf("the delivery record holds pull request #%d, handled %v: the %s alone writes that record", number, done[number], builds.previousName())
+		}
 	}
 }
 
@@ -276,20 +285,20 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true",
 		"repo": "acme/deploy", "number": strconv.Itoa(number), "author": "octocat",
+		"pull_repository_id": "4242", "pull_request_id": strconv.Itoa(number),
 		"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
 	})
 	if err != nil {
 		t.Fatalf("encode the payload: %v", err)
 	}
 	envelope := contracts.Envelope{
-		EventID:       delivery,
-		Source:        "github",
-		SourceEventID: delivery,
-		Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
-		DedupeKey:     delivery,
-		IssuedAt:      time.Now().UnixMilli(),
-		Payload:       string(payload),
-		TraceID:       delivery,
+		EventID:   delivery,
+		Source:    "github",
+		Topic:     contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
+		DedupeKey: delivery,
+		IssuedAt:  time.Now().UnixMilli(),
+		Payload:   string(payload),
+		TraceID:   delivery,
 	}
 	data, err := json.Marshal(envelope)
 	if err != nil {
@@ -689,7 +698,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	seedPullRequestSettings(t, builds)
+	seedPullRequestDeliveries(t, builds)
 	fake := startPullRequestFake()
 	app := githubAppEnv(t, "")
 	previousEnv, currentEnv := maps.Clone(app), maps.Clone(app)
@@ -817,6 +826,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, consumernames.DispatchDeliveryDurable, "after the second hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
+	requireRecordOfThePreviousBuildAlone(t, builds, done)
 	handOvers := []handOver{currentHandOver, previousHandOver}
 	for index := range handOvers {
 		handOvers[index].start = deliveredFrom(handOvers[index], done, row.sequences)

@@ -321,7 +321,7 @@ func TestReadinessLabelDeliveryOnlyWakesForAChange(t *testing.T) {
 	apply := func(id, action, at string) {
 		t.Helper()
 		e := windowBodyEnvelope(t, id, "pr.7", "pull_request", windowPullRequestBody(action, 7, "head-7", at, 1, 2, 1))
-		if _, err := in.route(ctx, nil, e); err != nil {
+		if err := in.route(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -734,7 +734,7 @@ func testLabelOnlyDeliveryKeepsTheObservation(t *testing.T) {
 	ctx := t.Context()
 	r, _, in := newPrimedReadinessIntake(t)
 	e := windowBodyEnvelope(t, "label", "pr.7", "pull_request", windowPullRequestBody("unlabeled", 7, "head-7", "2026-09-03T12:03:00Z", 1, 2, 1))
-	if _, err := in.route(ctx, nil, e); err != nil {
+	if err := in.route(ctx, e); err != nil {
 		t.Fatal(err)
 	}
 	var journaled bool
@@ -753,7 +753,7 @@ func testStalePositiveAfterDeliveryStaysUnread(t *testing.T) {
 	r, _, in := newPrimedReadinessIntake(t)
 	e := windowBodyEnvelope(t, "review", "pr.7.review", "pull_request_review",
 		windowReviewBody(7, 701, "bob", "changes_requested", "head-7", "head-7", "2026-09-03T12:03:00Z"))
-	if _, err := in.route(ctx, nil, e); err != nil {
+	if err := in.route(ctx, e); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.sweepGitHubReadiness(ctx); err == nil {
@@ -789,7 +789,7 @@ func TestGitHubReadinessChecksEventReadsTheObservedHeadsChecks(t *testing.T) {
 	rerun := &contracts.Envelope{EventID: "checks-h2", Source: "github", SourceEventID: "checks-h2",
 		Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
 		Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h2","check_runs":[{"name":"ci-ok","id":300,"app_id":15368}]}`}
-	if _, err := in.route(ctx, nil, rerun); err != nil {
+	if err := in.route(ctx, rerun); err != nil {
 		t.Fatal(err)
 	}
 	var head string
@@ -833,7 +833,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		return strings.Contains(data.SQL, "with checks as materialized")
 	}, func(ctx context.Context, conn *pgx.Conn) {
 		go func() {
-			_, failures := in.route(ctx, nil, rerun)
+			failures := in.route(ctx, rerun)
 			eventDone <- joined(failures)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -962,7 +962,7 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 	eventDone, control := make(chan error, 1), make(chan error, 1)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			_, failures := in.route(ctx, nil, rerun)
+			failures := in.route(ctx, rerun)
 			eventDone <- joined(failures)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -1183,7 +1183,7 @@ func testInFlightAnswerIsRejectedAndRepaired(t *testing.T) {
 	}
 	e := windowBodyEnvelope(t, "approval", "pr.7.review", "pull_request_review",
 		windowReviewBody(7, 701, "bob", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z"))
-	if _, err := in.route(ctx, nil, e); err != nil {
+	if err := in.route(ctx, e); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := json.Marshal(readinessTestPull("MERGEABLE", "base"))
@@ -1259,7 +1259,7 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	testwait.Receive(t, "the held census page", entered)
 	testwait.Receive(t, "the fast repair lane idle before the delivery", idle)
 	run.clock.Advance(2 * windowWakeGap)
-	if _, err := in.route(ctx, nil, event); err != nil {
+	if err := in.route(ctx, event); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the real wake from the committed delivery", notifications)
@@ -1365,7 +1365,7 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	e := windowBodyEnvelope(t, "approved", "pr.7.review", "pull_request_review",
 		windowReviewBody(7, 701, "bob", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z"))
-	if _, err := in.route(ctx, nil, e); err != nil {
+	if err := in.route(ctx, e); err != nil {
 		t.Fatal(err)
 	}
 	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
@@ -1503,7 +1503,7 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	push := windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
-	if _, err := in.route(ctx, nil, push); err != nil {
+	if err := in.route(ctx, push); err != nil {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_checks"] == nil {
@@ -1544,7 +1544,7 @@ func TestGitHubReadinessTargetPushClearsPendingMerge(t *testing.T) {
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	body := windowPushBody("base", "base-2", "unrelated.txt")
 	body["ref"] = "refs/heads/release"
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "release-push", "push.branch.release", "push", body)); err != nil {
+	if err := in.route(ctx, windowBodyEnvelope(t, "release-push", "push.branch.release", "push", body)); err != nil {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] == true || got["conflict"] != "UNKNOWN" || got["head"] != "head-7" {
@@ -1567,7 +1567,7 @@ func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 	approval := windowBodyEnvelope(t, "approval", "pr.7.review", "pull_request_review",
 		windowReviewBody(7, 702, "alice", "approved", "head-7", "head-7", "2026-09-03T12:03:01Z"))
 	for _, e := range []*contracts.Envelope{request, approval} {
-		if _, err := in.route(ctx, nil, e); err != nil {
+		if err := in.route(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1604,7 +1604,7 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 	applied := make(chan error, 1)
 	fake.readinessQueryTime = func(_, query string) {
 		if strings.Contains(query, "p0:pullRequest") && strings.Contains(query, "statusCheckRollup") {
-			_, failures := in.route(ctx, nil, event)
+			failures := in.route(ctx, event)
 			applied <- joined(failures)
 		}
 	}
@@ -1708,7 +1708,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{repo},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	push := windowBodyEnvelope(t, "staging-base", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
-	if _, err := in.route(ctx, nil, push); err != nil {
+	if err := in.route(ctx, push); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil {

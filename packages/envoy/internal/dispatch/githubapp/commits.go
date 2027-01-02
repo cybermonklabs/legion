@@ -126,8 +126,8 @@ var ErrCompareNotFound = githubreads.OfKind(githubreads.NotFound, errors.New("Gi
 // GitHub's status (StatusError), with ErrCompareNotFound wrapped together with it where the message
 // begins `No commit found`, and alone where it begins with anything else. This read decides how
 // GitHub's answer to the compare is classed: the `not_available` answer, the pair's failure it tags
-// ErrCompareNotFound, and every other failure, which it leaves untagged. A caller reads that tag
-// (delivery's pairFailure).
+// ErrCompareNotFound, and every other failure, which it leaves untagged. Delivery's reads of a compare
+// read that tag.
 //
 // [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {

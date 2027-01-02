@@ -167,7 +167,6 @@ func TestAHandlersOwnReadRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 		method, route, reader string
 		caller                http.Header
 	}{
-		{http.MethodPut, "/api/v2/settings/delivery", "/api/delivery/settings_delivery.go:", apitest.AsUser("alice")},
 		{http.MethodPut, daemon, "/api/legion/settings_legion.go:", apitest.AsUser("alice")},
 		{http.MethodDelete, daemon, "/api/legion/settings_legion.go:", apitest.WithBearer(testserver.PersonalTokenHolding(t, database, model.ScopeSettings))},
 		{http.MethodPost, "/api/v2/asks/{id}/rewrites", "/asks/routes/rewriting.go:", apitest.AsUser("alice")},

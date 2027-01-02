@@ -11,7 +11,6 @@ var rowSecurityClosedLater = map[string]string{
 	"ci_lane_covers":              "a request that reads or records results of CI uses it",
 	"ci_lane_head_holds":          "a request that reads or records results of CI uses it",
 	"ci_receipt_debts":            "a request that reads or records results of CI uses it",
-	"delivery_session_groups":     "the page of deliveries reads the names of the groups there",
 	"duty_holds":                  "the command bar holds the person's short card there",
 	"event_recipients":            "each write of an event stores its recipients there, and the answers of an agent read them. Under the policies a write finds no follower and no author whose row its writer may not read, and says nothing of it, so first let it find them as the owner (events/static_recipients.go)",
 	"going_run_grants":            "a run of the command bar is recorded there",

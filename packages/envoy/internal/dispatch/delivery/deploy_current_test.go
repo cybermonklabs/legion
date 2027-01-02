@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -60,6 +59,15 @@ func deployRowsOf(t *testing.T, ctx context.Context, pool *store.Pool, program s
 		t.Fatal(err)
 	}
 	return rows
+}
+
+func latestOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(ctx, `select `+latestDeployOfPair, "acme/widgets", program).Scan(&id); err != nil {
+		t.Fatalf("read the greatest (deployed_at, id) of %s: %v", program, err)
+	}
+	return id
 }
 
 // TestReceiptsAndThePointerAreAdmittedByOneSwitch: before the switch a receipt is refused and
@@ -131,9 +139,8 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	if err != nil || tied.Outcome != OrderSameClock {
 		t.Fatalf("a receipt at the current row's completion answered %+v, %v; want same_clock", tied, err)
 	}
-	latest, err := CurrentDeployByLatest(ctx, pool, "acme/widgets", "renderer")
-	if err != nil || latest.ID != tied.Deploy.ID {
-		t.Fatalf("the greatest (deployed_at, id) is %d, %v; want the tie %d, so the readers differ", latest.ID, err, tied.Deploy.ID)
+	if latest := latestOf(t, ctx, pool, "renderer"); latest != tied.Deploy.ID {
+		t.Fatalf("the greatest (deployed_at, id) is %d; want the tie %d, so the readers differ", latest, tied.Deploy.ID)
 	}
 	wantCurrent("after the switch, with a later tie as the greatest (deployed_at, id),", stored.Deploy.ID)
 }
@@ -181,16 +188,9 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	if err != nil || !done.Switched || len(done.Reconciled) != 1 || done.Reconciled[0].Latest != plantedID {
 		t.Fatalf("the switch with a reconcile answered %+v, %v; want the planted pair corrected and the switch thrown", done, err)
 	}
-	byPointer, err := pointedDeploy(ctx, pool, "acme/widgets", "renderer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	byLatest, err := CurrentDeployByLatest(ctx, pool, "acme/widgets", "renderer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if byPointer != plantedID || byLatest.ID != plantedID {
-		t.Fatalf("after the reconcile the readers answer %d and %d; want the planted row %d", byPointer, byLatest.ID, plantedID)
+	pointer, latest := pointerOf(t, ctx, pool, "renderer"), latestOf(t, ctx, pool, "renderer")
+	if pointer != plantedID || latest != plantedID {
+		t.Fatalf("after the reconcile the readers answer %d and %d; want the planted row %d", pointer, latest, plantedID)
 	}
 }
 
@@ -312,101 +312,6 @@ func TestAnotherWriterReplayingAStoredKeyIsAConflict(t *testing.T) {
 	if rows != 1 {
 		t.Fatalf("the refused replay left %d rows; want the one stored row", rows)
 	}
-}
-
-// TestAReRunThatMovesItsRowBehindARunnerUpKeepsThePointer is the contract's synthetic delivery
-// program: the reconciler's in-place backward move recomputes the pointer, and the transaction
-// says so for the row it did not write.
-func TestAReRunThatMovesItsRowBehindARunnerUpKeepsThePointer(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-	seedDeliveryProject(t, ctx, pool)
-	broker := events.NewBroker()
-	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
-	seedDeployRun(t, ctx, pool, 200, base, base.Add(3*time.Hour), DeliveryJobConclusionSuccess)
-	if recorded, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || recorded != 2 {
-		t.Fatalf("record the two runs = %d, %v; want 2", recorded, err)
-	}
-	runner := func(runID int64) int64 {
-		t.Helper()
-		var id int64
-		if err := pool.QueryRow(ctx, `select id from deploys where source = 'delivery_run' and run_id = $1`, runID).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	if pointerOf(t, ctx, pool, "delivery") != runner(100) {
-		t.Fatalf("the pointer names %d; want run 100's row %d, the greatest completion", pointerOf(t, ctx, pool, "delivery"), runner(100))
-	}
-	before := deployWrittenSelections(t, ctx, pool)
-
-	seedDeployRunAttempt(t, ctx, pool, 100, new(2), base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := pool.Exec(ctx, `update delivery_runs set head_sha = $1 where repo = 'acme/widgets' and run_id = 100`,
-		fmt.Sprintf("%040d", 300)); err != nil {
-		t.Fatal(err)
-	}
-	if recorded, err := RecordProductionDeploys(ctx, pool, broker, settings); err != nil || recorded != 1 {
-		t.Fatalf("record the rerun = %d, %v; want 1", recorded, err)
-	}
-	var moved time.Time
-	if err := pool.QueryRow(ctx, `select deployed_at from deploys where id = $1`, runner(100)).Scan(&moved); err != nil {
-		t.Fatal(err)
-	}
-	if !moved.Equal(base.Add(2 * time.Hour)) {
-		t.Fatalf("the rerun left run 100's row at %s; this case needs it moved back to %s", moved, base.Add(2*time.Hour))
-	}
-	if pointerOf(t, ctx, pool, "delivery") != runner(200) || currentRowsOf(t, ctx, pool, "delivery") != 1 {
-		t.Fatalf("after the backward move the pointer names %d of %d current rows; want run 200's row %d alone, which today's selection names",
-			pointerOf(t, ctx, pool, "delivery"), currentRowsOf(t, ctx, pool, "delivery"), runner(200))
-	}
-	after := deployWrittenSelections(t, ctx, pool)[len(before):]
-	demoted, promoted := 0, 0
-	for _, written := range after {
-		if written.id == runner(100) && !written.current {
-			demoted++
-		}
-		if written.id == runner(200) && written.current {
-			promoted++
-		}
-	}
-	if demoted != 1 || promoted != 1 {
-		t.Fatalf("the rerun appended %+v; want one deploy.written saying run 100 is not current and one saying run 200 is", after)
-	}
-}
-
-type deploySelection struct {
-	id      int64
-	current bool
-}
-
-func deployWrittenSelections(t *testing.T, ctx context.Context, pool *store.Pool) []deploySelection {
-	t.Helper()
-	rows, err := pool.Query(ctx, `select payload from events where type = $1 order by id`, model.DeployWrittenEventType)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var written []deploySelection
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
-		var decoded model.DeployWrittenEventPayload
-		if err := json.Unmarshal(payload, &decoded); err != nil {
-			t.Fatal(err)
-		}
-		written = append(written, deploySelection{id: decoded.ID, current: decoded.Current})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if len(written) == 0 {
-		t.Log("no deploy.written event is stored yet")
-	}
-	return written
 }
 
 const deploysCurrentMigration = "20270101022739_deploys_current_and_receipts"

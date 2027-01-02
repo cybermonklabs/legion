@@ -292,7 +292,7 @@ func populatedRecord(s *seeding) {
 			Issue: "LEGION-207", Project: "LEGION", Tree: "LEGION-207", Repo: "acme/widgets", Number: 1239,
 			MergeSHA: "3e9c0a7b5d2f4e8a1c6b9d0f2a4e7c5b8d1f3a60", OpenedAt: at(22, 8, 40, 12), BoundAt: time.Date(2126, 10, 6, 8, 40, 12, 0, time.UTC),
 			Role: claim.RoleImplementer, Looks: 2, LookOpen: true,
-			LastWakeKind: "issue.deployed", LastWakeDetail: "run 38230245571 completed 2126-09-22T09:10:44Z", LastWakeAt: new(at(22, 9, 10, 51)),
+			LastWakeKind: "check wake", LastWakeDetail: "the implementer's own wake", LastWakeAt: new(at(22, 9, 10, 51)),
 		})
 	})
 	for _, counted := range []struct {

@@ -118,31 +118,6 @@ func predictedFinalizationOwners(ctx context.Context, tx pgx.Tx, head PullReques
 	return finalizedEventOwners(finalized), err
 }
 
-func predictedStoredFinalizationOwners(ctx context.Context, tx pgx.Tx, judged []storedJudgement) ([]store.Owner, error) {
-	var repos []string
-	var numbers []int
-	var issues []*string
-	for _, j := range judged {
-		if j.write == writeMoveHead {
-			issue, _ := j.verdict()
-			repos, numbers, issues = append(repos, j.head.repo), append(numbers, j.number), append(issues, issue)
-		}
-	}
-	if len(repos) == 0 {
-		return nil, nil
-	}
-	finalized, err := readFinalizedEvents(ctx, tx, finalizedColumns+`
-		from (select stored.repo, stored.number, given.issue_key, stored.head_sha, stored.merge_commit_sha,
-				stored.state, stored.base_ref, stored.attribution_complete, stored.pull_repository_id
-			from unnest($1::text[], $2::int[], $3::text[]) given(repo, number, issue_key)
-			join pull_request_heads stored using (repo, number)) h `+finalizedConditions, repos, numbers, issues)
-	if err != nil || len(finalized) == 0 {
-		return nil, err
-	}
-	finalized, _, err = predictedEligibilityNotices(ctx, tx, finalized)
-	return finalizedEventOwners(finalized), err
-}
-
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
 var finalizedWrittenHeads = finalizedRowsQuery + `
@@ -262,23 +237,6 @@ func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {
 			select delivery_rank_order_projects($1::text[]) where issue_planned_blocker_delivery_enabled()
 			on conflict do nothing`, joined)
 	}
-}
-
-func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, heldOwners []store.Owner) ([]model.Event, error) {
-	if broker == nil {
-		return nil, nil
-	}
-	var repos []string
-	var numbers []int
-	for _, j := range judged {
-		if j.write == writeMoveHead {
-			repos, numbers = append(repos, j.head.repo), append(numbers, j.number)
-		}
-	}
-	if len(repos) == 0 {
-		return nil, nil
-	}
-	return appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, []any{repos, numbers}, heldOwners)
 }
 
 func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args []any, heldOwners ...[]store.Owner) ([]model.Event, error) {

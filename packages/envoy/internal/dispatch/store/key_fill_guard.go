@@ -32,8 +32,7 @@ import (
 // in these counts until the session reports it, so the check compares two readings of one transaction. A running server
 // installs triggers on embeddings that count each write in embeddings_write_counts. No migration makes those triggers, so
 // the guard names them (serverTriggers). A NOTIFY and a step of a sequence are not counted. A trigger that logs each
-// changed column of its table therefore has to leave the keys out before the table gets them, as those of delivery_runs
-// and delivery_run_jobs do not do yet.
+// changed column of its table therefore has to leave the keys out before the table gets them.
 var ErrKeyFillStrayed = errors.New("the key fill would change more than keys")
 
 type countedRows struct{ Inserted, Updated, Deleted, Passed, Strayed int64 }

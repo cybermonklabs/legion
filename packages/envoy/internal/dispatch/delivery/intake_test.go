@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -129,24 +127,6 @@ func holdsTransactionID(t *testing.T, pool *store.Pool, pid uint32) bool {
 	return holds
 }
 
-var seededProduction = Production{JobNames: []string{"widgets-release / widgets-release"}}
-
-func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
-	t.Helper()
-	settings, err := PutSettings(ctx, pool, DeliverySettings{
-		DeployRepo:           "acme/widgets",
-		DeployWorkflowPath:   ".github/workflows/deploy.yml",
-		ProductionJobNames:   slices.Clone(seededProduction.JobNames),
-		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors:    []string{"octocat"},
-		ExcludedRepos:        []string{"acme/playground"},
-	}, model.Actor{Kind: "system", ID: "delivery-test"})
-	if err != nil {
-		t.Fatalf("seed delivery_settings: %v", err)
-	}
-	return settings
-}
-
 const (
 	deliveryProject = "DLVY"
 	deliveryRepo    = "acme/widgets"
@@ -155,7 +135,6 @@ const (
 const (
 	headIssueBand        = 0
 	attributionIssueBand = 1000
-	deployedIssueBand    = 2000
 )
 
 func seedProjectRepository(t *testing.T, ctx context.Context, pool *store.Pool, key, name, repo string) {
@@ -208,19 +187,6 @@ func withTestIDs(payload map[string]string, repo string, number int) map[string]
 	return filled
 }
 
-// recordTestRepositoryIDs records the fixtures' GitHub id of each of repos (testRepositoryID) for
-// every project that names it, as its default repository or as an issue's own, the way the
-// production repository read records it (recordProjectRepositoryIDs). Call it after the projects
-// and issues that name the repository are stored.
-func recordTestRepositoryIDs(t *testing.T, ctx context.Context, pool *store.Pool, repos ...string) {
-	t.Helper()
-	for _, repo := range repos {
-		if err := recordProjectRepositoryIDs(ctx, pool, repo, testRepositoryID(repo)); err != nil {
-			t.Fatalf("record the GitHub id of %s: %v", repo, err)
-		}
-	}
-}
-
 // withTestHeadIDs gives head the fixtures' GitHub ids of its pull request where it names none
 // (testRepositoryID, testPullRequestID): every production writer of a head row has them from
 // GitHub's read or the listener's envelope. An id the head names stays its own.
@@ -250,31 +216,6 @@ func withTestFactIDs(facts attributionFacts) attributionFacts {
 	return facts
 }
 
-// seedHeadRowIDs stores the head row production writes beside a merged delivery row, from the
-// merge's envelope or GitHub's read: with GitHub's ids of the pull request (withTestHeadIDs) and
-// its merge commit, without which a merged row keeps no ids (upsertHeadNewIdentity). A pass over
-// stored rows holds a delivery row's issue by its head row's ids alone
-// (attributionStoredIdentity), so a delivery row with no head row is credited to nobody. The row
-// credits issue, the issue the delivery row was stored crediting ("" for nobody), and is read
-// and complete under the current rule, so the reconcile offers it no refresh and the stored pass
-// moves it with the delivery row (storedJudgement.wants).
-func seedHeadRowIDs(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, issue string) {
-	t.Helper()
-	read := time.Now()
-	head := PullRequestHead{
-		Repo: repo, Number: number, HeadSHA: fmt.Sprintf("%040x", 0xbeef0000+number), HeadRef: "topic", BaseRef: "main",
-		State: "merged", AttributionSource: string(sourceNone), AttributionComplete: true,
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read,
-		MergeCommitSHA: fmt.Sprintf("%040x", number),
-	}
-	if issue != "" {
-		head.IssueKey, head.AttributionSource = &issue, string(sourceTitleBody)
-	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
-		t.Fatalf("store the head row of %s#%d: %v", repo, number, err)
-	}
-}
-
 func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
@@ -282,15 +223,19 @@ func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
 
 func publishPullRequestEnvelope(t *testing.T, natsClient *envoybustest.Client, owner, repo string, number int, fields map[string]string) uint64 {
 	t.Helper()
+	return publishPullRequestDelivery(t, natsClient, owner, repo, number, testID(t), fields)
+}
+
+func publishPullRequestDelivery(t *testing.T, natsClient *envoybustest.Client, owner, repo string, number int, delivery string, fields map[string]string) uint64 {
+	t.Helper()
 	payload, err := json.Marshal(withTestIDs(fields, owner+"/"+repo, number))
 	if err != nil {
 		t.Fatalf("encode payload: %v", err)
 	}
-	id := testID(t)
 	envelope := contracts.Envelope{
-		EventID:       fmt.Sprintf("test-%s-%s-%d-%s", owner, repo, number, id),
+		EventID:       fmt.Sprintf("test-%s-%s-%d-%s", owner, repo, number, testID(t)),
 		Source:        "github",
-		SourceEventID: id,
+		SourceEventID: delivery,
 		Topic:         contracts.GithubResourceSubject(owner, repo, "pr", fmt.Sprintf("%d", number)),
 		Payload:       string(payload),
 		TraceID:       "test-trace",
@@ -407,15 +352,6 @@ func ackWaitPastTheRun(t *testing.T) {
 	tuningFor(t).messageTimeout = messageTimeoutPastTheRun
 }
 
-func loadedSettingsCache(t *testing.T, ctx context.Context, pool *store.Pool) *SettingsCache {
-	t.Helper()
-	settings := newSettingsCache(pool, nil, tuningFor(t))
-	if !settings.reload(ctx) {
-		t.Fatal("read delivery_settings into the cache")
-	}
-	return settings
-}
-
 func publishWorkflowEnvelope(t *testing.T, natsClient *envoybustest.Client, owner, repo, workflowPath string, runID int64) bool {
 	t.Helper()
 	payload, err := json.Marshal(map[string]string{
@@ -498,14 +434,14 @@ func awaitBoundDurable(t *testing.T, natsClient *envoybustest.Client) {
 	})
 }
 
-func awaitRuns(t *testing.T, ctx context.Context, pool *store.Pool, natsClient *envoybustest.Client, want int) {
+func awaitHeads(t *testing.T, ctx context.Context, pool *store.Pool, natsClient *envoybustest.Client, want int) {
 	t.Helper()
 	stored := 0
 	waitFor(t, func() bool {
-		stored = countRuns(t, ctx, pool)
+		stored = count(t, ctx, pool, `select count(*) from pull_request_heads`)
 		return stored >= want
 	}, func() string {
-		return fmt.Sprintf("delivery_runs rows = %d, want %d\n%s", stored, want, intakeStateReport(t, natsClient))
+		return fmt.Sprintf("pull_request_heads rows = %d, want %d\n%s", stored, want, intakeStateReport(t, natsClient))
 	})
 }
 
