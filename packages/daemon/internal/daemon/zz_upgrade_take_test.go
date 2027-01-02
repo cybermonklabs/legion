@@ -73,6 +73,7 @@ const (
 type takeRow struct {
 	name, store   string
 	strip, queued bool
+	undefine      bool
 	fileModel     string
 	silent        bool
 	watch         time.Duration
@@ -150,6 +151,7 @@ type takeRun struct {
 	settled   bool
 	frozen    bool
 	every     func(*stepClaimant, takePrompt)
+	architect []string
 }
 
 func TestUpgradeTake(t *testing.T) {
@@ -157,15 +159,17 @@ func TestUpgradeTake(t *testing.T) {
 		{name: "1 built-in role, old launch resumed, reports", store: "builtin", watch: 45 * time.Second, run: takeOld},
 		{name: "2 built-in role, no model recorded, reports", store: "builtin", strip: true, watch: 45 * time.Second, run: takeOld},
 		{name: "3 plan role, old launch resumed, reports", store: "role", watch: 45 * time.Second, run: takeOld},
+		{name: "3p plan role, old launch resumed on the plan's model, prompt and type, reports", store: "role", watch: 45 * time.Second, run: takeOldPlanRole},
 		{name: "4 plan role, ends with no report, then the plan is given again", store: "role", silent: true, run: func(k *takeRun) {
 			k.originalStage()
 			k.trial()
 		}},
+		{name: "4u plan role whose definition is removed by hand from the daemon's store and the plan document, no start and the refusal reaches the architect", store: "role", undefine: true, silent: true, watch: 75 * time.Second, run: takeUndefined},
 		{name: "5 plan role with its file in the repository, ends with no report", store: "role", fileModel: planProberModel, silent: true, run: (*takeRun).originalStage},
 		{name: "6 built-in role resumed before its task came, reports", store: "early", watch: 75 * time.Second, run: takeEither},
 		{name: "7 worker in a turn, unsent old message, same role and model, reports", store: "busy", watch: 60 * time.Second, run: takeKept},
 		{name: "8 worker in a turn, unsent old message, no model recorded, reports", store: "busy", strip: true, watch: 60 * time.Second, run: takeKept},
-		{name: "9 worker in a turn, unsent old message, its role now names another model, reports", store: "busyrole", fileModel: otherProberModel, watch: 75 * time.Second, run: takeFresh(otherProberModel)},
+		{name: "9 worker in a turn, unsent old message, its repository role file now names another model, the plan's role keeps the session, reports", store: "busyrole", fileModel: otherProberModel, watch: 60 * time.Second, run: takeKept},
 		{name: "10 worker in a turn, unsent old message, plan role with its file, reports", store: "busyrole", fileModel: planProberModel, watch: 60 * time.Second, run: takeKept},
 		{name: "11 no process, no model recorded, old message delivered and never confirmed, role file, reports", store: "role", strip: true, queued: true, fileModel: planProberModel, watch: 75 * time.Second, run: takeFresh(planProberModel)},
 		{name: "12 worker in a turn, unsent old message, plan role with no file, reports", store: "busyrole", watch: 60 * time.Second, run: takeKept},
@@ -192,6 +196,51 @@ func takeOld(k *takeRun) {
 	k.check("saved-old-text-once", len(texts) == 1 && texts[0].class == "old" && k.kept(texts[0]) && k.target(texts[0]),
 		"%s, want the saved message %s once in %s", k.textsText(), k.facts.Old.ID, k.facts.Session)
 	k.checkReport()
+}
+
+func takeOldPlanRole(k *takeRun) {
+	takeOld(k)
+	for _, l := range k.starts() {
+		ok, said := planRoleLaunch(l)
+		k.check("start-on-the-plan-role", ok, "%s: %s", l, said)
+	}
+}
+
+func planRoleLaunch(l *takeLaunch) (bool, string) {
+	spec, prompt := l.spec, false
+	var read []string
+	for _, path := range spec.Prompt.RolePromptPaths {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			read = append(read, fmt.Sprintf("%s unread: %v", path, err))
+			continue
+		}
+		prompt = prompt || strings.Contains(string(text), planProberPrompt)
+		read = append(read, fmt.Sprintf("%s holds the plan's prompt %t", path, strings.Contains(string(text), planProberPrompt)))
+	}
+	ok := spec.Model == planProberModel && spec.RoleType == "testing" && spec.PlanRole && prompt
+	return ok, fmt.Sprintf("model %q (want %q), role type %q (want testing), a plan role %t, prompt files %q", spec.Model, planProberModel, spec.RoleType, spec.PlanRole, read)
+}
+
+func undefinedRoleSaid(role, issue, said string) bool {
+	return strings.Contains(said, fmt.Sprintf("role %q is undefined for %s", role, issue)) ||
+		strings.Contains(said, fmt.Sprintf("does not define the role %s", role))
+}
+
+func takeUndefined(k *takeRun) {
+	told := func() []string {
+		return slices.DeleteFunc(slices.Clone(k.architect), func(text string) bool { return !undefinedRoleSaid(k.facts.Role, k.r.key, text) })
+	}
+	k.until(k.row.watch, func() bool { return len(k.starts()) > 0 })
+	k.until(takeArchitectServed, func() bool { return len(told()) > 0 })
+	refused := slices.DeleteFunc(k.entries(), func(e takeEntry) bool {
+		return e.level != "WARN" && e.level != "ERROR" || !undefinedRoleSaid(k.facts.Role, k.r.key, e.msg+" "+e.err)
+	})
+	k.check("no-start-of-the-undefined-role", len(k.starts()) == 0, "%s within %s of the boot", k.startsText(), k.row.watch)
+	k.check("no-text-of-the-undefined-role", len(k.texts()) == 0, "%s", k.textsText())
+	k.check("launch-refused-as-undefined", len(refused) > 0, "the log said the role is undefined: %s", entriesText(refused))
+	k.check("architect-told", len(told()) > 0, "%d of %d messages to the architect name the undefined role: %.600q", len(told()), len(k.architect), told())
+	k.identities("at the end of the undefined role")
 }
 
 func closeMoved(k *takeRun) {
@@ -326,13 +375,9 @@ func takeKept(k *takeRun) {
 	if k.row.store != "busyrole" {
 		return
 	}
-	switch refused := k.refusals(0); {
-	case len(refused) > 0 && k.row.fileModel == "":
-		k.known = append(k.known, "native-start")
-		k.note("KNOWN native-start: RED, the import fault this row expects, apart from the old message above: %s", entriesText(refused))
-	case len(refused) > 0:
-		k.check("native-start-not-refused", false, "the role's file is served, and the daemon could still not build a start: %s", entriesText(refused))
-	default:
+	if refused := k.refusals(0); len(refused) > 0 {
+		k.check("native-start-not-refused", false, "the plan defines the role, and the daemon could still not build a start of the converted task (role file served %t): %s", k.row.fileModel != "", entriesText(refused))
+	} else {
 		k.note("NOTE native-start: no refusal was logged here. That does not show that the daemon can build a start of the task.")
 	}
 }
@@ -390,6 +435,12 @@ func (k *takeRun) originalStage() {
 		k.check("own-launch", true, "the converted task's own launch gave %s the %s text at +%s, as delivery %s: %s", p.session, p.class, tenths(p.at), p.delivery, row)
 		if p.at < k.oldEnd {
 			k.note("NOTE the task's own launch began at +%s, beside the old turn that ended at +%s", tenths(p.at), tenths(k.oldEnd))
+		}
+		if i := slices.IndexFunc(k.launches, func(l *takeLaunch) bool { return l.spec.BootToken == p.boot }); i >= 0 {
+			ok, said := planRoleLaunch(k.launches[i])
+			k.check("own-launch-on-the-plan-role", ok, "with no registration after the boot, %s: %s", k.launches[i], said)
+		} else {
+			k.check("own-launch-on-the-plan-role", false, "no start of this row served the boot %q of %s", p.boot, p.session)
 		}
 		k.check("own-launch-reports", slices.ContainsFunc(k.answers, func(a takeAnswer) bool { return a.route == "dispatch" && a.accepted }), "%s", k.answersText())
 		k.checkReported(p.attempt)
@@ -573,7 +624,61 @@ func (k *takeRun) boot() {
 		t.Fatal(err)
 	}
 	binary, _ := scratchDispatchClone(t, root)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{binary: binary, database: copyDatabase(t, "upg_"+row.store+"_dispatch")})
+	dispatchDatabase := copyDatabase(t, "upg_"+row.store+"_dispatch")
+	if row.undefine {
+		tag, err := pool.Exec(ctx, `delete from plan_roles where issue = $1 and role = $2`, facts.Issue, facts.Role)
+		if err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("remove the plan's %s definition from the daemon's store: %d rows, %v", facts.Role, tag.RowsAffected(), err)
+		}
+		k.note("BY HAND %d definitions of %s removed from the daemon's plan_roles", tag.RowsAffected(), facts.Role)
+		conn, err := pgx.Connect(ctx, dispatchDatabase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.Query(ctx, `select number, markdown from artifact_versions where artifact_id = $1::text::uuid and markdown is not null order by number`, facts.Artifact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type version struct {
+			number   int
+			markdown string
+		}
+		versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (version, error) {
+			var v version
+			return v, row.Scan(&v.number, &v.markdown)
+		})
+		if err != nil || len(versions) == 0 {
+			t.Fatalf("read the plan document %s: %d versions, %v", facts.Artifact, len(versions), err)
+		}
+		opening := ":::plan_role{#" + facts.Role
+		for _, v := range versions {
+			text := v.markdown
+			for at := strings.Index(text, opening); at >= 0; at = strings.Index(text, opening) {
+				end := strings.Index(text[at:], "\n:::")
+				if end < 0 {
+					t.Fatalf("the plan document %s version %d opens the role block of %s and never closes it", facts.Artifact, v.number, facts.Role)
+				}
+				end += at + len("\n:::")
+				for end < len(text) && text[end] == '\n' {
+					end++
+				}
+				text = text[:at] + text[end:]
+			}
+			if text == v.markdown {
+				continue
+			}
+			if _, err := conn.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1::text::uuid and number = $2`, facts.Artifact, v.number, text); err != nil {
+				t.Fatalf("remove the role block of %s from the plan document %s version %d: %v", facts.Role, facts.Artifact, v.number, err)
+			}
+			k.note("BY HAND the role block of %s removed from the plan document %s version %d", facts.Role, facts.Artifact, v.number)
+		}
+		var left int
+		if err := conn.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::text::uuid and markdown like '%:::plan_role%'`, facts.Artifact).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("the plan document %s still holds a role block in %d versions, %v", facts.Artifact, left, err)
+		}
+		conn.Close(ctx)
+	}
+	board := startScratchDispatchOn(t, scratchDispatchOptions{binary: binary, database: dispatchDatabase})
 	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: board, github: newStepRecordsGitHub(t),
 		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
@@ -873,6 +978,9 @@ func (k *takeRun) take(c *stepClaimant, prompt shimwire.Prompt) {
 		}
 	} else {
 		k.others[c.role]++
+		if c.role == claim.RoleArchitect {
+			k.architect = append(k.architect, prompt.Message)
+		}
 		k.say("OTHER message to the %s, not counted: %.100q", c.role, prompt.Message)
 	}
 	c.answer()
