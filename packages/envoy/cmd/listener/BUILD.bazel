@@ -28,6 +28,7 @@ _CI_WAIT = [
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",
+    "TestCIWaitPastTheListenersLimitIsRefusedAndMakesNoConsumer",
     "TestCIWaitPreservesIndependentSettlementEvidence",
     "TestCIWaitRechecksTheAttemptAfterBrokerRefresh",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
