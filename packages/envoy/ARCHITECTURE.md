@@ -933,13 +933,16 @@ The six share one module, which pins their dependency versions, and one image; t
   The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
   They write only into blocks that the replacement made anew, whose kept answers they drop, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
 
-- An open document keeps its tree: each top-level block holds the node that was last read of it (`roomBlock`, `internal/dispatch/docs/room_tree.go`).
-  The load reads the whole tree, a commit drops the node of each block that it touched, and the next use reads the missing nodes under the document's lock.
+- An open document keeps its tree while agents edit it: each top-level block holds the node that was last read of it (`roomBlock`, `internal/dispatch/docs/room_tree.go`).
+  The first agent's edit reads the whole tree, a commit drops the node of each block that it touched, and the next use reads the missing nodes under the document's lock.
+  The pass that closes unused documents drops the tree five minutes after the last agent's edit began, so a document that is only read holds none.
+  While the tree stands it answers a read of the blocks, and the document keeps no answer of its own beside it (`roomRendering.documentOfTree`).
   The nodes stand in the list of blocks that each commit brings up to date, so no second list can fall behind the document.
   All are dropped where the note of a commit fails, where that list is made anew, and where the process serves another block schema.
   Every edit of the document takes the same nodes, also at the same time, so the rule above holds for each of them.
   A block whose node does not say all that the document holds of it, as one with two texts side by side, is never kept, because the write of an edit must then look at the block itself (`pmdoc.ReadKeptBlocks`).
   A text that the document holds in one piece shares its words with the tree.
+  Every other reader gives a node words of its own, since a node that outlives its document would keep the whole update that the words came in.
   A settlement reads the whole document for itself and compares it with the kept nodes: where one differs, it logs an error and drops them all (`roomRendering.checkTree`).
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.

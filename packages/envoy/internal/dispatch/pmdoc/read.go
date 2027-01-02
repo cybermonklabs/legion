@@ -117,13 +117,10 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 }
 
 type treeReader struct {
-	text    textReader
-	own     bool
-	inexact *inexactNodes
-	edited  *editedElements
-	// sharesWords is set where the nodes live no longer than their document. A text that the document
-	// holds in one piece is then that piece. Elsewhere a node owns its words, so that it does not keep
-	// the whole update that they came in.
+	text        textReader
+	own         bool
+	inexact     *inexactNodes
+	edited      *editedElements
 	sharesWords bool
 }
 
