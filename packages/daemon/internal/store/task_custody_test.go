@@ -188,6 +188,83 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	}
 }
 
+func TestLocatorlessTaskScopeRequiresExactPreStartRefusals(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	worker.State, worker.Locator, worker.Session, worker.SessionFile = supervise.StateLaunching, nil, "", ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(task string) SavedTaskLaunch {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		key := claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}
+		launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.BindTaskProcess(ctx, launch, worker.Generation); err != nil {
+			t.Fatal(err)
+		}
+		return launch
+	}
+	first, second := reserve("work"), reserve("review")
+	refuse := func(binding string, generation uint64) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id)
+			values ('task-start-refusal', $1 || ':' || $2::bigint::text)`, binding, generation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() runtime.ExecutionScope {
+		t.Helper()
+		scope, found, err := st.ReadExecutionScope(ctx, worker.Token, worker.Generation)
+		if err != nil || !found || scope.Project != worker.Project || scope.Issue != worker.Issue || scope.Tree != worker.Tree ||
+			scope.StartBinding != "" || scope.Locator != nil || !scope.IssuedAt.IsZero() || !scope.StopRequestedAt.IsZero() {
+			t.Fatalf("read the unknown historical scope = %+v, found=%t, %v", scope, found, err)
+		}
+		return scope
+	}
+	requireOpen := func() {
+		t.Helper()
+		if ended, err := st.SealUnlocatedTaskScope(ctx, worker); ended || err == nil {
+			t.Fatalf("an unproved historical scope cannot settle, got ended=%t, %v", ended, err)
+		}
+		if scope := read(); !scope.EndedAt.IsZero() {
+			t.Fatalf("the unproved historical scope ended: %+v", scope)
+		}
+		if launches, err := st.TaskProcessLaunches(ctx, worker.Token, worker.Generation); err != nil || len(launches) != 2 {
+			t.Fatalf("the original generation no longer holds both task launches: %+v, %v", launches, err)
+		}
+	}
+	requireOpen()
+	refuse(first.BindingID, worker.Generation-1)
+	refuse(uuid.NewString(), worker.Generation)
+	requireOpen()
+	refuse(first.BindingID, worker.Generation)
+	requireOpen()
+	refuse(second.BindingID, worker.Generation)
+	if ended, err := st.SealUnlocatedTaskScope(ctx, worker); !ended || err != nil {
+		t.Fatalf("exact refusals of both launches must settle the original scope, got ended=%t, %v", ended, err)
+	}
+	scope := read()
+	if scope.EndedAt.IsZero() || scope.EndKind != runtime.ScopeStartRefused {
+		t.Fatalf("both exact refusals must close the historical scope: %+v", scope)
+	}
+	if ended, err := st.SealUnlocatedTaskScope(ctx, worker); !ended || err != nil || read() != scope {
+		t.Fatalf("replaying exact refusals changed the settled scope, got ended=%t, %v", ended, err)
+	}
+}
+
 func TestTaskCustodySurvivesRemovalOfTheIssueProjection(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

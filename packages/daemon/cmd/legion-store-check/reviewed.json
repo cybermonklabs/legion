@@ -554,6 +554,11 @@
       "name": "execution_scopes",
       "sha256": "316efca4376f93b90b842505fa6352e1616a4191ca91e92e733b2eccdab08e0d",
       "effect": "adds"
+    },
+    {
+      "name": "historical_task_scope",
+      "sha256": "acb79ccb97c300b3317a3c168da68853b216004d449e33ff8da73bfea5a49487",
+      "effect": "adds"
     }
   ],
   "maps": {

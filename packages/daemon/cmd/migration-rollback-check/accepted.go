@@ -63,6 +63,19 @@ var acceptedMigrations = []acceptedMigration{{
 		"The row trigger reads the issue tree and existing transaction fence. The truncate trigger rejects a truncate under that fence. " +
 		"The function writes no rows, sets no configuration, and changes no catalog objects. " +
 		"The table has no foreign keys or inheritance, and Legion 61.0.1 does not reference it.",
+}, {
+	version:    20270102055553,
+	path:       daemon + "/internal/store/migrations/20270102055553_historical_task_scope.up.sql",
+	fileSHA256: "b406aa1a10a9884ea533c158ed3becaaeb99e53ac7de47d23e90308dac664a38",
+	previous:   []string{"7619cffb7ccfd258874ec5cdca616029a103a19e"},
+	findings: []string{
+		"CREATE FUNCTION sha256:80fd6394d254b65f714b5298229b1736c5bffcbb1cc56411663389ed50f07322",
+		"CREATE TRIGGER historical_task_scope_holds_generation ON public.task_agent_launches",
+	},
+	reason: "The installed legion-v59.4.0 daemon can reset a bound generation to zero after a tmux finder miss while that generation's detached writer keeps running. " +
+		"The trigger refuses that write only for a matching open historical scope with no locator, permit, exact refusal or recorded end. " +
+		"A different generation, a matching scope end or pre-start refusal, and the release's separate checkout mismatch update can proceed. " +
+		"The function reads only the daemon's application tables, changes no setting or data, and adds no defaults, constraints or new insert requirements.",
 }}
 
 type recordMatch struct {

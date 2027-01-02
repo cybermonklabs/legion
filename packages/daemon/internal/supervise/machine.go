@@ -431,6 +431,7 @@ type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
 	Store                   Store
+	ExecutionScopes         executionScopeStore
 	CheckProcessStart       func(context.Context, Claim) error
 	OrderProcessStart       runtime.OrderProcessStart
 	Specs                   Specs

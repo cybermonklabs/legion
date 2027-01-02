@@ -590,15 +590,27 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 
 func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64, unlocatedAbsent, requireWriterScope bool, absentPods map[string]*runtime.Locator) (bool, error) {
 	var cleared bool
+	var held error
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var issue string
-		err := tx.QueryRow(ctx, `select issue from claims
-			where token = $1 and generation = $2 and generation > 0 and locator is null for update`, token, generation).Scan(&issue)
+		scope := runtime.ExecutionScope{Claim: token, Generation: generation}
+		err := tx.QueryRow(ctx, `select issue, project, tree from claims
+			where token = $1 and generation = $2 and generation > 0 and locator is null for update`,
+			token, generation).Scan(&scope.Issue, &scope.Project, &scope.Tree)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
 		if err != nil {
 			return err
+		}
+		if requireWriterScope && !unlocatedAbsent && len(absentPods) == 0 {
+			binding, err := retainHistoricalTaskScope(ctx, tx, scope)
+			if err != nil {
+				return err
+			}
+			if binding != "" {
+				held = unprovedTaskLaunch(scope, binding)
+				return nil
+			}
 		}
 		for binding, pod := range absentPods {
 			if pod == nil || pod.Runtime != runtime.RuntimeSandbox || pod.OutsideTask || pod.Claim != token ||
@@ -609,7 +621,7 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 			if err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches
 				where binding_id = $1::uuid and claim_token = $2 and process_generation = $3 and issue = $4
 				  and process_locator is null and ended_at is null and prepared_pod = $5::jsonb)`,
-				binding, token, generation, issue, pod).Scan(&exact); err != nil {
+				binding, token, generation, scope.Issue, pod).Scan(&exact); err != nil {
 				return err
 			}
 			if exact {
@@ -627,7 +639,7 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 			    or coalesce(l.prepared_pod, 'null'::jsonb) = ($5::jsonb -> (l.binding_id::text))
 			    or exists (select 1 from processed_events e where e.source = 'task-start-refusal'
 			      and e.event_id = l.binding_id::text || ':' || l.process_generation::text))`,
-			token, generation, issue, unlocatedAbsent, absentPods)
+			token, generation, scope.Issue, unlocatedAbsent, absentPods)
 		if err != nil {
 			return err
 		}
@@ -649,9 +661,42 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("the task launch %s on claim %s generation %d has no proof that it did not start or that its writer scope ended", bound, token, generation)
+		return unprovedTaskLaunch(scope, bound)
 	})
+	if err == nil {
+		err = held
+	}
 	return cleared && err == nil, err
+}
+
+func unprovedTaskLaunch(scope runtime.ExecutionScope, binding string) error {
+	return fmt.Errorf("the task launch %s on claim %s generation %d has no proof that it did not start or that its writer scope ended",
+		binding, scope.Claim, scope.Generation)
+}
+
+func retainHistoricalTaskScope(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope) (string, error) {
+	var binding string
+	err := tx.QueryRow(ctx, `select l.binding_id::text from task_agent_launches l
+		where l.claim_token = $1 and l.process_generation = $2
+		  and l.process_locator is null and l.prepared_pod is null
+		  and not coalesce(l.scope_end->>'generation' = l.process_generation::text, false)
+		  and not exists (select from processed_events e where e.source = 'task-start-refusal'
+		    and e.event_id = l.binding_id::text || ':' || l.process_generation::text)
+		order by l.binding_id limit 1`, scope.Claim, scope.Generation).Scan(&binding)
+	if err == nil {
+		return binding, OpenExecutionScope(ctx, tx, scope)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	_, err = tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
+		where s.claim_token = $1 and s.generation = $2 and s.start_binding = ''
+		  and s.issued_at is null and s.locator is null and s.ended_at is null
+		  and coalesce((select bool_and(exists (select from processed_events e where e.source = 'task-start-refusal'
+		    and e.event_id = l.binding_id::text || ':' || l.process_generation::text))
+		    from task_agent_launches l where l.claim_token = s.claim_token and l.process_generation = s.generation), false)`,
+		scope.Claim, scope.Generation)
+	return "", err
 }
 
 // SealUnlocatedTaskScope resolves a locator-free claim only with durable proof.

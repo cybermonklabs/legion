@@ -195,7 +195,7 @@ func scanExecutionScope(row pgx.Row) (runtime.ExecutionScope, error) {
 
 // UnresolvedClaimScopes reads every generation that still holds an exact claim.
 func (s *Store) UnresolvedClaimScopes(ctx context.Context, token claim.Token) ([]runtime.ExecutionScope, error) {
-	return readUnresolvedScopes(ctx, s.pool, `claim_token = $1`, token)
+	return s.readUnresolvedScopes(ctx, `claim_token = $1`, token)
 }
 
 // UnresolvedClaimScopes includes scope changes in the caller's transaction.
@@ -205,7 +205,7 @@ func UnresolvedClaimScopes(ctx context.Context, tx pgx.Tx, token claim.Token) ([
 
 // UnresolvedIssueScopes reads the unresolved generations of one issue.
 func (s *Store) UnresolvedIssueScopes(ctx context.Context, project, issue string) ([]runtime.ExecutionScope, error) {
-	return readUnresolvedScopes(ctx, s.pool, `project = $1 and issue = $2`, project, issue)
+	return s.readUnresolvedScopes(ctx, `project = $1 and issue = $2`, project, issue)
 }
 
 // UnresolvedIssueScopes includes scope changes in the caller's transaction.
@@ -215,7 +215,7 @@ func UnresolvedIssueScopes(ctx context.Context, tx pgx.Tx, project, issue string
 
 // UnresolvedProjectScopes reads the unresolved generations of one project.
 func (s *Store) UnresolvedProjectScopes(ctx context.Context, project string) ([]runtime.ExecutionScope, error) {
-	return readUnresolvedScopes(ctx, s.pool, `project = $1`, project)
+	return s.readUnresolvedScopes(ctx, `project = $1`, project)
 }
 
 // UnresolvedProjectScopes includes scope changes in the caller's transaction.
@@ -223,12 +223,14 @@ func UnresolvedProjectScopes(ctx context.Context, tx pgx.Tx, project string) ([]
 	return readUnresolvedScopes(ctx, tx, `project = $1`, project)
 }
 
-type executionScopeQuery interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
+func (s *Store) readUnresolvedScopes(ctx context.Context, predicate string, args ...any) ([]runtime.ExecutionScope, error) {
+	return ReadOnly(ctx, s.pool, "read unresolved execution scopes", func(ctx context.Context, tx pgx.Tx) ([]runtime.ExecutionScope, error) {
+		return readUnresolvedScopes(ctx, tx, predicate, args...)
+	})
 }
 
-func readUnresolvedScopes(ctx context.Context, db executionScopeQuery, predicate string, args ...any) ([]runtime.ExecutionScope, error) {
-	rows, err := db.Query(ctx, `with unresolved as (
+func readUnresolvedScopes(ctx context.Context, tx pgx.Tx, predicate string, args ...any) ([]runtime.ExecutionScope, error) {
+	rows, err := tx.Query(ctx, `with unresolved as (
 		select `+executionScopeColumns+` from execution_scopes where ended_at is null
 		union all
 		select c.token, identity.generation, c.project, c.issue, c.tree, '', legacy.locator,

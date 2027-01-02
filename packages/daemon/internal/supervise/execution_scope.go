@@ -17,6 +17,9 @@ type executionScopeStore interface {
 }
 
 func (m *Machine) scopeStore() executionScopeStore {
+	if m.deps.ExecutionScopes != nil {
+		return m.deps.ExecutionScopes
+	}
 	store, _ := m.deps.Store.(executionScopeStore)
 	return store
 }

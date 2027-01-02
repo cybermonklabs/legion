@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -417,15 +418,32 @@ func (m *Machine) askedStopKind(ctx context.Context, by Asker) (endKind, error) 
 		return stopEnd, nil
 	}
 	m.stopRow = 0
-	if m.deps.StopRow == nil {
-		return askedStopEnd, nil
+	if m.deps.StopRow != nil {
+		row, err := m.deps.StopRow(ctx)
+		if err != nil {
+			return stopEnd, fmt.Errorf("stop %s: read the outbox's last row, which the stop mark holds back: %w", m.claim.Token, err)
+		}
+		m.stopRow = row
 	}
-	row, err := m.deps.StopRow(ctx)
-	if err != nil {
-		return stopEnd, fmt.Errorf("stop %s: read the outbox's last row, which the stop mark holds back: %w", m.claim.Token, err)
+	return askedStopEnd, m.requestUnlocatedTaskScopeStop(ctx)
+}
+
+func (m *Machine) requestUnlocatedTaskScopeStop(ctx context.Context) error {
+	c := m.claim
+	_, tmux := m.deps.Runtime.(runtime.TaskProcessStartFencer)
+	st := m.scopeStore()
+	if !tmux || st == nil || c.Generation == 0 || c.Locator != nil {
+		return nil
 	}
-	m.stopRow = row
-	return askedStopEnd, nil
+	scope, found, err := st.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || scope.Locator != nil || !scope.EndedAt.IsZero() {
+		return err
+	}
+	if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
+		return err
+	}
+	m.claim.UnresolvedExecutionScopes, m.claim.ExecutionStopOwed = true, true
+	return nil
 }
 
 func (k endKind) cause() string {
