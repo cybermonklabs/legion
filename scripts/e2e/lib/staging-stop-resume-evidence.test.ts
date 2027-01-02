@@ -1105,8 +1105,8 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
     "became eligible during the pause",
     (e) => {
       e.pause.eligible.during.workflow.revision = 9;
-      e.pause.eligible.pages[1].readAt = e.pause.eligible.pages[1].response.body.items[0].created_at =
-        at(59);
+      e.pause.eligible.pages[1].readAt =
+        e.pause.eligible.pages[1].response.body.items[0].created_at = at(59);
     },
   ],
   [
@@ -1120,8 +1120,8 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
     "a Backlog transition only after the pause",
     "Backlog transition",
     (e) => {
-      e.pause.backlogged.pages[0].readAt = e.pause.backlogged.pages[0].response.body.items[0].created_at =
-        at(57);
+      e.pause.backlogged.pages[0].readAt =
+        e.pause.backlogged.pages[0].response.body.items[0].created_at = at(57);
     },
   ],
   [
