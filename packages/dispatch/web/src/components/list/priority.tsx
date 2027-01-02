@@ -1,9 +1,9 @@
 import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
+import { PriorityBars, PriorityMark } from "@legion/design/forms";
 import { Icon } from "@legion/design/ui";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
-import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
-import { createPortal } from "react-dom";
+import { type HTMLAttributes, type ReactNode, useId } from "react";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -16,8 +16,7 @@ import { inheritedPriorityWords, type PriorityView } from "../../features/issue/
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
-import { KeptWriteNotice } from "../../features/writes/KeptWriteNotice";
-import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
+import { pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
 import {
   pageInkText,
   pageMutedText,
@@ -26,7 +25,6 @@ import {
 } from "../../theme/shell-classes";
 import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../MultiSelect";
 import { QueryError } from "../QueryError";
-import { RefusalHost } from "../refusal-host";
 import { type PageWords, usePageWords } from "../tooltips";
 
 const UNSET = "";
@@ -37,72 +35,106 @@ const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
 const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
 export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
 
-export type PriorityUrgentMark = "square" | "bars";
-
 type PrioritySourcePlace = "row" | "hover";
 
 export function PriorityControl({
-  chevron = true,
-  compact = false,
   disabled,
   issueKey,
   priority,
   source,
-  urgentMark,
-  variant,
   ...menu
 }: MenuControl & {
-  chevron?: boolean;
-  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
   priority: PriorityView;
   source?: PrioritySourcePlace;
-  urgentMark?: PriorityUrgentMark;
-  variant?: "badge" | "design";
 }): ReactNode {
   const write = useIssuePriority(issueKey, priority);
   return (
     <PriorityEditor
-      chevron={chevron}
-      compact={compact}
       disabled={disabled}
       issueKey={issueKey}
       source={source}
-      urgentMark={urgentMark}
-      variant={variant}
       write={write}
       {...menu}
     />
   );
 }
 
+export function usePriorityPick(
+  issueKey: string,
+  write: IssuePriorityWrite,
+  disabled: boolean,
+  menu: MenuControl = {}
+) {
+  const page = usePageWords();
+  const [open, setOpen] = useMenuOpen(menu, disabled);
+  const describedBy = useId();
+  const { from, level, own } = write.shown;
+  const waits = write.pending && own === null;
+  const value = own === null ? UNSET : String(own);
+  const sourceWords =
+    level === null || from === null
+      ? undefined
+      : inheritedPriorityWords(level, from, page?.CONTROL_LABELS.priority_from);
+  const words =
+    level === null
+      ? undefined
+      : [sourceWords, PRIORITY_SCHEDULING.trim()].filter((part) => part !== undefined).join(". ");
+  return {
+    description: words === undefined ? undefined : { id: describedBy, words },
+    dimmed: waits && !disabled,
+    list: {
+      ariaDisabled: disabled,
+      emptyMessage: "No priority matches that.",
+      label: `Priority of ${issueKey}`,
+      marks: PRIORITY_MARKS,
+      menuKeys: true,
+      mode: "single",
+      onOpenChange: setOpen,
+      onPick: (picked: string) => {
+        if (disabled || picked === value) return;
+        write.submit(picked === UNSET ? null : (Number(picked) as IssuePriority));
+      },
+      open,
+      optionLabel: (option: string) => (option === UNSET ? "Unset" : `P${option}`),
+      optionShortcut: (option: string) => (option === UNSET ? undefined : option),
+      options: PRIORITY_OPTIONS,
+      restoreFocusTo: menu.restoreFocusTo,
+      searchLabel: "Search priorities",
+      triggerDescribedBy: words === undefined ? undefined : describedBy,
+      value,
+    },
+    refusal: write.failed
+      ? (write.error ?? `Could not update the priority of ${issueKey}.`)
+      : undefined,
+    sourceWords,
+    waits,
+  } as const;
+}
+
 export function PriorityEditor({
-  chevron = true,
-  compact = false,
   disabled = false,
   issueKey,
   source = "row",
-  urgentMark = "square",
   variant = "badge",
   write,
   ...menu
 }: MenuControl & {
-  chevron?: boolean;
-  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
   source?: PrioritySourcePlace;
-  urgentMark?: PriorityUrgentMark;
   variant?: "badge" | "design" | "header";
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
-  const errorTarget = useContext(RefusalHost);
-  const [open, setOpen] = useMenuOpen(menu, disabled);
-  const { from, level: priority, own } = write.shown;
-  const waitsForAnswer = write.pending && own === null;
-  const value = own === null ? UNSET : String(own);
+  const { description, dimmed, list, refusal, sourceWords, waits } = usePriorityPick(
+    issueKey,
+    write,
+    disabled,
+    menu
+  );
+  const { from, level: priority } = write.shown;
   const tone = priorityBadge[priority ?? 3];
   const badgeTone =
     page === null
@@ -119,70 +151,20 @@ export function PriorityEditor({
         : (page?.PROPERTY_LABELS.priority ?? "Priority")
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
-  const sourceId = useId();
-  const sourceWords =
-    priority === null || from === null
-      ? undefined
-      : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
-  const levelWords =
-    priority === null
-      ? null
-      : [sourceWords, PRIORITY_SCHEDULING.trim()].filter((words) => words !== undefined).join(". ");
-  const message = write.error ?? `Could not update the priority of ${issueKey}.`;
-  const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
-    <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
-  ) : (
-    <KeptWriteNotice
-      alert
-      compact
-      message={message}
-      onDiscard={write.discard}
-      onRetry={write.retry}
-      retrying={write.pending}
-    />
-  );
   return (
     <>
       <span
-        aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${waitsForAnswer && !disabled ? "opacity-60" : ""}`}
+        aria-busy={waits || undefined}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${dimmed ? "opacity-60" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
         title={source === "hover" ? sourceWords : undefined}
         {...badgeReachHandlers()}
       >
-        <MultiSelect
-          ariaDisabled={disabled}
-          emptyMessage="No priority matches that."
-          menuKeys
-          label={`Priority of ${issueKey}`}
-          marks={PRIORITY_MARKS}
-          mode="single"
-          onOpenChange={setOpen}
-          onPick={(picked) => {
-            if (disabled || picked === value) return;
-            write.submit(picked === UNSET ? null : (Number(picked) as IssuePriority));
-          }}
-          open={open}
-          optionLabel={(option) => (option === UNSET ? "Unset" : `P${option}`)}
-          optionShortcut={(option) => (option === UNSET ? undefined : option)}
-          options={PRIORITY_OPTIONS}
-          restoreFocusTo={menu.restoreFocusTo}
-          searchLabel="Search priorities"
-          triggerDescribedBy={levelWords === null ? undefined : sourceId}
-          triggerLook={variant === "design" ? "head" : "bare"}
-          value={value}
-        >
+        <MultiSelect {...list} triggerLook={variant === "design" ? "head" : "bare"}>
           {variant === "design" ? (
-            <DesignPriorityFace
-              chevron={chevron}
-              compact={compact}
-              label={label}
-              page={page}
-              priority={priority}
-              urgentMark={urgentMark}
-            />
+            <DesignPriorityFace label={label} page={page} priority={priority} />
           ) : variant === "header" ? (
             <span
               className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm font-semibold [overflow-wrap:anywhere] ${
@@ -190,7 +172,7 @@ export function PriorityEditor({
               }`}
               {...mark}
             >
-              <PriorityBars priority={priority} />
+              <PriorityBars level={priority} palette="page" />
               {label}
             </span>
           ) : (
@@ -208,95 +190,40 @@ export function PriorityEditor({
             from={from}
           />
         )}
-        {levelWords === null ? null : (
-          <span className="sr-only" id={sourceId}>
-            {levelWords}
+        {description === undefined ? null : (
+          <span className="sr-only" id={description.id}>
+            {description.words}
           </span>
         )}
       </span>
-      {errorTarget === null || refusal === null ? refusal : createPortal(refusal, errorTarget)}
+      {refusal === undefined ? null : (
+        <QueryError message={refusal} onRetry={write.retry} retrying={write.pending} />
+      )}
     </>
   );
 }
 
 function DesignPriorityFace({
-  chevron,
-  compact,
   label,
   page,
   priority,
-  urgentMark,
 }: {
-  chevron: boolean;
-  compact: boolean;
   label: string;
   page: PageWords | null;
   priority: IssuePriority | null;
-  urgentMark: PriorityUrgentMark;
 }): ReactNode {
   return (
     <span
       className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${priority === null ? pageMutedText : pageInkText}`}
     >
-      {priority === 0 && urgentMark === "square" ? (
-        <UrgentSquare />
-      ) : priority === null && compact ? (
-        <span aria-label="No priority" className="inline-flex shrink-0" role="img">
-          <PriorityBars priority={null} />
-        </span>
-      ) : (
-        <PriorityBars priority={priority} />
-      )}
+      <PriorityMark level={priority} />
       {priority === null ? (
-        compact ? null : (
-          <span {...page?.pageChrome}>No priority</span>
-        )
+        <span {...page?.pageChrome}>No priority</span>
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
-      {chevron ? (
-        <span className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined}>
-          <Icon name="chevron-down" />
-        </span>
-      ) : null}
+      <Icon name="chevron-down" />
     </span>
-  );
-}
-
-export function UrgentSquare(): ReactNode {
-  return (
-    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
-      <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
-      <path
-        className={dsStrokePaper}
-        d="M7 4v3.6M7 9.9v.1"
-        strokeLinecap="round"
-        strokeWidth="1.8"
-      />
-    </svg>
-  );
-}
-
-export function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
-  const filled = priority === null ? 0 : 3 - priority;
-  return (
-    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
-      {[
-        { height: 5, x: 1, y: 8 },
-        { height: 8, x: 5.5, y: 5 },
-        { height: 11, x: 10, y: 2 },
-      ].map((bar, index) => (
-        <rect
-          className={index < filled ? "fill-page-ink" : "fill-page-hair"}
-          height={bar.height}
-          key={bar.x}
-          rx="1"
-          width="3"
-          x={bar.x}
-          y={bar.y}
-        />
-      ))}
-    </svg>
   );
 }
 

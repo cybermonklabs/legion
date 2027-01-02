@@ -1,708 +1,218 @@
 import {
+  type MouseEvent,
   type ReactNode,
   type RefObject,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { Kind } from "../forms/Kind";
-import { Link } from "../forms/Link";
-import { Person } from "../forms/Person";
-import { PersonAvatar } from "../forms/PersonAvatar";
-import { PriorityBars, Urgency } from "../forms/Priority";
-import { Status } from "../forms/Status";
-import { Time } from "../forms/Time";
-import type {
-  KindValue,
-  PersonValue,
-  PriorityLevel,
-  PriorityValue,
-  StatusValue,
-  TimeValue,
-} from "../forms/types";
-import { buttonLook, PressButton } from "../ui/Button";
-import { Checkbox } from "../ui/Checkbox";
-import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
+import { IssueStatus } from "../forms/IssueStatus";
+import { PriorityMark } from "../forms/Priority";
+import type { PriorityLevel, UrgencyLevel } from "../forms/types";
+import { Button } from "../ui/Button";
+import { CARD_HEAD_LOOK } from "../ui/button-look";
+import { Checkbox, type CheckboxProps } from "../ui/Checkbox";
+import { TOUCH_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
-import { Listbox, ListboxHead, ListboxNote, ListboxOption, ListboxSearch } from "../ui/Listbox";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
+import { IconButton, type IconButtonProps } from "../ui/IconButton";
+import { PaletteScope } from "../ui/PaletteScope";
+import { PickerTrigger, type PickerTriggerProps } from "../ui/PickerTrigger";
 import { pressOnce } from "../ui/press-once";
-import { Sign } from "../ui/Sign";
+import { Sign, type SignProps } from "../ui/Sign";
 import { useTooltipsOn } from "../ui/TooltipsOff";
-import { useListbox } from "../ui/use-listbox";
 import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
-import {
-  type ButtonActionValue,
-  MenuAction,
-  type MenuActionValue,
-  PlaceActions,
-  PlaceStatusMessage,
-  type StatusMessageValue,
-} from "./places";
-import type { RowSelection } from "./Row";
+import { useHeadNote } from "./card-head-note";
 
 export const CARD_HEADER_PLACES = [
   "mark",
+  "priority",
   "urgency",
   "status",
   "replied",
   "issue",
-  "actions",
-  "steps",
+  "assign",
+  "snooze",
+  "dismiss",
+  "pin",
+  "more",
   "kind",
-  "who",
-  "time",
+  "note",
 ] as const;
 export type CardHeaderPlace = (typeof CARD_HEADER_PLACES)[number];
 
-export type CardHeaderIssue =
-  | {
-      readonly kind: "issue";
-      readonly issueKey: string;
-      readonly title: string;
-      readonly href: string;
-    }
-  | {
-      readonly kind: "item";
-      readonly itemKind?: KindValue;
-      readonly title: string;
-      readonly href?: string;
-    };
+export type CardHeaderPart =
+  | CardHeaderPlace
+  | "assignButton"
+  | "controls"
+  | "copied"
+  | "dismissButton"
+  | "glyph"
+  | "head"
+  | "issueKey"
+  | "issueLink"
+  | "issueStatus"
+  | "kindWord"
+  | "level"
+  | "line"
+  | "list"
+  | "pinButton"
+  | "record"
+  | "second"
+  | "snoozeRoom"
+  | "snoozed"
+  | "source"
+  | "sourceLink"
+  | "time"
+  | "unsnooze"
+  | "until";
 
-export type CardHeaderWho =
-  | {
-      readonly author: PersonValue;
-      readonly beforeAuthor?: string;
-      readonly afterAuthor?: string;
-      readonly to?: readonly PersonValue[];
-      readonly avatar?: boolean;
-    }
-  | { readonly words: string };
+type Palette = "page" | undefined;
+type Attributes = Readonly<Record<`data-${string}`, string>>;
+export type CardHeaderMarks = Readonly<Partial<Record<CardHeaderPart, Attributes | undefined>>>;
 
-export type CardHeaderPriorityWrite =
-  | { readonly kind: "pending" }
-  | { readonly kind: "failed"; readonly detail: string; readonly retry?: ButtonActionValue };
+export interface CardHeaderLink {
+  readonly href: string;
+  readonly onFollow?: ((event: MouseEvent<HTMLAnchorElement>) => void) | undefined;
+}
 
-export type CardHeaderUrgency = Omit<PriorityValue, "inheritedFrom"> & {
-  readonly onPriorityChange: (level: PriorityLevel) => void;
-  readonly source?: { readonly issueKey: string; readonly href?: string };
-  readonly write?: CardHeaderPriorityWrite;
-  readonly chevron?: boolean;
-};
+export type CardHeaderIssue = CardHeaderLink & {
+  readonly elementTiming?: string | undefined;
+} & (
+    | { readonly kind: "issue"; readonly issueKey: string; readonly title: string }
+    | {
+        readonly kind: "document";
+        readonly name?: string | undefined;
+        readonly note: string;
+        readonly project: string;
+        readonly tall: boolean;
+      }
+    | { readonly kind: "session"; readonly name: string }
+  );
 
-export type CardHeaderMark = Omit<RowSelection, "reveal">;
+export interface CardHeaderPress {
+  readonly held?: boolean;
+  readonly label: string;
+  readonly name?: string;
+  readonly onPress: (event: MouseEvent<HTMLButtonElement>) => void;
+}
+
+export interface CardHeaderList {
+  readonly button: Omit<
+    PickerTriggerProps,
+    "children" | "look" | "sizing" | "wordsId" | "wordsTitle"
+  >;
+  readonly name: string;
+  readonly nameId: string;
+  readonly shownId: string;
+}
+
+export interface CardHeaderPriority {
+  readonly chevron: boolean;
+  readonly description?: { readonly id: string; readonly words: string } | undefined;
+  readonly level: PriorityLevel;
+  readonly list: CardHeaderList;
+  readonly source?:
+    | (CardHeaderLink & { readonly word: string; readonly issueKey: string })
+    | undefined;
+  readonly waits: boolean;
+}
+
+export interface CardHeaderTime {
+  readonly dateTime: string;
+  readonly title?: string | undefined;
+  readonly words: string;
+}
+
+export type CardHeaderSnooze = {
+  readonly hint: string;
+  readonly says?: string | undefined;
+  readonly until: "cleared" | CardHeaderTime | null;
+  readonly word: string;
+} & (
+  | { readonly list: CardHeaderList; readonly press?: never }
+  | { readonly list?: never; readonly press: Omit<CardHeaderPress, "label"> }
+);
+
+export interface CardHeaderMore {
+  readonly button: Omit<IconButtonProps, "count" | "fill" | "icon" | "label" | "title" | "variant">;
+  readonly copied: boolean;
+  readonly name: string;
+}
 
 export interface CardHeaderActions {
-  readonly assign?: ButtonActionValue;
-  readonly snooze?: ButtonActionValue;
-  readonly dismiss?: ButtonActionValue;
-  readonly pin?: ButtonActionValue & { readonly pressed: boolean };
-  readonly more: MenuActionValue;
+  readonly assign?: CardHeaderPress | undefined;
+  readonly dismiss?: CardHeaderPress | undefined;
+  readonly more?: CardHeaderMore | undefined;
+  readonly pin?: (CardHeaderPress & { readonly pressed: boolean }) | undefined;
+  readonly snooze?: CardHeaderSnooze | undefined;
 }
 
-export interface CardHeaderSteps {
-  readonly previous?: () => void;
-  readonly next?: () => void;
-  readonly list: { readonly hidden: boolean; readonly onToggle: () => void };
-}
-
-export type CardHeaderSnooze =
-  | { readonly kind: "indefinite" }
-  | { readonly kind: "until"; readonly at: TimeValue };
-
-export type CardHeaderWording =
-  | { readonly kind: "rewriting" }
+export type CardHeaderNote =
   | {
-      readonly kind: "rewritten";
-      readonly showingOriginal: boolean;
-      readonly onToggle: () => void;
+      readonly alert: boolean;
+      readonly id: string;
+      readonly kind: "refused";
+      readonly discard: CardHeaderPress;
+      readonly retry?: CardHeaderPress | undefined;
+      readonly words: string;
     }
-  | { readonly kind: "failed"; readonly detail?: string; readonly onRetry?: () => void };
-
-export type CardHeaderWriteFailure = {
-  readonly kind: "failed";
-  readonly detail: string;
-  readonly action?: ButtonActionValue;
-};
-
-export interface CardHeaderStatus {
-  readonly issue?: StatusValue & { readonly domain: "issue" };
-  readonly record?: { readonly word: string; readonly version?: number };
-  readonly wording?: StatusMessageValue | CardHeaderWording;
-  readonly write?: StatusMessageValue | CardHeaderWriteFailure;
-}
+  | {
+      readonly id: string;
+      readonly kind: "uncopied";
+      readonly text: string;
+    };
 
 export interface CardHeaderProps {
-  readonly issue?: CardHeaderIssue;
-  readonly placement?: "head" | "phone-strip";
-  readonly mark?: CardHeaderMark;
-  readonly urgency?: CardHeaderUrgency;
-  readonly status?: CardHeaderStatus;
-  readonly replied?: string;
-  readonly actions?: CardHeaderActions;
-  readonly steps?: CardHeaderSteps;
-  readonly kind?: KindValue;
-  readonly who?: CardHeaderWho;
-  readonly time?: TimeValue;
-  readonly snooze?: CardHeaderSnooze;
+  readonly actions?: CardHeaderActions | undefined;
+  readonly flow?: "line" | "wrap" | undefined;
+  readonly issue?: CardHeaderIssue | undefined;
+  readonly issueWaits?: boolean | undefined;
+  readonly kind?:
+    | {
+        readonly signOnlyUnder?: "22rem" | "30rem" | undefined;
+        readonly sign: SignProps["sign"];
+        readonly word: string;
+      }
+    | undefined;
+  readonly mark?:
+    | Pick<CheckboxProps, "checked" | "label" | "onCheckedChange" | "onPointerDown">
+    | undefined;
+  readonly marks?: CardHeaderMarks;
+  readonly noteOver?: string;
+  readonly notes?: readonly CardHeaderNote[] | undefined;
+  readonly onLineResize?: (line: HTMLElement) => void;
+  readonly palette?: Palette;
+  readonly place?: "card" | "pane" | "reading" | undefined;
+  readonly priority?: CardHeaderPriority | undefined;
+  readonly replied?: string | undefined;
+  readonly status?:
+    | {
+        readonly issue?: { readonly state: string; readonly word: string } | undefined;
+        readonly record?: string | undefined;
+      }
+    | undefined;
+  readonly urgency?: UrgencyLevel | undefined;
 }
 
-export function CardHeaderIssueTitle({ title }: { readonly title: string }) {
-  const { ref, shown } = useFittedTitle(title, "keep");
-  return (
-    <span
-      className="w-0 min-w-0 flex-1 overflow-hidden whitespace-nowrap font-medium text-text"
-      data-card-issue-title=""
-      ref={ref}
-    >
-      {shown}
-    </span>
-  );
-}
-export function CardHeaderIssueName({
-  issue,
-  onStrip = false,
-}: {
-  readonly issue: CardHeaderIssue;
-  readonly onStrip?: boolean;
-}) {
-  const tooltips = useTooltipsOn();
-  const name = issue.kind === "issue" ? `${issue.issueKey} ${issue.title}`.trim() : issue.title;
-  const words = (
-    <>
-      {issue.kind === "issue" ? (
-        <span
-          className={`shrink-0 whitespace-nowrap text-text-muted ${onStrip ? "max-w-full truncate text-xs" : ""}`}
-          data-card-issue-key=""
-        >
-          {`${issue.issueKey}\u00A0`}
-        </span>
-      ) : issue.itemKind === undefined ? null : (
-        <Kind value={issue.itemKind} />
-      )}
-      <CardHeaderIssueTitle title={issue.title} />
-    </>
-  );
-  const face = `flex ${CONTROL_FACE} w-full min-w-0 items-center rounded-sm text-sm`;
-  return issue.href === undefined ? (
-    <span className={`${face} overflow-hidden`}>
-      <span
-        aria-hidden="true"
-        className="flex w-full min-w-0 items-center"
-        title={tooltips ? name : undefined}
-      >
-        {words}
-      </span>
-      <span className="sr-only">
-        {issue.kind === "item" && issue.itemKind !== undefined ? `${issue.itemKind.word} ` : null}
-        {name}
-      </span>
-    </span>
-  ) : (
-    <Link
-      aria-label={name}
-      className={`${CONTROL_TARGET} ${face}`}
-      href={issue.href}
-      title={tooltips ? name : undefined}
-    >
-      <span className="flex w-full min-w-0 items-center overflow-hidden">{words}</span>
-    </Link>
-  );
-}
-
-const PRIORITIES = ["Unset", "P0", "P1", "P2", "P3"] as const;
-const AFTER_MARK =
-  "md:@max-card-head-tight/cardhead:-ml-1 md:any-pointer-coarse:before:left-0! md:any-pointer-coarse:before:translate-x-0!";
+const HEIGHT = "h-7 pointer-coarse:h-9";
+const MUTED = "text-page-muted";
+const HEAD_GROUND = "bg-page-mark";
+const STUCK_LINE = "sticky top-0 z-10 rounded-t-lg";
+const PRESS_BELOW = "any-pointer-coarse:[&_button:not([role=checkbox])]:before:top-[calc(50%+4px)]";
 const PRESS_WIDTH =
   "any-pointer-coarse:[&_button]:min-w-11 @max-card-head-tight/cardhead:any-pointer-coarse:[&_button]:min-w-9";
-const PRIORITY_LEVEL = { Unset: null, P0: 0, P1: 1, P2: 2, P3: 3 } as const;
-type PriorityWord = (typeof PRIORITIES)[number];
-
-const itself = (word: string) => word;
-const fold = (words: string) => words.trim().toLowerCase();
-
-function PriorityList({
-  onPick,
-  selected,
-}: {
-  readonly onPick: (word: PriorityWord) => void;
-  readonly selected: PriorityWord;
-}) {
-  const id = useId();
-  const pick = (word: string) => {
-    const picked = PRIORITIES.find((priority) => priority === word);
-    if (picked !== undefined) onPick(picked);
-  };
-  const list = useListbox({
-    labelOf: itself,
-    normalize: fold,
-    onPick: pick,
-    options: PRIORITIES,
-    startOn: selected,
-  });
-  return (
-    <>
-      <ListboxHead htmlFor={`${id}-search`}>
-        <ListboxSearch
-          aria-activedescendant={list.active === undefined ? undefined : `${id}-${list.active}`}
-          aria-controls={`${id}-list`}
-          aria-label="Search priorities"
-          id={`${id}-search`}
-          onChange={(event) => list.search(event.target.value)}
-          onKeyDown={(event) => list.keys(event)}
-          placeholder="Search priorities"
-          value={list.query}
-        />
-      </ListboxHead>
-      <Listbox aria-label="Priorities" id={`${id}-list`}>
-        {list.visible.map((word) => (
-          <ListboxOption
-            active={word === list.active}
-            id={`${id}-${word}`}
-            key={word}
-            mark="check"
-            onClick={() => pick(word)}
-            selected={word === selected}
-            tabIndex={-1}
-          >
-            {word}
-          </ListboxOption>
-        ))}
-      </Listbox>
-      {list.visible.length > 0 ? null : <ListboxNote>No priority matches that.</ListboxNote>}
-    </>
-  );
-}
-
-function PriorityPlace({
-  afterMark,
-  issueKey,
-  reading,
-  value,
-}: {
-  readonly afterMark: boolean;
-  readonly issueKey: string | undefined;
-  readonly reading: boolean;
-  readonly value: CardHeaderUrgency;
-}) {
-  const { level, source, write, chevron = true, onPriorityChange } = value;
-  const sourceId = useId();
-  const pending = write?.kind === "pending";
-  const word = level === null ? "No priority" : `P${level}`;
-  const selected = source !== undefined || level === null ? "Unset" : (`P${level}` as const);
-  const [open, setOpen] = useState(false);
-  return (
-    <Popover onOpenChange={setOpen} open={open}>
-      <PopoverTrigger
-        aria-busy={pending || undefined}
-        aria-describedby={source === undefined ? undefined : sourceId}
-        aria-haspopup="listbox"
-        aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
-        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
-          reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
-        } ${pending ? "opacity-50" : ""}`}
-        render={<button type="button" />}
-      >
-        {level === 0 ? (
-          <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
-            <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
-            <path
-              className="stroke-surface"
-              d="M7 4v3.6M7 9.9v.1"
-              strokeLinecap="round"
-              strokeWidth="1.8"
-            />
-          </svg>
-        ) : (
-          <PriorityBars level={level} />
-        )}
-        <span className={level === null ? "sr-only" : undefined}>{word}</span>
-        {chevron ? (
-          <span
-            className="max-md:hidden md:-mr-1 @max-card-head-tight/cardhead:hidden"
-            data-priority-chevron=""
-          >
-            <Icon name="chevron-down" />
-          </span>
-        ) : null}
-      </PopoverTrigger>
-      {source === undefined ? null : (
-        <span className="text-sm text-text-muted" id={sourceId}>
-          <span aria-hidden="true"> · </span>
-          {"from "}
-          {source.href === undefined ? (
-            source.issueKey
-          ) : (
-            <Link className="whitespace-nowrap" href={source.href} prose>
-              {source.issueKey}
-            </Link>
-          )}
-        </span>
-      )}
-      <PopoverPopup align="start" aria-label="Priority" className="w-48">
-        <PriorityList
-          onPick={(word) => {
-            setOpen(false);
-            if (word !== selected) onPriorityChange(PRIORITY_LEVEL[word]);
-          }}
-          selected={selected}
-        />
-      </PopoverPopup>
-    </Popover>
-  );
-}
-
-function WhoPlace({ who }: { readonly who: CardHeaderWho }) {
-  if ("words" in who) return <span>{who.words}</span>;
-  const occurrences = new Map<string, number>();
-  return (
-    <>
-      <Person
-        {...(who.beforeAuthor === undefined ? {} : { prefix: who.beforeAuthor })}
-        {...(who.afterAuthor === undefined ? {} : { suffix: who.afterAuthor })}
-        mark="none"
-        value={who.author}
-      />
-      {who.to !== undefined && who.to.length > 0 ? (
-        <span className="flex flex-wrap items-center gap-1">
-          <span>to</span>
-          {who.to.map((person) => {
-            const name = person.href ?? person.name ?? person.kind;
-            const index = occurrences.get(name) ?? 0;
-            occurrences.set(name, index + 1);
-            return <Person key={`${name}:${index}`} value={person} />;
-          })}
-        </span>
-      ) : null}
-    </>
-  );
-}
-
-function HeadButton({
-  action,
-  square = false,
-  children,
-}: {
-  readonly action: ButtonActionValue & { readonly pressed?: boolean };
-  readonly square?: boolean;
-  readonly children: ReactNode;
-}) {
-  const refusal = action.refusal ?? (action.disabled ? "This action is unavailable." : undefined);
-  return (
-    <PressButton
-      aria-label={action.label}
-      aria-pressed={action.pressed}
-      {...(refusal === undefined ? {} : { refused: refusal })}
-      onClick={action.onPress}
-      pending={action.pending ?? false}
-      square={square}
-      variant={action.variant ?? "ghost"}
-    >
-      {children}
-    </PressButton>
-  );
-}
-
-const GIVES_WAY = {
-  assign: "md:@min-card-head-assign/cardhead:flex",
-  pin: "md:@min-card-head-tight/cardhead:flex",
-} as const;
-
-type GivenWay = keyof typeof GIVES_WAY;
-
-function HeaderActions({
-  actions,
-  snooze,
-}: {
-  readonly actions: CardHeaderActions;
-  readonly snooze: CardHeaderSnooze | undefined;
-}) {
-  const place = useRef<HTMLDivElement>(null);
-  const [away, setAway] = useState<readonly GivenWay[]>([]);
-  const { assign, dismiss, more, pin } = actions;
-  const inMore = away.flatMap((part) => {
-    const action = part === "assign" ? assign : pin;
-    return action === undefined
-      ? []
-      : [
-          {
-            label: action.label,
-            onPress: action.onPress,
-            ...(action.disabled === undefined ? {} : { disabled: action.disabled }),
-          },
-        ];
-  });
-  return (
-    <div
-      className={`${CONTROL_ROW} ml-auto shrink-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:gap-x-1`}
-      data-place="actions"
-      ref={place}
-    >
-      {assign === undefined ? null : (
-        <span
-          className={`hidden shrink-0 items-center ${GIVES_WAY.assign} [&_button]:border-0 [&_button]:px-0`}
-          data-gives-way="assign"
-        >
-          <PlaceActions actions={[assign]} />
-        </span>
-      )}
-      {snooze === undefined ? null : (
-        <span className="whitespace-nowrap text-xs text-text-muted max-md:hidden @max-card-head-snooze-date/cardhead:sr-only">
-          {snooze.kind === "indefinite" ? (
-            "Snoozed until you clear it"
-          ) : (
-            <>
-              Back <Time value={snooze.at} />
-            </>
-          )}
-        </span>
-      )}
-      {actions.snooze === undefined ? null : (
-        <span
-          className={`${PRESS_WIDTH} inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-card-head-tight/cardhead:[&>button]:px-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:[&>button]:w-7`}
-        >
-          <HeadButton action={actions.snooze}>
-            <Icon name="clock" />
-            <span className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only">
-              {actions.snooze.label}
-            </span>
-          </HeadButton>
-        </span>
-      )}
-      {dismiss === undefined ? null : (
-        <span className="inline-flex [&>button]:border-0 [&>button]:px-0 [&>button]:max-md:min-w-9 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-card-head-tight/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-card-head-tight/cardhead:max-md:any-pointer-coarse:not-last:-mr-1">
-          <HeadButton action={dismiss}>{dismiss.label}</HeadButton>
-        </span>
-      )}
-      {pin === undefined ? null : (
-        <span
-          className={`hidden shrink-0 items-center ${GIVES_WAY.pin} ${PRESS_WIDTH}`}
-          data-gives-way="pin"
-        >
-          <HeadButton action={pin} square>
-            <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 16 16">
-              <path
-                d="M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z"
-                fill={pin.pressed ? "currentColor" : "none"}
-                stroke="currentColor"
-                strokeLinejoin="round"
-                strokeWidth="1.25"
-              />
-            </svg>
-          </HeadButton>
-        </span>
-      )}
-      <span className={`inline-flex ${PRESS_WIDTH}`}>
-        <MenuAction
-          action={{ ...more, items: [...inMore, ...more.items] }}
-          onOpenChange={(open) => {
-            if (!open) return;
-            const parts: readonly GivenWay[] = ["assign", "pin"];
-            setAway(
-              parts.filter(
-                (part) =>
-                  place.current?.querySelector(`[data-gives-way="${part}"]`)?.getClientRects()
-                    .length === 0
-              )
-            );
-          }}
-        />
-      </span>
-    </div>
-  );
-}
-
-const BADGE_PILL =
-  "inline-flex shrink-0 items-center rounded-full border px-2 py-px text-xs leading-4 font-medium whitespace-nowrap";
-const BADGE_PRESS = `${CONTROL_TARGET} justify-center`;
-const BADGE_INSET = "ml-1";
-const FAILED_BADGE = "border-danger/20 bg-danger/10 text-danger";
-
-function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
-  const tooltips = useTooltipsOn();
-  if (value.kind === "rewriting") {
-    return (
-      <span
-        className={`${BADGE_PILL} animate-pulse border-transparent bg-surface-hover text-text-muted`}
-        role="status"
-      >
-        Rewriting…
-      </span>
-    );
-  }
-  if (value.kind === "failed") {
-    const reason = value.detail ?? "Dispatch did not apply the rewrite.";
-    if (value.onRetry === undefined) {
-      return (
-        <span className={`${BADGE_PILL} ${FAILED_BADGE}`} title={tooltips ? reason : undefined}>
-          Rewrite failed<span className="sr-only">: {reason}</span>
-        </span>
-      );
-    }
-    return (
-      <button
-        aria-description={`${reason} Try again.`}
-        className={`${BADGE_PRESS} ${BADGE_PILL} ${FAILED_BADGE} hover:border-danger`}
-        data-design-focus=""
-        onClick={value.onRetry}
-        onKeyDown={pressOnce()}
-        title={tooltips ? reason : undefined}
-        type="button"
-      >
-        Rewrite failed
-      </button>
-    );
-  }
-  const { showingOriginal } = value;
-  const hint = showingOriginal ? "Show the rewrite" : "Show the original wording";
-  return (
-    <button
-      aria-description={hint}
-      aria-pressed={showingOriginal}
-      className={`${BADGE_PRESS} ${BADGE_PILL} text-primary dark:text-accent ${
-        showingOriginal
-          ? "border-accent bg-surface hover:bg-accent/10"
-          : "border-accent/20 bg-accent/10 hover:border-accent"
-      }`}
-      data-design-focus=""
-      onClick={value.onToggle}
-      onKeyDown={pressOnce()}
-      title={tooltips ? hint : undefined}
-      type="button"
-    >
-      {showingOriginal ? "Original" : "Rewritten"}
-    </button>
-  );
-}
-
-function WriteFailureBadge({ value }: { readonly value: CardHeaderWriteFailure }) {
-  const tooltips = useTooltipsOn();
-  return (
-    <Popover>
-      <PopoverTrigger
-        aria-description={value.detail}
-        className={`${BADGE_PRESS} ${BADGE_PILL} ${FAILED_BADGE}`}
-        render={<button type="button" />}
-        title={tooltips ? value.detail : undefined}
-      >
-        Write failed
-      </PopoverTrigger>
-      <PopoverPopup align="end" aria-label="Write failed" className="w-64 p-3 text-sm">
-        <p className="whitespace-pre-line">{value.detail}</p>
-        {value.action === undefined ? null : <PlaceActions actions={[value.action]} />}
-      </PopoverPopup>
-    </Popover>
-  );
-}
-
-function CardByline({
-  who,
-  time,
-  status,
-  snooze,
-  reading,
-}: {
-  readonly who: CardHeaderWho | undefined;
-  readonly time: TimeValue | undefined;
-  readonly status: CardHeaderStatus | undefined;
-  readonly snooze: CardHeaderSnooze | undefined;
-  readonly reading: boolean;
-}) {
-  const author =
-    who !== undefined && "author" in who && who.avatar !== false ? who.author : undefined;
-  const { write, wording } = status ?? {};
-  if (
-    who === undefined &&
-    time === undefined &&
-    write === undefined &&
-    wording === undefined &&
-    snooze === undefined
-  )
-    return null;
-  const badge =
-    write !== undefined ? (
-      "kind" in write ? (
-        <WriteFailureBadge value={write} />
-      ) : (
-        <PlaceStatusMessage message={write} />
-      )
-    ) : wording !== undefined ? (
-      "kind" in wording ? (
-        <WordingBadge value={wording} />
-      ) : (
-        <PlaceStatusMessage message={wording} />
-      )
-    ) : null;
-  return (
-    <div className={`px-3 md:px-4 ${reading ? "pt-2" : "pt-3 any-pointer-coarse:pt-2"}`}>
-      <div data-card-body-start="">
-        <div className="h-5 text-xs text-text-muted md:hidden" data-card-snooze-room="">
-          {snooze === undefined ? null : (
-            <span role="status">
-              {snooze.kind === "indefinite" ? (
-                "Snoozed until you clear it"
-              ) : (
-                <>
-                  Snoozed: back <Time value={snooze.at} />
-                </>
-              )}
-            </span>
-          )}
-        </div>
-        <div
-          className={`@container/cardbyline grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs text-text-muted [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] any-pointer-coarse:[--byline-box:2.75rem] ${author === undefined ? "grid-cols-1" : "grid-cols-[1.25rem_minmax(0,1fr)]"}`}
-          data-card-byline=""
-        >
-          {author === undefined ? null : (
-            <span className="flex h-(--byline-box) items-center">
-              <PersonAvatar value={author} />
-            </span>
-          )}
-          <span className="flex min-w-0 flex-wrap items-start gap-x-2">
-            <span className="inline-flex min-h-(--byline-box) min-w-0 max-w-full flex-wrap items-center gap-x-2 @max-[24rem]/cardbyline:gap-x-1">
-              <span className="inline-flex min-w-0 items-center gap-1 font-medium" data-place="who">
-                {who === undefined ? null : <WhoPlace who={who} />}
-              </span>
-              <span
-                className="inline-flex shrink-0 items-baseline gap-x-2 whitespace-nowrap @max-[24rem]/cardbyline:gap-x-1"
-                data-place="time"
-              >
-                {time === undefined ? null : (
-                  <>
-                    {who === undefined ? null : (
-                      <span aria-hidden="true" className="@max-[20rem]/cardbyline:hidden">
-                        ·
-                      </span>
-                    )}
-                    <span>asked</span>
-                    <Time value={time} />
-                  </>
-                )}
-              </span>
-            </span>
-            <span
-              className="relative grid min-h-(--byline-box) w-max shrink-0"
-              data-card-badge-room=""
-            >
-              <span aria-hidden="true" className="invisible grid" inert>
-                <span
-                  className={`${BADGE_INSET} ${BADGE_PILL} before:content-['Rewrite_failed']`}
-                />
-              </span>
-              <span
-                className={`${BADGE_INSET} absolute inset-0 flex items-center gap-1 empty:hidden`}
-              >
-                {badge}
-              </span>
-            </span>
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
+const MARK_PRESS =
+  "md:any-pointer-coarse:[&_button]:before:absolute md:any-pointer-coarse:[&_button]:before:-inset-y-[15px] md:any-pointer-coarse:[&_button]:before:-left-[29px] md:any-pointer-coarse:[&_button]:before:right-0 md:any-pointer-coarse:[&_button]:before:content-['']";
+const AFTER_MARK =
+  "md:@max-card-head-tight/cardhead:-ml-1 md:any-pointer-coarse:[&_button]:before:left-0 md:any-pointer-coarse:[&_button]:before:translate-x-0";
+const GHOST = `${TOUCH_TARGET} ${CARD_HEAD_LOOK} aria-disabled:cursor-not-allowed aria-disabled:text-text-disabled`;
+const TIGHT_SQUARE =
+  "@max-card-head-tight/cardhead:min-w-7 @max-card-head-tight/cardhead:justify-center @max-card-head-tight/cardhead:px-1";
+const LINK = `${TOUCH_TARGET} flex ${HEIGHT} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`;
+const TEXT_LINK = "min-w-0 py-1 text-sm text-page-ink hover:underline";
+const NOTE_ACTION =
+  "font-medium underline aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 
 const PHONE = "(width < 48rem)";
 
@@ -720,205 +230,873 @@ const CARD_KIND_PARTS: KindParts = {
   word: "[data-kind-word]",
 };
 
+type MovedPart = "issue" | "mark";
+
+const MOVED_CONTROL: Readonly<Record<MovedPart, string>> = {
+  issue: "a[href]",
+  mark: "button",
+};
+
+function useFocusThatMoves(
+  part: MovedPart,
+  box: RefObject<HTMLElement | null>,
+  moved: RefObject<MovedPart | null>
+): void {
+  useLayoutEffect(() => {
+    const own = box.current;
+    if (own !== null && moved.current === part) {
+      moved.current = null;
+      own.querySelector<HTMLElement>(MOVED_CONTROL[part])?.focus({ preventScroll: true });
+    }
+    return () => {
+      if (own === null || !own.contains(document.activeElement)) return;
+      moved.current = part;
+      queueMicrotask(() => {
+        if (moved.current === part) moved.current = null;
+      });
+    };
+  }, [box, moved, part]);
+}
+
+interface Drawn extends CardHeaderProps {
+  readonly compactKind: boolean;
+  readonly marks: CardHeaderMarks;
+  readonly moved: RefObject<MovedPart | null>;
+  readonly phone: boolean;
+  readonly stacked: boolean;
+}
+
+export function CardHeaderIssueTitle({ title }: { readonly title: string }) {
+  const { ref, shown } = useFittedTitle(title, "keep");
+  return (
+    <span
+      className="w-0 min-w-0 flex-1 overflow-hidden whitespace-nowrap font-medium text-text"
+      data-card-issue-title=""
+      ref={ref}
+    >
+      {shown}
+    </span>
+  );
+}
+
+function HeadIssueTitle({ title }: { readonly title: string }) {
+  const { ref, shown } = useFittedTitle(title, "empty");
+  return (
+    <span
+      className="w-0 min-w-0 flex-1 overflow-hidden whitespace-nowrap font-medium text-page-ink"
+      data-card-issue-title=""
+      ref={ref}
+    >
+      {shown}
+    </span>
+  );
+}
+
+function timed(elementTiming: string | undefined) {
+  return elementTiming === undefined ? {} : { elementtiming: elementTiming };
+}
+
+function IssueName({
+  issue,
+  marks,
+}: {
+  readonly issue: CardHeaderIssue;
+  readonly marks: CardHeaderMarks;
+}) {
+  const tooltips = useTooltipsOn();
+  const link = {
+    ...marks.issueLink,
+    "data-design-focus": "",
+    onClick: issue.onFollow,
+  };
+  const timing = timed(issue.elementTiming);
+  if (issue.kind === "issue") {
+    const name = `${issue.issueKey} ${issue.title}`.trim();
+    return (
+      <a
+        {...link}
+        aria-label={name}
+        className={LINK}
+        href={issue.href}
+        title={tooltips ? name : undefined}
+      >
+        <span className="flex w-full min-w-0 items-center overflow-hidden">
+          <span
+            {...marks.issueKey}
+            {...timing}
+            className={`shrink-0 pe-1 whitespace-nowrap ${MUTED}`}
+            data-card-issue-key=""
+          >
+            {`${issue.issueKey}\u00a0`}
+          </span>
+          <HeadIssueTitle title={issue.title} />
+        </span>
+      </a>
+    );
+  }
+  if (issue.kind === "session") {
+    return (
+      <a
+        {...link}
+        {...timing}
+        className="min-w-0 truncate text-sm font-semibold text-page-ink"
+        href={issue.href}
+        title={issue.name}
+      >
+        {issue.name}
+      </a>
+    );
+  }
+  return (
+    <a
+      {...link}
+      {...(issue.tall ? timing : {})}
+      className={issue.tall ? `${LINK} text-page-ink` : TEXT_LINK}
+      href={issue.href}
+    >
+      <span {...timing}>
+        <span className={MUTED}>{issue.project}</span>
+        {issue.name === undefined ? null : ` ${issue.name}`}
+        <span className={MUTED}>{` · ${issue.note}`}</span>
+      </span>
+    </a>
+  );
+}
+
+function MarkPlace({ mark, marks, moved }: Pick<Drawn, "mark" | "marks" | "moved">) {
+  const box = useRef<HTMLSpanElement>(null);
+  useFocusThatMoves("mark", box, moved);
+  return mark === undefined ? null : (
+    <span className={`contents ${MARK_PRESS}`} data-place="mark" ref={box}>
+      <Checkbox {...mark} {...marks.mark} labelHidden />
+    </span>
+  );
+}
+
+function IssuePlace({
+  inLine = false,
+  issue,
+  mark,
+  marks,
+  moved,
+}: Pick<Drawn, "issue" | "mark" | "marks" | "moved"> & { readonly inLine?: boolean }) {
+  const box = useRef<HTMLSpanElement>(null);
+  useFocusThatMoves("issue", box, moved);
+  return issue === undefined ? null : (
+    <span
+      {...marks.issue}
+      className={`flex min-w-0 items-center gap-2 ${inLine ? "flex-1 md:@max-[24rem]/cardhead:basis-full" : ""}`}
+      data-place="issue"
+    >
+      {inLine ? null : <MarkPlace mark={mark} marks={marks} moved={moved} />}
+      <span className="contents" ref={box}>
+        <IssueName issue={issue} marks={marks} />
+      </span>
+    </span>
+  );
+}
+
+function ListButton({
+  children,
+  list: { button, name, nameId, shownId },
+  palette,
+}: {
+  readonly children: ReactNode;
+  readonly list: CardHeaderList;
+  readonly palette: Palette;
+}) {
+  return (
+    <PaletteScope name={palette ?? null}>
+      <span hidden id={nameId}>
+        {name}
+      </span>
+      <PickerTrigger {...button} look="head" wordsId={shownId}>
+        {children}
+      </PickerTrigger>
+    </PaletteScope>
+  );
+}
+
+const SOURCE = {
+  app: { line: "text-ink-muted", link: "text-link hover:text-link-hover" },
+  page: { line: "text-page-quiet", link: "text-page-ink" },
+} as const;
+
+function PriorityPlace({
+  afterMark,
+  marks,
+  palette,
+  priority,
+}: {
+  readonly afterMark: boolean;
+  readonly marks: CardHeaderMarks;
+  readonly palette: Palette;
+  readonly priority: CardHeaderPriority;
+}) {
+  const { chevron, description, level, list, source, waits } = priority;
+  const sourceLook = SOURCE[palette ?? "app"];
+  return (
+    <span
+      {...marks.priority}
+      className={`inline-flex shrink-0 md:-ml-2 ${afterMark ? AFTER_MARK : ""} ${source === undefined ? "md:-mr-2 md:@max-card-head-tight/cardhead:-mr-1" : ""}`}
+      data-place="priority"
+    >
+      <span
+        {...marks.list}
+        aria-busy={waits || undefined}
+        className={`inline-flex min-w-0 shrink-0 items-center ${waits ? "opacity-60" : ""}`}
+      >
+        <ListButton list={list} palette={palette}>
+          <span
+            className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${level === null ? MUTED : "text-page-ink"}`}
+          >
+            {level === null ? (
+              <span aria-label="No priority" className="inline-flex shrink-0" role="img">
+                <PriorityMark level={level} />
+              </span>
+            ) : (
+              <>
+                <PriorityMark level={level} />
+                <span {...marks.level}>{`P${level}`}</span>
+              </>
+            )}
+            {chevron ? (
+              <span className="-mr-1 max-md:hidden @max-card-head-tight/cardhead:hidden">
+                <Icon name="chevron-down" />
+              </span>
+            ) : null}
+          </span>
+        </ListButton>
+        {source === undefined ? null : (
+          <span
+            {...marks.source}
+            className={`ml-1 min-w-0 text-sm wrap-anywhere ${sourceLook.line}`}
+          >
+            {` · ${source.word} `}
+            <a
+              {...marks.sourceLink}
+              className={`underline wrap-anywhere ${sourceLook.link}`}
+              data-design-focus=""
+              href={source.href}
+              onClick={source.onFollow}
+            >
+              {source.issueKey}
+            </a>
+          </span>
+        )}
+        {description === undefined ? null : (
+          <span className="sr-only" id={description.id}>
+            {description.words}
+          </span>
+        )}
+      </span>
+    </span>
+  );
+}
+
+const URGENCY_TONE: Readonly<Record<UrgencyLevel, string>> = {
+  blocking: "text-page-failed",
+  high: "text-page-ink",
+  low: MUTED,
+  medium: MUTED,
+};
+
+const URGENCY_WORD: Readonly<Record<UrgencyLevel, string>> = {
+  blocking: "Blocking",
+  high: "High",
+  low: "Low",
+  medium: "Medium",
+};
+
+function UrgencyPlace({ marks, urgency }: Pick<Drawn, "marks" | "urgency">) {
+  if (urgency === undefined) return null;
+  const word = URGENCY_WORD[urgency];
+  return (
+    <span
+      {...marks.urgency}
+      aria-label={`Urgency: ${word}`}
+      className={`inline-flex ${HEIGHT} shrink-0 items-center text-xs font-semibold ${URGENCY_TONE[urgency]}`}
+      data-place="urgency"
+      role="img"
+    >
+      {word}
+    </span>
+  );
+}
+
+function StatusPlace({ marks, status }: Pick<Drawn, "marks" | "status">) {
+  if (status === undefined) return null;
+  const { issue, record } = status;
+  return (
+    <span
+      {...marks.status}
+      className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-card-head-tight/cardhead:gap-1"
+      data-place="status"
+    >
+      {issue === undefined ? null : <IssueStatus marks={marks.issueStatus} {...issue} />}
+      {record === undefined ? null : <span {...marks.record}>{record}</span>}
+    </span>
+  );
+}
+
+function RepliedPlace({ marks, replied }: Pick<Drawn, "marks" | "replied">) {
+  return replied === undefined ? null : (
+    <span
+      {...marks.replied}
+      className={`max-w-[40%] min-w-0 truncate text-xs ${MUTED}`}
+      data-place="replied"
+      title={`${replied} replied`}
+    >
+      <span className="md:@max-card-head-replied-word/cardhead:sr-only">{`${replied} replied`}</span>
+      <span
+        aria-hidden="true"
+        className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/cardhead:inline-flex"
+      >
+        <Sign sign="agent" />
+      </span>
+    </span>
+  );
+}
+
+const GIVES_WAY = {
+  assign: "md:@min-card-head-assign/cardhead:flex",
+  pin: "md:@min-card-head-tight/cardhead:flex",
+} as const;
+
+function GivesWay({
+  children,
+  marks,
+  place,
+}: {
+  readonly children: ReactNode;
+  readonly marks: CardHeaderMarks;
+  readonly place: keyof typeof GIVES_WAY;
+}) {
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: when a narrower window moves the focused control into More, More takes the focus; the control inside is the interactive element
+    <span
+      {...marks[place]}
+      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place]}`}
+      data-place={place}
+      onBlur={({ currentTarget, relatedTarget, target }) => {
+        if (relatedTarget !== null || !target.isConnected || target.getClientRects().length > 0)
+          return;
+        currentTarget
+          .closest('[data-place="controls"]')
+          ?.querySelector<HTMLElement>('[data-place="more"] button')
+          ?.focus({ preventScroll: true });
+      }}
+    >
+      {children}
+    </span>
+  );
+}
+
+function BackAt({
+  marks,
+  time,
+}: {
+  readonly marks: CardHeaderMarks;
+  readonly time: CardHeaderTime;
+}) {
+  return (
+    <>
+      {"Back "}
+      <time {...marks.time} dateTime={time.dateTime} title={time.title}>
+        {time.words}
+      </time>
+    </>
+  );
+}
+
+const ROOM_LINES = ["Until you", "59 minutes"] as const;
+
+function SnoozePlace({
+  marks,
+  palette,
+  snooze,
+}: {
+  readonly marks: CardHeaderMarks;
+  readonly palette: Palette;
+  readonly snooze: CardHeaderSnooze;
+}) {
+  const tooltips = useTooltipsOn();
+  const { hint, list, press, says, until, word } = snooze;
+  const words = (
+    <span className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only">{word}</span>
+  );
+  return (
+    <span className="relative inline-flex shrink-0 items-center" data-place="snooze">
+      <span
+        {...marks.snoozeRoom}
+        className={`relative mr-1 grid shrink-0 text-xs text-ink-muted @max-[30rem]/cardhead:pointer-coarse:-mr-1 md:hidden`}
+      >
+        <span aria-hidden="true" className="invisible col-start-1 row-start-1" inert>
+          {ROOM_LINES.map((line) => (
+            <span className="block whitespace-nowrap" key={line}>
+              {line}
+            </span>
+          ))}
+        </span>
+        <span className="absolute inset-0 flex items-center">
+          <span {...marks.snoozed} className="text-balance" role="status">
+            {until === null ? null : (
+              <>
+                <span className="sr-only">Snoozed: </span>
+                {until === "cleared" ? "Until you clear it" : <BackAt marks={marks} time={until} />}
+              </>
+            )}
+          </span>
+        </span>
+      </span>
+      <span className="sr-only" role="status">
+        {says}
+      </span>
+      {until === null ? null : (
+        <span {...marks.until} className="text-xs whitespace-nowrap text-ink-muted max-md:hidden">
+          <span className="@max-card-head-snooze-date/cardhead:sr-only">
+            {until === "cleared" ? (
+              "Snoozed until you clear it"
+            ) : (
+              <BackAt marks={marks} time={until} />
+            )}
+          </span>
+        </span>
+      )}
+      {list === undefined ? (
+        <span className={`inline-flex ${PRESS_WIDTH}`}>
+          <button
+            {...marks.unsnooze}
+            aria-disabled={press.held || undefined}
+            aria-label={press.name}
+            className={`${GHOST} ${TIGHT_SQUARE} bg-badge-info-raised text-filter-active-ink`}
+            data-design-dense=""
+            data-design-focus=""
+            onClick={press.onPress}
+            onKeyDown={pressOnce()}
+            title={tooltips ? hint : undefined}
+            type="button"
+          >
+            <Icon name={until === "cleared" ? "clock-paused" : "clock"} />
+            {words}
+          </button>
+        </span>
+      ) : (
+        <span
+          className={`inline-flex min-w-0 ${PRESS_WIDTH} @max-card-head-tight/cardhead:[&>button]:min-w-7 @max-card-head-tight/cardhead:[&>button]:justify-center @max-card-head-tight/cardhead:[&>button]:px-1`}
+          title={tooltips ? hint : undefined}
+        >
+          <ListButton list={list} palette={palette}>
+            <span className="inline-flex items-center gap-1">
+              <Icon name="clock" />
+              <span aria-hidden="true" className="contents">
+                {words}
+              </span>
+              <span className="max-md:hidden @max-card-head-tight/cardhead:hidden">
+                <Icon name="chevron-down" />
+              </span>
+            </span>
+          </ListButton>
+        </span>
+      )}
+    </span>
+  );
+}
+
+function MorePlace({
+  marks,
+  more: { button, copied, name },
+  palette,
+}: {
+  readonly marks: CardHeaderMarks;
+  readonly more: CardHeaderMore;
+  readonly palette: Palette;
+}) {
+  const tooltips = useTooltipsOn();
+  return (
+    <span
+      className={`relative inline-flex [&>button]:h-7 [&>button]:w-8 pointer-coarse:[&>button]:h-9 @max-card-head-tight/cardhead:[&>button]:w-7 @max-[14rem]/cardhead:pointer-fine:[&>button]:w-6 ${PRESS_WIDTH}`}
+      data-place="more"
+    >
+      <PaletteScope name={palette ?? null}>
+        <IconButton
+          {...button}
+          {...marks.more}
+          icon="more"
+          label={name}
+          title={tooltips ? name : undefined}
+        />
+      </PaletteScope>
+      <span
+        {...marks.copied}
+        aria-label="Reference copy status"
+        className="absolute top-full right-0 z-30 mt-1 rounded-md border border-page-hair bg-page-paper px-2 py-1 text-xs whitespace-nowrap empty:hidden"
+        role="status"
+      >
+        {copied ? (
+          <span
+            aria-live="polite"
+            className={`text-xs font-medium ${palette === undefined ? "text-success" : "text-page-passed"}`}
+            data-copy-status="copied"
+          >
+            Copied
+          </span>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+function ActionsPlace({
+  actions: { assign, dismiss, more, pin, snooze },
+  flow,
+  marks,
+  palette,
+  place,
+}: Pick<Drawn, "flow" | "marks" | "palette" | "place"> & {
+  readonly actions: CardHeaderActions;
+}) {
+  const tooltips = useTooltipsOn();
+  const wraps = flow === "wrap";
+  const room = place === "reading" ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8";
+  const ofThread =
+    dismiss === undefined
+      ? ""
+      : "@max-[24rem]/cardhead:basis-full @max-[30rem]/cardhead:pointer-coarse:-mr-2";
+  return (
+    <span
+      className={
+        wraps
+          ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-card-head-tight/cardhead:not-any-pointer-coarse:gap-x-1 md:shrink-0 md:flex-nowrap ${room} ${ofThread}`
+          : "ml-auto flex shrink-0 items-center gap-2 @max-card-head-tight/cardhead:not-any-pointer-coarse:gap-x-1"
+      }
+    >
+      {assign === undefined ? null : (
+        <GivesWay marks={marks} place="assign">
+          <Button
+            aria-label={assign.name}
+            onClick={assign.onPress}
+            pending={assign.held ?? false}
+            {...marks.assignButton}
+          >
+            {assign.label}
+          </Button>
+        </GivesWay>
+      )}
+      {snooze === undefined ? null : (
+        <SnoozePlace marks={marks} palette={palette} snooze={snooze} />
+      )}
+      {dismiss === undefined ? null : (
+        <span
+          {...marks.dismiss}
+          className="inline-flex shrink-0 items-center [&_button]:h-7 pointer-coarse:[&_button]:h-9"
+          data-place="dismiss"
+        >
+          <Button
+            aria-label={dismiss.name}
+            onClick={dismiss.onPress}
+            pending={dismiss.held ?? false}
+            variant="link"
+            {...marks.dismissButton}
+          >
+            {dismiss.label}
+          </Button>
+        </span>
+      )}
+      {pin === undefined ? null : (
+        <GivesWay marks={marks} place="pin">
+          <span className={`inline-flex ${PRESS_WIDTH}`}>
+            <button
+              {...marks.pinButton}
+              aria-label={pin.label}
+              className={`${GHOST} not-aria-disabled:hover:bg-page-hair`}
+              data-design-dense=""
+              data-design-focus=""
+              onClick={pin.onPress}
+              onKeyDown={pressOnce()}
+              title={tooltips ? pin.label : undefined}
+              type="button"
+            >
+              <Icon filled={pin.pressed} name="pin" />
+            </button>
+          </span>
+        </GivesWay>
+      )}
+      {more === undefined ? null : <MorePlace marks={marks} more={more} palette={palette} />}
+    </span>
+  );
+}
+
+function ControlsPlace({
+  controls,
+  drawn,
+}: {
+  readonly controls: RefObject<HTMLSpanElement | null>;
+  readonly drawn: Drawn;
+}) {
+  const { actions, flow, issue, issueWaits, mark, marks, moved, phone, priority, stacked } = drawn;
+  const place = `${phone ? PRESS_BELOW : ""} ${stacked ? "col-span-2 row-start-2" : ""}`;
+  return (
+    <span
+      {...marks.controls}
+      className={
+        flow === "wrap"
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-card-head-tight/cardhead:gap-x-1 pointer-coarse:gap-y-2 md:@min-[24rem]/cardhead:flex-nowrap ${place}`
+          : `flex min-w-0 items-center gap-2 @max-card-head-tight/cardhead:gap-x-1 md:@max-[24rem]/cardhead:flex-wrap md:@max-[24rem]/cardhead:gap-y-1 ${place}`
+      }
+      data-place="controls"
+      ref={controls}
+    >
+      {stacked ? null : <MarkPlace mark={mark} marks={marks} moved={moved} />}
+      {priority === undefined ? null : (
+        <PriorityPlace
+          afterMark={mark !== undefined && !stacked}
+          marks={marks}
+          palette={drawn.palette}
+          priority={priority}
+        />
+      )}
+      <UrgencyPlace marks={marks} urgency={drawn.urgency} />
+      <StatusPlace marks={marks} status={drawn.status} />
+      <RepliedPlace marks={marks} replied={drawn.replied} />
+      {stacked || issueWaits === true ? null : (
+        <IssuePlace inLine issue={issue} mark={mark} marks={marks} moved={moved} />
+      )}
+      {actions === undefined ? null : (
+        <ActionsPlace
+          actions={actions}
+          flow={flow}
+          marks={marks}
+          palette={drawn.palette}
+          place={drawn.place}
+        />
+      )}
+    </span>
+  );
+}
+
+const SIGN_ONLY_UNDER = {
+  "22rem": "@max-[22rem]/cardhead:sr-only",
+  "30rem": "@max-[30rem]/cardhead:sr-only",
+} as const;
+
+function KindPlace({ compactKind, kind, marks, phone, place }: Drawn) {
+  const tooltips = useTooltipsOn();
+  if (kind === undefined) return null;
+  const under = place === "pane" ? undefined : kind.signOnlyUnder;
+  const wordLook = !phone
+    ? "@max-card-head-kind-word/cardhead:sr-only"
+    : compactKind
+      ? "sr-only"
+      : under === undefined
+        ? undefined
+        : SIGN_ONLY_UNDER[under];
+  return (
+    <span className="-col-start-2 row-start-1 flex self-center justify-self-end">
+      <span
+        {...marks.kind}
+        className={`inline-flex ${HEIGHT} shrink-0 items-center gap-2 text-xs font-normal whitespace-nowrap @max-card-head-tight/cardhead:gap-1 ${MUTED}`}
+        data-place="kind"
+        title={tooltips && (compactKind || !phone) ? kind.word : undefined}
+      >
+        <span
+          {...marks.glyph}
+          aria-hidden="true"
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-page-hair text-xs font-semibold"
+          data-kind-mark=""
+        >
+          <Sign sign={kind.sign} />
+        </span>
+        <span {...marks.kindWord} className={wordLook} data-kind-word="">
+          {kind.word}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+function NoteWords({
+  note,
+  palette,
+}: {
+  readonly note: CardHeaderNote;
+  readonly palette: Palette;
+}) {
+  const failed = palette === undefined ? "text-danger" : "text-page-failed";
+  if (note.kind === "uncopied") {
+    return (
+      <span
+        aria-live="polite"
+        className={`text-xs font-medium wrap-anywhere ${failed}`}
+        data-copy-status="failed"
+      >
+        {"Copy failed - "}
+        <code className="max-w-full font-mono wrap-anywhere select-all">{note.text}</code>
+      </span>
+    );
+  }
+  const { discard, retry } = note;
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-3 text-sm text-danger"
+      role={note.alert ? "alert" : undefined}
+    >
+      <p className="min-w-0 wrap-anywhere whitespace-pre-line">{note.words}</p>
+      <span className="flex shrink-0 items-center gap-3">
+        {retry === undefined ? null : (
+          <button
+            aria-busy={retry.held || undefined}
+            aria-disabled={retry.held || undefined}
+            className={NOTE_ACTION}
+            data-design-focus=""
+            onClick={retry.onPress}
+            onKeyDown={pressOnce()}
+            type="button"
+          >
+            {retry.label}
+          </button>
+        )}
+        <button
+          className={`${NOTE_ACTION} text-text-muted hover:text-danger`}
+          data-design-focus=""
+          onClick={discard.onPress}
+          onKeyDown={pressOnce()}
+          type="button"
+        >
+          {discard.label}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+function NotePlace({
+  host,
+  marks,
+  notes,
+  palette,
+}: Pick<Drawn, "marks" | "notes" | "palette"> & {
+  readonly host: RefObject<HTMLSpanElement | null>;
+}) {
+  return (
+    <span
+      {...marks.note}
+      className="absolute z-20 flex flex-col overflow-y-auto rounded-md border border-page-hair bg-page-paper px-2 py-1 *:my-auto empty:hidden"
+      data-place="note"
+      ref={host}
+    >
+      {notes?.map((note) => (
+        <NoteWords key={note.id} note={note} palette={palette} />
+      ))}
+    </span>
+  );
+}
+
 function useCompactKind(
-  line: RefObject<HTMLDivElement | null>,
-  controls: RefObject<HTMLDivElement | null>,
+  band: RefObject<HTMLDivElement | null>,
+  controls: RefObject<HTMLSpanElement | null>,
   measures: boolean,
   title: string | undefined
 ): boolean {
   const [compact, setCompact] = useState(false);
   useLayoutEffect(() => {
-    const band = line.current;
-    const parts = controls.current;
-    if (!measures || band === null || parts === null) return;
-    return watchCompactKind(band, parts, CARD_KIND_PARTS, title, setCompact);
+    if (!measures || band.current === null || controls.current === null) return;
+    return watchCompactKind(band.current, controls.current, CARD_KIND_PARTS, title, setCompact);
   });
   return measures && compact;
 }
 
-function MarkPlace({ mark }: { readonly mark: CardHeaderMark }) {
-  return (
-    <div
-      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:min-h-9 [&>label]:gap-0 md:[&>label]:min-h-7 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
-      data-place="mark"
-    >
-      <Checkbox
-        aria-label={mark.label}
-        checked={mark.checked}
-        disabled={mark.disabled ?? false}
-        label={mark.label}
-        onCheckedChange={mark.onCheckedChange}
-      />
-    </div>
-  );
-}
-
 export function CardHeader({
-  issue,
-  placement = "head",
-  mark,
-  urgency,
-  status,
-  replied,
-  actions,
-  steps,
-  kind,
-  who,
-  time,
-  snooze,
+  flow = "line",
+  marks = {},
+  place = "card",
+  ...values
 }: CardHeaderProps) {
-  const tooltips = useTooltipsOn();
-  const reading = placement === "phone-strip";
+  const { issue, kind, noteOver, notes, onLineResize, palette } = values;
   const phone = useSyncExternalStore(
     subscribeToPhone,
     () => matchMedia(PHONE).matches,
     () => false
   );
-  const shown = reading ? undefined : issue;
-  const stacked = phone && shown !== undefined;
-  const issueKey = issue?.kind === "issue" ? issue.issueKey : undefined;
+  const stacked = phone && issue !== undefined;
+  const band = useRef<HTMLDivElement>(null);
+  const controls = useRef<HTMLSpanElement>(null);
   const line = useRef<HTMLDivElement>(null);
-  const controls = useRef<HTMLDivElement>(null);
-  const compactKind = useCompactKind(line, controls, phone && kind !== undefined, shown?.title);
-  const record = status?.record;
-  const statusGlyph = status?.issue;
-  const urgencyWord = urgency?.urgency;
-  const markPlace = mark === undefined ? null : <MarkPlace mark={mark} />;
-  const issuePlace =
-    shown === undefined ? null : (
+  const note = useRef<HTMLSpanElement>(null);
+  const moved = useRef<MovedPart | null>(null);
+  const title = issue?.kind === "issue" ? issue.title : undefined;
+  const compactKind = useCompactKind(band, controls, phone && kind !== undefined, title);
+  useHeadNote(band, note, noteOver, place);
+  useLayoutEffect(() => {
+    const element = line.current;
+    if (element === null || onLineResize === undefined) return;
+    onLineResize(element);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => onLineResize(element));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [onLineResize]);
+  const drawn: Drawn = { ...values, compactKind, flow, marks, moved, phone, place, stacked };
+  const issuePlace = <IssuePlace issue={issue} mark={values.mark} marks={marks} moved={moved} />;
+  const kindPlace = <KindPlace {...drawn} />;
+  const notePlace = <NotePlace host={note} marks={marks} notes={notes} palette={palette} />;
+  const controlsPlace = <ControlsPlace controls={controls} drawn={drawn} />;
+  if (place === "pane") {
+    return (
       <div
-        className={`flex min-w-0 items-center gap-2 text-sm ${stacked ? "" : "flex-1"}`}
-        data-place="issue"
+        {...marks.head}
+        className={
+          phone
+            ? "contents"
+            : `${STUCK_LINE} @container/cardhead grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 ${HEAD_GROUND}`
+        }
+        data-card-head=""
       >
-        {stacked ? markPlace : null}
-        <CardHeaderIssueName issue={shown} />
-      </div>
-    );
-  return (
-    <>
-      <header className="@container/cardhead">
         <div
-          className={`grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 rounded-t-lg px-3 py-2 md:min-h-11 md:px-4 ${
-            stacked
-              ? "gap-y-1 any-pointer-coarse:gap-y-2 pointer-coarse:pt-1 pointer-coarse:pb-0"
-              : ""
-          } ${reading ? "max-md:py-0" : ""} ${
-            reading && kind !== undefined
-              ? "@max-card-head-tight/cardhead:max-md:any-pointer-coarse:gap-x-1"
-              : ""
-          }`}
-          data-card-head-line=""
+          {...marks.line}
+          className={phone ? STUCK_LINE : "col-span-full row-start-1 grid grid-cols-subgrid"}
           ref={line}
         >
-          {stacked ? issuePlace : null}
           <div
-            className={`flex w-full min-w-0 flex-wrap items-center gap-2 @max-card-head-tight/cardhead:gap-x-1 md:flex-nowrap ${
-              stacked ? "col-span-2 row-start-2" : ""
-            }`}
-            ref={controls}
+            className={`relative grid items-center gap-x-2 px-4 py-2 max-md:px-3 ${phone ? `@container/cardhead grid-cols-[minmax(0,1fr)_auto] rounded-t-lg ${HEAD_GROUND}` : "col-span-full grid-cols-subgrid"}`}
+            data-card-head-line=""
+            ref={band}
           >
-            {stacked ? null : markPlace}
-            {urgency === undefined ? null : (
-              <div
-                className="flex shrink-0 items-center gap-2 max-md:gap-1 @max-card-head-tight/cardhead:gap-1"
-                data-place="urgency"
-              >
-                <PriorityPlace
-                  afterMark={mark !== undefined && !stacked}
-                  issueKey={issueKey}
-                  reading={reading}
-                  value={urgency}
-                />
-                {urgencyWord === undefined ? null : (
-                  <span
-                    aria-label={`Urgency: ${urgencyWord[0]?.toUpperCase()}${urgencyWord.slice(1)}`}
-                    className={`inline-flex ${CONTROL_FACE} items-center`}
-                    role="img"
-                  >
-                    <Urgency dataAttributes={urgency.urgencyDataAttributes} value={urgencyWord} />
-                  </span>
-                )}
-              </div>
-            )}
-            {statusGlyph === undefined && record === undefined ? null : (
-              <div
-                className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-card-head-tight/cardhead:gap-1"
-                data-place="status"
-              >
-                {statusGlyph === undefined ? null : <Status value={statusGlyph} />}
-                {record === undefined ? null : (
-                  <span>
-                    {record.word}
-                    {record.version === undefined ? "" : ` v${record.version}`}
-                  </span>
-                )}
-              </div>
-            )}
-            {replied === undefined ? null : (
-              <span
-                className="max-w-[40%] min-w-0 truncate text-xs text-text-muted md:@max-card-head-replied-word/cardhead:shrink-0"
-                data-place="replied"
-                title={tooltips ? `${replied} replied` : undefined}
-              >
-                <span className="md:@max-card-head-replied-word/cardhead:sr-only">
-                  {`${replied} replied`}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/cardhead:inline-flex"
-                >
-                  <Sign sign="agent" />
-                </span>
-              </span>
-            )}
-            {stacked ? null : issuePlace}
-            {actions === undefined ? null : <HeaderActions actions={actions} snooze={snooze} />}
-            {steps === undefined || stacked ? null : (
-              <div className="flex shrink-0 items-center gap-2 empty:hidden" data-place="steps" />
-            )}
+            {stacked ? issuePlace : <span />}
+            {kindPlace}
+            {notePlace}
           </div>
-          {kind === undefined ? null : (
-            <div
-              className="col-start-2 row-start-1 inline-flex h-7 items-center gap-2 justify-self-end text-sm font-semibold whitespace-nowrap pointer-coarse:h-9 @max-card-head-tight/cardhead:gap-1"
-              data-place="kind"
-              title={tooltips && (!phone || compactKind) ? kind.word : undefined}
-            >
-              <span
-                aria-hidden="true"
-                className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border text-xs font-semibold text-text-muted"
-                data-kind-mark=""
-              >
-                <Sign sign={kind.kind} />
-              </span>
-              <span
-                {...kind.dataAttributes}
-                className={
-                  !phone
-                    ? "@max-card-head-kind-word/cardhead:sr-only"
-                    : compactKind
-                      ? "sr-only"
-                      : undefined
-                }
-                data-kind-word=""
-              >
-                {kind.word}
-              </span>
-            </div>
-          )}
-          {urgency?.write?.kind !== "failed" ? null : (
-            <div
-              className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 text-sm text-danger"
-              role="alert"
-            >
-              <p className="whitespace-pre-line">{urgency.write.detail}</p>
-              {urgency.write.retry === undefined ? null : (
-                <PlaceActions actions={[urgency.write.retry]} />
-              )}
-            </div>
-          )}
         </div>
-      </header>
-      <CardByline {...{ who, time, status, snooze }} reading={reading} />
-    </>
+        <div
+          {...(phone ? marks.second : undefined)}
+          className={
+            phone
+              ? `@container/cardhead relative px-4 pb-2 max-md:px-3 ${HEAD_GROUND}`
+              : "relative col-start-1 row-start-1 min-w-0 self-center py-2 pl-4"
+          }
+        >
+          {controlsPlace}
+        </div>
+      </div>
+    );
+  }
+  const wraps = flow === "wrap";
+  const lines = stacked ? `gap-y-1 ${wraps ? "pointer-coarse:pt-1 pointer-coarse:pb-0" : ""}` : "";
+  const reading = place === "reading";
+  return (
+    <div className="@container/cardhead relative">
+      <div
+        {...marks.head}
+        className={`relative grid grid-cols-[minmax(0,1fr)_auto] ${wraps || reading ? "items-start" : "items-center"} gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${lines} ${reading ? "min-h-9 max-md:py-0" : ""} ${HEAD_GROUND}`}
+        data-card-head=""
+        data-card-head-line=""
+        ref={band}
+      >
+        {stacked ? issuePlace : null}
+        {controlsPlace}
+        {kindPlace}
+        {notePlace}
+      </div>
+    </div>
   );
 }

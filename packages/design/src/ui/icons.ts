@@ -7,6 +7,7 @@ const BOX =
 
 export const ICONS = {
   clock: [RING_6, "M8 4.75V8l2.25 1.5"],
+  "clock-paused": [RING_6, "M6.75 5.75v4.5M9.25 5.75v4.5"],
   "chevron-down": ["M4.5 6.25 8 9.75l3.5-3.5"],
   more: ["M3.5 8h.01M8 8h.01M12.5 8h.01"],
   pin: ["M5 2h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.75V8H3.5V7L5 5.5z"],

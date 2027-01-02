@@ -3,21 +3,20 @@ export {
   CardHeader,
   type CardHeaderActions,
   type CardHeaderIssue,
-  CardHeaderIssueName,
   CardHeaderIssueTitle,
-  type CardHeaderMark,
+  type CardHeaderLink,
+  type CardHeaderList,
+  type CardHeaderMarks,
+  type CardHeaderMore,
+  type CardHeaderNote,
   type CardHeaderPlace,
-  type CardHeaderPriorityWrite,
+  type CardHeaderPress,
+  type CardHeaderPriority,
   type CardHeaderProps,
   type CardHeaderSnooze,
-  type CardHeaderStatus,
-  type CardHeaderSteps,
-  type CardHeaderUrgency,
-  type CardHeaderWho,
-  type CardHeaderWording,
-  type CardHeaderWriteFailure,
+  type CardHeaderTime,
 } from "./CardHeader";
-export { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
+export { useFittedTitle } from "./card-head-fit";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
 export type {
   ActionValue,

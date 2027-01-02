@@ -173,7 +173,7 @@ type TriggerFace = FieldFace | LookFace | GlyphFace;
 
 export type MultiSelectProps = (MultipleProps | SingleProps) & TriggerFace;
 
-export function MultiSelect(props: MultiSelectProps): ReactNode {
+export function useListControl(props: MultiSelectProps) {
   const {
     anchorRef,
     ariaDisabled = false,
@@ -205,9 +205,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     staysPut,
     triggerAriaLabel,
     triggerDescribedBy,
-    triggerGlyph,
-    triggerLook,
-    triggerSizing = "content",
     wholeWords,
     wide = false,
   } = props;
@@ -587,42 +584,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     onKeyDown: handleTriggerKeyDown,
     ref: triggerRef,
   } as const;
-  const ownTrigger =
-    triggerGlyph !== undefined ? (
-      <ToolbarButton
-        {...pressed}
-        glyph={triggerGlyph.icon}
-        glyphOnly
-        label={label}
-        size={triggerGlyph.size}
-        tone={triggerGlyph.tinted ? "tint" : "quiet"}
-      />
-    ) : (
-      <>
-        {single ? (
-          <span hidden id={nameId}>
-            {triggerName}
-          </span>
-        ) : null}
-        <PickerTrigger
-          {...pressed}
-          disabled={disabled}
-          {...(triggerLook === undefined
-            ? { sizing: triggerSizing, wordsTitle: pickedLabel }
-            : triggerLook === "compact"
-              ? { look: triggerLook, wordsTitle: pickedLabel }
-              : { look: triggerLook })}
-          wordsId={single ? shownId : undefined}
-        >
-          {triggerText}
-        </PickerTrigger>
-      </>
-    );
-
-  return (
-    <PagePalette>
-      {anchorRef === undefined ? ownTrigger : null}
-      {open ? (
+  return {
+    button: pressed,
+    name: triggerName,
+    nameId,
+    panel: open ? (
+      <PagePalette>
         <PanelPopover
           anchorRef={anchorRef ?? triggerRef}
           className={`${wide ? "max-h-[min(28rem,var(--available-height))] w-[min(26rem,var(--available-width))]" : "max-h-[min(18rem,var(--available-height))] w-[294px]"} ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`}
@@ -706,7 +673,53 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             </ListboxFoot>
           )}
         </PanelPopover>
-      ) : null}
-    </PagePalette>
+      </PagePalette>
+    ) : null,
+    shownId,
+    words: triggerText,
+    wordsTitle: pickedLabel,
+  };
+}
+
+export function MultiSelect(props: MultiSelectProps): ReactNode {
+  const { disabled = false, label, triggerGlyph, triggerLook, triggerSizing = "content" } = props;
+  const { button, name, nameId, panel, shownId, words, wordsTitle } = useListControl(props);
+  const single = props.mode === "single";
+  const ownTrigger =
+    triggerGlyph !== undefined ? (
+      <ToolbarButton
+        {...button}
+        glyph={triggerGlyph.icon}
+        glyphOnly
+        label={label}
+        size={triggerGlyph.size}
+        tone={triggerGlyph.tinted ? "tint" : "quiet"}
+      />
+    ) : (
+      <>
+        {single ? (
+          <span hidden id={nameId}>
+            {name}
+          </span>
+        ) : null}
+        <PickerTrigger
+          {...button}
+          disabled={disabled}
+          {...(triggerLook === undefined
+            ? { sizing: triggerSizing, wordsTitle }
+            : triggerLook === "compact"
+              ? { look: triggerLook, wordsTitle }
+              : { look: triggerLook })}
+          wordsId={single ? shownId : undefined}
+        >
+          {words}
+        </PickerTrigger>
+      </>
+    );
+  return (
+    <>
+      {props.anchorRef === undefined ? <PagePalette>{ownTrigger}</PagePalette> : null}
+      {panel}
+    </>
   );
 }

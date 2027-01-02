@@ -1,9 +1,10 @@
-import { Icon, IconButton, PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
+import { Icon, PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
 import {
   Fragment,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
   useLayoutEffect,
   useRef,
   useState,
@@ -49,24 +50,23 @@ export interface MenuSection {
 
 export type MoreMenuProps = {
   readonly actions: readonly (MoreRowProps | MenuSection)[];
-  readonly display?: DisplayMenuProps;
+  readonly display?: DisplayMenuProps | undefined;
   readonly name?: string;
-  readonly place?: "bar" | "head";
-  readonly size?: ControlSize;
+  readonly size?: ControlSize | undefined;
 } & (
   | { readonly onOpenChange: (open: boolean) => void; readonly open: boolean }
   | { readonly onOpenChange?: never; readonly open?: never }
 );
 
-export function MoreMenu({
+export function useMoreMenu({
   actions,
   display,
   name = LABEL,
   onOpenChange,
   open: shown,
-  place = "bar",
   size = "comfortable",
-}: MoreMenuProps): ReactNode {
+  trigger: outside,
+}: MoreMenuProps & { readonly trigger?: RefObject<HTMLButtonElement | null> }) {
   const [ownOpen, setOwnOpen] = useState(false);
   const [entry, setEntry] = useState<MenuEntry>({ row: 0 });
   const isOpen = shown ?? ownOpen;
@@ -80,7 +80,8 @@ export function MoreMenu({
     if (display === undefined && displayOpen.current) setOpen(false);
     displayOpen.current = display?.open === true;
   });
-  const trigger = useRef<HTMLButtonElement>(null);
+  const own = useRef<HTMLButtonElement>(null);
+  const trigger = outside ?? own;
   const tooltips = useTooltips();
   const parts = usePanelParts();
   const close = () => {
@@ -152,36 +153,31 @@ export function MoreMenu({
   };
   const openOnPress = (event: MouseEvent<HTMLButtonElement>) =>
     heldPress(false, () => open(0, event.detail === 0)).onClick(event);
-  const own = {
-    "aria-expanded": isOpen,
-    "aria-haspopup": "menu" as const,
-    onClick: isOpen ? close : openOnPress,
-    onKeyDown: openOnArrow,
-    ref: trigger,
-  };
+  return {
+    button: {
+      "aria-expanded": isOpen,
+      "aria-haspopup": "menu",
+      onClick: isOpen ? close : openOnPress,
+      onKeyDown: openOnArrow,
+      ref: trigger,
+    },
+    menu,
+  } as const;
+}
+
+export function MoreMenu(props: MoreMenuProps): ReactNode {
+  const { button, menu } = useMoreMenu(props);
   return (
     <>
-      {place === "head" ? (
-        <PaletteScope name={tooltips ? null : "page"}>
-          <IconButton
-            {...own}
-            data-ask-more=""
-            icon="more"
-            label={name}
-            title={tooltips ? name : undefined}
-          />
-        </PaletteScope>
-      ) : (
-        <ToolbarButton
-          {...own}
-          data-control={CONTROL.moreMenu}
-          glyph="dots"
-          glyphOnly
-          label={name}
-          size={size}
-        />
-      )}
-      <PaletteScope name={place === "head" ? "page" : null}>{menu}</PaletteScope>
+      <ToolbarButton
+        {...button}
+        data-control={CONTROL.moreMenu}
+        glyph="dots"
+        glyphOnly
+        label={props.name ?? LABEL}
+        size={props.size ?? "comfortable"}
+      />
+      <PaletteScope name={null}>{menu}</PaletteScope>
     </>
   );
 }

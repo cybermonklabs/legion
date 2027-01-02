@@ -13,7 +13,14 @@ export {
 } from "./Link";
 export { Person, type PersonProps } from "./Person";
 export { PersonAvatar, type PersonAvatarProps } from "./PersonAvatar";
-export { Priority, type PriorityProps, Urgency, type UrgencyProps } from "./Priority";
+export {
+  Priority,
+  PriorityBars,
+  PriorityMark,
+  type PriorityProps,
+  Urgency,
+  type UrgencyProps,
+} from "./Priority";
 export { STATUS_DOMAINS, Status, type StatusProps } from "./Status";
 export { shortDay } from "./short-day";
 export { Time, type TimeProps } from "./Time";

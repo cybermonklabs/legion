@@ -26,33 +26,53 @@ export function Urgency({ value, className, dataAttributes }: UrgencyProps) {
   );
 }
 
-export function PriorityBars({ level }: { readonly level: PriorityLevel }) {
+const BARS = [
+  { height: 5, x: 1, y: 8 },
+  { height: 8, x: 5.5, y: 5 },
+  { height: 11, x: 10, y: 2 },
+] as const;
+
+const BAR_FILLS = {
+  app: { empty: "fill-border-strong", full: "fill-current" },
+  page: { empty: "fill-page-hair", full: "fill-page-ink" },
+} as const;
+
+export function PriorityBars({
+  level,
+  palette = "app",
+}: {
+  readonly level: PriorityLevel;
+  readonly palette?: keyof typeof BAR_FILLS;
+}) {
   const filled = level === null ? 0 : 3 - level;
+  const { empty, full } = BAR_FILLS[palette];
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
-      <rect
-        className={filled > 0 ? "fill-current" : "fill-border-strong"}
-        height="5"
-        rx="1"
-        width="3"
-        x="1"
-        y="8"
-      />
-      <rect
-        className={filled > 1 ? "fill-current" : "fill-border-strong"}
-        height="8"
-        rx="1"
-        width="3"
-        x="5.5"
-        y="5"
-      />
-      <rect
-        className={filled > 2 ? "fill-current" : "fill-border-strong"}
-        height="11"
-        rx="1"
-        width="3"
-        x="10"
-        y="2"
+      {BARS.map(({ height, x, y }, bar) => (
+        <rect
+          className={bar < filled ? full : empty}
+          height={height}
+          key={x}
+          rx="1"
+          width="3"
+          x={x}
+          y={y}
+        />
+      ))}
+    </svg>
+  );
+}
+
+export function PriorityMark({ level }: { readonly level: PriorityLevel }) {
+  if (level !== 0) return <PriorityBars level={level} palette="page" />;
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
+      <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
+      <path
+        className="stroke-page-paper"
+        d="M7 4v3.6M7 9.9v.1"
+        strokeLinecap="round"
+        strokeWidth="1.8"
       />
     </svg>
   );

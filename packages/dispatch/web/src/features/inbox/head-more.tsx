@@ -1,14 +1,12 @@
-import { Button } from "@legion/design/ui";
+import type { CardHeaderMore, CardHeaderNote } from "@legion/design/compositions";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
-import { CopyNote } from "../../components/CopyNote";
 import { firstFocusableIn } from "../../components/focus-place";
-import { type MenuSection, MoreMenu } from "../../components/MoreMenu";
+import { type MenuSection, useMoreMenu } from "../../components/MoreMenu";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -48,7 +46,25 @@ function answerControlNear(
   return undefined;
 }
 
-export function AskMoreMenu({
+export interface HeadMoreFacts {
+  readonly acts?: string | undefined;
+  readonly askId?: string;
+  readonly assign?: AssignFacts | undefined;
+  readonly label: string;
+  readonly namesQuestion: boolean;
+  readonly onNextChange?: (() => void) | undefined;
+  readonly onShowInDocument?: (() => void) | undefined;
+  readonly onSkipToAnswer?: (() => void) | undefined;
+  readonly openPage: string | undefined;
+  readonly reference: DispatchReferenceRoute | undefined;
+  readonly reviews?: { readonly artifactId: string; readonly issueKey: string | null } | undefined;
+  readonly sectionOf?: string | undefined;
+  readonly sessionAuthor:
+    | { readonly id: string; readonly title?: string; readonly tmux?: string }
+    | undefined;
+}
+
+export function useHeadMore({
   acts,
   askId,
   assign,
@@ -59,38 +75,26 @@ export function AskMoreMenu({
   onSkipToAnswer,
   openPage,
   reference,
-  refusalIn = null,
   reviews,
   sectionOf,
   sessionAuthor,
-}: {
-  acts?: string | undefined;
-  askId?: string;
-  assign?: AssignFacts | undefined;
-  label: string;
-  namesQuestion: boolean;
-  onNextChange?: () => void;
-  onShowInDocument?: () => void;
-  onSkipToAnswer?: () => void;
-  openPage: string | undefined;
-  reference: DispatchReferenceRoute | undefined;
-  refusalIn?: HTMLElement | null;
-  reviews?: { readonly artifactId: string; readonly issueKey: string | null } | undefined;
-  sectionOf?: string | undefined;
-  sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
-}): ReactNode {
+}: HeadMoreFacts): {
+  readonly hung: ReactNode;
+  readonly more: CardHeaderMore | undefined;
+  readonly note: CardHeaderNote | undefined;
+} {
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [away, setAway] = useState<readonly GivenWay[]>([]);
   const [copied, setCopied] = useState("");
   const { copy, reset, status } = useCopyFeedback();
-  const box = useRef<HTMLSpanElement>(null);
   const owner = useRef<HTMLAnchorElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const menuSection = useContext(HeadMenuSectionContext);
   const pin = useHeadPin(acts);
   const close = () => setOpen(false);
   useEffect(() => {
-    const head = headControls(box.current);
+    const head = headControls(trigger.current);
     if (!open || head === null) return;
     return observeStrip(head, () => setAway(awayFrom(head)), { childList: true, subtree: true });
   }, [open]);
@@ -110,7 +114,6 @@ export function AskMoreMenu({
       stays: true,
     };
   };
-  const failed = typeof status === "object";
   const copyReference =
     reference === undefined
       ? undefined
@@ -124,7 +127,7 @@ export function AskMoreMenu({
     onSkipToAnswer && {
       label: "Skip to the answer",
       onPress: () => {
-        const answer = answerControlNear(box.current, askId);
+        const answer = answerControlNear(trigger.current, askId);
         onSkipToAnswer();
         answer?.scrollIntoView({ block: "center" });
         answer?.focus({ preventScroll: true });
@@ -152,58 +155,50 @@ export function AskMoreMenu({
           children: <code className="font-mono">{sessionAuthor.tmux}</code>,
         },
   ].filter((row) => row !== undefined);
-  if (rows.length === 0) {
-    if (open) setOpen(false);
-    return null;
-  }
+  const drawn = rows.length > 0;
+  if (!drawn && open) setOpen(false);
   const name = namesQuestion ? `More for ${label}` : "More";
-  return (
-    <span
-      className="relative inline-flex [&>button]:h-7 [&>button]:w-8 pointer-coarse:[&>button]:h-9 ask-tight:[&>button]:w-7 @max-[14rem]/askhead:pointer-fine:[&>button]:w-6"
-      ref={box}
-    >
-      <MoreMenu
-        actions={rows}
-        name={name}
-        onOpenChange={(next) => {
-          if (next) setAway(awayFrom(headControls(box.current)));
-          setOpen(next);
-        }}
-        open={open}
-        place="head"
-      />
-      <span hidden>
-        {openPage === undefined ? null : (
-          <WorkspaceLink data-inbox-owner="" ref={owner} to={openPage}>
-            Open page
-          </WorkspaceLink>
+  const { button, menu } = useMoreMenu({
+    actions: rows,
+    name,
+    onOpenChange: (next) => {
+      if (next) setAway(awayFrom(headControls(trigger.current)));
+      setOpen(next);
+    },
+    open: open && drawn,
+    trigger,
+  });
+  if (!drawn) return { hung: null, more: undefined, note: undefined };
+  return {
+    hung: (
+      <>
+        <PaletteScope name="page">{menu}</PaletteScope>
+        <span hidden>
+          {openPage === undefined ? null : (
+            <WorkspaceLink data-inbox-owner="" ref={owner} to={openPage}>
+              Open page
+            </WorkspaceLink>
+          )}
+          {reference === undefined || copyReference === undefined ? null : (
+            <span data-copy-ref={buildDispatchReference(reference)}>
+              <Button onClick={() => copyReference.onPress()}>Copy reference</Button>
+            </span>
+          )}
+        </span>
+        {reviews === undefined || !reviewsOpen ? null : (
+          <ReviewsDialog
+            artifactId={reviews.artifactId}
+            issueKey={reviews.issueKey}
+            onClose={() => setReviewsOpen(false)}
+            restoreFocusTo={() => trigger.current}
+          />
         )}
-        {reference === undefined || copyReference === undefined ? null : (
-          <span data-copy-ref={buildDispatchReference(reference)}>
-            <Button onClick={() => copyReference.onPress()}>Copy reference</Button>
-          </span>
-        )}
-      </span>
-      <span
-        aria-label="Reference copy status"
-        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's own layer (z-30); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
-        className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
-        data-ask-copy-status=""
-        role="status"
-      >
-        {open || (failed && refusalIn !== null) ? null : <CopyNote status={status} />}
-      </span>
-      {open || !failed || refusalIn === null
-        ? null
-        : createPortal(<CopyNote className="wrap-anywhere" status={status} />, refusalIn)}
-      {reviews === undefined || !reviewsOpen ? null : (
-        <ReviewsDialog
-          artifactId={reviews.artifactId}
-          issueKey={reviews.issueKey}
-          onClose={() => setReviewsOpen(false)}
-          restoreFocusTo={() => box.current?.querySelector<HTMLElement>("[data-ask-more]") ?? null}
-        />
-      )}
-    </span>
-  );
+      </>
+    ),
+    more: { button, copied: !open && status === "copied", name },
+    note:
+      open || typeof status !== "object"
+        ? undefined
+        : { id: "copy", kind: "uncopied", text: status.failed },
+  };
 }
