@@ -152,16 +152,6 @@ type HolderClient struct {
 	Holders *RoleReader
 }
 
-// Role is the session that holds role and how it stands, as Direct.Role has it.
-func (c HolderClient) Role(ctx context.Context, role string) (Session, error) {
-	held, err := c.Holders.Holder(ctx, role)
-	if err != nil {
-		return Session{}, err
-	}
-	holder, err := c.Session(ctx, held.SessionID)
-	return holderOf(role, held, holder, err)
-}
-
 func holderOf(role string, held RoleHolder, holder Session, err error) (Session, error) {
 	if errors.Is(err, ErrNotFound) {
 		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
