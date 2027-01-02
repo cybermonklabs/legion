@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Take approved specs from", Heading: "Take approved specs from {owner}/{repo} for {key}", Words: goingSourceWords, Example: "take the approved specs of WEB from acme/specs on the main branch"},
+
 		Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Caller: core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightProjectSettingsForAPI,
 		Description: "Name a repository a spec source of a project, one whose approved spec of The Spec the project " +
@@ -23,7 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"source as it stands and writes nothing, the access check included. Answers 200 the source. Needs the " +
 			"settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
-		Going:    goingapi.Declared{Row: "Take approved specs from", Heading: "Take approved specs from {owner}/{repo} for {key}", Words: goingSourceWords, Example: "take the approved specs of WEB from acme/specs on the main branch"},
 		Handler:  (&Server{Server: s}).putSpecSourceV2,
 		Resource: "spec-sources", Kind: core.KindItemForAPI, Key: "{owner}/{repo}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putSpecSourceInput{}},

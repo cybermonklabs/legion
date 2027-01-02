@@ -13,9 +13,10 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "only a session of its own may reply in a comment thread"},
+
 		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Going: goingapi.Declared{LeftOut: "only a session of its own may reply in a comment thread"},
 		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
 			"under a bearer credential: the session names itself in actor, and the " +
 			"attempt, of the mention target names (required where the comment has several mentions, 400 " +

@@ -14,6 +14,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess},
+
 		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight:             routing.SightOwn,
 		OwnerRules:        []ownerrule.Rule{store.OwnerManagesPersonalTokens},
@@ -40,6 +42,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 		},
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

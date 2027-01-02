@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Label: "kind.id"},
+
 		Method: http.MethodGet, Pattern: "/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/lenses"),
@@ -19,7 +21,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one request, in invocation order, with trigger links and stopped_at null. Reads load batches of 51. " +
 			"Exactly one of on and chain is required. An unreadable node or lens, or a lens in no visible chain, " +
 			"is 404 NOT_FOUND. The catalogue of lens kinds is GET /api/v2/lens-kinds.",
-		Going:   goingapi.Declared{Label: "kind.id"},
 		Handler: (&Server{Server: s}).listLensesV2, Resource: "lenses", Kind: routing.KindReport,
 		Query: lensesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: nodeLenses{}},

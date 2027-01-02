@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it renders the markdown file its body holds and changes nothing"},
+
 		Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
 		Description: fmt.Sprintf("The markdown Dispatch would store for file, base64, the bytes of a file an upload "+
@@ -34,6 +36,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
 			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
-		Going: goingapi.Declared{LeftOut: "it renders the markdown file its body holds and changes nothing"},
 	}
 })

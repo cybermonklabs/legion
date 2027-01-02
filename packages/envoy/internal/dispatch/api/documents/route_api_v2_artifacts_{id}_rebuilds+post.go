@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Rebuild the history of", Words: map[string]string{"delete_count": "count of deletes", "markdown": "text"}, Example: "rebuild the history of the spec"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/rebuilds", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Rebuild a document history ygo cannot load (the person scope) {markdown?}: the history is replaced " +
@@ -26,7 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"edit keeps it open, or that a process of another build may hold during a deploy, is 409 DOCUMENT_LIVE; an element that only a newer build knows is 409 " +
 			"DOC_NEWER_CONTENT until a build that knows it serves again; one whose history loads 409 DOCUMENT_LOADS, markdown given to a closed issue's " +
 			"document 409 ISSUE_CLOSED, a file or an image 400 NOT_DOCUMENT; 404 ARTIFACT_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Rebuild the history of", Words: map[string]string{"delete_count": "count of deletes", "markdown": "text"}, Example: "rebuild the history of the spec"},
 		Handler:  (&Server{Server: s}).rebuildArtifactV2,
 		Resource: "rebuilds", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: rebuildArtifactInput{}},

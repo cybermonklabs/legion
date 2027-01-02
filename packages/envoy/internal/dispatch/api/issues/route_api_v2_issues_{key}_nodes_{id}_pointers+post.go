@@ -12,6 +12,13 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{
+			Row:     "Change the links of",
+			Lead:    "Link two parts of the issue that already exist, such as a lens and the earlier lens that triggered it, or a requirement and the constraint that bounds it",
+			Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}", "to": "GET /lenses?on=dispatch://{key}", "from": "GET /lenses?on=dispatch://{key}"}, Example: "mark the rollout lens as triggered by the security lens",
+			Words: map[string]string{"id": "part", "kind": "kind", "action": "action", "to": "target", "from": "earlier target"},
+		},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/pointers", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Link one existing part of the issue to another by one pointer out of the node {id} names {kind, action, to, " +
@@ -33,12 +40,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"when. An issue that does not exist, and one the caller may not see, are the same 404 ISSUE_NOT_FOUND. A refused " +
 			"write stores nothing, and the write appends no event. Answers 200 {node, kind, action, to, from}, each end with " +
 			"its address, kind, state and visibility, from null but for a retarget.",
-		Going: goingapi.Declared{
-			Row:     "Change the links of",
-			Lead:    "Link two parts of the issue that already exist, such as a lens and the earlier lens that triggered it, or a requirement and the constraint that bounds it",
-			Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}", "to": "GET /lenses?on=dispatch://{key}", "from": "GET /lenses?on=dispatch://{key}"}, Example: "mark the rollout lens as triggered by the security lens",
-			Words: map[string]string{"id": "part", "kind": "kind", "action": "action", "to": "target", "from": "earlier target"},
-		},
 		Handler:  (&Server{Server: s}).writePointerV2,
 		Resource: "pointers", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: pointerInput{}},
