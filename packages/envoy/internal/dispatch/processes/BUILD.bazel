@@ -56,9 +56,9 @@ go_test(
     services = ["postgres_dispatch"],
     tools = ["postgresql"],  # keep
     deps = [
+        "//dispatch/internal/auth",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",

@@ -83,8 +83,8 @@ go_test(
         "postgresql",
     ],  # keep
     deps = [
+        "//dispatch/internal/auth",
         "//packages/envoy/internal/dispatch/api/continuation",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/sidebyside",
         "//packages/envoy/internal/dispatch/sidebyside/comparison",
         "//packages/envoy/internal/testcleanup",

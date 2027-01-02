@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/reponame",
         "//packages/envoy/commitid",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -22,7 +23,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/platform/refusalform",
-        "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/ratelimit",
     ],
 )
@@ -51,12 +51,12 @@ go_test(
     embed = [":githubapi"],
     services = ["postgres_dispatch"],
     deps = [
+        "//dispatch/internal/auth",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",

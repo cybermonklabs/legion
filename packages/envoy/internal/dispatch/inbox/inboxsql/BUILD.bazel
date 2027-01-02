@@ -15,10 +15,10 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/checkins",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",

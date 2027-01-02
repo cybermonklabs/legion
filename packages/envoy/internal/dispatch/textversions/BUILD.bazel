@@ -36,12 +36,12 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/retry",
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/poolguard",
@@ -93,10 +93,10 @@ go_test(
     services = ["postgres_dispatch"],
     shards = 1,  # keep
     deps = [
+        "//dispatch/internal/auth",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/itemblocks",

@@ -381,7 +381,7 @@ class RoutingTest(unittest.TestCase):
     def test_listener_and_vets_run_apart_from_the_request_layers_of_dispatch(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_roll_test'
         accesslog = '//packages/envoy/internal/dispatch/accesslog:accesslog_test'
-        auth = '//packages/envoy/internal/dispatch/auth:auth_test'
+        auth = '//dispatch/internal/auth:auth_test'
         subjects = '//packages/envoy/checks/subject-order:subject_order_test'
         control = '//packages/envoy/cmd/listener:control_lost_take'
         self.assert_parts(programs=[listener], vets=['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],

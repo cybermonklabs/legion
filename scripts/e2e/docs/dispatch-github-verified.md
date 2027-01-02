@@ -157,7 +157,7 @@ The steps, by check:
 - `c-github-account`
 
   `go-store` and `go-github`, as above;
-  `go-githuboauth`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githuboauth/`;
+  `go-githuboauth`, `go test -tags testhooks -count=1 -v ../../dispatch/internal/githuboauth/`;
   `go-routes`, `go test -tags testhooks -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
   `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/`, which skips the one test it matches that needs ClickHouse, since the driver starts none;
   `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names

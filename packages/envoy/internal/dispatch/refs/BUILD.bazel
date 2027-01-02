@@ -118,6 +118,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/reponame",
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
@@ -128,7 +129,6 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/text",
@@ -326,6 +326,7 @@ go_test(
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
     deps = [
+        "//dispatch/internal/xidwindowtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -358,7 +359,6 @@ go_test(
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/versions/versionstest",
-        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",

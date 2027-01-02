@@ -1,0 +1,5 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# gazelle:build_tags testhooks
+
+all_files()

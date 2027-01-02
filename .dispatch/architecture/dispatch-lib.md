@@ -10,20 +10,20 @@ depends_on:
 paths:
   - packages/envoy/internal/dispatch/blockwire
   - packages/envoy/internal/dispatch/itemblocks
-  - packages/envoy/internal/dispatch/rank
+  - dispatch/internal/rank
   - packages/envoy/internal/dispatch/bytelru
-  - packages/envoy/internal/dispatch/credentialtext
+  - dispatch/internal/credentialtext
   - packages/envoy/internal/dispatch/memorybudget
-  - packages/envoy/internal/dispatch/processor
-  - packages/envoy/internal/dispatch/reponame
-  - packages/envoy/internal/dispatch/retry
-  - packages/envoy/internal/dispatch/reviewbasis
+  - dispatch/internal/processor
+  - dispatch/internal/reponame
+  - dispatch/internal/retry
+  - dispatch/internal/reviewbasis
   - packages/envoy/internal/dispatch/roles
   - packages/envoy/internal/dispatch/modelpace
-  - packages/envoy/internal/dispatch/modelrun
-  - packages/envoy/internal/dispatch/prompttags
-  - packages/envoy/internal/dispatch/subjectnames
-  - packages/envoy/internal/dispatch/subjectnames/subjectnamestest
+  - dispatch/internal/modelrun
+  - dispatch/internal/prompttags
+  - dispatch/internal/subjectnames
+  - dispatch/internal/subjectnames/subjectnamestest
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/internal/cputest
   - packages/envoy/internal/gitblob

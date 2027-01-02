@@ -41,8 +41,8 @@ paths:
   - packages/envoy/internal/dispatch/httpanswer
   - packages/envoy/internal/dispatch/processes
   - packages/envoy/internal/dispatch/readiness
-  - packages/envoy/internal/dispatch/startup
-  - packages/envoy/internal/dispatch/files
+  - dispatch/internal/startup
+  - dispatch/internal/files
   - packages/envoy/internal/dispatch/config
   - packages/envoy/internal/dispatch/platform/refusalform
   - packages/envoy/internal/dispatch/platform/routing
@@ -57,11 +57,11 @@ paths:
   - packages/envoy/internal/dispatch/platform/serverlog
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/pgchannels
-  - packages/envoy/internal/dispatch/testlimits
-  - packages/envoy/internal/dispatch/safedeletehooks
-  - packages/envoy/internal/dispatch/webcaps
+  - dispatch/internal/testlimits
+  - dispatch/internal/safedeletehooks
+  - dispatch/internal/webcaps
   - packages/envoy/internal/dispatch/specgraph
-  - packages/envoy/internal/dispatch/specreport
+  - dispatch/internal/specreport
   - packages/envoy/internal/dispatch/api/apicode
   - packages/envoy/internal/dispatch/api/indexretirement
   - packages/envoy/internal/dispatch/api/continuation

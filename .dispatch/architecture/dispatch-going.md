@@ -19,7 +19,7 @@ paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/changeplan
   - packages/envoy/internal/dispatch/goingplan
-  - packages/envoy/internal/dispatch/goingrun
+  - dispatch/internal/goingrun
   - packages/envoy/internal/dispatch/goingtools
   - packages/envoy/internal/dispatch/toolspec
   - packages/envoy/internal/dispatch/api/apicode/going_codes.go

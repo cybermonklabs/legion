@@ -17,13 +17,13 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/githubreads",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubreads",
     ],
 )
 
@@ -36,11 +36,11 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/lanerepair/lanerepair_test.tsv",
     embed = [":lanerepair"],
     deps = [
+        "//dispatch/internal/auth",
         "//packages/envoy/cievidence",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/githubtest",

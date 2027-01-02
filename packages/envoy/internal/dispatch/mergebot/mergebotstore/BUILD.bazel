@@ -40,9 +40,9 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/deliveryrank",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
@@ -117,9 +117,9 @@ go_test(
     # one storetest.Open skips them, which only the deleted native job's server used to prevent.
     services = ["postgres_dispatch"],  # keep
     deps = [
+        "//dispatch/internal/deliveryrank",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
-        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/mergebot",

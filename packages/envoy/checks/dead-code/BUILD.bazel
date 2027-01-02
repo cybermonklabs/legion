@@ -9,11 +9,11 @@ all_files()
 _PENDING = [
     # keep: small-hooks
     "internal/dispatch/access",
-    "internal/dispatch/rank",
+    "../../dispatch/internal/rank",
     # keep: dead-only-legion
     "internal/dispatch/legion",
     "internal/dispatch/roles",
-    "internal/dispatch/rolesend",
+    "../../dispatch/internal/rolesend",
     # keep: dead-only-search
     "internal/dispatch/graphstore",
     "internal/dispatch/text",
@@ -21,7 +21,7 @@ _PENDING = [
     # keep: dead-only-platform
     "internal/dispatch/asks",
     "internal/dispatch/envoy",
-    "internal/dispatch/subjectnames",
+    "../../dispatch/internal/subjectnames",
     # keep: huma-kit
     "internal/dispatch/platform/routing",
     # keep: delivery

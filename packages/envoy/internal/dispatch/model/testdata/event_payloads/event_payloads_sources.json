@@ -2898,11 +2898,11 @@
       "file": "issue.pull_request_closed-writer.json",
       "event_type": "issue.pull_request_closed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/prclose/records.go",
+      "source_path": "dispatch/internal/prclose/records.go",
       "source_symbol": "Closer.recordClose",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/prclose/records.go",
+          "path": "dispatch/internal/prclose/records.go",
           "symbol": "IssuePullRequestClosedEventPayload"
         }
       ]

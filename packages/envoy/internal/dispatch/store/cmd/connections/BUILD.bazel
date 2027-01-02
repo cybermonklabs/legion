@@ -6,8 +6,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections",
     visibility = ["//visibility:private"],
     deps = [
+        "//dispatch/internal/testlimits",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/testlimits",
     ],
 )
 

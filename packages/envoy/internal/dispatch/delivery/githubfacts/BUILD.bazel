@@ -28,7 +28,7 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         ":githubfacts",
-        "//packages/envoy/internal/dispatch/auth",
+        "//dispatch/internal/auth",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/githubapi",

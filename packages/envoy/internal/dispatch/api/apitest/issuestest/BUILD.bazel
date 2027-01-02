@@ -33,6 +33,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/prioritystore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -42,7 +43,6 @@ go_library(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
