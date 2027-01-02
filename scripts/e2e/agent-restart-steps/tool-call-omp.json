@@ -4,7 +4,7 @@
       "tool": "legion",
       "input": {
         "op": "register_plan",
-        "issue": "{{ISSUE}}",
+        "issue": "${ISSUE}",
         "artifactId": "plan-md",
         "version": 1
       }
@@ -12,27 +12,18 @@
   ],
   "implementer": [
     {
-      "tool": "bash",
-      "input": {
-        "command": "dispatch task start"
-      }
+      "bash": "dispatch task start"
     },
     {
-      "tool": "bash",
-      "input": {
-        "command": ": agent-restart-call; sleep 930; echo done",
-        "pty": true,
-        "timeout": 0
-      }
+      "bash": ": agent-restart-call; sleep 930; echo done",
+      "pty": true,
+      "timeout": 0
     },
     {
-      "tool": "bash",
-      "times": 6,
-      "input": {
-        "command": "for i in $(seq 240); do date +%s; sleep 1; done",
-        "pty": true,
-        "timeout": 300
-      }
+      "bash": "for i in $(seq 240); do date +%s; sleep 1; done",
+      "pty": true,
+      "timeout": 300,
+      "times": 6
     }
   ]
 }
