@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -144,5 +145,43 @@ func TestAnotherPullRequestOfTheIssueTakingTheHeadDuringTheRoundGetsNoSuccess(t 
 	run := r.runs()[head1]
 	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#2") {
 		t.Fatalf("run at %s after a later round = %q with summary %q, want failure naming #2", head1, run.Conclusion, run.Summary)
+	}
+}
+
+func TestAnInputOfAnotherDecidingOwnerInvalidatesTheQueuedSuccess(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head1, issue2)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.pass(issue2, 2, head1)
+	r.clearMarks()
+	r.owe(issue1)
+	r.publisher.before = func(context.Context, *pgxpool.Conn) {
+		r.reader.failCheck(issue2, 2, head1)
+		inputWrite(t, r.db.Pool, issue2, "k9")
+	}
+	r.round()
+	r.publisher.before = nil
+	r.wantConclusion(head1, "", "an owner outside the round invalidated the queued success")
+	r.round()
+	r.wantConclusion(head1, "failure", "the retry decided both owners again")
+}
+
+func TestVisibilityChangeBeforeRenderingKeepsTheHeadOwed(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.onRead[2] = func() {
+		r.exec(`update projects set visibility = 'private' where key = 'ACME'`)
+	}
+	r.round()
+	if got := r.publisher.handed(); len(got) != 0 {
+		t.Fatalf("the writer handed the publisher text after the project's visibility changed: %+v", got)
+	}
+	r.clock.Advance(2 * time.Second)
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "success" || strings.Contains(run.Title, issue1) || strings.Contains(run.Summary, issue1) {
+		t.Fatalf("the retry published %+v, want a success with the private issue key omitted", run)
 	}
 }

@@ -273,7 +273,7 @@ func TestAnInputDuringARoundStaysOwedAfterItsSettlement(t *testing.T) {
 		if during.rows != 1 {
 			t.Fatalf("the input written during the round left %d marks of %s, want its one row", during.rows, issue1)
 		}
-		r.wantConclusion(head1, "success", "the round that decided the pass before the input")
+		r.wantConclusion(head1, "", "the input invalidated the queued success before it was sent")
 		if after := r.markOf(issue1); after.rows != 1 || after.gen != during.gen || after.failures != 0 || !after.due {
 			t.Fatalf("after the served round %s's mark reads %+v, want the input's generation %d left due with no failure", issue1, after, during.gen)
 		}
