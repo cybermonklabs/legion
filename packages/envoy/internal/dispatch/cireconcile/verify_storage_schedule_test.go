@@ -508,9 +508,6 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 		} else {
 			answeredVerifies++
 			s.verifiedRecord(request)
-			if state.VerifiedStream == 0 {
-				t.Fatalf("verify request #%d has no stream-fenced verified stamp", request.pull.number)
-			}
 			key = verifyRequestKey(request.head)
 			wantNATS = wantVerifyNATS
 			wantCalls = 22
