@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -65,6 +66,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:    core.DeletedFor(http.MethodGet, "/search-results"),
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
+	OwnerRules:   []store.OwnerRule{store.OwnerPicksSearchCandidates},
 	AbsentFields: asof.SearchFields(),
 })
 

@@ -33,6 +33,8 @@ An unreadable projectless ask can therefore use a candidate place there without 
 Until the `meaning_vectors` fill is done, and for each search that runs with `DISPATCH_MEANING_VECTOR_ARMS` off and without the header named below, the vector graphs that the issue, ask and message arms walk each hold every project's vectors, so a window that the reader may not read is never returned or counted, but it can change which readable windows a walk finds.
 The meaning ask arm of a search at a past time reads the present document, which names the same session, because no write moves a document between a project and a session.
 Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project.
+A search's keyword candidates, their capped count and the match of the related-item check read `search_items`, `search_items_bm25_terms`, `search_items_unwritten` and `search_word_projects` as the tables' owner, under `OwnerPicksSearchCandidates`, which each route that reaches them declares, because no request may read those tables.
+Those reads take the caller's projects and visibility as their filter and answer no text, only the kind, id, time and rank of each candidate and the count; the page then reads each candidate at its source row.
 Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
 The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
 Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.

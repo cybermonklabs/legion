@@ -126,9 +126,13 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 		store.QueueExec(batch, "set the capped count's settings", setting)
 	}
 	var matched int64
-	batch.Queue(parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&matched)
-	})
+	if err := store.QueueReadAsOwner(ctx, tx, batch, store.OwnerPicksSearchCandidates, func(batch *pgx.Batch) {
+		batch.Queue(parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&matched)
+		})
+	}); err != nil {
+		return nil, err
+	}
 	for _, setting := range reset {
 		store.QueueExec(batch, "set the capped count's settings back", setting)
 	}

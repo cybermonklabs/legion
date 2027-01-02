@@ -65,10 +65,28 @@ func (m RelatedMatches) arguments() []any {
 
 func relatedMatchKeywords(
 	ctx context.Context, q core.Queryer, project string, viewer model.Viewer, picked RelatedTerms,
-) (RelatedMatches, error) {
+) (matches RelatedMatches, err error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return RelatedMatches{}, err
 	}
+	err = matchRelatedAsOwner(ctx, q, func(q store.Queryer) error {
+		matches, err = queryRelatedMatches(ctx, q, project, viewer, picked)
+		return err
+	})
+	if err != nil {
+		return RelatedMatches{}, err
+	}
+	return matches, nil
+}
+
+func matchRelatedAsOwner(ctx context.Context, q core.Queryer, read func(store.Queryer) error) error {
+	if tx, ok := q.(pgx.Tx); ok {
+		return store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error { return read(tx) })
+	}
+	return store.AsOwnerIn(ctx, q, store.OwnerPicksSearchCandidates, read)
+}
+
+func queryRelatedMatches(ctx context.Context, q store.Queryer, project string, viewer model.Viewer, picked RelatedTerms) (RelatedMatches, error) {
 	rows, err := q.Query(ctx, relatedKeywordMatchesQuery,
 		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked)...)...)
 	if err != nil {

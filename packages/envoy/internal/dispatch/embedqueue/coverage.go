@@ -447,8 +447,8 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 }
 
 func readCoverage(ctx context.Context, database *store.Store, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginLocked(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
-		store.StatementTimeoutSetting(coverageStatementTimeout), store.OwnerReadsSearchCoverage, upkeep.HoldUpkeepSwitchSQL)
+	tx, err := database.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		store.StatementTimeoutSetting(coverageStatementTimeout)+"; "+upkeep.HoldUpkeepSwitchSQL)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
