@@ -232,6 +232,10 @@ func TestTheV2LogsAtATimeBeforeTheirOwner(t *testing.T) {
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASVB", "title": "An issue made later"}).Key
 	document := apitest.AsOfUpload(t, handler, "/api/v1/projects/ASVB", "later.md", "# Later\n").ID
 	testserver.SettleServed(t, served)
+	old := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, "/api/v1/issues/"+issue+"/events", cut))
+	if old.Status != http.StatusOK || strings.TrimSpace(string(old.Body)) != "[]" {
+		t.Errorf("the /api/v1 events of the issue before it was made: status=%d body=%s, want an empty list", old.Status, old.Body)
+	}
 	for target, want := range map[string]string{
 		"/api/v2/issues/" + issue + "/events":       "ISSUE_NOT_FOUND",
 		"/api/v2/artifacts/" + document + "/events": "ARTIFACT_NOT_FOUND",
@@ -328,6 +332,12 @@ func TestTheV2LogsStopAtTheCut(t *testing.T) {
 	} {
 		if got := idsOf(target); !slices.Equal(got, want) {
 			t.Errorf("GET %s as of the cut holds the events %v, want %v", target, got, want)
+		}
+	}
+	for _, target := range []string{"/api/v1/events/log", "/api/v1/issues/" + issue + "/events"} {
+		old := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, target+fmt.Sprintf("?after=%d", highest+1), cut))
+		if old.Status != http.StatusOK || strings.TrimSpace(string(old.Body)) != "[]" {
+			t.Errorf("GET %s after every position as of the cut: status=%d body=%s, want an empty list", target, old.Status, old.Body)
 		}
 	}
 	names := regexp.MustCompile(fmt.Sprintf(`(^|[^0-9A-Za-z:.-])%d($|[^0-9A-Za-z.-])`, highest))
