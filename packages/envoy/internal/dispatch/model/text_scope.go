@@ -72,3 +72,6 @@ type NamedDocument struct {
 func NamedDocumentOf(scope TextScope) NamedDocument {
 	return NamedDocument{QuestionDocument: scope}
 }
+
+// InlineJSONSchema writes the text scope at the member that holds it.
+func (TextScope) InlineJSONSchema() {}
