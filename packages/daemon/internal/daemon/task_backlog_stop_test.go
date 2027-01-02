@@ -785,6 +785,14 @@ func (r *backlogStopRig) pass(t *testing.T) {
 	r.settle(t)
 }
 
+// owedPass pays one owed admission pass: it reads the workflow of each live issue and no listing.
+func (r *backlogStopRig) owedPass(t *testing.T, name string) {
+	t.Helper()
+	if _, err := r.w.applyOwedAdmissionPass(t.Context(), "backlog-stop-owed-pass:"+name, intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("the owed admission pass: %v", err)
+	}
+}
+
 type backlogStopView struct {
 	Phase           phase.Phase
 	Status          string
@@ -1109,6 +1117,79 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			}
 			if actor != tc.actor || wantActor != tc.actor {
 				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q for both", actor, wantActor, tc.actor)
+			}
+		})
+	}
+}
+
+// A lost event leaves the owed admission pass as the one that learns of the stop: its workflow read
+// shows an issue that may no longer work, at an event the record lacks. That read offers the issue to
+// the issue reconcile, which takes the stop at its own stored event.
+func TestBacklogStopTheOwedPassReadTakesTheStopALostEventMade(t *testing.T) {
+	t.Parallel()
+	unlabel := func(summary *dispatch.IssueSummary) { summary.HandedOver, summary.Labels = false, nil }
+	for _, tc := range []struct {
+		name    string
+		changed string
+		by      dispatch.Actor
+		change  func(*dispatch.IssueSummary)
+		stopped bool
+		actor   string
+	}{
+		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), stopped: true, actor: "user:a-person"},
+		{name: "a session's backlog", changed: "status", by: backlogStopSession, change: backlogStopTo("backlog"), stopped: true, actor: "session:ses_worker"},
+		{name: "a person's icebox", changed: "status", by: backlogStopPerson, change: backlogStopTo("icebox"), stopped: true, actor: "user:a-person"},
+		{name: "a person's triage", changed: "status", by: backlogStopPerson, change: backlogStopTo("triage"), stopped: true, actor: "user:a-person"},
+		{name: "a person takes the label away", changed: "labels", by: backlogStopPerson, change: unlabel, stopped: true, actor: "user:a-person"},
+		{name: "a person's done", changed: "status", by: backlogStopPerson, change: backlogStopTo(record.DoneStatus)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want, wantActor := backlogStopPath(t, "the control, the event delivered", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				rig.receive(t, rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change))
+				rig.owedPass(t, "after the stop")
+			})
+			if want.Phase == phase.Implementing || tc.stopped != (want.StoppedBy == backlogStopRoot) {
+				t.Fatalf("the delivered event leaves %s at %+v, want its work ended: the control cannot fail", backlogStopRoot, want)
+			}
+			got, actor := backlogStopPath(t, "the owed pass's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
+				rig.owedPass(t, "that reads the stop")
+				rig.settle(t)
+				rig.owedPass(t, "after the stop")
+				rig.client.noWrites(t)
+			})
+			if got != want {
+				t.Fatalf("%s after the owed pass's read = %+v, want it as the delivered event leaves it, %+v", backlogStopRoot, got, want)
+			}
+			if actor != tc.actor || wantActor != tc.actor {
+				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q for both", actor, wantActor, tc.actor)
+			}
+		})
+	}
+}
+
+func TestBacklogStopTheOwedPassReadOffersNoIssueThatStillWorks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		path func(t *testing.T, rig *backlogStopRig)
+	}{
+		{name: "a read level with the record", path: func(*testing.T, *backlogStopRig) {}},
+		{name: "a later read of an issue at work", path: func(t *testing.T, rig *backlogStopRig) {
+			rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("needs_review"))
+		}},
+		{name: "a stop the record already took", path: func(t *testing.T, rig *backlogStopRig) {
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			tc.path(t, rig)
+			rig.owedPass(t, "with no stop to take")
+			if rig.w.owesIssueReconcile() {
+				t.Fatal("the owed pass offers an issue to the issue reconcile, want none offered")
 			}
 		})
 	}
