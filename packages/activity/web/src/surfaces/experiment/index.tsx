@@ -1006,7 +1006,20 @@ function ExperimentChooser({
         Loading experiments…
       </p>
     );
-  const { items, total, limit, offset, window: answered, total_unknown } = query.data;
+  const {
+    items,
+    total,
+    limit,
+    offset,
+    window: answered,
+    total_unknown,
+    sessions_partial,
+  } = query.data;
+  // A partial count holds only the members known by the observation, as the Experiment page says.
+  const listedCount = (sessions: number) =>
+    sessions_partial === null
+      ? sessionCount(sessions)
+      : `${count.format(sessions)} confirmed session${sessions === 1 ? "" : "s"}`;
   const lastStart = total === null ? offset : Math.max(0, Math.floor((total - 1) / limit) * limit);
   const move = (to: number) => setPage({ offset: to, window: answered });
   return (
@@ -1020,6 +1033,11 @@ function ExperimentChooser({
       {total_unknown !== null && (
         <p className={textSecondaryOnSurface}>
           Experiment membership is unknown in this window. {total_unknown.detail}
+        </p>
+      )}
+      {sessions_partial !== null && (
+        <p className={`mb-3 text-xs ${textSecondaryOnSurface}`} data-incomplete>
+          Partial session counts. {sessions_partial}
         </p>
       )}
       {total === 0 ? (
@@ -1048,7 +1066,7 @@ function ExperimentChooser({
               </button>
               <span className={`text-sm tabular-nums ${textSecondaryOnSurface}`}>
                 {experiment.sessions !== null
-                  ? sessionCount(experiment.sessions)
+                  ? listedCount(experiment.sessions)
                   : experiment.sessions_unknown &&
                       experiment.sessions_unknown !== total_unknown?.detail
                     ? sentence(`Sessions unknown: ${experiment.sessions_unknown}`)

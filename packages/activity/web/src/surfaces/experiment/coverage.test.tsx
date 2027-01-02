@@ -449,6 +449,7 @@ const emptyList: ExperimentList = {
   items: [],
   total: 0,
   total_unknown: null,
+  sessions_partial: null,
   limit: 50,
   offset: 0,
   window,
@@ -519,6 +520,36 @@ test("the Experiment chooser shows an unverified candidate beside confirmed choi
 test("the Experiment chooser reports no sessions for a complete empty list", async () => {
   const view = await chooser(emptyList);
   expect(view.getByText(emptyMessage)).toBeDefined();
+});
+
+const chooserItems = [
+  { label: "experiment:trial-a", experiment: "trial-a", sessions: 2, sessions_unknown: null },
+  { label: "experiment:trial-b", experiment: "trial-b", sessions: 1, sessions_unknown: null },
+];
+
+// Fails if the chooser shows a partial count as a whole one: the span membership line is partial
+// whenever the refresh read the span view.
+test("the Experiment chooser marks partial session counts and says why", async () => {
+  const detail =
+    "Span membership has no completeness source: spans that reach the span view after this generation's observation are left out.";
+  const view = await chooser({
+    ...emptyList,
+    total: 2,
+    items: chooserItems,
+    sessions_partial: detail,
+  });
+  const note = view.getByText(/Partial session counts/);
+  expect(note.textContent).toBe(`Partial session counts. ${detail}`);
+  expect(note.getAttribute("data-incomplete")).toBe("true");
+  expect(view.getByText("2 confirmed sessions")).toBeDefined();
+  expect(view.getByText("1 confirmed session")).toBeDefined();
+});
+
+test("the Experiment chooser shows whole session counts without a partial note", async () => {
+  const view = await chooser({ ...emptyList, total: 2, items: chooserItems });
+  expect(view.queryByText(/Partial session counts/)).toBeNull();
+  expect(view.getByText("2 sessions")).toBeDefined();
+  expect(view.getByText("1 session")).toBeDefined();
 });
 
 test("the Experiment chooser labels an empty result with an unavailable session replica", async () => {

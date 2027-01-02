@@ -350,6 +350,7 @@ const experimentList: ExperimentList = {
   offset: 0,
   window: listWindow,
   total_unknown: null,
+  sessions_partial: null,
 };
 
 test.each([
