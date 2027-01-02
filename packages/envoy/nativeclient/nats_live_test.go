@@ -296,6 +296,24 @@ func (c *liveCut) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type liveExpiry struct {
+	net.Conn
+	isOver *atomic.Bool
+	isTold bool
+}
+
+func (c *liveExpiry) Read(p []byte) (int, error) {
+	if c.isTold {
+		return 0, io.EOF
+	}
+	n, err := c.Conn.Read(p)
+	if err == nil && c.isOver.Load() {
+		c.isTold = true
+		return copy(p, "-ERR 'User Authentication Expired'\r\n"), nil
+	}
+	return n, err
+}
+
 func liveWantNoURL(t *testing.T, err error, uri string) {
 	t.Helper()
 	server, parseErr := url.Parse(uri)
@@ -547,6 +565,23 @@ func TestNATSCloseDoesNotWaitForTheNetwork(t *testing.T) {
 	liveWantEnded(t, "the open request", open)
 	release()
 	testwait.Until(t, "the end of nats.go's connection", func() (nats.Status, bool) { return conn.Status(), conn.IsClosed() })
+}
+
+func TestNATSTheEndOfASignInHasAnErrorOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, "")
+	cfg, isOver := r.config(t), new(atomic.Bool)
+	cfg.Dialer = liveDialer(func(conn net.Conn) net.Conn { return &liveExpiry{Conn: conn, isOver: isOver} })
+	end := liveDial(t, cfg, rights("full"))
+	isOver.Store(true)
+	role, _ := liveSubjects(t, rights("full"))
+	liveSend(t, end, role, "the last request", liveID())
+	if err := testwait.Receive(t, "the word that the sign-in has ended", end.failed); !errors.Is(err, nats.ErrAuthExpired) {
+		t.Errorf("the end of the sign-in is told as %v", err)
+	}
+	if err := testwait.Receive(t, "the word that the connection is lost", end.lost); err == nil {
+		t.Error("the loss names no reason")
+	}
 }
 
 func TestNATSAForcedReconnectEndsTheConnection(t *testing.T) {

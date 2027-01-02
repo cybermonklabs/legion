@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch keeps the text that an agent's start got in the row of that start, in
+  `workflow_run_launches`, and each answer to a workflow run report that outlives its request key in
+  one new table, `workflow_run_report_answers`. Four migrations move the stored rows there. In place
+  of `workflow_launch_task_texts`, `workflow_run_report_refusals` and
+  `workflow_run_report_acceptances` stand views with these names, so that an older build goes on, and
+  a rollback needs no step. The issue lists find the newest runs through an index of
+  `workflow_task_attempts` and no longer read `workflow_task_attempt_keys`, so no server waits for
+  the pass `workflow-task-attempt-keys-fill` any more. A workflow import no longer stores the text of
+  a report a second time where its handoff holds it.
+
+  A login that reads through the role `dispatch_reader` no longer reads the three old names. It reads
+  the new columns `task_text_plan_id`, `task_text_plan_version`, `task_text_bound_at` and
+  `task_text_read_at` of `workflow_run_launches`, and `workflow_run_report_answers` without its
+  request keys, digests and replies. The text itself stays closed to it, as before.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-10506

@@ -517,6 +517,19 @@ func DecodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 	return value
 }
 
+// WithoutRecipients is the answer to a write without the event that the write appended. The repeat of a
+// write appends no event, so it names none.
+func WithoutRecipients(t testing.TB, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	fields := DecodeBody[map[string]any](t, response)
+	delete(fields, "write_recipients")
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode the answer without its recipients: %v", err)
+	}
+	return string(encoded)
+}
+
 func DecodeAnswer[T any](t *testing.T, body []byte) T {
 	t.Helper()
 	var decoded T

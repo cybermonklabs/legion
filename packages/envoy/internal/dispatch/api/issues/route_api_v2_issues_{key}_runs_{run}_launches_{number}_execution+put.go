@@ -93,12 +93,8 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		if !changed {
 			return receipt, nil
 		}
-		event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
-			core.IssueOwner(write.Issue).Event(actor), actor, report.TaskChanged{Task: task}))
-		if err != nil {
-			return nil, err
-		}
-		write.events = append(write.events, event)
-		return receipt, nil
+		told, err := s.appendRunsChanged(ctx, write.tx, write.Issue, task)
+		write.events = append(write.events, told...)
+		return receipt, err
 	})
 }

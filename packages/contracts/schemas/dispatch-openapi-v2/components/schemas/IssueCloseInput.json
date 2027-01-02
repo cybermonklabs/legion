@@ -1,5 +1,9 @@
 {
   "properties": {
+    "comment": {
+      "description": "What the closer says about the verified close. Dispatch posts it as the closer's comment on the issue in the transaction that closes it. A close with a reason takes no comment.",
+      "type": "string"
+    },
     "expected_revision": {
       "minimum": 0,
       "type": [

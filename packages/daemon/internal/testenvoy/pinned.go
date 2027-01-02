@@ -9,14 +9,14 @@ import (
 )
 
 const (
-	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4"
-	PinnedRevision = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
-	PinnedRelease  = "legion-envoy-v36.7.0"
+	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf"
+	PinnedRevision = "781f505eb33a2c1944b8bcfc0d840880b0e5bd73"
+	PinnedRelease  = "legion-envoy-v36.9.0"
 )
 
 const (
-	PinnedGrantsRevision = "0fb5a4e54f900ac50764bae4c96562f185fb394c"
-	PinnedGrantsRelease  = "envoy-infra-v10.130.0"
+	PinnedGrantsRevision = "8ab38252238f5c627bc406cd5e0a08d33d7ad2be"
+	PinnedGrantsRelease  = "envoy-infra-v10.181.0"
 )
 
 const PinnedBuild = `CGO_ENABLED=0 go build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=` + PinnedRevision + `" -o <binary> ./cmd/listener`

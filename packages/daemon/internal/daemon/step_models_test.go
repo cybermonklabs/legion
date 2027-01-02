@@ -642,7 +642,7 @@ func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.Mo
 	if err := old.conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := testwait.Receive(t, "the original worker disconnecting", listener.Events()); got != (stream.Closed{Claim: totalsPlanner}) {
+	if got := testwait.Receive(t, "the original worker disconnecting", listener.Events()); got != (stream.Closed{Claim: totalsPlanner, Generation: 2}) {
 		t.Fatalf("the listener reported %#v, want the original planner disconnect", got)
 	}
 	replacement := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "replacement-launch", ModelTotals: true})

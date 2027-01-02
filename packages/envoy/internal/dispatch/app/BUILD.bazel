@@ -17,7 +17,10 @@ go_library(
         "table_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
@@ -36,8 +39,11 @@ go_test(
     srcs = [
         "absent_fields_test.go",
         "call_test.go",
+        "checked_text_test.go",
         "document_members_test.go",
+        "dry_run_test.go",
         "huma_test.go",
+        "list_page_test.go",
         "main_test.go",
         "modules_test.go",
         "openapi_served_test.go",
@@ -58,9 +64,10 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         ":app",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/dispatchwire",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
@@ -76,6 +83,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/platform/resource",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",

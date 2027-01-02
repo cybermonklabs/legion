@@ -1,10 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testbin",
     srcs = [
         "fileurl.go",
         "gh.go",
+        "jobpod.go",
         "natives.go",
         "omp.go",
         "omp_settings_probe.go",
@@ -20,4 +21,15 @@ go_library(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
     ],
+)
+
+go_test(
+    name = "testbin_test",
+    size = "small",
+    srcs = [
+        "jobpod_test.go",
+        "natives_installed_test.go",
+    ],
+    embed = [":testbin"],
+    deps = ["//packages/daemon/internal/lookpath"],
 )
