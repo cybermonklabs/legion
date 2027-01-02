@@ -39,7 +39,7 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 		return []model.Event{
 			{IssueKey: &issue, Type: "ask.opened", Actor: alice, Payload: model.NewAskEventPayload(openedAsk, model.ReferenceChanges{}, scope)},
 			{IssueKey: &issue, Type: "ask.edited", Actor: alice, Payload: model.NewAskEditEventPayload(
-				editedAsk, model.NewAskEditPrevious(openedAsk), alice, model.ReferenceChanges{}, scope)},
+				editedAsk, model.AskEditPrevious{Question: openedAsk.Question, Options: openedAsk.Options, Urgency: openedAsk.Urgency}, alice, model.ReferenceChanges{}, scope)},
 			{IssueKey: &issue, Type: "ask.answered", Actor: alice, Payload: model.AskAnsweredEventPayload{
 				AskEventPayload: model.NewAskEventPayload(answeredAsk, model.ReferenceChanges{}, scope),
 			}},
@@ -100,7 +100,7 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 		runFill := func(database *store.Store) ([]logLine, []storedVersionRow) {
 			var logs logtest.Buffer
 			fill := testFiller(database, events.NewHorizon(database.Pool), &logs)
-			fill.maxBytes = budget
+			fill.bound.bytes = budget
 			if err := fill.toHorizon(t.Context()); err != nil {
 				t.Fatalf("fill under byte budget %d: %v", budget, err)
 			}

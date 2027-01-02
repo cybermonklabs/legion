@@ -2,16 +2,27 @@
  *  an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh
  *  the reads it holds; an approval row reads the version the server names latest against the
  *  approval it is marked against */
-import { type Browser, expect, test } from "@playwright/test";
+import { type Browser, expect, type Locator, test } from "@playwright/test";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import {
+  headControls,
+  headMenu,
+  inboxList,
+  inboxPane,
+  openCardMore,
+  openFootConversation,
+  readingViewOf,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
   addRowAbove,
+  belowHeadLine,
   blockOffset,
   CHANGED_STEP,
   commitEventElsewhere,
@@ -20,6 +31,7 @@ import {
   FAILING_NOTE,
   focusAfterStaleness,
   headingOffset,
+  headRoom,
   holdThreadReplies,
   INSERTED_HEADING,
   inboxAt,
@@ -57,6 +69,7 @@ import {
 } from "./inbox-pane-scroll";
 import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
+import { pauseClock } from "./page-clock";
 import { resetDatabase } from "./reset";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
@@ -64,6 +77,29 @@ import { asUser } from "./users";
 test.beforeEach(async () => {
   await resetDatabase();
 });
+
+interface FirstUnreadAtFoot {
+  readonly inView: boolean;
+  readonly offset: number;
+  readonly text: string;
+}
+
+function firstUnreadAtFoot(pane: Locator): Promise<FirstUnreadAtFoot> {
+  return pane.locator("[data-foot-replies]").evaluate((replies) => {
+    const found = replies.querySelector("[data-inbox-thread-first-unread]");
+    if (found === null) {
+      throw new Error("the open replies at the foot hold no first unread reply");
+    }
+    const area = replies.getBoundingClientRect();
+    const room = Number.parseFloat(getComputedStyle(replies).paddingTop) || 0;
+    const box = found.getBoundingClientRect();
+    return {
+      inView: box.top >= area.top + replies.clientTop - 1 && box.bottom <= area.bottom + 1,
+      offset: box.top - (area.top + replies.clientTop + room),
+      text: found.textContent ?? "",
+    };
+  });
+}
 
 // SLOW(>=2s): four drives, each a committed event, a socket gap or a refocus the page must read.
 test("the approval pane keeps the place the reader scrolled to", async ({ browser }) => {
@@ -149,10 +185,11 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
       await replies.release();
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-      const opened = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
-      expect(Math.abs(opened)).toBeGreaterThan(40);
-      standing = (await restingColumn(page)).block;
-      expect(standing).not.toBeNull();
+      await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
+      expect(
+        (await restingColumn(page)).block,
+        "the reply lands at the foot and leaves the column where the reader put it"
+      ).toBe(standing);
     }
 
     const barBefore = run === "heading" ? await sectionBarTop(page) : 0;
@@ -175,10 +212,8 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      await expect(pane.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        new RegExp(`#b-${heading}$`)
-      );
+      const openPage = pane.locator("[data-ask-card-head]").first().locator("[data-inbox-owner]");
+      await expect(openPage).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
     const added = await addRowAbove();
@@ -221,12 +256,10 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       session
     );
     await expect.poll(events).toBeGreaterThan(beforeFailing);
-    await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(0);
-    if (run === "thread") {
-      await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
-    } else {
-      await expect(pane.getByTestId(`ask-${seed.item}`)).toBeVisible();
-    }
+    await expect.poll(text.refused).toBe(true);
+    await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
+    await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
+    expect((await restingColumn(page)).block).toBe(standing);
 
     await text.serve();
     await editArtifact(
@@ -267,14 +300,15 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
         { ops: [{ find: ANCHORED_LINE, op: "delete" }], summary: "The anchored line goes" },
         session
       );
-      const firstUnread = pane.locator("[data-inbox-thread-first-unread]");
       await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
+      await openFootConversation(pane);
+      const firstUnread = pane.locator("[data-foot-replies] [data-inbox-thread-first-unread]");
       await expect(firstUnread).toBeVisible();
       await expect(firstUnread).toContainText(THREAD_REPLY);
-      await expect
-        .poll(() => offsetInColumn(page, "[data-inbox-thread-first-unread]"))
-        .toBeLessThanOrEqual(8);
-      expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(-8);
+      await expect.poll(async () => (await firstUnreadAtFoot(pane)).offset).toBeLessThanOrEqual(8);
+      const shown = await firstUnreadAtFoot(pane);
+      expect(shown.offset).toBeGreaterThan(-8);
+      expect(shown.inView, "the first unread reply stands whole in the open replies").toBe(true);
     }
   } finally {
     await alice.close();
@@ -302,10 +336,8 @@ test("the question pane leaves the column where the reader put it, for an anchor
   await keepsTheColumn(browser, "thread");
 });
 
-// SLOW(>=2s): a long document seeded and drawn before the placement can be polled for.
-test("a question far down its document opens with its section at the top of the column", async ({
-  browser,
-}) => {
+// SLOW(>=2s): a long document seeded and drawn before the column's resting place can be read.
+test("a question far down its document opens at the card's head", async ({ browser }) => {
   const seed = await seedQuestions();
   const alice = await asUser(browser, "alice");
   try {
@@ -319,16 +351,118 @@ test("a question far down its document opens with its section at the top of the 
       QUESTION
     );
 
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): that long document drawn, then placed again at the second question's section.
-test("a second question of the document the column shows opens at its own section", async ({
+// SLOW(>=2s): the same long document, drawn in the phone layout's one column.
+test("a question far down its document opens at the card's head on a phone", async ({
+  browser,
+}) => {
+  const seed = await seedQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const pane = inboxPane(page);
+
+    await page.goto(inboxAt(seed.firstAskId));
+    await expect(readingViewOf(page, seed.firstAskId)).toBeVisible();
+    await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
+      QUESTION
+    );
+
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one document with two threads seeded, drawn at 1440, 1024 and 390, each scrolled.
+test("the pane's head keeps a first line at the top of the column, and the phone's head does not", async ({
+  browser,
+}) => {
+  const seed = await seedTwoThreads();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    const pane = inboxPane(page);
+    const line = pane.locator("[data-pane-head-line]").first();
+
+    for (const width of [1440, 1024]) {
+      const at = `at ${width} px`;
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(inboxAt(seed.firstItem));
+      await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
+      await expect(line, `${at} the head keeps a first line`).toBeVisible();
+      const room = await headRoom(page);
+      expect(room, `${at} the head's first line stands over the column`).toBeGreaterThan(20);
+
+      await expect
+        .poll(() => offsetInColumn(page, "[data-pane-head-line]"), {
+          message: `${at} the head's first line opens at the column's top`,
+        })
+        .toBeLessThanOrEqual(1);
+      await expect
+        .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)), {
+          message: `${at} the anchored section opens under the head's first line`,
+        })
+        .toBeLessThanOrEqual(8);
+      expect(
+        await headingOffset(page, SECTION_HEADING),
+        `${at} the head's first line covers no part of the anchored section`
+      ).toBeGreaterThanOrEqual(room - 2);
+
+      await runOutPlacement(page);
+      await moveColumnBelow(page, seed.blockId, 600);
+      expect((await restingColumn(page)).top, `${at} the reader moved the column`).toBeGreaterThan(
+        200
+      );
+      expect(
+        await offsetInColumn(page, "[data-pane-head-line]"),
+        `${at} the head's first line stays at the column's top`
+      ).toBeLessThanOrEqual(1);
+      expect(await offsetInColumn(page, "[data-pane-head-line]")).toBeGreaterThanOrEqual(-1);
+      const issue = pane
+        .locator("[data-ask-card-head] [data-ask-head-issue]")
+        .filter({ visible: true })
+        .first();
+      await expect(issue, `${at} the head still names the issue`).toBeVisible();
+      const [named, first] = await Promise.all([issue.boundingBox(), line.boundingBox()]);
+      if (named === null || first === null) throw new Error(`${at} the head is not drawn`);
+      expect(
+        [named.y >= first.y - 1, named.y + named.height <= first.y + first.height + 1],
+        `${at} the first line still names the issue`
+      ).toEqual([true, true]);
+    }
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(inboxAt(seed.firstItem));
+    await expect(readingViewOf(page, seed.firstItem)).toBeVisible();
+    await expect(
+      pane.locator("[data-pane-head-line]"),
+      "at 390 px the head stands in the card, as it did"
+    ).toHaveCount(0);
+    expect(
+      await offsetInColumn(page, "[data-ask-card-head]"),
+      "at 390 px the card's head opens at the column's top"
+    ).toBeLessThanOrEqual(48);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): that long document drawn, then drawn again for the second question.
+test("a second question of the document the column shows opens at its own card's head", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -340,21 +474,23 @@ test("a second question of the document the column shows opens at its own sectio
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
     await selectRow(page, seed.secondAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${SECOND_BLOCK}"]`)).toContainText(
       SECOND_QUESTION
     );
-    await expect.poll(() => headingOffset(page, SECOND_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECOND_HEADING)).toBeGreaterThan(-8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
+    expect(await headingOffset(page, SECOND_HEADING)).toBeGreaterThan(48);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): that long document drawn, then placed again at a question with no section.
+// SLOW(>=2s): that long document drawn, then drawn again for a question with no section.
 test("a second question with no heading above it opens at the start of the column", async ({
   browser,
 }) => {
@@ -367,8 +503,7 @@ test("a second question with no heading above it opens at the start of the colum
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
     await selectRow(page, seed.plainAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${PLAIN_BLOCK}"]`)).toBeVisible();
@@ -396,16 +531,22 @@ test("a second thread anchored to the same block opens at that block's section",
     await page.goto(inboxAt(seed.firstItem));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.firstItem);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
 
     await runOutPlacement(page);
     await moveColumnBelow(page, seed.blockId, 600);
     expect((await restingColumn(page)).block).not.toBe(seed.blockId);
 
     await selectRow(page, seed.secondItem);
-    await expect(pane.getByText(SECOND_THREAD_ROOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
+    await expect(
+      pane.locator("[data-inbox-thread-turn]").getByText(SECOND_THREAD_ROOT)
+    ).toHaveCount(1);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
@@ -424,18 +565,97 @@ test("Next change moves the column to the next changed block", async ({ browser 
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
-    await pane.locator("header").getByRole("button", { exact: true, name: "Next change" }).click();
-    await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
-    expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { exact: true, name: "Next change" })
+      .click();
+    await expect
+      .poll(() => belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block")))
+      .toBeLessThanOrEqual(8);
+    expect(
+      await belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block"))
+    ).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
     await expect(pane.locator(".dispatch-change-block").first()).toContainText(CHANGED_STEP);
+
+    const next = pane
+      .locator("[data-approval-marking]")
+      .getByRole("button", { exact: true, name: "Next change" });
+    const headLine = await pane.locator("[data-pane-head-line]").boundingBox();
+    const standing = await next.boundingBox();
+    if (headLine === null || standing === null) throw new Error("the column draws no Next change");
+    expect(standing.y, "Next change stands under the head's line").toBeGreaterThanOrEqual(
+      headLine.y + headLine.height
+    );
+    expect(standing.y, "Next change stands under the head's line").toBeLessThan(
+      headLine.y + headLine.height + 24
+    );
+    await next.click();
+    expect((await next.boundingBox())?.y, "a press leaves Next change where it is").toBe(
+      standing.y
+    );
   } finally {
     await alice.close();
   }
 });
 
+interface DrawnChangeLine {
+  readonly height: number;
+  readonly nextChange: boolean;
+}
+
+// SLOW(>=2s): an approval with six changes opened at three widths with a mouse and with a finger.
+test("the change line over a marked document is as high at its first drawing as with Next change in it", async ({
+  browser,
+}) => {
+  const seed = await seedApprovalWithMarks();
+  for (const pointer of ["mouse", "finger"] as const) {
+    const alice = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      for (const size of [
+        { height: 900, width: 1440 },
+        { height: 768, width: 1024 },
+        { height: 844, width: 390 },
+      ]) {
+        const at = `${size.width} px with a ${pointer}`;
+        const page = await alice.newPage();
+        await page.setViewportSize(size);
+        await page.addInitScript(() => {
+          const drawn: { height: number; nextChange: boolean }[] = [];
+          Reflect.set(window, "changeLines", drawn);
+          new MutationObserver(() => {
+            const line = document.querySelector("[data-approval-marking]");
+            if (line === null) return;
+            drawn.push({
+              height: line.getBoundingClientRect().height,
+              nextChange: line.querySelector("button") !== null,
+            });
+          }).observe(document, { characterData: true, childList: true, subtree: true });
+        });
+        await page.goto(inboxAt(seed.approvalAskId));
+        await expect(
+          page
+            .locator("[data-approval-marking]")
+            .getByRole("button", { exact: true, name: "Next change" })
+        ).toBeVisible();
+        const drawn = await page.evaluate(
+          () => Reflect.get(window, "changeLines") as DrawnChangeLine[]
+        );
+        expect(drawn[0]?.nextChange, `${at}: the line's first drawing has no Next change`).toBe(
+          false
+        );
+        expect
+          .soft([...new Set(drawn.map(({ height }) => height))], `${at}: the line's heights`)
+          .toHaveLength(1);
+        await page.close();
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 // SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
-test("Skip to the answer pressed while the placement runs leaves the column at the answer", async ({
+test("Show in the document pressed while the placement runs leaves the column at the decision, and Skip to the answer pressed after it leaves the column at the answer", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -451,16 +671,42 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    const card = await headControls(page);
+    const head = card.locator("[data-ask-card-head]").first();
+    const more = head.locator("[data-ask-more]");
+    const pressInMore = async (name: string) => {
+      await more.dispatchEvent("click");
+      await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
+      const entry = headMenu(page).getByRole("menuitem", { name });
+      await expect(entry).toBeVisible();
+      await entry.dispatchEvent("click");
+      await expect(more, `${name} shuts More`).toHaveAttribute("aria-expanded", "false");
+    };
+    await pressInMore("Show in the document");
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeLessThanOrEqual(8);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
 
     await runOutPlacement(page);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeLessThanOrEqual(8);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
+
+    const option = card.getByRole("radio").first();
+    await pauseClock(page);
+    await pressInMore("Show in the document");
+    await expect(option).not.toBeInViewport();
+    await pressInMore("Skip to the answer");
+    await expect(option).toBeInViewport({ ratio: 1 });
+    await page.clock.resume();
+    await page.evaluate(() => window.__releaseMermaid?.());
+    await expect(
+      pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toHaveCount(1);
+    await runOutPlacement(page);
+    await restingColumn(page);
+    await expect(option).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }
@@ -483,16 +729,26 @@ test("a thread whose replies are served after the placement opens at its anchore
     await page.goto(inboxAt(seed.item));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.item);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
     await runOutPlacement(page);
 
     await expect.poll(replies.requested).toBe(true);
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
     await replies.release();
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
-    expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(40);
+    await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
+    await openFootConversation(pane);
+    const shown = await firstUnreadAtFoot(pane);
+    expect(shown.text).toContain(THREAD_REPLY);
+    expect(shown.inView, "the first unread reply stands whole in the open replies").toBe(true);
+    expect(shown.offset).toBeLessThanOrEqual(8);
+    expect(shown.offset).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
@@ -504,14 +760,19 @@ test("an approval whose answers carry no reading still marks what changed", asyn
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    await serveWithoutDisplayTrees(page);
+    const taken = await serveWithoutDisplayTrees(page);
     const pane = inboxPane(page);
 
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
+    expect([...taken], "the version's reading was taken out").toContainEqual(
+      expect.stringMatching(/\?include=text&version=2 markdown_tree$/)
+    );
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Next change" })
+      pane
+        .locator("[data-approval-marking]")
+        .getByRole("button", { exact: true, name: "Next change" })
     ).toBeEnabled();
     await expect(pane.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {

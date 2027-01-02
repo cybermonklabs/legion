@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package session
 
 import (
 	"errors"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +21,8 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectErrClock(clock.Now))
+	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectErrClock(clock.Now))...)
 	conn := bustest.Fixture(client.Connection())
 	repairs := make(chan error, 2)
 	known := openKnownOn(t, conn, time.Now,
@@ -97,21 +99,4 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	if repairRunning(known) {
 		t.Error("the retry did not retire once it had nothing left to repair")
 	}
-}
-
-type heldClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *heldClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *heldClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
 }

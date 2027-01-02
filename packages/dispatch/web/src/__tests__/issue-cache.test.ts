@@ -1,10 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-
 import { api } from "../api/client";
 import { mergeIssue } from "../api/issue-cache";
 import { issueQuery } from "../api/queries";
-import type { IssueDetails } from "../api/types";
 import { issue as fixture } from "../features/margin/margin-fixture";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 
@@ -59,6 +58,21 @@ test("a PATCH that leaves the route alone keeps why it is unknown", () => {
   const cached = cachedAfterPatch(refilling, { title: "Renamed" });
   expect(cached.route_status).toBe("unknown");
   expect(cached.route_status_reason).toBe("refilling");
+});
+
+test("an issue read, of its documents or whole, asks for no count of what references the issue", async () => {
+  const queryClient = new QueryClient();
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(fixture);
+  try {
+    await queryClient.fetchQuery(issueQuery("CORE-1"));
+    await queryClient.fetchQuery(issueQuery("CORE-1", true));
+    expect(getIssue.mock.calls).toEqual([
+      ["CORE-1", { artifacts: "documents", referenced_by_count: "none", versions: "latest" }],
+      ["CORE-1", { referenced_by_count: "none" }],
+    ]);
+  } finally {
+    getIssue.mockRestore();
+  }
 });
 
 test("a slow GET answered after a PATCH leaves the PATCH's answer in place", async () => {

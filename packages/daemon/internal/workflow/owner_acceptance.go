@@ -4,13 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -65,6 +63,9 @@ type owedStep struct {
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
 	if !record.InWorkflow(issue) {
 		return owedStep{}, false, nil
+	}
+	if owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key); err != nil || owned {
+		return owedStep{}, false, err
 	}
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
@@ -163,63 +164,8 @@ func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue
 const (
 	toldByCatchUp     = "the owner's catch-up at its launch"
 	toldByTreeCatchUp = "a catch-up that no launch wrote: a hand-over, an adoption or a release of decisions"
-	toldByBackstop    = "the backstop of the owner's released pod"
 	toldByRepair      = "the boot's repair of an owner a release before left failed"
-	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
 )
-
-func OwnerSilentSince(lastStep time.Time, run record.Run) time.Time {
-	since := lastStep
-	for _, at := range []time.Time{run.StartedAt, run.NoticeEndedAt} {
-		if at.After(since) {
-			since = at
-		}
-	}
-	return since
-}
-
-func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
-	return since.IsZero() || bound <= 0 || PastBound(since, bound, now)
-}
-
-func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
-	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		e.logOnCommit(ctx, "wake: the backstop of an owner's released pod finds no acceptance owed to it; it wakes no one",
-			"issue", issue.Key, "role", released.Role)
-		return nil
-	}
-	now := e.now()
-	lastStep := released.Step.LastStep()
-	run, err := e.store.RoleRun(ctx, tx, released.Token, *issue, claim.RoleArchitect)
-	if err != nil {
-		return err
-	}
-	if run.Claim != nil {
-		lastStep = run.Claim.Step.LastStep()
-	}
-	since, bound := OwnerSilentSince(lastStep, owed.run), SilenceBound(*issue, e.cfg.WorkerSilence)
-	if !OwnerSilentPast(since, bound, now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, since.Add(bound))
-	}
-	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
-		return err
-	}
-	detail := fmt.Sprintf("the backstop armed for %s's architect came due, and its acceptance waits", issue.Key)
-	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail, "")
-	return err
-}
-
-func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, due time.Time) error {
-	if err := e.cfg.Pods.ArmPodBackstop(ctx, tx, issue.Key, token, claim.RoleArchitect, e.now(), due); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, ownerBackstopLine, "issue", issue.Key, "due", due.UTC().Format(time.RFC3339))
-	return nil
-}
 
 type ownerRestart int
 
@@ -280,7 +226,7 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
 	}
 	return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told: %[2]s, and its notices come to you until it runs again. "+
-		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
+		"If the failure persists across starts, use your managing architect session to move %[1]s to Backlog in Dispatch and stop its local team.", issue.Key, start)
 }
 
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
@@ -322,6 +268,10 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if !ok {
 			continue
 		}
+		owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+		if err != nil {
+			return err
+		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			if err != nil {
 				return err
@@ -336,7 +286,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if latest.Mark == record.RunOpen && latest.Claim != owner {
+		if !owned && latest.Mark == record.RunOpen && latest.Claim != owner {
 			if err := e.restartOwnersRun(ctx, tx, s, step, latest.Claim); err != nil {
 				return err
 			}
@@ -345,7 +295,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+		if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 			continue
 		}
 		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {

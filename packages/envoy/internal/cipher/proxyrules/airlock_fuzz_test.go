@@ -78,10 +78,8 @@ func leanModel(t testing.TB) *model {
 	return theModel
 }
 
-// wireCase is one line of the model's input protocol. The rules, the grant and the request
-// are the package's own types, marshalled by encoding/json: the model's derived FromJson
-// ignores a field's default, so every field has to be on the wire, which marshalling the
-// real types gives for free and a hand-built JSON object would not.
+// wireCase is one line of the model's input protocol. The rules, grant and request
+// are marshalled from the package's own types so the comparison exercises their JSON fields.
 type wireCase struct {
 	Rules   Rules    `json:"rules"`
 	Grant   Grant    `json:"grant"`
@@ -364,8 +362,84 @@ func (s *src) rawPath(path string) string {
 	}
 }
 
+type exactRouteTrial struct {
+	name    string
+	row     Allow
+	method  string
+	path    string
+	query   string
+	rawPath string
+	refusal string
+	invalid bool
+}
+
+var exactRouteTrials = func() []exactRouteTrial {
+	const (
+		item  = "/v1/item"
+		query = "view=full"
+		deny  = "not allowed by rule"
+	)
+	exact := Allow{Method: "GET", PathExact: item, QueryExact: NewExactQuery(query)}
+	empty := Allow{Method: "GET", PathExact: item, QueryExact: NewExactQuery("")}
+	anyQuery := Allow{Method: "GET", PathExact: item}
+	prefix := Allow{Method: "GET", PathPrefix: item}
+	override := Allow{Method: "GET", PathExact: item, QueryExact: NewExactQuery("_method=DELETE")}
+	return []exactRouteTrial{
+		{name: "matching GET", row: exact, method: "GET", path: item, query: query},
+		{name: "decoded path", row: exact, method: "GET", path: item, rawPath: "/v1/%69tem", query: query},
+		{name: "descendant", row: exact, method: "GET", path: item + "/details", query: query, refusal: deny},
+		{name: "adjacent name", row: exact, method: "GET", path: item + "s", query: query, refusal: deny},
+		{name: "different query", row: exact, method: "GET", path: item, query: "view=summary", refusal: deny},
+		{name: "missing query", row: exact, method: "GET", path: item, refusal: deny},
+		{name: "duplicate parameter", row: exact, method: "GET", path: item, query: query + "&" + query, refusal: deny},
+		{name: "different raw encoding", row: exact, method: "GET", path: item, query: "view=%66ull", refusal: deny},
+		{name: "POST", row: exact, method: "POST", path: item, query: query, refusal: deny},
+		{name: "empty query accepts no query", row: empty, method: "GET", path: item},
+		{name: "empty query refuses a query", row: empty, method: "GET", path: item, query: query, refusal: deny},
+		{name: "omitted query accepts a query", row: anyQuery, method: "GET", path: item, query: query},
+		{name: "omitted query accepts no query", row: anyQuery, method: "GET", path: item},
+		{name: "legacy prefix accepts a descendant and a different query", row: prefix, method: "GET", path: item + "/details", query: "view=summary"},
+		{name: "legacy prefix refuses an adjacent path", row: prefix, method: "GET", path: item + "s", refusal: deny},
+		{name: "encoded slash", row: anyQuery, method: "GET", path: item, rawPath: "/v1%2fitem", refusal: "path has an encoded slash"},
+		{name: "matching method override query", row: override, method: "GET", path: item, query: "_method=DELETE", refusal: "request carries a method override parameter"},
+		{name: "missing path", row: Allow{Method: "GET"}, method: "GET", path: item, refusal: deny, invalid: true},
+		{name: "both paths", row: Allow{Method: "GET", PathPrefix: "/v1", PathExact: item}, method: "GET", path: item, refusal: deny, invalid: true},
+		{name: "query on prefix", row: Allow{Method: "GET", PathPrefix: item, QueryExact: NewExactQuery(query)}, method: "GET", path: item, query: query, refusal: deny, invalid: true},
+	}
+}()
+
+func (c exactRouteTrial) caseFor(onProfile bool) wireCase {
+	const host = "api.example.com"
+	kind := Kind{Name: "example", Hosts: []string{host}, Allow: []Allow{c.row}}
+	binding := Binding{Name: "KEY", Kind: kind.Name}
+	if onProfile {
+		kind.Allow = []Allow{{Method: c.method, PathPrefix: "/v1"}}
+		binding.Allow = []Allow{c.row}
+	}
+	r := &Request{
+		ConnectHost: host, ConnectPort: 443, SNI: host, HostHeader: host,
+		Method: c.method, Path: c.path, RawPath: c.rawPath, Query: c.query,
+		Headers: [][2]string{{"Authorization", "Bearer example-placeholder"}},
+	}
+	if r.RawPath == "" {
+		r.RawPath = r.Path
+	}
+	return wireCase{
+		Rules: Rules{Kinds: []Kind{kind}, Names: []Binding{binding}},
+		Grant: Grant{Secret: binding.Name, Placeholder: "example-placeholder"},
+		Value: "example-value", Request: r,
+	}
+}
+
+const exactSeedPrefix = "exact:"
+
 func genCase(data []byte) wireCase {
 	s := &src{b: data}
+	if draws, ok := bytes.CutPrefix(data, []byte(exactSeedPrefix)); ok {
+		s.b = draws
+		trial := exactRouteTrials[int(s.u8())%len(exactRouteTrials)]
+		return trial.caseFor(s.u8()%2 == 1)
+	}
 	rules := Rules{Kinds: []Kind{}, Names: []Binding{}}
 	for n := int(s.u8() % 4); n > 0; n-- {
 		rules.Kinds = append(rules.Kinds, s.kind())
@@ -447,6 +521,11 @@ func FuzzAirlock(f *testing.F) {
 	modelPath(f)
 	for _, c := range anthropicCases() {
 		compare(f, c)
+	}
+	for i := range exactRouteTrials {
+		for placement := range 2 {
+			f.Add(append([]byte(exactSeedPrefix), byte(i), byte(placement)))
+		}
 	}
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {

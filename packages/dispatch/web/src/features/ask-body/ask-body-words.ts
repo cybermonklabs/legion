@@ -1,6 +1,6 @@
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
-import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
+import { URGENCY_LABELS } from "../../components/list/urgency-words";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { EMPTY_DRAFT_REFUSAL } from "../writes/draft-store";
 import { stillSendingText } from "../writes/write-words";
 
 export const ASK_CARD_WORDS = Object.freeze({
@@ -9,6 +9,8 @@ export const ASK_CARD_WORDS = Object.freeze({
   copy_title: "title",
   copy_title_what: "session title",
   copy_tmux_what: "tmux target",
+  unsent_after_answer:
+    "Your answer was recorded with the words you sent. The words you changed after that were not sent. Your text is here to copy.",
   unsent_answer:
     "This question closed before you sent your answer, so it was not sent. Your text is here to copy.",
   urgency: "Urgency:",
@@ -17,6 +19,7 @@ export const ASK_CARD_WORDS = Object.freeze({
 export const ASK_LINE_WORDS = Object.freeze({
   asked: "asked",
   asked_by: "Asked by",
+  decision: "Decision",
   kind: "question",
   malformed: "Malformed",
   state: Object.freeze({
@@ -33,11 +36,26 @@ export const ASK_LINE_WORDS = Object.freeze({
 } as const);
 
 export const ASK_APPROVAL_WORDS = Object.freeze({
+  and: "and",
+  approval: "your approval",
+  approval_done: "recorded",
   approved: Object.freeze({ at_version: "Approved at version", by: "by", on: "on" } as const),
   diff_failed: "Could not load versions to compare.",
   diff_loading: "Loading versions to compare…",
   hide_diff: "Hide diff",
+  refused: Object.freeze({
+    question_back:
+      "Your reply was not sent, or Dispatch has not confirmed it. Retry it, or change the words before you send them.",
+    question_back_no_retry:
+      "Your reply may not have been sent. Reply to send it again, or change the words before you send them.",
+  } as const),
+  reply: "Reply",
+  replying: "Replying…",
+  request_changes: "Request changes",
   requested: "Approval requested",
+  send_changes: "Send request for changes",
+  send_changes_short: "Send",
+  send_changes_rest: " request for changes",
   show_diff: "Show diff",
   version: "version",
 } as const);
@@ -144,23 +162,35 @@ export const ASK_DECLINE_WORDS = Object.freeze({
   failed: "Could not decline this question. Try again.",
   left: "left",
   note: "Note (optional)",
-  stopped: Object.freeze({ done: "made", what: "your decline" } as const),
+  stopped: Object.freeze({
+    done: "made",
+    late: stillSendingText("decline", "made"),
+    what: "your decline",
+  } as const),
 } as const);
 
 export const ASK_RECORD_WORDS = Object.freeze({
+  answered: "answered",
   answered_by: "Answered by",
+  approved: "approved",
   asked: "Asked",
   change_answer: "Change answer",
   changed: "Changed",
+  chose: "chose",
+  chosen: "Chosen",
   earlier_answer: "Show 1 earlier answer",
   earlier_answers: Object.freeze({ after: "earlier answers", before: "Show" } as const),
   edited: "Edited",
+  not_chosen: "Not chosen",
+  of: "of",
   options: "Options",
   other: "Other",
   previous_version: "Show 1 previous version",
   previous_versions: Object.freeze({ after: "previous versions", before: "Show" } as const),
+  requested_changes: "requested changes",
   reworded_by: "Reworded by",
   option_selected: "Selected",
+  you: "You",
 } as const);
 
 export const ASK_SHARED_WORDS = Object.freeze({

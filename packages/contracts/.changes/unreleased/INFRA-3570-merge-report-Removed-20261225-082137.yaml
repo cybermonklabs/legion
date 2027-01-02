@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+    `LegionHandoffCompleteRequest` takes no `mergedPullRequest`: the daemon refuses it
+    (`MERGE_REPORT_RETIRED`), since it reads no pull request from GitHub to verify the report
+    against, and Dispatch records a pull request's delivery.
+time: 2026-12-25T08:21:37Z
+custom:
+    Issue: INFRA-3570

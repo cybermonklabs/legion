@@ -15,8 +15,6 @@ import (
 
 func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
-	recordSlotsReadingHolder(t, st, at(0))
 	for _, row := range []struct {
 		name        string
 		change      string
@@ -26,9 +24,11 @@ func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 		{"an earlier writer advanced the generation", "generation = generation + 1", false, false},
 		{"an earlier writer replaced the locator at the same generation", "locator = jsonb_set(locator, '{incarnation}', '\"another-process\"')", false, true},
 		{"an earlier writer cleared the locator", "locator = null", false, true},
-		{"an earlier writer suspended the claim", "state = 'suspended'", true, false},
+		{"an earlier writer ended the claim's session", "state = 'queued'", true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			st := migratedStore(t)
+			recordSlotsReadingHolder(t, st, at(0))
 			read, _ := putSlotsReadingClaim(t, st, claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 				c.Locator = tmuxClaim(c.Token).Locator
 				c.ProcessEnded = supervise.EndedProcess{At: at(2), Generation: c.Generation,
@@ -71,7 +71,7 @@ func TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently(t *testing.T
 		if stage == "neither fact" {
 			c.StartOwedSince, c.StartOwedGeneration = time.Time{}, 0
 		}
-		if err := st.PutClaim(t.Context(), c); err != nil {
+		if _, err := st.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
 		got := onlyClaim(t, st)

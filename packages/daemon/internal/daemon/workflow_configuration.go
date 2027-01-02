@@ -1,17 +1,70 @@
 package daemon
 
 import (
+	"context"
 	"log/slog"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
+	defaults := cfg.Projects[cfg.Project].DefaultTaskRoles(cfg.Deployment())
+	w.taskReady = make(chan struct{})
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
+	})
+	if err != nil {
+		return err
+	}
+	queue.prepare = w.prepareTaskWorkflow
+	queue.offerClosedChildCheckNotice = w.offerClosedChildCheckNotice
+	queue.lifecycleHandlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue.retained = func(ctx context.Context, project string) ([]string, error) {
+		importing, err := w.bootStore.PendingTaskWorkflowImports(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		held, err := w.bootStore.HeldTaskIssues(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		slotted, err := store.ReadOnly(ctx, w.pool, "read the project's admitted task issues", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			rows, err := tx.Query(ctx, `select s.issue from slots s join issues i on i.key = s.issue
+				where i.project = $1 order by s.index, s.issue`, project)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		})
+		return append(append(importing, held...), slotted...), err
+	}
+	queue.life = w.life
+	queue.ready = w.taskReady
+	queue.bootPass = w.bootRecord
+	w.taskIssues = queue
+	w.admission.UseTaskReader(func(issue string) {
+		w.readAdmittedTask(issue)
+		w.wakeAdmittedArchitect(issue)
+	})
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
+		return w.taskGrantRevision(ctx, client, r)
+	})
+	return nil
+}
 
 func (w *workflowRuntime) useRankWake() {
 	w.rankWake = make(chan struct{}, 1)
@@ -27,17 +80,19 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
-		TaskPluginFloor:     api.TaskPluginFloor(),
-		LaunchFailureLimit:  cfg.LaunchFailureLimit,
-		ProductionCheckRole: project.ProductionCheck,
-		DefaultSteps:        project.RunsByDefault(),
-		Deployment:          cfg.Deployment(),
-		ReviewAppLogin:      reviewAppLogin,
-		CommentReviews:      project.CommentReviews,
-		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
+		Linger:             cfg.Linger,
+		GoalCheckInterval:  cfg.GoalCheckInterval,
+		TaskPluginFloor:    api.TaskPluginFloor(),
+		LaunchFailureLimit: cfg.LaunchFailureLimit,
+		DefaultSteps:       project.RunsByDefault(),
+		Deployment:         cfg.Deployment(),
+		ReviewAppLogin:     reviewAppLogin,
+		CommentReviews:     project.CommentReviews,
+		RepositoryRenames:  cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
+
+		RecoverDeliveredEnds: true,
 	}
 }
 
@@ -49,6 +104,9 @@ func promptReview(cfg config.Config) prompts.Review {
 }
 
 func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, core workflow.CoreDoor, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	if len(cfg.CodexIssues) != 0 {
+		records = codexAdmissionRecords{Store: records, cfg: cfg}
+	}
 	engine := workflow.New(records, engineCfg, log, core)
 	admission := workflowAdmission(records, engine, cfg, clock, log)
 	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
@@ -57,9 +115,8 @@ func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow
 func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config.Config, clock func() time.Time, log *slog.Logger) *admit.Admission {
 	admission := admit.New(records, engine, cfg.AdmissionCap, cfg.Project, log)
 	admission.UseClock(clock)
-	admission.UseExperiments(cfg.ExperimentsDeclared())
 	admission.UseStalledTreeNotice(cfg.StalledTreeNotice)
-	admission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
+	admission.UseExperiments(cfg.ExperimentsDeclared())
 	admission.UseP0Bound(cfg.AdmissionP0Bound)
 	return admission
 }

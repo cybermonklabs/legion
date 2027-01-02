@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -13,10 +14,10 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // pendingSignIn is a sign-in in progress, held in the browser's signInCookie between the redirect
@@ -128,7 +129,7 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 		return
 	}
 	if providerError := query.Get("error"); providerError != "" {
-		slog.Warn("approval sign-in refused by the provider", answer.ClipFields([]any{"error", providerError})...)
+		slog.Warn("approval sign-in refused by the provider", "error", cmp.Or(redact.Code(providerError), "(not printed)"))
 		writeMessage(w, http.StatusForbidden, codeSignInProviderRefused, say("Not signed in",
 			"The sign-in provider did not sign you in. Open the request again to try once more."))
 		return

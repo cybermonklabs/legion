@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    Dispatch no longer lets an earlier GitHub read clear a later unread mark for a pull request
+    that merged or closed. After a push or issue link successfully records that mark, the next pass
+    reads the pull request again, including after GitHub refuses a read. If GitHub's close or merge
+    event is lost and the database refuses the push's mark, the push can still be acknowledged;
+    Dispatch may show the pull request as open until a later event, push or link prompts a read.
+time: 2026-12-28T19:30:00Z
+custom:
+    Issue: INFRA-7369

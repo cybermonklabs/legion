@@ -12,8 +12,12 @@
         "field",
         "link",
         "claim",
-        "create_plain"
+        "create_plain",
+        "document"
       ],
+      "type": "string"
+    },
+    "created": {
       "type": "string"
     },
     "fields": {
@@ -37,12 +41,19 @@
         "null"
       ]
     },
+    "reason": {
+      "type": "string"
+    },
     "row": {
       "type": "integer"
     },
     "state": {
       "enum": [
-        "waiting"
+        "waiting",
+        "approved",
+        "done",
+        "failed",
+        "skipped"
       ],
       "type": "string"
     },

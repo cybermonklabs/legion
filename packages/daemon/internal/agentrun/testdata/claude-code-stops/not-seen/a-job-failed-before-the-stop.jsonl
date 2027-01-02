@@ -1,0 +1,23 @@
+{"program":"written by hand: no run has shown this order","written":"2026-12-31"}
+{"ms":0,"launcher":"prompt","id":"p1"}
+{"ms":20,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":40,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":60,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":80,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":100,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"j1","task_type":"local_agent","description":"Look"}]}}
+{"ms":120,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"user_message_uuids":["p1"],"total_cost_usd":0.002}}
+{"ms":140,"adapter":"answers","id":"p1","result":"end_turn"}
+{"ms":160,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p1"}}
+{"ms":180,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[]}}
+{"ms":200,"launcher":"prompt","id":"p2"}
+{"ms":220,"claude":{"type":"system","subtype":"status","status":"requesting"}}
+{"ms":240,"claude":{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"origin":{"kind":"task-notification"},"total_cost_usd":0.003}}
+{"ms":260,"launcher":"cancel"}
+{"ms":280,"adapter":"answers","id":"p2","result":"cancelled"}
+{"ms":300,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":320,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":340,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p2"}}
+{"ms":360,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p2"]}}
+{"ms":380,"claude":{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":true,"origin":{"kind":"human"},"user_message_uuids":["p2"],"total_cost_usd":0.004}}
+{"ms":400,"claude":{"type":"command_lifecycle","state":"cancelled","command_uuid":"p2"}}
+{"ms":420,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

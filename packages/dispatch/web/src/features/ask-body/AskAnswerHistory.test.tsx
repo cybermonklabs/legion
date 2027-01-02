@@ -1,10 +1,9 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { AskAnswerWithTrees } from "@legion/contracts";
 import { cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { AskAnswerWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskAnswerHistory } from "./AskCompletionCard";
 import { markdownText } from "./ask-text";
@@ -30,7 +29,7 @@ test("an earlier answer's chosen options are drawn from the trees of their label
     <MemoryRouter>
       <AskAnswerHistory
         answers={answers}
-        ask={{ id: "ask-1", issue_key: "CORE-1" }}
+        ask={{ id: "ask-1", issue_key: "CORE-1", question_document: null }}
         renderText={markdownText}
       />
     </MemoryRouter>

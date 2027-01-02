@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,11 +28,15 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
@@ -57,6 +62,8 @@ func steps(t *testing.T, writes []action, sandboxName string) []string {
 			out = append(out, "suspend")
 		case w.resource == "sandboxes" && w.verb == "patch" && addressRecordPatch(w.patch):
 			out = append(out, "record addresses")
+		case w.resource == "pods" && w.subresource == "eviction":
+			out = append(out, "evict pod")
 		case w.resource == "sandboxes":
 			out = append(out, w.verb+" sandbox")
 		case w.resource == "secrets":
@@ -75,72 +82,59 @@ func expectSteps(t *testing.T, got []string, want ...string) {
 
 func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		list []string
-		want string
-	}{
-		{"a deployment trusting no repository", []string{}, ""},
-		{"a deployment trusting two", []string{"https://github.com/cybermonklabs/legion.git", "git@git.example.test:acme/widgets.git"},
-			"https://github.com/cybermonklabs/legion.git\ngit@git.example.test:acme/widgets.git\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = tc.list }))
-			spec := workerSpec(t)
-			loc := g.spawn(spec)
-			name := SandboxName(workerToken)
-			expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
-			for _, w := range g.writes() {
-				if w.verb == "create" && w.resource == "sandboxes" {
-					if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
-						t.Fatalf("created the sandbox %s, want Suspended", mode)
-					}
-				}
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	name := SandboxName(workerToken)
+	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
+	for _, w := range g.writes() {
+		if w.verb == "create" && w.resource == "sandboxes" {
+			if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
+				t.Fatalf("created the sandbox %s, want Suspended", mode)
 			}
-			pod := g.pod(name)
-			if err := loc.Validate(); err != nil || loc.Sandbox.PodUID != string(pod.UID) || loc.Runtime != runtime.RuntimeSandbox ||
-				loc.Sandbox.Name != name || loc.Sandbox.Container != workerContainer || loc.Sandbox.Generation != spec.Generation ||
-				loc.Incarnation != runtime.SandboxIncarnation(string(pod.UID), spec.Generation) || loc.Claim != workerToken {
-				t.Fatalf("locator %+v (%v), want the tester process in issue pod uid %s", loc, err, pod.UID)
-			}
-			provision := g.secret(secretName(name))
-			if string(provision.Data[provisionTokenKey]) != "ghs_provision_sjawhar" {
-				t.Fatalf("provision secret data %v", provision.Data)
-			}
-			for _, role := range podKindFor(spec.Role).roles(g.r.issueRoles) {
-				secret := g.secret(roleSecretName(name, role))
-				wantKeys := []string{LauncherTokenFile, GitHubConfigKey("acme"), GitHubConfigKey("sjawhar"), GitHubDefaultKey,
-					GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey, PrepushRepositoriesKey}
-				slices.Sort(wantKeys)
-				if keys := slices.Sorted(maps.Keys(secret.Data)); !slices.Equal(keys, wantKeys) || len(secret.Data[LauncherTokenFile]) == 0 ||
-					string(secret.Data[GitHubConfigKey("sjawhar")]) != ghconfig.Config || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
-					len(secret.Data[GitHubPairsKey]) != 0 {
-					t.Fatalf("%s's role secret keys %v, want the launcher token, the default owner sjawhar, each owner's two gh files, an empty renames file and the trusted list %v", role, keys, wantKeys)
-				}
-				if got := string(secret.Data[PrepushRepositoriesKey]); got != tc.want {
-					t.Errorf("%s's Secret holds the trusted list %q, want %q: the deployment's list, one URL a line", role, got, tc.want)
-				}
-			}
-			secret := g.secret(roleSecretName(name, spec.Role))
-			for owner, want := range map[string]string{"sjawhar": staticCredentialToken(spec.Role), "acme": staticOwnerToken(spec.Role, "acme")} {
-				if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
-					t.Fatalf("the tester's %s hosts.yml holds token %q (%v), want %q", owner, token, err, want)
-				}
-			}
-			var start shimwire.LauncherStart
-			for _, frame := range g.sent(workerToken) {
-				if s, ok := frame.(shimwire.LauncherStart); ok {
-					start = s
-				}
-			}
-			if start.Files["ENVOY_TOKEN"] != "envoy-bearer" || start.Files[bootTokenKey] != spec.BootToken {
-				t.Fatalf("the tester's start command carries files %v", slices.Sorted(maps.Keys(start.Files)))
-			}
-			if owner := secret.OwnerReferences; len(owner) != 1 || owner[0].UID != g.sandbox(name).UID || owner[0].Kind != "Sandbox" {
-				t.Fatalf("secret owners %+v, want the issue sandbox", owner)
-			}
-		})
+		}
+	}
+	pod := g.pod(name)
+	if err := loc.Validate(); err != nil || loc.Sandbox.PodUID != string(pod.UID) || loc.Runtime != runtime.RuntimeSandbox ||
+		loc.Sandbox.Name != name || loc.Sandbox.Container != workerContainer || loc.Sandbox.Generation != spec.Generation ||
+		loc.Incarnation != runtime.SandboxIncarnation(string(pod.UID), spec.Generation) || loc.Claim != workerToken {
+		t.Fatalf("locator %+v (%v), want the tester process in issue pod uid %s", loc, err, pod.UID)
+	}
+	provision := g.secret(secretName(name))
+	if string(provision.Data[provisionTokenKey]) != "ghs_provision_sjawhar" {
+		t.Fatalf("provision secret data %v", provision.Data)
+	}
+	for _, role := range podKindFor(spec.Role).roles(g.r.issueRoles) {
+		secret := g.secret(roleSecretName(name, role))
+		wantKeys := []string{LauncherTokenFile, GitHubConfigKey("acme"), GitHubConfigKey("sjawhar"), GitHubDefaultKey,
+			GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey, earlierPodsPrepushRepositoriesKey}
+		slices.Sort(wantKeys)
+		if keys := slices.Sorted(maps.Keys(secret.Data)); !slices.Equal(keys, wantKeys) || len(secret.Data[LauncherTokenFile]) == 0 ||
+			string(secret.Data[GitHubConfigKey("sjawhar")]) != ghconfig.Config || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
+			len(secret.Data[GitHubPairsKey]) != 0 {
+			t.Fatalf("%s's role secret keys %v, want the launcher token, the default owner sjawhar, each owner's two gh files, an empty renames file and the key kept for earlier pods %v", role, keys, wantKeys)
+		}
+		if kept := secret.Data[earlierPodsPrepushRepositoriesKey]; len(kept) != 0 {
+			t.Errorf("%s's Secret holds %s %q, want it empty: a pod made before the trusted list was retired projects the key, and a pod made now reads nothing from it", role, earlierPodsPrepushRepositoriesKey, kept)
+		}
+	}
+	secret := g.secret(roleSecretName(name, spec.Role))
+	for owner, want := range map[string]string{"sjawhar": staticCredentialToken(spec.Role), "acme": staticOwnerToken(spec.Role, "acme")} {
+		if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
+			t.Fatalf("the tester's %s hosts.yml holds token %q (%v), want %q", owner, token, err, want)
+		}
+	}
+	var start shimwire.LauncherStart
+	for _, frame := range g.sent(workerToken) {
+		if s, ok := frame.(shimwire.LauncherStart); ok {
+			start = s
+		}
+	}
+	if start.Files["ENVOY_TOKEN"] != "envoy-bearer" || start.Files[bootTokenKey] != spec.BootToken {
+		t.Fatalf("the tester's start command carries files %v", slices.Sorted(maps.Keys(start.Files)))
+	}
+	if owner := secret.OwnerReferences; len(owner) != 1 || owner[0].UID != g.sandbox(name).UID || owner[0].Kind != "Sandbox" {
+		t.Fatalf("secret owners %+v, want the issue sandbox", owner)
 	}
 }
 
@@ -152,10 +146,10 @@ func TestTheControllersSecretHoldsTheReviewAppsGhFilesBesideTheLauncherToken(t *
 	secret := g.secret(roleSecretName(name, claim.RoleController))
 	if secret == nil || len(secret.Data) != 8 || len(secret.Data[LauncherTokenFile]) == 0 || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
 		len(secret.Data[GitHubHostsKey("sjawhar")]) == 0 || len(secret.Data[GitHubConfigKey("acme")]) == 0 {
-		t.Fatalf("the controller's Secret holds %v, want the launcher token, the default, the bundle's renames, the trusted list and the review App's gh files of each owner", secret)
+		t.Fatalf("the controller's Secret holds %v, want the launcher token, the default, the bundle's renames, the key kept for earlier pods and the review App's gh files of each owner", secret)
 	}
-	if _, listed := secret.Data[PrepushRepositoriesKey]; !listed {
-		t.Errorf("the controller's Secret holds no %s, want the trusted list beside the renames", PrepushRepositoriesKey)
+	if kept, held := secret.Data[earlierPodsPrepushRepositoriesKey]; !held || len(kept) != 0 {
+		t.Errorf("the controller's Secret holds %s %q (held: %t), want it held and empty for a controller pod made before the trusted list was retired", earlierPodsPrepushRepositoriesKey, kept, held)
 	}
 	found := false
 	for _, volume := range g.pod(name).Spec.Volumes {
@@ -251,7 +245,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		if writes := steps(t, g.writes(), name); len(writes) != 0 {
 			t.Fatalf("wrote %v over the Sandbox being deleted, want nothing written before it is gone", writes)
 		}
-		deleted := len(result) == 0
+		deleted := !testwait.Holds(150*time.Millisecond, testwait.Poll, func() bool { return len(result) > 0 })
 		if deleted {
 			if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
 				t.Fatal(err)
@@ -308,6 +302,48 @@ func TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft(t *testing.T) {
 		podDisk(t, pod.Spec)
 	})
 	t.Run("left running by its old tree, none of whose roles runs", func(t *testing.T) {
+		g := newRig(t, nil)
+		oldWorker := testSpec(t, claim.Token("legion-legion-legion-209-implementer"), claim.RoleImplementer, "LEGION-209")
+		oldWorker.Tree = testTree
+		g.spawn(oldWorker)
+		made := g.sandbox(name)
+		if made == nil || made.Labels[labelTree] != labelValue(testTree) {
+			t.Fatalf("the old tree's launch made Sandbox %+v, want one of tree %s", made, testTree)
+		}
+		g.store.mu.Lock()
+		g.store.homes["LEGION-209"] = "LEGION-209"
+		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
+		g.store.mu.Unlock()
+		old := g.pod(name).UID
+		g.clearActions()
+		loc := g.spawn(orphanSpec(t))
+		s := g.sandbox(name)
+		if s == nil || s.UID != made.UID || s.Labels[labelTree] != labelValue("LEGION-209") || s.mode() != modeRunning {
+			t.Fatalf("the orphan root's Sandbox = %+v, want the old tree's Sandbox kept, relabelled for LEGION-209 and running its launch", s)
+		}
+		relabels := 0
+		for _, w := range g.writes() {
+			if w.resource != "sandboxes" || w.verb != "patch" || !strings.Contains(w.patch, labelPatchPath(labelTree)) {
+				continue
+			}
+			if modePatched(t, w.patch, modeSuspended) {
+				t.Fatalf("the relabel patch %s suspends the Sandbox, want the pod of the tree the issue is in kept", w.patch)
+			}
+			relabels++
+			if !strings.Contains(w.patch, `{"op":"test","path":"/metadata/resourceVersion"`) {
+				t.Errorf("the relabel patch %s tests no resourceVersion, want it fenced to the Sandbox it read", w.patch)
+			}
+		}
+		if relabels != 1 {
+			t.Fatalf("writes %v; want one patch that relabels the Sandbox for LEGION-209", g.writes())
+		}
+		pod := g.pod(name)
+		if pod == nil || pod.UID != old || string(pod.UID) != loc.Sandbox.PodUID {
+			t.Fatalf("pod %+v, locator %+v; want the old tree's pod %s kept for the launch in LEGION-209, the tree the issue is in", pod, loc, old)
+		}
+		podDisk(t, pod.Spec)
+	})
+	t.Run("left running by its old tree, in no tree its issue is in, none of whose roles runs", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)})
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
 		g.eventually("the old tree's pod", func() bool { return g.pod(name) != nil })
@@ -366,9 +402,9 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
 	spec.Tree = issue
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: issue,
-		Role: claim.RoleReviewer, State: supervise.StateRetired, Generation: 1}
+		Role: claim.RoleReviewer, State: supervise.StateQueued, Generation: 1}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, probe)
-	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.SuspendedByOperator})
+	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.AskedByOperator})
 	wantWaiting := func() {
 		t.Helper()
 		after := machine.Claim()
@@ -402,7 +438,7 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	}
 }
 
-func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
+func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
 	const reviewer = claim.Token("legion-legion-legion-209-reviewer")
@@ -418,14 +454,18 @@ func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	g.launcher(reviewer)
 	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: testTree,
-		Role: claim.RoleReviewer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Generation: 1}
+		Role: claim.RoleReviewer, State: supervise.StateQueued}
+	if c.Launched() || spec.Tree == issue {
+		t.Fatalf("premise: the claim is launched (%t) or its launch is of the issue's current tree %s (%s): the store would not leave it on a stale tree",
+			c.Launched(), issue, spec.Tree)
+	}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
 
-	err := machine.Handle(g.ctx, supervise.RequestRuleResume{Claim: reviewer, Reason: "a kept delivery woke the role"})
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
-	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
-		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
-		t.Errorf("stale resume = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
+	if err != nil || !strings.Contains(after.LastStartFailure, "does not take it back") ||
+		after.State != supervise.StateLaunching || after.Budgets.LaunchFailures != 0 || clock.fire == nil {
+		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want the refusal charged nothing and the launch waiting for the probe",
 			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
 	}
 
@@ -437,10 +477,10 @@ func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	}
 	s, pod := g.sandbox(name), g.pod(name)
 	if s == nil || pod == nil {
-		t.Fatalf("after stale resume: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
+		t.Fatalf("after stale start: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
 	}
 	if s.Labels[labelTree] != labelValue(issue) || s.mode() != modeRunning || pod.UID != currentPod {
-		t.Fatalf("after stale resume: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
+		t.Fatalf("after stale start: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
 			s.Labels[labelTree], s.mode(), pod.UID, issue, currentPod)
 	}
 }
@@ -596,19 +636,22 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		}
 	}
 
-	t.Run("a: the round took the pod, and the launch now keeps a volume", func(t *testing.T) {
-		log := &logBuffer{}
-		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
-		loc := g.spawn(workerSpec(t))
-		s := g.sandbox(name)
-		if len(s.Spec.VolumeClaimTemplates) != 0 {
-			t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
-		}
-		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM)))
-		roundOver(t, g, r2, loc)
-		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
-	})
+	keeps := map[string]func(*Options){"": keptVolumes(SandboxMicroVM), ", under a limit of 1 with no kept volume": keptLimit(1)}
+	for under, keeping := range keeps {
+		t.Run("a: the round took the pod, and the launch now keeps a volume"+under, func(t *testing.T) {
+			log := &logBuffer{}
+			g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
+			loc := g.spawn(workerSpec(t))
+			s := g.sandbox(name)
+			if len(s.Spec.VolumeClaimTemplates) != 0 {
+				t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
+			}
+			r2 := restartedOver(t, g, loc, logged(log, keeping))
+			roundOver(t, g, r2, loc)
+			g.clearActions()
+			remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+		})
+	}
 
 	t.Run("b: the round took the pod, and the launch now keeps none", func(t *testing.T) {
 		log := &logBuffer{}
@@ -644,17 +687,19 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			replacedForVolumeChange,
 		},
 	} {
-		t.Run(row, func(t *testing.T) {
-			log := &logBuffer{}
-			g := newRig(t, []k8sruntime.Object{
-				tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
-				podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
-			}, withOptions(logged(log, keptVolumes(SandboxMicroVM))))
-			g.suspendDelay.Store(int64(50 * time.Millisecond))
-			roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
-			g.clearActions()
-			remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
-		})
+		for under, keeping := range keeps {
+			t.Run(row+under, func(t *testing.T) {
+				log := &logBuffer{}
+				g := newRig(t, []k8sruntime.Object{
+					tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
+					podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
+				}, withOptions(logged(log, keeping)))
+				g.suspendDelay.Store(int64(50 * time.Millisecond))
+				roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
+				g.clearActions()
+				remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
+			})
+		}
 	}
 
 	for row, tc := range map[string]struct{ built, now func(*Options) }{
@@ -688,15 +733,17 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		})
 	}
 
-	t.Run("e: a live pod of the other disk shape, replaced for a moved address", func(t *testing.T) {
-		log := &logBuffer{}
-		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
-		loc := g.spawn(workerSpec(t))
-		old := g.sandbox(name).UID
-		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM), moveStream))
-		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), old, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
-	})
+	for under, keeping := range keeps {
+		t.Run("e: a live pod of the other disk shape, replaced for a moved address"+under, func(t *testing.T) {
+			log := &logBuffer{}
+			g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
+			loc := g.spawn(workerSpec(t))
+			old := g.sandbox(name).UID
+			r2 := restartedOver(t, g, loc, logged(log, keeping, moveStream))
+			g.clearActions()
+			remade(t, g, resumeTester(t, g, r2, loc), old, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+		})
+	}
 
 	for row, config := range map[string]func(*Options){
 		"f: a Sandbox of a microVM project that already has the kept shape":         keptVolumes(SandboxMicroVM),
@@ -900,8 +947,8 @@ func TestAReplacementWhoseCreateFailsKeepsTheReplacedPodsRolesDisplaced(t *testi
 		return true, nil, apierrors.NewForbidden(sandboxGVR.GroupResource(), name, errors.New("exceeded quota"))
 	})
 	g.launcher(workerToken)
-	if err := failedLaunch(t, g, workerSpec(t)); err == nil || !strings.Contains(err.Error(), "create sandbox") {
-		t.Fatalf("a launch whose replacement's Create is refused = %v, want its create's refusal", err)
+	if err := failedLaunch(t, g, workerSpec(t)); !errors.Is(err, runtime.ErrNoProcessStarted) || !strings.Contains(err.Error(), "create sandbox") {
+		t.Fatalf("a launch whose replacement's Create is refused = %v, want its create's refusal with proof that no process started", err)
 	}
 	if g.sandbox(name) != nil {
 		t.Fatal("the issue holds a Sandbox after its replacement's Create was refused")
@@ -1046,7 +1093,7 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 			r2 := secondRuntime(t, g, func(o *Options) { o.Image = tc.pinned })()
 			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
 			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if tc.suspended {
@@ -1129,16 +1176,139 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	}
 }
 
+func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *testing.T) {
+	t.Parallel()
+	pinned := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: testContracts.Daemon}
+	own := &runtime.PluginInstall{PiLegion: "9.7.1", PiEnvoy: "9.6.2", Contract: testContracts.Daemon}
+	daemons, older, newer := strconv.Itoa(testContracts.Daemon), strconv.Itoa(testContracts.Daemon-1), strconv.Itoa(testContracts.Daemon+1)
+	for name, tc := range map[string]struct {
+		spec               func(*testing.T) runtime.SpawnSpec
+		session            string
+		image              string
+		contract           string
+		resumeInCWDUnnamed bool
+		known, plugins     *runtime.PluginInstall
+		suspended          bool
+		refused, replaced  bool
+		installs           *runtime.PluginInstall
+	}{
+		"another image, an older record at or above the resume-in-cwd entry": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, installs: pinned},
+		"the configured image, an older record": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: older, known: pinned, installs: pinned},
+		"another image, a newer record a pin moved back leaves": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: newer, known: pinned, installs: pinned},
+		"the configured image, a record that is no number": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: "v300", known: pinned, installs: pinned},
+		"another image, the daemon's record": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: daemons, known: pinned},
+		"the configured image, the daemon's record": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: daemons, known: pinned},
+		"the configured image, no record": {spec: workerSpec, session: resumeSession,
+			image: testImage, known: pinned},
+		"another image, no record, contracts naming no resume-in-cwd entry": {spec: workerSpec, session: resumeSession,
+			image: nextImage, resumeInCWDUnnamed: true, known: pinned, installs: pinned},
+		"another image, no record, refused as a resume whose directory is unknown": {spec: workerSpec, session: resumeSession,
+			image: nextImage, known: pinned, refused: true},
+		"a stale claim's own pair": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, plugins: own, installs: own},
+		"a replaced pod": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, suspended: true, replaced: true},
+		"a Spawn": {spec: workerSpec,
+			image: nextImage, contract: older, known: pinned},
+		"a daemon that pins no pair": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older},
+		"a Claude Code resume": {spec: claudeWorkerSpec, session: claudeTranscript(claim.RoleTester),
+			image: nextImage, contract: older, known: pinned},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			spec := tc.spec(t)
+			loc := g.spawn(spec)
+			r2 := secondRuntime(t, g, func(o *Options) {
+				o.Image, o.Plugins = tc.image, tc.known
+				if !tc.resumeInCWDUnnamed {
+					o.Contracts.ResumeInCWD = api.DaemonAPITaskBranchAdoption()
+				}
+			})()
+			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
+			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
+				return connected && state.Child != nil
+			})
+			holdContract(t, g, r2, loc.Sandbox.Name, tc.contract)
+			if tc.suspended {
+				suspendSandbox(t, g, r2, loc.Sandbox.Name)
+			}
+			before := startsTo(g, spec.Claim)
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-g2", tc.session, tc.plugins
+			var newLoc runtime.Locator
+			var err error
+			if tc.session == "" {
+				newLoc, err = r2.Spawn(g.ctx, spec)
+			} else {
+				newLoc, err = r2.Resume(g.ctx, &loc, spec)
+			}
+			if tc.refused {
+				if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
+					t.Fatalf("the launch = %v, want runtime.ErrResumeDirectoryUnknown", err)
+				}
+				if after := startsTo(g, spec.Claim); after != before {
+					t.Fatalf("the refused launch sent %d start commands, want none", after-before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the launch: %v", err)
+			}
+			if replaced := newLoc.Sandbox.PodUID != loc.Sandbox.PodUID; replaced != tc.replaced {
+				t.Fatalf("the launch replaced the pod: %t, want %t (pod %s, then %s)", replaced, tc.replaced, loc.Sandbox.PodUID, newLoc.Sandbox.PodUID)
+			}
+			start := lastStart(t, g, spec.Claim)
+			if start.Generation != 2 {
+				t.Fatalf("the last start sent is generation %d's, want the launch's generation 2", start.Generation)
+			}
+			at := slices.Index(start.Argv, "--")
+			if at < 0 {
+				t.Fatalf("the start %q carries no -- before the agent's command", start.Argv)
+			}
+			agent := start.Argv[at+1:]
+			script := ""
+			if len(agent) > 2 && agent[0] == "/bin/sh" && agent[1] == "-c" {
+				script = agent[2]
+			}
+			slot, _ := spec.Claim.Slot()
+			_, installed := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), spec.Generation))
+			if tc.installs == nil {
+				if strings.Contains(script, runtime.PiLegionPackage+"@") || slices.Contains(agent, installed) {
+					t.Fatalf("the start %q installs a plugin pair, want none", agent)
+				}
+				if runtime.Of(spec.Backend) != runtime.BackendClaude && !slices.Contains(agent, legionPlugin) {
+					t.Fatalf("the start %q loads no pi-legion of the image at %s", agent, legionPlugin)
+				}
+				return
+			}
+			for _, source := range []string{runtime.PiLegionPackage + "@" + tc.installs.PiLegion, runtime.PiEnvoyPackage + "@" + tc.installs.PiEnvoy} {
+				if !strings.Contains(script, source) {
+					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
+				}
+			}
+			if !slices.Contains(agent, installed) {
+				t.Errorf("the start's agent command %q loads no installed pi-legion at %s", agent, installed)
+			}
+		})
+	}
+}
+
 func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	name := SandboxName(workerToken)
 	killed := g.spawn(workerSpec(t))
 
-	g.r.launchers.mu.Lock()
-	session := g.r.launchers.sessions[workerToken]
-	g.r.launchers.mu.Unlock()
-	session.close()
+	session := launcherSessionOf(g, workerToken)
+	session.Close()
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		for i := range p.Status.ContainerStatuses {
 			if p.Status.ContainerStatuses[i].Name == workerContainer {
@@ -1195,7 +1365,7 @@ func TestTheSecretsHoldTheLaunchsCredentialsWhenRunningIsPatched(t *testing.T) {
 	spec := workerSpec(t)
 	firstToken := spec.BootToken
 	first := g.spawn(spec)
-	if err := g.r.Suspend(g.ctx, first); err != nil {
+	if err := g.r.Stop(g.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	spec.Generation, spec.BootToken = 2, "boot-g2"
@@ -1385,7 +1555,7 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 		s, err := g.r.storedSandbox(name)
 		return err == nil && s != nil && s.mode() == modeRunning
 	})
-	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	awaitArmedAt(t, fc, "the launch's new pod recheck", fc.Now().Add(recheckInterval), nil)
 	fc.Advance(g.r.bootTimeout)
 	if err := testwait.Receive(t, "the launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("Spawn: %v, want the new pod's timeout", err)
@@ -1393,6 +1563,65 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "suspend")
 	if mode := g.sandbox(name).mode(); mode != modeSuspended {
 		t.Fatalf("the failed launch left its sandbox %s", mode)
+	}
+}
+
+func TestFailedNativeLaunchOnlySuspendsItsOwnRunningSandbox(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		newVersion bool
+		wantMode   string
+	}{
+		{name: "unchanged Sandbox", wantMode: modeSuspended},
+		{name: "newer Sandbox", newVersion: true, wantMode: modeRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := clocktest.New(rigNow)
+			spec := workerSpec(t)
+			spec.TaskScope = true
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				return errors.New("the fixture holds creation of the Pod")
+			}
+			name := SandboxName(spec.Claim)
+			suspended := sandboxObject(t, name, "uid-sandbox-suspended", modeSuspended, claimLabels(spec.Role),
+				metav1.Condition{Type: conditionSuspended, Status: metav1.ConditionTrue, ObservedGeneration: 2,
+					LastTransitionTime: metav1.NewTime(rigNow), Reason: "PodTerminated"})
+			g := newRig(t, []k8sruntime.Object{suspended}, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
+			g.r.clock = fc
+			g.setHold(true)
+			g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
+			result := make(chan error, 1)
+			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+			g.eventually("the store to hold the Running Sandbox", func() bool {
+				select {
+				case err := <-result:
+					t.Fatalf("native launch returned before its Sandbox was Running: %v", err)
+				default:
+				}
+				s, err := g.r.storedSandbox(name)
+				return err == nil && s != nil && s.mode() == modeRunning
+			})
+			awaitArmedAt(t, fc, "the native launch's new Pod recheck", fc.Now().Add(recheckInterval), nil)
+			running := g.sandbox(name)
+			if running.mode() != modeRunning || running.ResourceVersion == "" {
+				t.Fatalf("the native launch did not write a versioned Running Sandbox: %+v", running)
+			}
+			version := running.ResourceVersion
+			if tc.newVersion {
+				version = nextRigVersion()
+				setResourceVersion(g, name, version)
+			}
+			fc.Advance(g.r.bootTimeout)
+			if err := testwait.Receive(t, "the native launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
+				t.Fatalf("Spawn: %v, want the new Pod's timeout", err)
+			}
+			current := g.sandbox(name)
+			if current.UID != running.UID || current.mode() != tc.wantMode || tc.newVersion && current.ResourceVersion != version {
+				t.Fatalf("failed native launch left Sandbox %s at version %s in mode %s, want %s and a newer version untouched",
+					current.UID, current.ResourceVersion, current.mode(), tc.wantMode)
+			}
+		})
 	}
 }
 
@@ -1440,7 +1669,7 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 		ready := s.condition(conditionReady)
 		return ready != nil && ready.Status == blocked.Status && ready.Reason == blocked.Reason
 	})
-	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	awaitArmedAt(t, fc, "the launch's new pod recheck", fc.Now().Add(recheckInterval), nil)
 	fc.Advance(g.r.bootTimeout)
 
 	err := testwait.Receive(t, "the launch", result)
@@ -1692,18 +1921,18 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent failures = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent failures = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
-	state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -1776,8 +2005,8 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("relaunch = %v, want %q", err, tc.err)
 				}
-				if got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-					t.Fatalf("claim after the relaunch = %+v, want failed with three launch failures", got)
+				if got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+					t.Fatalf("claim after the relaunch = %+v, want exhausted with three launch failures", got)
 				}
 			}
 			if n := refused.Load(); !tc.refused(n) {
@@ -1818,18 +2047,18 @@ func TestAPrepareRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *testin
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("StaleAddress = %v, want the prepare refusal %q", err, tc.want)
 			}
-			if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-				t.Fatalf("claim after the persistent prepare refusal = %+v, want failed with three launch failures and no locator", got)
+			if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+				t.Fatalf("claim after the persistent prepare refusal = %+v, want exhausted with three launch failures and no locator", got)
 			}
 			if recorded, found := g.r.recorded(spec.Claim); found {
 				t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 			}
-			state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+			state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 			if !connected || state.Child != nil {
 				t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 			}
-			if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-				t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+			if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+				t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 			}
 		})
 	}
@@ -1848,18 +2077,18 @@ func TestASpecBuilderRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *te
 	if err == nil || !strings.Contains(err.Error(), "build the launch") {
 		t.Fatalf("StaleAddress = %v, want the Spec-builder refusal", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spec refusal = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent Spec refusal = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
-	state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -1895,18 +2124,18 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spawn refusal = %+v, want failed with three launch failures and no locator", got)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
+		t.Fatalf("claim after the persistent Spawn refusal = %+v, want exhausted with three launch failures and no locator", got)
 	}
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
-	state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateFailed || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want failed with no locator", stored)
+	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
+		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -1955,7 +2184,7 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 				prev = &first
 			}
 			g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
-				_, ready := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+				_, ready := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 				return ready
 			})
 			fc := clocktest.New(rigNow)
@@ -1976,10 +2205,10 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 				t.Errorf("runtime still records %s after the failed Resume", recorded.Incarnation)
 			}
 			g.eventually("the launcher to report generation 2 ended", func() bool {
-				state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+				state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 				return connected && state.LastExit != nil && state.LastExit.Generation == 2
 			})
-			state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+			state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 			if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 2 {
 				t.Fatalf("launcher after the delayed Start = connected=%t state=%+v, want generation 2 ended", connected, state)
 			}
@@ -2003,7 +2232,7 @@ func TestAnOKStartAnswerNamingAnotherGenerationIsStoppedNotTakenAsARefusal(t *te
 	if stop := misanswering.stop(t, 2); stop.Generation != 2 {
 		t.Fatalf("Stop = generation %d, want the Start's generation 2", stop.Generation)
 	}
-	var refused startRefusal
+	var refused launcherconn.StartRefusal
 	if err == nil || errors.As(err, &refused) || !strings.Contains(err.Error(), "answered OK naming generation 1") {
 		t.Fatalf("Resume = %v, want the mismatched answer as an unknown outcome, not a refusal", err)
 	}
@@ -2011,44 +2240,101 @@ func TestAnOKStartAnswerNamingAnotherGenerationIsStoppedNotTakenAsARefusal(t *te
 		t.Errorf("runtime still records %s after the failed Resume", recorded.Incarnation)
 	}
 	g.eventually("the launcher to report generation 2 ended", func() bool {
-		state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+		state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 		return connected && state.LastExit != nil && state.LastExit.Generation == 2
 	})
-	if state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID); !connected || state.Child != nil {
+	if state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID); !connected || state.Child != nil {
 		t.Fatalf("launcher after the mismatched answer = connected=%t state=%+v, want no child", connected, state)
 	}
 }
 
+func TestAGenerationThatMayStillRunHoldsTheNextStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	first := g.spawn(spec)
+	const refusal = "generation 1 of role tester has exited, and the launcher cannot yet tell that nothing of it still runs"
+	launcher := g.scriptedStartLauncher(spec.Claim, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
+		return &shimwire.LauncherStartResult{ID: start.ID, OK: true, RunningGeneration: start.Generation}
+	})
+	launcher.stopRefusal.Store(refusal)
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
+	if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("Resume = %v, want the launcher's refusal to call generation 1 ended", err)
+	}
+	select {
+	case start := <-launcher.starts:
+		t.Fatalf("generation %d was started while generation 1 may still run", start.Generation)
+	default:
+	}
+	launcher.stopRefusal.Store("")
+	if _, err := g.r.Resume(g.ctx, &first, spec); err != nil {
+		t.Fatalf("Resume once generation 1 has ended = %v", err)
+	}
+	launcher.start(t, 2)
+}
+
+func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *testing.T) {
+	t.Parallel()
+	for name, exited := range map[string]bool{"exited": true, "running": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			spec := workerSpec(t)
+			first := g.spawn(spec)
+			launcher := g.scriptedStartLauncher(spec.Claim, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
+				return &shimwire.LauncherStartResult{ID: start.ID, OK: true, RunningGeneration: start.Generation}
+			})
+			launcher.stopRefusal.Store("the launcher's refusal")
+			launcher.exited.Store(exited)
+			g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
+				state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
+				return connected && state.Child != nil
+			})
+			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &first}); (err == nil) != exited {
+				t.Fatalf("Release = %v with the generation %s, want it to end only once the generation has exited", err, name)
+			}
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
+			if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), "the launcher's refusal") {
+				t.Fatalf("Resume after the Release = %v, want the launcher's refusal: generation 1 may still run", err)
+			}
+		})
+	}
+}
+
 type scriptedStartLauncher struct {
-	session *launcherSession
-	starts  chan shimwire.LauncherStart
-	stops   chan shimwire.LauncherStop
+	stopRefusal atomic.Value
+	exited      atomic.Bool
+	session     *launcherconn.Session
+	starts      chan shimwire.LauncherStart
+	stops       chan shimwire.LauncherStop
 }
 
 func (g *rig) scriptedStartLauncher(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult,
+	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
-	return g.scriptedStartLauncherOver(token, running, answer, nil)
+	return g.scriptedStartLauncherOver(token, running, answer, nil, agentPrograms...)
 }
 
 func (g *rig) scriptedStartLauncherOver(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult, wrap func(net.Conn) net.Conn,
+	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
-	g.r.launchers.mu.Lock()
-	old := g.r.launchers.sessions[token]
-	g.r.launchers.mu.Unlock()
+	old := launcherSessionOf(g, token)
 	if old != nil {
-		old.close()
+		old.Close()
 	}
 	server, client := net.Pipe()
 	if wrap != nil {
 		server = wrap(server)
 	}
 	pod := g.pod(SandboxName(token))
-	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
+	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "scripted-" + string(token), PodUID: string(pod.UID), ResumesBySession: g.resumesBySession,
+		AgentPrograms: agentPrograms, SendsReports: !g.givesReports, DispatchTaskStart: !g.lacksTaskStart,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	scripted := &scriptedStartLauncher{
@@ -2079,6 +2365,16 @@ func (g *rig) scriptedStartLauncherOver(
 				}
 			case shimwire.LauncherStop:
 				scripted.stops <- command
+				if refusal, _ := scripted.stopRefusal.Load().(string); refusal != "" {
+					if scripted.exited.Load() {
+						_ = writer.WriteFrame(shimwire.LauncherState{
+							Child:    &shimwire.LauncherChild{Generation: running, PID: 42},
+							LastExit: &shimwire.LauncherExit{Generation: running, Code: -1, Signal: "killed"},
+						})
+					}
+					_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, Error: refusal})
+					continue
+				}
 				if running != command.Generation {
 					_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", running, command.Generation)})
 					continue
@@ -2086,6 +2382,11 @@ func (g *rig) scriptedStartLauncherOver(
 				running = 0
 				_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true})
 				_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: command.Generation, Code: 143, Signal: "terminated"}})
+			case shimwire.LauncherRefreshGitHub:
+				answers, _ := answerGeneration(frame, &running)
+				for _, answer := range answers {
+					_ = writer.WriteFrame(answer)
+				}
 			}
 		}
 	}()
@@ -2214,7 +2515,7 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 type supervisedSandboxStore struct {
 	claim supervise.Claim
 	supervisetest.Holds
-	retirementMark int64
+	supervisetest.AnsweredMarks
 }
 
 func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -2223,11 +2524,6 @@ func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
-
-func (s *supervisedSandboxStore) NextRetirementMark(context.Context) (int64, error) {
-	s.retirementMark++
-	return s.retirementMark, nil
-}
 
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim
@@ -2247,21 +2543,17 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
-func (s *supervisedSandboxStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
-	return false, nil
-}
-
-func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	held := s.claim.PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if held.Matches(c.Locator) {
 		c.PodReplacement = held
 	}
 	s.claim = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
@@ -2269,11 +2561,11 @@ func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervi
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) error {
+func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 
-func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) error {
+func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 

@@ -1,0 +1,14 @@
+# nats-lists-list-of-48-hours-counts: a list counts as old at 48 hours.
+# package: ./internal/catchup/lists/
+# must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/48_hours
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -136,7 +136,7 @@
+ 	return func(loggedAt int64, mark *mailrules.WholeWanted) dueness {
+ 		facts.LastWritten, facts.WholeWanted = loggedAt, mark
+ 		due := dueness{write: mailrules.RenewList(facts)}
+-		if due.write && facts.Now-loggedAt > listOldAfter.Milliseconds() {
++		if due.write && facts.Now-loggedAt >= listOldAfter.Milliseconds() {
+ 			due.old = ListOld
+ 		}
+ 		return due

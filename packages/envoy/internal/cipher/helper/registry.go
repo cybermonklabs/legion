@@ -101,26 +101,39 @@ func newSession(pid int, ticks uint64, runtimeID, sessionID string, key *ecdsa.P
 	}, nil
 }
 
-func (s *Session) rename(sessionID, runtimeID string, key *ecdsa.PrivateKey, enrollmentID, reason string) bool {
+// rename names the session sessionID, as got gives it: its runtime id, the key it signs with
+// where got has one, the enrollment that key already holds, and the enrollments to revoke before
+// it enrolls under the name (takeLapsedLocked). It does all of this in one critical section, so
+// no reader of the session's identity sees the new name without the enrollment it must revoke
+// first: an enroll attempt tells a rename by the generation alone. It returns the ids that found
+// no slot, for the caller to revoke, and reports false, changing nothing, for a session that has
+// a name already.
+func (s *Session) rename(sessionID, reason string, got reclaimed) ([]string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessionID != "" {
-		return false
+		return nil, false
 	}
-	s.sessionID, s.runtimeID, s.generation = sessionID, runtimeID, s.generation+1
-	if key != nil {
-		tp, err := proof.Thumbprint(&key.PublicKey)
+	enrollmentID := got.EnrollmentID
+	s.sessionID, s.runtimeID, s.generation = sessionID, got.RuntimeID, s.generation+1
+	if got.Key != nil {
+		tp, err := proof.Thumbprint(&got.Key.PublicKey)
 		if err != nil {
 			enrollmentID = ""
 		} else {
-			s.key, s.thumbprint = key, tp
+			s.key, s.thumbprint = got.Key, tp
 		}
 	}
 	s.lapseLocked(reason)
+	select {
+	case <-s.refused:
+		s.refused = make(chan struct{})
+	default:
+	}
 	if enrollmentID != "" {
 		s.inheritLocked(enrollmentID)
 	}
-	return true
+	return s.takeLapsedLocked(got.Revoke, got.Blocking), true
 }
 
 func (s *Session) wakeEnroll() {
@@ -195,6 +208,15 @@ func (s *Session) setEnrolledAt(id string, generation uint64) bool {
 	return true
 }
 
+func (s *Session) retired() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Session) settleConfirm(id string, generation uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -209,21 +231,41 @@ func (s *Session) readyCh() <-chan struct{} {
 	return s.ready
 }
 
+func (s *Session) refusedCh() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused
+}
+
 func (s *Session) setError(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastError = msg
 }
 
-func (s *Session) refuse(reason string) {
+// refuseAt ends the session's enrolling under its identity at generation, the identity the broker
+// refused for good, with reason as its last error, where the session is still at generation; it
+// reports whether it did. A session renamed since (Session.rename) asked under its old identity:
+// the refusal answers that one, so the session keeps what the rename gave it, as setEnrolledAt
+// keeps no enrollment that arrives for an old identity. A session named after its refusal
+// enrolls under its new name (awaitRename), as Session.rename opens a new refused channel. A
+// refused session keeps no enrollment id, so it signs nothing under one it came back holding,
+// which the broker no longer honoured when it was refused.
+func (s *Session) refuseAt(reason string, generation uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.generation != generation {
+		return false
+	}
 	s.lastError = reason
+	s.enrollmentID, s.confirmed = "", false
+	s.settleLocked()
 	select {
 	case <-s.refused:
 	default:
 		close(s.refused)
 	}
+	return true
 }
 
 func (s *Session) markLapsed(reason string) string {
@@ -256,9 +298,7 @@ func (s *Session) lapseLocked(reason string) {
 	}
 }
 
-func (s *Session) swapLapsed(id string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Session) swapLapsedLocked(id string) string {
 	displaced := s.lapsedID
 	s.lapsedID = id
 	if displaced == id {
@@ -270,6 +310,10 @@ func (s *Session) swapLapsed(id string) string {
 func (s *Session) adoptLapsed(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.adoptLapsedLocked(id)
+}
+
+func (s *Session) adoptLapsedLocked(id string) bool {
 	if s.lapsedID != "" {
 		return false
 	}
@@ -484,16 +528,27 @@ type reclaimed struct {
 	Blocking     bool
 }
 
+// takeLapsed is takeLapsedLocked for a session whose lock the caller does not hold: a session
+// no enroll loop runs for yet, as a register or Recover builds one.
 func takeLapsed(s *Session, ids []string, blocking bool) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.takeLapsedLocked(ids, blocking)
+}
+
+// takeLapsedLocked takes ids as enrollments the session revokes before it enrolls, and returns
+// those that found no slot, for the caller to revoke. Where blocking, the first id takes the slot
+// and displaces what it held; each other id takes the slot only if it is empty.
+func (s *Session) takeLapsedLocked(ids []string, blocking bool) []string {
 	var orphans []string
 	for i, id := range ids {
 		if i == 0 && blocking {
-			if displaced := s.swapLapsed(id); displaced != "" {
+			if displaced := s.swapLapsedLocked(id); displaced != "" {
 				orphans = append(orphans, displaced)
 			}
 			continue
 		}
-		if !s.adoptLapsed(id) {
+		if !s.adoptLapsedLocked(id) {
 			orphans = append(orphans, id)
 		}
 	}
@@ -514,8 +569,7 @@ func (r *Registry) ClaimName(s *Session, sessionID string, take func(rec Record,
 	}
 	rec, kept := r.dormant[sessionID]
 	got := take(rec, kept)
-	renamed := s.rename(sessionID, got.RuntimeID, got.Key, got.EnrollmentID,
-		"this session has been named "+sessionID+"; enrolling it under that name")
+	orphans, renamed := s.rename(sessionID, "this session has been named "+sessionID+"; enrolling it under that name", got)
 	if !renamed {
 		r.mu.Unlock()
 		return claim{}
@@ -523,7 +577,6 @@ func (r *Registry) ClaimName(s *Session, sessionID string, take func(rec Record,
 	if kept {
 		delete(r.dormant, sessionID)
 	}
-	orphans := takeLapsed(s, got.Revoke, got.Blocking)
 	r.mu.Unlock()
 	s.wakeEnroll()
 	return claim{Named: true, Orphans: orphans}
@@ -578,14 +631,10 @@ func (r *Registry) List() []*Session {
 	return out
 }
 
-// Root is the session pid belongs to: the one registered for pid itself or, failing that, for the
-// nearest of its ancestors. nil when pid is in no session, or when a walk could not tell, which
-// register treats as a new root. Sign, sign-request and unregister ask Signer instead.
-func (r *Registry) Root(pid int) *Session {
-	sess, _ := r.RootOrUnknown(pid)
-	return sess
-}
-
+// RootOrUnknown is the session pid belongs to by ancestry alone: the one registered for pid itself
+// or, failing that, for the nearest of its ancestors. nil when pid is in no session, and nil with
+// an error when a walk could not tell. Every op asks Signer, which knows omp's service broker;
+// sign-launcher asks this beside it, for the error.
 func (r *Registry) RootOrUnknown(pid int) (*Session, error) {
 	r.mu.Lock()
 	roots := maps.Clone(r.byPID)
@@ -604,17 +653,18 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 	return roots[at], nil
 }
 
-// Signer is the session pid signs, sign-requests and unregisters as (Server.resolveDescendant).
-// It is Root's, unless the walk from pid passes an omp service broker before it reaches a root
-// (procServiceBroker), or reaches none. Such a broker is one long-lived process per project that
-// runs the `bash` services of every omp session there, whichever session started it, so every
-// service descends from that one session and the walk alone would hand the others' calls to it.
+// Signer is the session pid signs, sign-requests and unregisters as (Server.resolveDescendant), and
+// the one a register from pid joins. sign-launcher refuses a pid it names a session or an error for.
+// It is RootOrUnknown's, unless the walk from pid passes an omp service broker before it reaches a root
+// (procServiceBroker), or reaches none. Such a broker is one long-lived process per project or per
+// user that runs the `bash` services of every omp session there, whichever session started it, so
+// every service descends from that one session and the walk alone would hand the others' calls to it.
 //
 // Below a broker the caller's own RequesterVar names the process that asked for the service: the
 // omp itself, which pi-envoy names at load over any inherited value, or the session root
 // `agent-secrets register --exec` names before its exec (the process it started, unless the
 // register joined a session rooted at another process). The caller signs as that process's
-// session: Root's, from that process, so a session switch, a branch or a resumed transcript in it
+// session: RootOrUnknown's, from that process, so a session switch, a branch or a resumed transcript in it
 // keeps the identity its other commands have. Each requester must be of this boot, live and no
 // zombie, and started at the start ticks named; it is pinned while its ancestry and environment
 // are read and checked again after them (pinLiveProcess). A requester already followed is not
@@ -634,7 +684,7 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 // (CodeServiceSession), as does one whose requesters stay under the broker past maxRequesterHops or
 // name one twice, and one whose walk meets a process that names the broker's argument but whose
 // executable cannot be read. A root between the caller and the broker is the nearer one and takes
-// the call, as it would above any other process. nil and no error is Root's nil: pid is in no
+// the call, as it would above any other process. nil and no error: pid is in no
 // session, or the walk could not tell.
 //
 // The broker gives a service whose environment lacks the variable the broker's own value, that of
@@ -648,21 +698,33 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 //
 // The caller's pid, and so the variable read from it, is trusted only once the caller's pidfd
 // still names it after the walk (Server.resolveDescendant), and the requester only while its pin
-// does. Other ancestors are read by pid and not pinned, as Root's walk reads them: an ancestor
+// does. Other ancestors are read by pid and not pinned, as RootOrUnknown's walk reads them: an ancestor
 // that exits and whose pid another process takes during a walk is read as that process, both for
 // a root and for the broker.
-func (r *Registry) Signer(pid int) (*Session, error) {
+//
+// service is true for a caller under a broker, with a session and with an error: its session's
+// root need not be above it, and only the value it was started with leads to that session.
+func (r *Registry) Signer(pid int) (sess *Session, service bool, err error) {
 	r.mu.Lock()
 	roots := maps.Clone(r.byPID)
 	r.mu.Unlock()
+	return r.signer(pid, roots)
+}
+
+func (r *Registry) signer(pid int, roots map[int]*Session) (sess *Session, service bool, err error) {
 	sess, broker, err := r.rootOrBroker(pid, roots)
 	if err != nil {
-		return nil, fmt.Errorf("pid %d may run under omp's service broker, so it signs only as the session of the omp process that asked for the service, and %w", pid, err)
+		return nil, true, fmt.Errorf("pid %d may run under omp's service broker, so it signs only as the session of the omp process that asked for the service, and %w", pid, err)
 	}
 	if broker == 0 {
-		return sess, nil
+		return sess, false, nil
 	}
-	under := fmt.Sprintf("pid %d runs under omp's service broker (pid %d), which runs the services of every omp session in its project, so it signs only as the session of the omp process that asked for the service, which its own %s names", pid, broker, RequesterVar)
+	sess, err = r.requesterSession(pid, broker, roots)
+	return sess, true, err
+}
+
+func (r *Registry) requesterSession(pid, broker int, roots map[int]*Session) (*Session, error) {
+	under := fmt.Sprintf("pid %d runs under omp's service broker (pid %d), which runs the services of several omp sessions, so it signs only as the session of the omp process that asked for the service, which its own %s names", pid, broker, RequesterVar)
 	value, err := r.envValue(pid, RequesterVar)
 	if err != nil {
 		return nil, fmt.Errorf("%s; reading it failed: %w", under, err)
@@ -747,6 +809,8 @@ type admission struct {
 	Covers       bool
 	Draining     bool
 	Unidentified bool
+	Service      bool
+	Refused      error
 	Err          error
 	Record       Record
 	Took         bool
@@ -758,11 +822,15 @@ func (r *Registry) AdmitRoot(pid int, sessionID string, build func(rec Record, k
 	if r.draining {
 		return admission{Draining: true}
 	}
-	if s, _ := nearestRoot(pid, r.byPID, r.parent); s != nil {
+	s, service, refused := r.signer(pid, r.byPID)
+	if refused != nil {
+		return admission{Service: service, Refused: refused}
+	}
+	if s != nil {
 		if commit != nil && !commit() {
 			return admission{Unidentified: true}
 		}
-		return admission{Session: s}
+		return admission{Session: s, Service: service}
 	}
 	for _, s := range r.byPID {
 		if below, _ := descendsFrom(s.PID, pid, r.parent); below {

@@ -14,9 +14,9 @@ import { dirname, join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const repository = join(import.meta.dir, "../../..");
-const shortChildSeconds = 60;
+const shortChildSeconds = 15;
 const rowLimit = (...children: readonly "short"[]) =>
-  (children.length * shortChildSeconds + 30) * 1_000;
+  (children.length * shortChildSeconds + 5) * 1_000;
 
 async function runSmokeChild(argv: string[], cwd: string, env: Record<string, string | undefined>) {
   const child = Bun.spawn(["timeout", "--kill-after=5s", `${shortChildSeconds}s`, ...argv], {
@@ -65,8 +65,9 @@ const sleepBinary = Bun.which("sleep");
 
 function serverBinary(path: string, marker: string): void {
   copyFileSync(sleepBinary as string, path);
-  appendFileSync(path, `\n${marker}\n`);
+  // The copied tool may have a read-only mode.
   chmodSync(path, 0o755);
+  appendFileSync(path, `\n${marker}\n`);
 }
 
 function webDist(path: string, name: string): void {
@@ -106,6 +107,10 @@ case $1 in
   *) echo "stand-in crane: $*" >&2; exit 64 ;;
 esac
 `,
+  go: `#!/bin/bash
+echo "stand-in go: $*" >&2
+exit 64
+`,
   bun: `#!/bin/bash
 set -u
 case "\${1:-} \${2:-}" in
@@ -120,7 +125,7 @@ stop() { kill "\${children[@]}" 2>/dev/null; wait 2>/dev/null; rm -rf "$stack"; 
 give_up() { echo "stand-in bun: $1" >&2; kill "\${children[@]}" 2>/dev/null; rm -rf "$stack"; exit 1; }
 trap stop TERM INT
 # Each stand-in server binds port 0 and the port is read from what it prints, so no other program
-# can take a port found free first. Each wait gives up after 30 s.
+# can take a port found free first.
 serve() {
   local name=$1 binary=$2 web=$3 root commit log
   local binary_of=STUB_\${name}_BINARY web_of=STUB_\${name}_WEB commit_of=STUB_\${name}_COMMIT
@@ -133,18 +138,18 @@ serve() {
   python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$root" > "$log" 2>&1 &
   children+=($!)
   port=""
-  for _ in $(seq 300); do
+  for _ in $(seq 100); do
     [[ $(< "$log") =~ port\\ ([0-9]+) ]] && { port=\${BASH_REMATCH[1]}; break; }
     sleep 0.1
   done
-  [ -n "$port" ] || give_up "the stand-in server of $name named no port within 30 s: $(< "$log")"
+  [ -n "$port" ] || give_up "the stand-in server of $name named no port within 10 s: $(< "$log")"
   DISPATCH_PORT=$port DISPATCH_WEB_DIST=$web "\${!binary_of:-$binary}" 600 &
   children+=($!)
-  for _ in $(seq 300); do
+  for _ in $(seq 100); do
     curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null && return 0
     sleep 0.1
   done
-  give_up "the stand-in server of $name did not answer /healthz within 30 s"
+  give_up "the stand-in server of $name did not answer /healthz within 10 s"
 }
 if [ "\${DISPATCH_E2E_PROCESSES:-1}" = 2 ]; then
   serve B "$DISPATCH_E2E_BINARY_B" "\${DISPATCH_E2E_WEB_DIST_B:-$DISPATCH_E2E_WEB_DIST}"
@@ -257,6 +262,7 @@ interface Stub {
   readonly b?: StandInServer;
   readonly contracts?: number;
   readonly damage?: boolean;
+  readonly shell?: Readonly<Record<string, string>>;
 }
 
 interface Smoke {
@@ -307,6 +313,7 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
       ...(stub.damage === true ? { STUB_DAMAGE: "1" } : {}),
       ...serverEnvironment("A", stub.a),
       ...serverEnvironment("B", stub.b),
+      ...stub.shell,
       TMPDIR: tmp,
     }
   );
@@ -388,6 +395,23 @@ describe.concurrent("release-smoke.sh", () => {
     },
     rowLimit("short")
   );
+
+  test("the server has no test hooks and embeds by itself, whatever the caller's shell asks of the harness", async () => {
+    const asked = await smoke([tag, row], {
+      shell: {
+        DISPATCH_E2E_EMBEDDER: "fake",
+        DISPATCH_E2E_IDENTITY: "iap",
+        DISPATCH_E2E_SIGNIN: "oidc",
+      },
+    });
+    expect(verdict(asked), asked.stderr).toMatchObject({ code: 0, result: "PASS" });
+    expect(asked.harness).toMatchObject({
+      DISPATCH_E2E_EMBEDDER: "1",
+      DISPATCH_E2E_NO_TEST_HOOKS: "1",
+    });
+    expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
+    expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
+  }, 20_000);
 
   test(
     "a release with no version tag wants the digest of its commit tag",
@@ -608,6 +632,36 @@ describe.concurrent("release-smoke.sh", () => {
     },
     rowLimit("short")
   );
+
+  test("with --earlier, a machine without Go is refused before any read, unless a bus is given", async () => {
+    const withoutGo = mkdtempSync(join(fixtures, "without-go-"));
+    for (const name of ["crane", "bun", "bunx"]) {
+      symlinkSync(join(bin, name), join(withoutGo, name));
+    }
+    const tools =
+      "awk bash cat cmp curl dirname git grep jq mkdir mktemp rm sha256sum tar timeout tr";
+    for (const name of tools.split(" ")) {
+      const found = Bun.which(name);
+      if (found === null) throw new Error(`this row needs ${name} on PATH`);
+      symlinkSync(found, join(withoutGo, name));
+    }
+    const refusal = "the command go is needed";
+    const args = [tag, earlierRow, "--earlier", earlier];
+    const refused = await smoke(args, { shell: { PATH: withoutGo } });
+    expect(refused).toMatchObject({
+      code: 2,
+      stdout: "",
+      stderr: expect.stringContaining(refusal),
+    });
+    const buses: Record<string, string>[] = [
+      { DISPATCH_E2E_BROKER_BIN_DIR: bin },
+      { DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222" },
+    ];
+    for (const bus of buses) {
+      const given = await smoke(args, { shell: { ...bus, PATH: withoutGo } });
+      expect(given.stderr).not.toContain(refusal);
+    }
+  }, 50_000);
 
   test(
     "a call without a row, or with a row that names no spec, is refused before any read",

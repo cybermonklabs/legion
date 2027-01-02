@@ -52,11 +52,13 @@ test("the Activity tab draws each check's state at a head, with its reason and C
       WHERE key = ${sqlLiteral(issue.key)}
       RETURNING key, last_seq - ${states.length} AS before
     ), logged AS (
-      INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
+      INSERT INTO events (issue_key, seq, type, actor, payload, notify)
       SELECT bumped.key, bumped.before + seeded.n, 'check.state_changed',
-             ${sqlLiteral(JSON.stringify(CHECK_STATES))}::jsonb, seeded.payload, false, now()
+             ${sqlLiteral(JSON.stringify(CHECK_STATES))}::jsonb, seeded.payload, false
       FROM bumped CROSS JOIN (VALUES ${values}) AS seeded(n, payload)
-      RETURNING seq, payload->>'check' AS named
+      RETURNING id, seq, payload->>'check' AS named
+    ), delivered AS (
+      INSERT INTO event_delivery_state (id, published_at) SELECT id, now() FROM logged
     )
     SELECT named FROM logged ORDER BY seq
   `);

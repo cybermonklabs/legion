@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const repositoryCIVersion = 20261222110830
@@ -195,7 +197,11 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 			t.Fatal(err)
 		}
 		for _, message := range messages {
-			row, err := json.Marshal(map[string]string{"stream": "ENVOY_CI_EVENTS", "subject": message.Subject, "body": string(message.Data)})
+			stream, _, ok := testnatsstream.DurableOf(testnatsstream.NotificationsFilters, message.Subject)
+			if !ok {
+				t.Fatalf("no durable of the event store reads subject %s", message.Subject)
+			}
+			row, err := json.Marshal(map[string]string{"stream": stream, "subject": message.Subject, "body": string(message.Data)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -208,25 +214,26 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 	}
 }
 
+const (
+	ciJobFieldsQuery = "SELECT job_id, action, steps_read, runner_group_name, default_branch, length(steps), steps[2].number, steps[2].name, steps[2].conclusion, " +
+		"ifNull(toString(steps[2].started_at), 'null'), ifNull(toString(steps[2].completed_at), 'null') FROM events.ci_jobs FINAL WHERE repository = 'acme/steps' ORDER BY job_id"
+	unreadCIJobFields    = "\tcompleted\t0\t\t\t0\t0\t\t\tnull\tnull"
+	completedCIJobFields = "\tcompleted\t1\tGitHub Actions\tmain\t3\t2\tBuild\tsuccess\t2026-12-10 10:00:35.000\t2026-12-10 10:10:20.000"
+)
+
 func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, repositoryCIVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), repositoryCIVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", repositoryCIVersion, err)
 	}
 	insertBusIn(t, store, ciJobDelivery(t, 71, "queued"), ciJobDelivery(t, 71, "completed"))
-	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
-		t.Fatalf("apply the repository CI migration: %v", err)
-	}
+	migrateThrough(t, store, repositoryCIVersion)
 	insertBusIn(t, store, ciJobDelivery(t, 72, "completed"), ciJobDelivery(t, 72, "queued"))
 	insertBusIn(t, store, telemetrytest.Publish{Route: "github-ci", Event: json.RawMessage(`"workflow_run"`), Delivery: "00000000-0000-4000-8000-000000000611",
 		Body: json.RawMessage(`{"action":"completed","repository":{"full_name":"Acme/Steps","default_branch":"main"},"workflow_run":{"id":61,"run_attempt":1,"name":"CI","path":".github/workflows/ci.yml","event":"push","status":"completed","conclusion":"success","head_branch":"work","head_sha":"abcdefabcdefabcdefabcdefabcdefabcdefabcd","pull_requests":[],"created_at":"2026-12-10T09:59:58Z","run_started_at":"2026-12-10T09:59:59Z","updated_at":"2026-12-10T10:10:40Z"}}`)})
 
-	const jobs = "SELECT job_id, action, steps_read, runner_group_name, default_branch, length(steps), steps[2].number, steps[2].name, steps[2].conclusion, " +
-		"ifNull(toString(steps[2].started_at), 'null'), ifNull(toString(steps[2].completed_at), 'null') FROM events.ci_jobs FINAL WHERE repository = 'acme/steps' ORDER BY job_id"
-	want := "71\tcompleted\t0\t\t\t0\t0\t\t\tnull\tnull\n" +
-		"72\tcompleted\t1\tGitHub Actions\tmain\t3\t2\tBuild\tsuccess\t2026-12-10 10:00:35.000\t2026-12-10 10:10:20.000"
-	if got := store.Query(t, telemetrytest.Admin, jobs); got != want {
+	want := "71" + unreadCIJobFields + "\n72" + completedCIJobFields
+	if got := store.Query(t, telemetrytest.Admin, ciJobFieldsQuery); got != want {
 		t.Errorf("events.ci_jobs:\n%s\nwant:\n%s", got, want)
 	} else {
 		t.Log("control: job 71, delivered through the view before the migration, holds no step, runner group or default branch; job 72 holds them")
@@ -489,7 +496,7 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
 	loadRepositoryCIFixture(t, store)
-	counts := func(login telemetry.Login, suffix string) string {
+	counts := func(login eventstoreaccess.Login, suffix string) string {
 		return store.Query(t, login, fmt.Sprintf("SELECT (SELECT count() FROM events.repository_ci_waits%[1]s(%[2]s)), (SELECT count() FROM events.repository_ci_runs%[1]s(%[3]s)), "+
 			"(SELECT count() FROM events.repository_ci_queue_times%[1]s(%[3]s)), (SELECT count() FROM events.repository_ci_runner_minutes%[1]s(%[3]s)), "+
 			"(SELECT count() FROM events.ci_job_steps%[1]s WHERE repository = 'acme/widgets')", suffix, repositoryCIRequired, repositoryCIDay))
@@ -525,7 +532,7 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 	}
 	for _, view := range []string{"repository_ci_waits(" + repositoryCIRequired + ")", "repository_ci_heads(" + repositoryCIRequired + ")",
 		"repository_ci_queue_moves(repository = 'acme/widgets')", "repository_ci_jobs(" + repositoryCIDay + ")", "ci_job_steps"} {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
 	}

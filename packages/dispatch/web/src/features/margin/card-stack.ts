@@ -1,5 +1,13 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { EDITOR_SELECTOR } from "../doc/editor-attributes";
@@ -7,6 +15,8 @@ import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement } from "./useMarginItems";
 
 const CARD_GAP = 8;
+
+export const CardPlacesHeld = createContext(false);
 
 function regionOrigin(region: HTMLElement): number {
   let scrolled = 0;
@@ -40,6 +50,7 @@ export function useCardStack<Card>(
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
   const listenToReports = usePlacementReports();
+  const placesHeld = useContext(CardPlacesHeld);
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const heights = useRef(new Map<string, number>());
   const wanted = useRef(new Map<string, number | undefined>());
@@ -132,7 +143,7 @@ export function useCardStack<Card>(
     }
   };
   useLayoutEffect(() => {
-    place.current = placeCards;
+    place.current = placesHeld ? () => {} : placeCards;
     place.current();
   });
   useLayoutEffect(() => listenToReports(() => place.current()), [listenToReports]);

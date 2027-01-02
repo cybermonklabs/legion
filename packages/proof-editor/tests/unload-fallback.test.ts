@@ -9,6 +9,8 @@ import {
   readKeptRows,
   setPageHiding,
 } from "../src/pending-edits";
+import { keepInMemory } from "../src/pending-memory";
+import { newFormKey } from "../src/pending-rows";
 import { startPendingSync } from "../src/pending-sync";
 import {
   moveUnloadFallback,
@@ -16,6 +18,7 @@ import {
   type UnloadRow,
   writeUnloadFallback,
 } from "../src/unload-fallback";
+import { failEveryTransaction } from "./failing-store";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { holdWrite } from "./held-write";
 import {
@@ -213,7 +216,7 @@ test("a kept edit whose record the store refuses keeps its key for the next load
   cleanups.push(() => logged.mockRestore());
 
   const moving = moveUnloadFallback(storage);
-  await held.running;
+  await held.reached("the refused kept edit");
   held.refuse();
 
   const { recorded: moved, unrecorded } = await moving;
@@ -338,6 +341,31 @@ test("a page whose navigator answers no Web Locks still moves the kept input", a
 
   expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
   expect(await recorded(sample)).toBe(true);
+});
+
+test("a store that opens and then fails drops no kept edit, though this tab's memory holds the same edit", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const [kept] = rowsTyped(artifact, 43, " kept");
+  if (kept === undefined) throw new Error("rows");
+  const keys = changedBy(storage, () => writeUnloadFallback([kept], storage, "tab-a"));
+  const inMemory = newFormKey(artifact, 43, 1);
+  await keepInMemory(artifact, [{ key: inMemory, unwritten: true, update: kept.update }], 2, {
+    document: WRITER,
+    login: "alice",
+  });
+  const failing = failEveryTransaction({ after: 1 });
+  cleanups.push(() => failing.mockRestore());
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+
+  const outcome = await moveUnloadFallback(storage);
+  failing.mockRestore();
+  await discardPendingEdits([inMemory]);
+
+  expect(outcome.recorded).toBe(0);
+  expect(outcome.unrecorded.map((row) => [...row.update])).toEqual([[...kept.update]]);
+  expect(keys.map((key) => storage.getItem(key) !== null)).toEqual([true]);
 });
 
 test("a run whose store fails to open keeps its keys, and every other run is still moved", async () => {

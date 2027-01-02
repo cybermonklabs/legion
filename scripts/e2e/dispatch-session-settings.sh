@@ -101,7 +101,7 @@ trap 'exit 143' TERM
 
 echo "== setup"
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-  fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL with pgvector (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable) the run creates its own database in. This script starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
+  fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL with pgvector (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable) the run creates its own database in. This script starts no database."
 for tool in go bun jq curl psql tar python3 perl; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
 done
@@ -144,7 +144,7 @@ note "base URLs: SESSION_SETTINGS_ANTHROPIC_BASE_URL $anthropic_url_note, SESSIO
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts >"$evidence/logs/bun-install.log" 2>&1) || fail "bun install failed; see $evidence/logs/bun-install.log"
 (cd "$root/packages/contracts" && bun run build >"$evidence/logs/build-contracts.log" 2>&1) || fail "@legion/contracts did not build; see $evidence/logs/build-contracts.log"
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch &&
-  go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >"$evidence/logs/build-go.log" 2>&1 ||
+  go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >"$evidence/logs/build-go.log" 2>&1 ||
   fail "the listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build-go.log"
 (cd "$root/packages/dispatch" && bun run build:web >"$evidence/logs/build-web.log" 2>&1) || fail "the SPA did not build; see $evidence/logs/build-web.log"
 tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$evidence/logs/pack-pi-envoy.log") ||
@@ -188,7 +188,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
   DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="http://127.0.0.1:$envoy_port"
-  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
   "${dispatch_identity_dispatch_env[@]}")
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \

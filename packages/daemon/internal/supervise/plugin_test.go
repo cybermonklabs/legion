@@ -37,10 +37,10 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			if resume.Previous == nil || *resume.Previous != stale || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
 				t.Fatalf("resumed %+v from %+v, want the recorded session after the stale incarnation, at generation 2", resume.Spec, resume.Previous)
 			}
-			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != stale {
+			if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != stale {
 				t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, stale)
 			}
-			if methods := h.rt.Methods(); slices.Index(methods, "Suspend") > slices.Index(methods, "Resume") {
+			if methods := h.rt.Methods(); slices.Index(methods, "Stop") > slices.Index(methods, "Resume") {
 				t.Fatalf("the runtime saw %v, want the stale process suspended before the resume", methods)
 			}
 		})
@@ -62,12 +62,12 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	h.wantCalls("Spawn", 1)
 }
 
-func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
+func TestAStaleControllerPluginKeepsItsTurnAndItsProcess(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := controllerClaim()
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -75,52 +75,30 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 	h.must(RequestDeliver{Claim: h.token, Task: "Legion controller start"})
 	h.must(StreamTurnStart{Claim: h.token})
 	sent := h.wantPrompts(1)[0].DeliveryID
+	spawned := len(h.calls("Spawn"))
 	h.m.deps.PluginContract = 25
 
 	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 		t.Fatalf("StalePlugin mid-turn = %v, want nil", err)
 	}
-
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
+	h.wantState(StateWorking)
+	if p := h.pending(); p.Interrupted || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the stale plugin = %+v, want the task %s still taken by its turn", p, sent)
 	}
+
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Spawn", spawned)
+	h.wantCalls("Resume", 0)
 }
 
-func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: testToken})
-	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	h.m.deps.PluginContract = 25
-
-	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
-		t.Fatalf("StalePlugin while held = %v, want nil", err)
-	}
-
-	h.wantState(StateWorking)
-	h.wantCalls("Suspend", 0)
-	h.wantCalls("Resume", 0)
-	if h.m.staleRelaunch == nil {
-		t.Fatal("no relaunch waits for the turn: the stale process was decided where it stood")
-	}
-
-	h.must(StreamTurnEnd{Claim: testToken})
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, loc)
-	}
-	h.wantCalls("Resume", 0)
-	if claim := h.claim(); claim.SuspensionHeld {
-		t.Fatalf("claim %+v after the turn's end, want the held suspension ended", claim)
+// oweNextTask queues a task while the turn runs, so the claim owes work its process has not taken.
+func (h *harness) oweNextTask() {
+	h.t.Helper()
+	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+	if p := h.pending(); !p.ConfirmedAt.IsZero() {
+		h.t.Fatalf("pending after the next task = %+v, want it owed and untaken", p)
 	}
 }
 
@@ -142,7 +120,7 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	c := fixture(StateWorking)
 	c.PluginContract = 1
 	c.Pending.Ran = true
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, c.Token, *c.Pending); err != nil {
@@ -161,6 +139,7 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 		t.Fatalf("pending while the turn runs = %+v, want the confirmed delivery untouched", p)
 	}
 	h.wantCalls("Resume", 0)
+	h.oweNextTask()
 
 	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("the held relaunch refused by the launch path = %v, want the reservation's wait", err)
@@ -191,8 +170,8 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected,
-		StateSuspended, StateFailed, StateRetired,
+		StateQueued, StateLaunching, StateLaunching, StateShimConnected,
+		StateQueued, StateFailed, StateQueued,
 	} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, fixture(state))
@@ -214,7 +193,7 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	}
 }
 
-func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *testing.T) {
+func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilExhausted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.launch()
@@ -249,7 +228,7 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 
 	wantStale(register())
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 }
 
 func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t *testing.T) {
@@ -260,7 +239,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 	h.m.deps.PluginRelaunchable = true
 	registered := h.locator()
 	stops := make(chan runtime.Locator, 1)
-	h.rt.HoldSuspend(func(loc runtime.Locator) { stops <- loc })
+	h.rt.HoldStop(func(loc runtime.Locator) { stops <- loc })
 
 	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
@@ -327,7 +306,7 @@ func TestAStaleRegistrationTheReleaseHoldsIsRefusedStaleAndRelaunchesNothing(t *
 	}
 	h.wantCalls("Spawn", 1)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	if got := h.records.levels(staleRelaunchHeldLine); !slices.Equal(got, []slog.Level{slog.LevelInfo}) {
 		t.Fatalf("the release's hold of the relaunch is logged at %v, want once at Info", got)
 	}

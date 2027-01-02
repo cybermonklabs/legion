@@ -3,23 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // TestMain takes every GIT_ variable out of the process's environment and names no git
@@ -27,8 +28,11 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // the settings or the credentials of the machine it runs on: a Legion pod hands every process
 // GIT_ variables of its own. It sets them here, before any test, so the tests can run beside each
 // other. It also makes the directory of the source builds the embedded set's proofs share
-// (embeddedSources), which outlives each test, and removes it after the last.
+// (embeddedSources), which outlives each test, and removes it after the last. The stores the
+// command's own code opens (cut.go's replay, prove.go's proof.migrate), which no test can reach,
+// take the binary's give-up, where it has one, as their default migration deadline.
 func TestMain(m *testing.M) {
+	pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
 			_ = os.Unsetenv(name)
@@ -71,8 +75,21 @@ func useBaselineHistory(history, scratch string) error {
 		return err
 	}
 	embeddedHistoryRepo = filepath.Join(scratch, "repo")
-	proxy := url.URL{Scheme: "file", Path: filepath.Join(history, "goproxy")}
-	return os.Setenv("GOPROXY", proxy.String())
+	embeddedHistoryDrivers = history
+	return nil
+}
+
+func requireDriverOf(driver, commit string) error {
+	info, err := buildinfo.ReadFile(driver)
+	if err != nil {
+		return fmt.Errorf("read which commit a driver of the fixture is of: %w", err)
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "-tags" && setting.Value == "commit_"+commit {
+			return nil
+		}
+	}
+	return fmt.Errorf("the fixture's driver %s is not built from %s: %v", filepath.Base(driver), commit, info.Settings)
 }
 
 func testServer(t *testing.T) string {
@@ -84,41 +101,28 @@ func testServer(t *testing.T) string {
 	return server
 }
 
-func testDatabase(t *testing.T, server string) scratchDatabase {
+func testDatabase(t *testing.T, server string) testdb.Scratch {
 	t.Helper()
-	database, err := createDatabase(context.Background(), server, "baseline_test")
+	return copyOf(t, server, "template1")
+}
+
+func copyDatabase(t *testing.T, server string, from testdb.Scratch) testdb.Scratch {
+	t.Helper()
+	return copyOf(t, server, from.Name)
+}
+
+func copyOf(t *testing.T, server, template string) testdb.Scratch {
+	t.Helper()
+	database, err := testdb.CreateScratch(context.Background(), server, template, "baseline_test")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("copy the database %s: %v", template, err)
 	}
 	t.Cleanup(func() {
-		if err := database.drop(context.Background(), server); err != nil {
+		if err := database.Drop(context.Background(), server); err != nil {
 			t.Error(err)
 		}
 	})
 	return database
-}
-
-// copyDatabase is a file copy of from, which no session may hold, dropped when the test ends.
-func copyDatabase(t *testing.T, server string, from scratchDatabase) scratchDatabase {
-	t.Helper()
-	ctx := context.Background()
-	name, err := testdb.NewDatabaseName("baseline_test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := admin(ctx, server, "create database "+name+" template "+from.name+" strategy file_copy"); err != nil {
-		t.Fatalf("copy the database %s: %v", from.name, err)
-	}
-	copied := scratchDatabase{name: name, url: databaseURLOf(server, name)}
-	t.Cleanup(func() {
-		if err := copied.drop(context.Background(), server); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := admin(ctx, server, testdb.WithoutJIT(name)); err != nil {
-		t.Fatal(err)
-	}
-	return copied
 }
 
 func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
@@ -128,14 +132,15 @@ func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
 	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.WithTestDeadline(t, opened)
 	defer opened.Pool.Close()
-	return opened.MigrateSetWithAppliedTexts(ctx, set.fs(), set.appliedTexts(t))
+	return migrateSet(ctx, opened, set.fs(), set.appliedTexts(t))
 }
 
-func migrated(t *testing.T, server string, set crafted) scratchDatabase {
+func migrated(t *testing.T, server string, set crafted) testdb.Scratch {
 	t.Helper()
 	database := testDatabase(t, server)
-	if err := migrateWithTexts(t, database.url, set); err != nil {
+	if err := migrateWithTexts(t, database.URL(), set); err != nil {
 		t.Fatalf("migrate the crafted set: %v", err)
 	}
 	return database
@@ -165,7 +170,6 @@ func (c crafted) fs() fstest.MapFS {
 	return files
 }
 
-// The fixture's recording rule is independent of this head's policy for shipped migrations.
 func (c crafted) load(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
 	set, err := pgmigrate.Load(c.fs(), "migrations")
@@ -199,6 +203,13 @@ func migration(t *testing.T, set []pgmigrate.Migration, name string) pgmigrate.M
 	return pgmigrate.Migration{}
 }
 
+func withoutCoveredFiles(set []pgmigrate.Migration) []pgmigrate.Migration {
+	newest, _ := pgmigrate.NewestBaseline(set)
+	return slices.DeleteFunc(slices.Clone(set), func(m pgmigrate.Migration) bool {
+		return m.Baseline != nil && m.Version != newest.Version || coversVersion(newest, m.Version)
+	})
+}
+
 func editedFixtureFile() crafted {
 	const name = "0010_edited.up.sql"
 	const original = "select 1;\n"
@@ -206,14 +217,16 @@ func editedFixtureFile() crafted {
 }
 
 type scratchRepo struct {
-	t   *testing.T
-	dir string
+	t           *testing.T
+	dir, origin string
 }
 
 func newScratchRepo(t *testing.T) *scratchRepo {
 	t.Helper()
-	repo := &scratchRepo{t: t, dir: t.TempDir()}
+	repo := &scratchRepo{t: t, dir: t.TempDir(), origin: filepath.Join(t.TempDir(), "origin.git")}
 	repo.git("init", "-q", "-b", "main")
+	repo.git("init", "-q", "--bare", "-b", "main", repo.origin)
+	repo.git("remote", "add", "origin", "file://"+repo.origin)
 	if err := writeFixtureModule(repo.dir, true); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +266,14 @@ func (r *scratchRepo) commit(set crafted) string {
 
 func (r *scratchRepo) setMain(commit string) {
 	r.t.Helper()
-	r.git("update-ref", "refs/remotes/origin/main", commit)
+	r.git("push", "-q", "--force", "origin", commit+":refs/heads/main", "refs/tags/*:refs/tags/*")
+}
+
+func (r *scratchRepo) clone(args ...string) *scratchRepo {
+	r.t.Helper()
+	clone := &scratchRepo{t: r.t, dir: filepath.Join(r.t.TempDir(), "clone"), origin: r.origin}
+	r.git(append(append([]string{"clone", "-q"}, args...), "file://"+r.origin, clone.dir)...)
+	return clone
 }
 
 func (r *scratchRepo) sideCommit(parent string, set crafted) string {
@@ -313,9 +333,6 @@ func hasFinding(findings []finding, check string, words ...string) bool {
 	return false
 }
 
-// updatesBeforeThePostData is text, a baseline, with its UPDATE statements moved to where the cut
-// wrote them before it held them after the indexes: right before the post-data section, the last
-// dump the baseline holds, so every index is built after them.
 func updatesBeforeThePostData(t *testing.T, text string) string {
 	t.Helper()
 	var updates, rest strings.Builder
@@ -328,15 +345,15 @@ func updatesBeforeThePostData(t *testing.T, text string) string {
 	}
 	const postData = "--\n-- PostgreSQL database dump\n--\n"
 	kept := rest.String()
-	at := strings.LastIndex(kept, postData)
-	if updates.Len() == 0 || at < 0 {
-		t.Fatalf("the baseline holds no UPDATE statement or no dump to put them before:\n%s", text)
+	data := strings.LastIndex(kept, "\nINSERT INTO ")
+	at := strings.Index(kept[data+1:], postData)
+	if updates.Len() == 0 || data < 0 || at < 0 {
+		t.Fatalf("the baseline holds no UPDATE statement or no post-data dump after a row to put them before:\n%s", text)
 	}
+	at += data + 1
 	return kept[:at] + updates.String() + kept[at:]
 }
 
-// indexesWithCheckXmin is the name of each index of the database databaseURL names that has
-// pg_index.indcheckxmin, in name order.
 func indexesWithCheckXmin(t *testing.T, databaseURL string) []string {
 	t.Helper()
 	names, err := indexesHoldingXmin(context.Background(), databaseURL)

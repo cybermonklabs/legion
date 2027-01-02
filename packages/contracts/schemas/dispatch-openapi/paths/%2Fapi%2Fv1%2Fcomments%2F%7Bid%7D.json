@@ -51,6 +51,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -61,10 +70,45 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/CommentRead"
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
             }
           }
         }
@@ -73,7 +117,7 @@
     "x-auth": "any"
   },
   "delete": {
-    "description": "Delete a comment: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The comment keeps its row and its place in its thread, and every read of it gives deleted_at and deleted_by and no body; the body it held is kept, and GET /api/v1/comments/{id}/history reads the mark in its place. A suggestion of it still pending is rejected out of the document before the body goes, so an insert suggestion's text leaves the document with it, except in a retired document, which takes no new text: there the suggestion and the margin mark stay as the document's frozen text holds them, and the delete writes no version. The suggestion's replacement text goes from the comment with the body, and the document version an accepted suggestion made, which the accept named after the comment's body, is renamed to the change it made (its artifact.version event keeps the name it carried); each block is removed with its excerpt cleared and the text every revision recorded of it cleared too, the margin mark is projected again with no text, and every mention attempt still pending is failed, 'ended by the post's delete', which says nothing of whether its frame had already reached the session. A mention attempt its own sender moves while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send the same delete again. A comment of a closed issue is deleted too; a second delete is 409 POST_DELETED. The successor is DELETE /api/v2/comments/{id}. It uses the same delete and returns 404 COMMENT_NOT_FOUND for a missing comment.",
+    "description": "Delete a comment: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The comment keeps its row and its place in its thread, and every read of it gives deleted_at and deleted_by and no body; the body it held is kept, and GET /api/v1/comments/{id}/history reads the mark in its place. A suggestion of it still pending is rejected out of the document before the body goes, so an insert suggestion's text leaves the document with it, except in a retired document, which takes no new text: there the suggestion and the margin mark stay as the document's frozen text holds them, and the delete writes no version. The suggestion's replacement text goes from the comment with the body, and the document version an accepted suggestion made, which the accept named after the comment's body, is renamed to the change it made (its artifact.version event keeps the name it carried); each block is removed with its excerpt cleared and the text every revision recorded of it cleared too, the margin mark is projected again with no text, and every mention attempt still pending is failed, 'ended by the post's delete', which says nothing of whether its frame had already reached the session. A mention attempt its own sender moves while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send the same delete again. A comment of a closed issue is deleted too; a second delete is 409 POST_DELETED. The successor is DELETE /api/v2/comments/{id}. It uses the same delete and returns 404 COMMENT_NOT_FOUND for a missing comment. A delete that removes a pending insert suggestion's text from the plan document of an issue whose plan task has been taken needs the plan holder's current architect, on its own proven session in the holding team's project. The plan document is the document in the plan role, a document that is not retired, has no role and has the slug plan-md, or the document of the issue's newest plan. After checking project scope, Dispatch checks plan authority as follows. A plan task with no current holder is 409 STATE_STALE. An inactive holding issue, or a team run of another issue that no longer holds a current grant for the plan task of its own issue, is 403 ROLE_HOLDER_FORBIDDEN. A holding issue with no proven current architect is also 403 ROLE_HOLDER_FORBIDDEN. After those checks pass, a team grant at another attempt than the one the plan task's grant recorded is 409 STATE_STALE. Last, a writer other than that architect is 403 ROLE_HOLDER_FORBIDDEN.",
     "operationId": "deleteApiV1CommentsById",
     "parameters": [
       {
@@ -105,6 +149,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -115,6 +168,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -125,6 +187,15 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -134,6 +205,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
                 }
               ]
             }
@@ -145,7 +219,7 @@
     "x-write-scope": "project"
   },
   "patch": {
-    "description": "Edit a comment's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v1/comments/{id}/history reads it. The dashboard editor also sends blocks ([{id, from}], from in UTF-16 code units into the new body) and base_revision, the revision GET /api/v1/comments/{id}/blocks gave, so each block keeps its id; without them the ids follow the text. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. An edit that increases a margin record past 256 KiB or the entire document margin past 1 MiB returns 413 CAP_EXCEEDED. If base_revision is stale or blocks is absent, block IDs follow the text instead. blocks without base_revision returns 400 INVALID_COMMENT. At the current revision, a nonexistent or repeated block ID, an offset outside body or an offset out of order returns the same error and names the field. The successor is PATCH /api/v2/comments/{id}. It also returns 403 NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. This PATCH holds the edit to no revision: it writes over whatever the comment holds. PUT /api/v2/comments/{id}/body holds the edit to the body its editor read.",
+    "description": "Edit a comment's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v1/comments/{id}/history reads it. The dashboard editor also sends blocks ([{id, from}], from in UTF-16 code units into the new body) and base_revision, the revision GET /api/v1/comments/{id}/blocks gave, so each block keeps its id; without them the ids follow the text. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. An edit that increases a margin record past 256 KiB or the entire document margin past 1 MiB returns 413 CAP_EXCEEDED. If base_revision is stale or blocks is absent, block IDs follow the text instead. blocks without base_revision returns 400 INVALID_COMMENT. At the current revision, a nonexistent or repeated block ID, an offset outside body or an offset out of order returns the same error and names the field. The successor is PATCH /api/v2/comments/{id}. It also returns 403 NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. words_revision names the revision of the comment's words that the edit was made over. Where the comment has another one now, the PATCH returns 409 NODE_CHANGED and writes nothing. That answer gives the comment's address in node and the comment's words_revision now in current_words_revision. Without words_revision, the edit is written over whatever the comment holds. base_revision refuses no edit. The answer gives the new words_revision. PUT /api/v2/comments/{id}/body holds the edit to the body its editor read.",
     "operationId": "patchApiV1CommentsById",
     "parameters": [
       {
@@ -178,6 +252,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -188,10 +271,48 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/CommentWithTrees"
+              "$ref": "#/components/schemas/EditedComment"
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/WordsChangedBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
+                }
+              ]
             }
           }
         }

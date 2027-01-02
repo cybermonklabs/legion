@@ -100,8 +100,8 @@ const (
 // holderTransport is a holder's transport to the broker. It records each flight of the tokens it
 // tracks, counts every answer's status, delays each answer by delay once the broker has answered
 // it, holds the next answer an armed hold matches, and, where inject names a fault for a request,
-// answers that in the broker's place. A batch call's tokens are read from its JSON body, a scalar
-// introspection's from its form.
+// answers that in the broker's place. Batch request construction supplies its observation tokens;
+// scalar introspection's tokens are read from its form.
 type holderTransport struct {
 	base    http.RoundTripper
 	delay   atomic.Int64
@@ -115,26 +115,14 @@ type holderTransport struct {
 	status  map[int]int
 }
 
+// newHolderTransport is a holderTransport over the transport on which the verifiers of Dispatch
+// (brokerTokenVerifier in cmd/dispatch) and of the listener (cmd/listener/brokerauth.go) introspect:
+// they pass ciphertoken no HTTP client, so each uses ciphertoken.NewTransport. Proxy is nil here, so no
+// proxy setting of the run's environment is in the path, and nothing else is changed, so tenfold mode
+// measures what those consumers do.
 func newHolderTransport() *holderTransport {
-	base := http.DefaultTransport.(*http.Transport).Clone()
+	base := ciphertoken.NewTransport()
 	base.Proxy = nil
-	base.MaxIdleConnsPerHost = 1024
-	return newHolderTransportOver(base)
-}
-
-// newProductionTransport is a holderTransport over the transport the production consumers'
-// verifiers introspect on. Dispatch's brokerTokenVerifier (cmd/dispatch) and the listener's
-// (cmd/listener/brokerauth.go) pass ciphertoken no HTTP client, so it uses one of
-// introspectTimeout on http.DefaultTransport: 2 idle connections per host and 100 in all. The
-// base is a clone of that transport with Proxy nil, so no proxy setting of the run's environment
-// is in the path, and nothing else changed, so tenfold mode measures what those consumers do.
-func newProductionTransport() *holderTransport {
-	base := http.DefaultTransport.(*http.Transport).Clone()
-	base.Proxy = nil
-	return newHolderTransportOver(base)
-}
-
-func newHolderTransportOver(base *http.Transport) *holderTransport {
 	return &holderTransport{base: base, tracked: map[[32]byte]bool{}, status: map[int]int{}}
 }
 
@@ -157,8 +145,7 @@ type trip struct {
 	took time.Duration
 }
 
-// recentFlights is how many of a token's latest flights transportMeasure keeps: a token is
-// validated once every 8 s, so four reach back past the flight before its latest validation.
+// recentFlights retains the preceding refreshes of each token.
 const recentFlights = 4
 
 func newTransportMeasure() *transportMeasure {
@@ -248,6 +235,7 @@ type callTiming struct {
 	holdPassed    bool
 	sent, written time.Time
 	held          time.Duration
+	tokens        []string
 }
 
 type callTimingKey struct{}
@@ -302,8 +290,7 @@ func (h *holderTransport) statuses() map[int]int {
 	return maps.Clone(h.status)
 }
 
-// tokensOf reads the tokens a request carries, restoring its body.
-func tokensOf(r *http.Request) []string {
+func scalarTokens(r *http.Request) []string {
 	if r.Body == nil {
 		return nil
 	}
@@ -311,13 +298,6 @@ func tokensOf(r *http.Request) []string {
 	_ = r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	if err != nil {
-		return nil
-	}
-	if r.URL.Path == batchPath {
-		var read oauthwire.IntrospectionBatchRequest
-		if json.Unmarshal(body, &read) == nil {
-			return read.Tokens
-		}
 		return nil
 	}
 	form, err := url.ParseQuery(string(body))
@@ -328,8 +308,16 @@ func tokensOf(r *http.Request) []string {
 }
 
 func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	tokens := tokensOf(r)
 	timing, _ := r.Context().Value(callTimingKey{}).(*callTiming)
+	var tokens []string
+	if r.URL.Path == batchPath {
+		if timing == nil {
+			return nil, errors.New("batch request has no observation tokens")
+		}
+		tokens = timing.tokens
+	} else {
+		tokens = scalarTokens(r)
+	}
 	if m := h.measure; m != nil {
 		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: m.gotConn}))
 	}
@@ -462,10 +450,10 @@ func answersOf(path string, status int, body []byte, positions int) []*oauthwire
 // token, through transport, with each introspection bounded by window. Its address bucket is
 // wide, since a holder probing a revoked token every 100 ms introspects ten times a second.
 //
-// The window stands in for introspectTimeout through WaitArm: the verifier bounds each
-// introspection's context at 5 s otherwise, and the transport ends its delay when that context
-// ends and hands back the answer it held, so the exhausted row's answer delayed 9 s would arrive
-// at 5 s, inside its valid_for, and be admitted.
+// The window stands in for ciphertoken.IntrospectTimeout through WaitArm: the verifier bounds each
+// introspection's context at IntrospectTimeout otherwise, and the transport ends its delay when
+// that context ends and hands back the answer it held, so the exhausted row's answer delayed
+// exhaustedDelay would arrive at IntrospectTimeout, inside its valid_for, and be admitted.
 func newVerifier(base, accountToken string, transport *holderTransport, window time.Duration) (*ciphertoken.Verifier, error) {
 	return ciphertoken.New(ciphertoken.Options{
 		BrokerURL: base,
@@ -502,17 +490,21 @@ type decision struct {
 	why              string
 }
 
-// prober asks a holder to admit one credential every 100 ms and keeps each decision.
+// prober asks a holder to admit one credential every 100 ms and keeps each decision. After a refusal it
+// waits for afterRefusal, where that is set.
 type prober struct {
-	decide func(ctx context.Context) (bool, string)
-	mu     sync.Mutex
-	seen   []decision
+	decide       func(ctx context.Context) (bool, string)
+	afterRefusal time.Duration
+	mu           sync.Mutex
+	seen         []decision
 }
 
-// run probes every 100 ms until ctx ends.
+const probeEvery = 100 * time.Millisecond
+
+// run probes until ctx ends.
 func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 	defer done.Done()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(probeEvery)
 	defer ticker.Stop()
 	for {
 		started := time.Now()
@@ -523,6 +515,12 @@ func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 		p.mu.Lock()
 		p.seen = append(p.seen, decision{started: started, decided: time.Now(), admitted: admitted, why: why})
 		p.mu.Unlock()
+		if p.afterRefusal > 0 {
+			ticker.Reset(probeEvery)
+			if !admitted {
+				ticker.Reset(p.afterRefusal)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -685,19 +683,21 @@ func (b *renewer) hold(tokens []string) {
 // arrived at or after the deadline their token's previous answer had installed, with the largest
 // such lateness.
 type renewOutcome struct {
-	sent       time.Time
-	status     int
-	positions  int
-	live       int
-	err        error
-	roundTrip  time.Duration
-	held       time.Duration
-	deadline   time.Time
-	holdPoint  time.Time
-	holdPassed bool
-	arrived    time.Time
-	late       int
-	lateness   time.Duration
+	sent            time.Time
+	status          int
+	positions       int
+	live            int
+	err             error
+	roundTrip       time.Duration
+	beforeTransport time.Duration
+	afterBody       time.Duration
+	held            time.Duration
+	deadline        time.Time
+	holdPoint       time.Time
+	holdPassed      bool
+	arrived         time.Time
+	late            int
+	lateness        time.Duration
 }
 
 // renew makes one call and applies its answers. With holdBelow above 0 the call's answer is held,
@@ -722,7 +722,7 @@ func (b *renewer) renew(ctx context.Context, holdBelow time.Duration) renewOutco
 		out.err = err
 		return out
 	}
-	timing := &callTiming{}
+	timing := &callTiming{tokens: tokens}
 	if holdBelow > 0 && !out.deadline.IsZero() {
 		out.holdPoint = out.deadline.Add(-holdBelow)
 		timing.holdUntil = out.holdPoint
@@ -747,6 +747,7 @@ func (b *renewer) renew(ctx context.Context, holdBelow time.Duration) renewOutco
 	out.status = response.StatusCode
 	if !timing.sent.IsZero() {
 		out.roundTrip, out.held, out.holdPassed = timing.written.Sub(timing.sent), timing.held, timing.holdPassed
+		out.beforeTransport = timing.sent.Sub(sent)
 	}
 	var read oauthwire.IntrospectionBatch
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&read) != nil || len(read.Results) != len(tokens) {
@@ -755,6 +756,9 @@ func (b *renewer) renew(ctx context.Context, holdBelow time.Duration) renewOutco
 	}
 	arrived := time.Now()
 	out.arrived = arrived
+	if !timing.written.IsZero() {
+		out.afterBody = arrived.Sub(timing.written)
+	}
 	from := sent
 	if renewerValidity == "receipt" {
 		from = arrived

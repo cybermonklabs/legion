@@ -101,7 +101,6 @@
 ["TestAReadingThatPanicsNowAndThenWithReadingsBetweenLeavesTheTrimmerOn"]	300
 ["TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused"]	300
 ["TestARealRolesAgentIsAdmittedAndItsChildIsRefused"]	300
-["TestAReapingControllerShimsAdoptedOrphansAreNotSpared"]	300
 ["TestAReclaimableRootUnderALinkedElementIsSkippedAndTheRestAreSwept"]	300
 ["TestARecurringPeakAtSweepStartsRaisesNoEpisodeOnEveryCycle"]	300
 ["TestARefusalThatDoesNotChangeIsLoggedOnce"]	300
@@ -246,10 +245,7 @@
 ["TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval"]	300
 ["TestCheckTestPostgresRunsEveryStepAndStopsTheServer"]	300
 ["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300
-["TestControllerClassifierMarksNoAgent"]	300
 ["TestControllerDrainPIDOneHelper"]	300
-["TestControllerDrainRunningHeldPIDOneHelper"]	300
-["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerStartedSinceTheBandsLastReadingBeforeTheSleepingWorkers"]	300
@@ -261,7 +257,6 @@
 ["TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock"]	300
 ["TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill"]	300
 ["TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow"]	300
-["TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall"]	300
 ["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]	300
 ["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]	300
 ["TestControllerPodMemoryGuardLiveSandbox"]	300
@@ -277,7 +272,6 @@
 ["TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead"]	300
 ["TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings"]	300
 ["TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings"]	300
-["TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess"]	300
 ["TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree"]	300
 ["TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded"]	300
 ["TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn"]	300
@@ -421,22 +415,14 @@
 ["TestStartsAreIdempotentAndRefusedBeforeWriting"]	300
 ["TestStartsOf86And91RaiseNothingAndAThirdOf92RaisesARise"]	300
 ["TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry"]	300
-["TestTheAllHeadReadCountsACommitTheClonesGitFilesHide"]	300
-["TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange"]	300
-["TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest"]	300
-["TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames"]	300
-["TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames"]	300
-["TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames"]	300
 ["TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps"]	300
 ["TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess"]	300
 ["TestTheClockCheckKnowsAClockOfThisWatchmanFromAnEarlierOnes"]	300
-["TestTheContainedWorkspaceReadKeepsAnUnpublishedHead"]	300
 ["TestTheContainedWorkspaceReadLeavesOutTheMergedHeads"]	300
 ["TestTheContainersLogKeepsEveryLineWholeAcrossGenerations"]	300
 ["TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace"]	300
 ["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]	300
 ["TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace"]	300
-["TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"]	300
 ["TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits"]	300
 ["TestTheControllersLauncherInAMicroVMRunsTheGuestWatch"]	300
 ["TestTheControllersLauncherServesTheMetadataEndpoint"]	300
@@ -452,7 +438,6 @@
 ["TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry"]	300
 ["TestTheDerivationRefusesACloneThatIsASymlinkBeforeTheSweepStarts"]	300
 ["TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead"]	300
-["TestTheDrainsSignalsPassOverAProcessTheyMayNotSignal"]	300
 ["TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential"]	300
 ["TestTheEpisodeNumberFollowsTheVolumeAcrossTheMarks"]	300
 ["TestTheFirstPassKeepsALockAProcessHoldsOpen"]	300
@@ -475,7 +460,6 @@
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300
 ["TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy"]	300
 ["TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink"]	300
-["TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo"]	300
 ["TestTheLauncherReadsTheWorkspaceItRunsIn"]	300
 ["TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking"]	300
 ["TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory"]	300
@@ -569,7 +553,6 @@
 ["TestTheWalksBudgetCutsTheListingOfItsTargets"]	300
 ["TestTheWalksBudgetCutsTheListingOfOneChildBetweenItsBatches"]	300
 ["TestTheWalksBudgetCutsTheListingOfTheVolumeRootBetweenItsBatches"]	300
-["TestTheWalksFirstTwoChildrenAreTheOnesTheReclaimableRootsLieUnder"]	300
 ["TestTheWriterTokenIsInNoEnvironmentAndNoFileOfItsGeneration"]	300
 ["TestThreeFaultsInARowEndThePodsTrimmerForTheLifeOfTheProcess"]	300
 ["TestThreeReadingPanicsInARowSwitchTheTrimmerOffApartFromTheSweepRow"]	300

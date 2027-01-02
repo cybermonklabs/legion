@@ -11,11 +11,19 @@ import (
 )
 
 const (
-	ConfirmWait     = time.Minute
-	LadderWait      = 30 * time.Second
+	ConfirmWait = time.Minute
+	LadderWait  = 30 * time.Second
+	// SettleWait is the wait after a first UNKNOWN answer, while GitHub computes the merge state. It
+	// doubles with each further one, up to LadderWait.
+	SettleWait      = 4 * time.Second
 	ClaimWait       = 30 * time.Second
 	ClosedRetention = 60 * 24 * time.Hour
 	TopicKind       = "merge_state"
+
+	// UnresolvedWait is how long a topic that resolves to no installed repository waits before its
+	// next resolution, and a pull request of a repository without the App before its next read. Only
+	// an installation of the App on the repository can change either answer.
+	UnresolvedWait = 10 * time.Minute
 )
 
 const (
@@ -54,6 +62,10 @@ type Delivery struct {
 	Session string `json:"session"`
 }
 
+func (d Delivery) names(head, session string) bool {
+	return d.Event.Head == head && d.Session == session
+}
+
 type Record struct {
 	PullRequest
 	Base          string              `json:"base,omitempty"`
@@ -77,8 +89,17 @@ type Record struct {
 	Closed        bool                `json:"closed,omitempty"`
 	ClosedAt      int64               `json:"closed_at,omitempty"`
 	Merged        bool                `json:"merged,omitempty"`
+	// Incarnation is set once, when a scan makes a topic record. Discovery marks a topic record
+	// resolved, or makes it wait, only while it still holds the incarnation discovery listed: a
+	// topic record removed and made again starts its OwedSeq at 1 again, so only this tells the new
+	// one from the one whose catalog discovery read. A process that does not know the field drops it
+	// when it writes the record; discovery then looks the topic up once more, and with no incarnation
+	// on either side it compares OwedSeq alone, as before the field.
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
+// Answer is what GitHub answered for one pull request, or in Err why it answered nothing for this one
+// alone.
 type Answer struct {
 	PullRequest
 	State     string `json:"state"`
@@ -86,6 +107,7 @@ type Answer struct {
 	Base      string `json:"base"`
 	Mergeable string `json:"mergeable"`
 	Seq       uint64 `json:"seq"`
+	Err       error  `json:"-"`
 }
 
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_")
@@ -109,11 +131,17 @@ func RepositoryKeys(owner, repo string) string {
 
 const AllKeys = ">"
 
+const pullKeys, topicKeys = KeyPrefix + ".>", topicKeyPrefix + ".>"
+
 func IsKey(key string) bool {
 	return (strings.HasPrefix(key, KeyPrefix+".") || strings.HasPrefix(key, topicKeyPrefix+".")) && strings.HasSuffix(key, "."+keySuffix) && strings.Count(key, ".") == 4
 }
 
 func ms(t time.Time) int64 { return t.UnixMilli() }
+
+func unknownWait(answers int) time.Duration {
+	return min(SettleWait<<min(answers-1, 3), LadderWait)
+}
 
 func (r Record) Due(now time.Time) bool {
 	if r.Resolved || r.MovedTo != nil {
@@ -129,9 +157,30 @@ func (r Record) Due(now time.Time) bool {
 	return r.Owed || (r.First != nil && t >= r.First.At+ConfirmWait.Milliseconds())
 }
 
+func (r Record) dueAt(now time.Time) (time.Time, bool) {
+	if r.Resolved || r.MovedTo != nil || r.Closed || !r.Owed && r.First == nil {
+		return time.Time{}, false
+	}
+	at := max(ms(now), r.NextReadAt)
+	if r.Claim != nil {
+		at = max(at, r.Claim.Until)
+	}
+	if !r.Owed {
+		at = max(at, r.First.At+ConfirmWait.Milliseconds())
+	}
+	if r.InterestUntil != 0 && at >= r.InterestUntil {
+		return time.Time{}, false
+	}
+	if at == ms(now) {
+		return now, true
+	}
+	return time.UnixMilli(at), true
+}
+
 func (r *Record) Owe(base string) {
 	r.Owed = true
 	r.OwedSeq++
+	r.Unknown = 0
 	r.Closed = false
 	if base != "" {
 		r.Base = base
@@ -143,10 +192,14 @@ func (r *Record) Take(now time.Time) Claim {
 	return *r.Claim
 }
 
-func (r *Record) Fail(now time.Time) {
-	r.Claim = nil
-	r.NextReadAt = ms(now) + LadderWait.Milliseconds()
+// Fail ends the claim of a read that gave this record no answer, and the next one waits.
+func (r *Record) Fail(now time.Time, wait time.Duration) {
+	r.Claim, r.Unknown = nil, 0
+	r.NextReadAt = ms(now.Add(wait))
 }
+
+// GiveBack ends a claim whose query told nothing of the record, which stays due.
+func (r *Record) GiveBack() { r.Claim = nil }
 
 func (r Record) told(head string) bool { return slices.Contains(r.Told, head) }
 
@@ -177,7 +230,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	}
 	if a.Mergeable != Mergeable && a.Mergeable != Conflicting {
 		r.Unknown++
-		r.NextReadAt = t + LadderWait.Milliseconds()
+		r.NextReadAt = ms(now.Add(unknownWait(r.Unknown)))
 		return false
 	}
 	r.Owed, r.NextReadAt, r.Unknown = false, 0, 0
@@ -219,14 +272,11 @@ func (r Record) prunable(now time.Time) bool {
 		(r.Claim == nil || r.Claim.Until <= t)
 }
 
-func (r *Record) Published(head string, sessions []string) bool {
+func (r *Record) Published(head string) bool {
 	if r.Pending == nil || r.Pending.Head != head {
 		return false
 	}
 	r.Pending = nil
-	for _, session := range sessions {
-		r.recordDelivery(head, session)
-	}
 	return true
 }
 
@@ -234,13 +284,15 @@ func (r *Record) queue(e Event, session string) bool {
 	if r.MovedTo != nil || slices.Contains(r.Delivered[e.Head], session) {
 		return false
 	}
-	for _, delivery := range r.Queued {
-		if delivery.Event.Head == e.Head && delivery.Session == session {
-			return false
-		}
+	if r.queues(e.Head, session) {
+		return false
 	}
 	r.Queued = append(r.Queued, Delivery{Event: e, Session: session})
 	return true
+}
+
+func (r *Record) queues(head, session string) bool {
+	return slices.ContainsFunc(r.Queued, func(d Delivery) bool { return d.names(head, session) })
 }
 
 func (r *Record) recordDelivery(head, session string) {
@@ -253,7 +305,7 @@ func (r *Record) recordDelivery(head, session string) {
 	if r.Standing != nil && r.Standing.Head == head && !slices.Contains(r.Reached, session) {
 		r.Reached = append(r.Reached, session)
 	}
-	r.Queued = slices.DeleteFunc(r.Queued, func(d Delivery) bool { return d.Event.Head == head && d.Session == session })
+	r.Queued = slices.DeleteFunc(r.Queued, func(d Delivery) bool { return d.names(head, session) })
 }
 
 func (r Record) CopyOwed(sessions []string) []string {

@@ -151,7 +151,8 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	strangerToken := accountToken(t, cluster, clusterKey, otherAccount)
 
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	addr := broker.Addr
 	live := newLiveBroker(addr, key)
 
@@ -222,7 +223,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
 		renewalDB := storetest.URL(t)
-		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds)})
+		renewalBroker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds), giveUp)})
 		renewalBroker.Await(t, "token exchange")
 		renewal := newLiveBroker(renewalBroker.Addr, key)
 		podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, "pod-uid-renewal")
@@ -370,7 +371,8 @@ func TestAPodWritesOnlyUnderASessionRegisteredForIt(t *testing.T) {
 	github.PublishKey(t, "github-key")
 	key := proofKey(t)
 
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
@@ -435,9 +437,10 @@ type pairedRegistrar struct {
 
 func startPairedRegistrar(t *testing.T, databaseURL string, cluster, github *oidctest.Issuer, clusterKey *oidctest.Key, env ...string) pairedRegistrar {
 	t.Helper()
-	broker := startBroker(t, brokerOptions{Env: append(append(pairedExchangeEnv(t, databaseURL, cluster, github),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(append(pairedExchangeEnv(t, databaseURL, cluster, github),
 		"BROKER_SERVICES="+registrarService+"="+podAccount+" "+registrarService+"="+pairedPodAccount,
-		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount), env...)})
+		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount, giveUp), env...)})
 	broker.AwaitRecord(t, "session account pairs", map[string]any{"state": "on"})
 	pods := podBroker{t: t, base: "http://" + broker.Addr, issuer: cluster, key: clusterKey, audience: enrolmentAudience}
 	return pairedRegistrar{broker: broker, db: connectToBroker(t, databaseURL), pods: pods, launcher: pods.logIn(registrarService, registrarAccount)}
@@ -450,7 +453,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 	db := connectToBroker(t, databaseURL)
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	key := proofKey(t)
 	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 	podUIDs := map[string]string{podAccount: "pod-uid-old", pairedPodAccount: "pod-uid-moved", listedAccount: "pod-uid-unpaired"}
@@ -465,7 +468,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	}
 
 	t.Log("--- a broker started without the pair: the old account's pod claims the name")
-	unpaired := startBroker(t, brokerOptions{Binary: binary, Env: pairedExchangeEnv(t, databaseURL, cluster, github)})
+	unpaired := startBroker(t, brokerOptions{Binary: binary, Env: append(pairedExchangeEnv(t, databaseURL, cluster, github), giveUp)})
 	unpaired.AwaitRecord(t, "session account pairs", map[string]any{"state": "off"})
 	before := newLiveBroker(unpaired.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
@@ -486,7 +489,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 
 	t.Log("--- a broker started with the pair on the same database: the moved account's pod takes the name")
 	paired := startBroker(t, brokerOptions{Binary: binary, Env: append(pairedExchangeEnv(t, databaseURL, cluster, github),
-		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount)})
+		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount, giveUp)})
 	paired.AwaitRecord(t, "session account pairs", map[string]any{"state": "on"})
 	after := newLiveBroker(paired.Addr, key)
 	status, body := trade(after, pairedPodAccount)
@@ -598,7 +601,8 @@ func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) 
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	form := exchangeForm(mintPodToken(t, cluster, clusterKey, readerAccount, exchangeAudience, readerPodUID), "")
@@ -617,7 +621,7 @@ func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) 
 			t.Fatal("the exchange minted no access token, so there is nothing to read back")
 		}
 		answer := live.introspected(t, token, apiToken)
-		want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: readerSession, Service: readerService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: readerSession, Service: readerService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: a read entry's token holds the scope read and the project scope none, names its service and the session it fixes, and names no person and no project", answer, want)
 		}
@@ -636,7 +640,8 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
@@ -669,7 +674,7 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 				t.Fatalf("the narrowed answers hold no answer for %s", c.kind)
 			}
 			want.AsOf = c.cut
-			want.ValidFor = answer.ValidFor
+			want.ValidFor, want.Authority = answer.ValidFor, answer.Authority
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("introspection answered %+v, want %+v", answer, want)
 			}
@@ -695,9 +700,10 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 		"BROKER_K8S_OIDC_ISSUER="+jobIssuer+"="+cluster.URL(),
-		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession+"="+jobIssuer)})
+		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession+"="+jobIssuer, giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	var token string
@@ -715,7 +721,7 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 			t.Fatal("the exchange minted no access token, so there is nothing to read back")
 		}
 		answer := live.introspected(t, token, apiToken)
-		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: jobSession, Service: jobAccount, ProjectScope: oauthwire.ProjectScopePublic, Projects: []string{"PRIVA"}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: jobSession, Service: jobAccount, ProjectScope: oauthwire.ProjectScopePublic, Projects: []string{"PRIVA"}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: a job's token names its account as its service, the project scope public and the private projects its entry lists, and no person and no scope", answer, want)
 		}
@@ -739,10 +745,10 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 		"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+project+"="+person+" "+listedAccount+"=OTHER=mallory@example.com "+
-			personlessAccount+"==="+personlessSession)})
+			personlessAccount+"==="+personlessSession, giveUp)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 3})
 	live := newLiveBroker(broker.Addr, key)
 	form := exchangeForm(mintPodToken(t, cluster, clusterKey, personlessAccount, exchangeAudience, personlessPodUID), "")
@@ -761,12 +767,12 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 			t.Fatal("the exchange minted no access token, so there is nothing to read back")
 		}
 		answer := live.introspected(t, token, apiToken)
-		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: an entry naming no person mints a named token that names the account as its service and the session it fixes, and names no person, no project and no scope", answer, want)
 		}
 		caller, err := ciphertoken.SessionCaller(answer)
-		wantCaller := ciphertoken.Caller{Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed}
+		wantCaller := ciphertoken.Caller{Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, Authority: caller.Authority}
 		if err != nil || !reflect.DeepEqual(caller, wantCaller) {
 			t.Errorf("the shared verifier rule read the broker's answer as %+v, %v; want %+v: every resource server must admit the token the broker mints for an entry naming no person", caller, err, wantCaller)
 		}
@@ -783,7 +789,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 		if !ok {
 			t.Fatal("the narrowed answers hold no answer for pod-entry-no-person")
 		}
-		want.ValidFor = answer.ValidFor
+		want.ValidFor, want.Authority = answer.ValidFor, answer.Authority
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want the golden answer %+v: the read trade keeps the account as its service and the session, narrows the project scope to read-named and holds read alone", answer, want)
 		}
@@ -800,7 +806,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 	})
 
 	t.Run("an entry naming a project and no person refuses the start", func(t *testing.T) {
-		out := runRefusedBroker(t, binary, append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		out := runRefusedBroker(t, buildBroker(t), append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 			"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+project+"="+person+" "+listedAccount+"=OTHER=mallory@example.com "+
 				personlessAccount+"="+project+"=")...)
 		if !strings.Contains(out, "names no person only when it names no project either") {
@@ -861,7 +867,8 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	status, body := live.exchange(t, runForm(mintRunToken(t, github, githubKey, releaseWorkflow, "refs/heads/main", "7"), "ci-release"))
@@ -870,7 +877,7 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 		t.Fatalf("the exchange of a run of %s = %d %v, want 200 with an access token", releaseWorkflow, status, body)
 	}
 	answer := live.introspected(t, token, apiToken)
-	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person, ProjectScope: "named", Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person, ProjectScope: "named", Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("introspection answered %+v (run %+v), want %+v: an exact workflow entry's token writes its named project, holds no scope and carries no run", answer, answer.CI, want)
 	}
@@ -891,7 +898,8 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 
-	broker := startBroker(t, brokerOptions{Env: googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds), giveUp)})
 	live := newLiveBroker(broker.Addr, key)
 	poolLive := newLiveBroker(broker.Addr, poolKey)
 
@@ -1301,9 +1309,10 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	github.PublishKey(t, "github-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	dispatch := projectAccessStandIn(t)
+	binary, giveUp := brokerGivingUp(t)
 	broker := startBroker(t, brokerOptions{
-		Binary: buildBrokerWithTestTimeUnit(t),
-		Env:    append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"),
+		Binary: binary,
+		Env:    append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", giveUp),
 	})
 	broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 	trade := func(t *testing.T, who, host, session, projects string) (*liveBroker, int, map[string]any) {
@@ -1392,7 +1401,8 @@ func TestTheProjectsClaimSurvivesTheStore(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t))})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t)), giveUp)})
 	broker.Await(t, "project access check")
 	const session = "carol-store-1"
 	live, access := devBoxSession(t, broker.Addr, apiToken, privateOwner, "example-host-carol-store")
@@ -1461,7 +1471,8 @@ func TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson(t *testing.T) {
 			}, map[string]string{person: projectaccess.MemberFull})
 			env := append(projectAccessEnv(t, databaseURL, cluster, github, dispatch),
 				"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+privateProject+"="+person)
-			broker := startBroker(t, brokerOptions{Env: env})
+			binary, giveUp := brokerGivingUp(t)
+			broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 			broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 			live := newLiveBroker(broker.Addr, proofKey(t))
 			apiToken := accountToken(t, cluster, clusterKey, apiAccount)
@@ -1519,7 +1530,8 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		"BROKER_EXCHANGE_ISSUE_CREATE_PODS="+podAccount+"="+controllerPod,
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount,
 	)
-	broker := startBroker(t, brokerOptions{Env: env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 1})
 	live := newLiveBroker(broker.Addr, key)
 
@@ -1548,7 +1560,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 			register(t, controllerPod, step.uid, step.session, jkt)
 			answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, step.uid, step.session)), apiToken)
 			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: step.session, Person: person,
-				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("%s: introspection answered %+v, want %+v", step.name, answer, want)
 			}
@@ -1559,7 +1571,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		register(t, controllerPod, "pod-uid-ctrl-3", replacementSess, jkt)
 		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerPod, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
-			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("read-narrowed introspection answered %+v, want %+v", answer, want)
 		}
@@ -1569,7 +1581,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		register(t, issuePod, "pod-uid-worker-1", workerSession, jkt)
 		answer := live.introspected(t, live.exchanged(t, trade(t, issuePod, "pod-uid-worker-1", workerSession)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: workerSession, Person: person,
-			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("issue pod introspection answered %+v, want %+v: no scope", answer, want)
 		}
@@ -1580,7 +1592,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		register(t, controllerPod, uid, session, "")
 		answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, uid, session)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: session, Person: person,
-			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("unbound controller introspection answered %+v, want %+v: no scope", answer, want)
 		}
@@ -1604,6 +1616,10 @@ func googleExchangeEnv(t *testing.T, databaseURL string, cluster, github, google
 
 func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account, audience string, verified any, cloudProject, instance string) string {
 	t.Helper()
+	return google.Mint(t, key, machineClaims(google, account, audience, verified, cloudProject, instance))
+}
+
+func machineClaims(google *oidctest.Issuer, account, audience string, verified any, cloudProject, instance string) map[string]any {
 	claims := google.Claims(account, audience)
 	claims["email"] = account
 	claims["email_verified"] = verified
@@ -1615,7 +1631,7 @@ func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, 
 			"instance_id":   "1234567890",
 		}}
 	}
-	return google.Mint(t, key, claims)
+	return claims
 }
 
 func machineForm(subjectToken, session string) url.Values {

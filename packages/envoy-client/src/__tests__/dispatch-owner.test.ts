@@ -9,7 +9,7 @@ test("a block of an issue's spec names the block, decoded, and the document it i
     kind: "block",
     id: "spec",
     block: "décision:1",
-    document: "dispatch://CORE-1/spec",
+    holder: "dispatch://CORE-1/spec",
   });
 });
 
@@ -20,7 +20,7 @@ test("a block of an issue's document and of a project's document", () => {
     kind: "block",
     id: "notes-md",
     block: "ship_it",
-    document: "dispatch://CORE-1/artifact/notes-md",
+    holder: "dispatch://CORE-1/artifact/notes-md",
   });
   expect(parseDispatchRef("dispatch://CORE/artifact/handbook-md#b-x")).toEqual({
     owner: { kind: "project", project: "CORE" },
@@ -28,7 +28,7 @@ test("a block of an issue's document and of a project's document", () => {
     id: "handbook-md",
     artifact: "handbook-md",
     block: "x",
-    document: "dispatch://CORE/artifact/handbook-md",
+    holder: "dispatch://CORE/artifact/handbook-md",
   });
 });
 
@@ -38,7 +38,7 @@ test("a block pinned to a version of its document carries the pin; an encoded @ 
     kind: "block",
     id: "spec",
     block: "ship-it",
-    document: "dispatch://CORE-1/spec",
+    holder: "dispatch://CORE-1/spec",
     pin: "2",
   });
   expect(parseDispatchRef("dispatch://CORE/artifact/handbook-md#b-d%C3%A9cision%3A1@v12")).toEqual({
@@ -47,7 +47,7 @@ test("a block pinned to a version of its document carries the pin; an encoded @ 
     id: "handbook-md",
     artifact: "handbook-md",
     block: "décision:1",
-    document: "dispatch://CORE/artifact/handbook-md",
+    holder: "dispatch://CORE/artifact/handbook-md",
     pin: "12",
   });
   expect(parseDispatchRef("dispatch://CORE-1/spec#b-it%40v2")).toEqual({
@@ -55,7 +55,7 @@ test("a block pinned to a version of its document carries the pin; an encoded @ 
     kind: "block",
     id: "spec",
     block: "it@v2",
-    document: "dispatch://CORE-1/spec",
+    holder: "dispatch://CORE-1/spec",
   });
 });
 
@@ -113,6 +113,7 @@ test("a block of a comment or a message names the block and the item it is in", 
     kind: "block",
     id: comment,
     block: "b2",
+    holder: `dispatch://CORE-1/comment/${comment}`,
     item: { kind: "comment", id: comment },
   };
   expect(parseDispatchRef(`dispatch://CORE-1/comment/${comment}#b-b2`)).toEqual(commentBlock);
@@ -125,6 +126,7 @@ test("a block of a comment or a message names the block and the item it is in", 
     kind: "block",
     id: message,
     block: "b2",
+    holder: `dispatch://CORE-1/message/${message}`,
     item: { kind: "message", id: message },
   });
   const projectBlock: ParsedDispatchRef = {
@@ -133,6 +135,7 @@ test("a block of a comment or a message names the block and the item it is in", 
     id: comment,
     artifact: "handbook-md",
     block: "b2",
+    holder: `dispatch://CORE/artifact/handbook-md/comment/${comment}`,
     item: { kind: "comment", id: comment },
   };
   const projectReference = `dispatch://CORE/artifact/handbook-md/comment/${comment}#b-b2`;
@@ -155,6 +158,7 @@ test("a part of an ask names the part and the ask it is in", () => {
     kind: "block",
     id: ask,
     block: "b3",
+    holder: `dispatch://CORE-1/ask/${ask}`,
     item: { kind: "ask", id: ask },
   };
   expect(parseDispatchRef(`dispatch://CORE-1/ask/${ask}#b-b3`)).toEqual(askBlock);
@@ -168,12 +172,62 @@ test("a part of an ask names the part and the ask it is in", () => {
     id: ask,
     artifact: "handbook-md",
     block: "b3",
+    holder: `dispatch://CORE/artifact/handbook-md/ask/${ask}`,
     item: { kind: "ask", id: ask },
   });
   const server = "http://dispatch.test";
   expect(dispatchRefFromUrl(`${server}/issues/CORE-1/asks/${ask}#b-b3`, server)).toBe(
     `dispatch://CORE-1/ask/${ask}#b-b3`
   );
+});
+
+test("a document's name can hold # before the block it names", () => {
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const owner = { kind: "project", project: "CORE" } as const;
+  for (const name of ["C# notes.md", "a#b#c.md"]) {
+    const document = `dispatch://CORE/artifact/${name}`;
+    expect(parseDispatchRef(`${document}#b-goal`)).toEqual({
+      owner,
+      kind: "block",
+      id: name,
+      artifact: name,
+      block: "goal",
+      holder: document,
+    });
+    for (const kind of ["ask", "comment"] as const) {
+      expect(parseDispatchRef(`${document}/${kind}/${comment}#b-b2@v3`)).toEqual({
+        owner,
+        kind: "block",
+        id: comment,
+        artifact: name,
+        block: "b2",
+        holder: `${document}/${kind}/${comment}`,
+        pin: "3",
+        item: { kind, id: comment },
+      });
+    }
+  }
+});
+
+test("a comment on a document whose name holds #b- is read as a block of the shorter name", () => {
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const holder = "dispatch://CORE/artifact/C# notes";
+  expect(parseDispatchRef(`${holder}#b-1.md/comment/${comment}`)).toEqual({
+    owner: { kind: "project", project: "CORE" },
+    kind: "block",
+    id: "C# notes",
+    artifact: "C# notes",
+    block: `1.md/comment/${comment}`,
+    holder,
+  });
+});
+
+test("a block id that holds #b- as written is read whole", () => {
+  expect(parseDispatchRef("dispatch://CORE-1/spec#b-a#b-c")).toMatchObject({
+    kind: "block",
+    id: "spec",
+    block: "a#b-c",
+  });
 });
 
 test.each([
@@ -189,7 +243,7 @@ test.each([
     kind: "block",
     id: slug,
     block: "é",
-    document,
+    holder: document,
     ...project,
   });
 });
@@ -202,7 +256,7 @@ test("a block id of any length parses, pinned or not, from its reference and its
     kind: "block",
     id: "spec",
     block: id,
-    document: "dispatch://CORE-1/spec",
+    holder: "dispatch://CORE-1/spec",
   };
   expect(parseDispatchRef(reference)).toEqual(block);
   expect(parseDispatchRef(`${reference}@v2`)).toEqual({ ...block, pin: "2" });

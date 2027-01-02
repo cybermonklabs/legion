@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 )
@@ -33,34 +36,50 @@ const (
 	testPGFloorVariable = "LEGION_TESTPG_FLOOR_BYTES"
 )
 
-var testPGServedDSN = TestPGDSN
+const testPGInterval = 15 * time.Second
 
-var testPGInterval = 15 * time.Second
+type testPGConfig struct {
+	program, dsn    string
+	interval, bound time.Duration
+	space           func(dir string) (free, size uint64, err error)
+	env             []string
+	clock           clock.Clock
+}
+
+func (c testPGConfig) withDefaults() testPGConfig {
+	c.program, c.dsn = cmp.Or(c.program, testPGProgram), cmp.Or(c.dsn, TestPGDSN)
+	c.interval = cmp.Or(c.interval, testPGInterval)
+	c.bound = cmp.Or(c.bound, testPGBound)
+	if c.space == nil {
+		c.space = testPGDiskSpace
+	}
+	if c.clock == nil {
+		c.clock = clock.Real()
+	}
+	return c
+}
 
 func testPGDir(rolesDir string) string { return filepath.Join(rolesDir, TestPGDirName) }
 
 func testPGLog(rolesDir string) string { return filepath.Join(testPGDir(rolesDir), testPGLogName) }
 
-func testPGEnv(env []string, serves bool) []string {
+func testPGEnv(env []string, serves bool, fixedRoot string) []string {
 	if !serves {
 		return shimwire.WithoutEnv(env, TestPGVariable, TestPGLogVariable)
 	}
 	return mergeEnv(env, []string{
 		TestPGVariable + "=" + TestPGDSN,
-		TestPGLogVariable + "=" + filepath.Join(roleFixedRoot, RoleTestPGLog),
+		TestPGLogVariable + "=" + filepath.Join(fixedRoot, RoleTestPGLog),
 	})
 }
 
 func serveTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) <-chan struct{} {
-	interval := testPGInterval
-	space := testPGDiskSpace
-	resetBound := testPGResetBound
 	if err := makeTestPGLog(cfg.RolesDir); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 	tick := func() { ensureTestPG(ctx, cfg, log, guard) }
 	if cfg.TestPostgresDisk {
-		tick = func() { checkTestPGDisk(ctx, cfg, log, guard, space, resetBound) }
+		tick = func() { checkTestPGDisk(ctx, cfg, log, guard) }
 	}
 	ensureTestPG(ctx, cfg, log, guard)
 	done := make(chan struct{})
@@ -69,7 +88,7 @@ func serveTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard)
 		if cfg.TestPostgresDisk {
 			tick()
 		}
-		ticker := time.NewTicker(interval)
+		ticker := time.NewTicker(cfg.testPG.withDefaults().interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -84,16 +103,16 @@ func serveTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard)
 }
 
 func ensureTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) {
-	if err := runTestPG(ctx, cfg, log, guard, ensureRun()); err != nil {
+	if err := runTestPG(ctx, cfg, log, guard, ensureRun(cfg)); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 }
 
 const testPGResetFloor = 2 << 30
 
-var testPGResetBound = 5 * time.Minute
+const testPGResetBound = 5 * time.Minute
 
-var testPGDiskSpace = func(dir string) (free, size uint64, err error) {
+func testPGDiskSpace(dir string) (free, size uint64, err error) {
 	reading, err := volumestat.Read(dir)
 	if err != nil {
 		return 0, 0, err
@@ -101,7 +120,8 @@ var testPGDiskSpace = func(dir string) (free, size uint64, err error) {
 	return reading.AvailableBytes, reading.SizeBytes, nil
 }
 
-func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, space func(dir string) (free, size uint64, err error), resetBound time.Duration) {
+func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) {
+	pg := cfg.testPG.withDefaults()
 	dir := testPGDir(cfg.RolesDir)
 	aside := filepath.Join(dir, testPGSetAsideName)
 	if _, err := os.Lstat(aside); err == nil {
@@ -113,7 +133,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		log.linef("launcher: test database: read %s, where a reset moves the old cluster aside: %v", aside, err)
 	}
-	free, size, err := space(dir)
+	free, size, err := pg.space(dir)
 	if err != nil {
 		log.linef("launcher: test database: read the bytes free on the cluster's disk at %s, so this check runs ensure alone: %v", dir, err)
 		ensureTestPG(ctx, cfg, log, guard)
@@ -123,7 +143,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 		ensureTestPG(ctx, cfg, log, guard)
 		return
 	}
-	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size, resetBound)); err != nil {
+	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size)); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 }
@@ -139,7 +159,7 @@ func makeTestPGLog(rolesDir string) error {
 	return file.Close()
 }
 
-var testPGBound = 60 * time.Second
+const testPGBound = 60 * time.Second
 
 type testPGRun struct {
 	command string
@@ -148,12 +168,14 @@ type testPGRun struct {
 	group   bool
 }
 
-func ensureRun() testPGRun { return testPGRun{command: "ensure", bound: testPGBound} }
+func ensureRun(cfg Config) testPGRun {
+	return testPGRun{command: "ensure", bound: cfg.testPG.withDefaults().bound}
+}
 
-func resetRun(free, size uint64, bound time.Duration) testPGRun {
+func resetRun(free, size uint64) testPGRun {
 	return testPGRun{
 		command: "reset",
-		bound:   bound,
+		bound:   testPGResetBound,
 		env: []string{
 			testPGFreeVariable + "=" + strconv.FormatUint(free, 10),
 			testPGSizeVariable + "=" + strconv.FormatUint(size, 10),
@@ -174,29 +196,44 @@ func killGroupAtBound(cmd *exec.Cmd) {
 	}
 }
 
+type testPGTimeout struct {
+	command string
+	bound   time.Duration
+}
+
+func (e *testPGTimeout) Error() string {
+	return fmt.Sprintf("%s %s did not finish within %s", testPGProgram, e.command, e.bound)
+}
+
 func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, run testPGRun) error {
-	bounded, cancel := context.WithTimeout(ctx, run.bound)
+	pg := cfg.testPG.withDefaults()
+	bounded, cancel := pg.clock.WithTimeout(ctx, run.bound)
 	defer cancel()
 	out, _ := log.writers(testPGProgram)
-	cmd := exec.CommandContext(bounded, testPGProgram, run.command)
-	cmd.WaitDelay = time.Second
-	if run.group {
-		killGroupAtBound(cmd)
+	build := func() *exec.Cmd {
+		cmd := exec.CommandContext(bounded, pg.program, run.command)
+		cmd.WaitDelay = time.Second
+		if run.group {
+			killGroupAtBound(cmd)
+		}
+		cmd.Env = append(append(append(os.Environ(), pg.env...),
+			TestPGVariable+"="+pg.dsn,
+			testPGDirVariable+"="+testPGDir(cfg.RolesDir),
+			testPGLogVariable+"="+testPGLog(cfg.RolesDir),
+		), run.env...)
+		cmd.Stdout, cmd.Stderr = out, out
+		return cmd
 	}
-	cmd.Env = append(append(os.Environ(),
-		TestPGVariable+"="+testPGServedDSN,
-		testPGDirVariable+"="+testPGDir(cfg.RolesDir),
-		testPGLogVariable+"="+testPGLog(cfg.RolesDir),
-	), run.env...)
-	cmd.Stdout, cmd.Stderr = out, out
-	pid, err := guard.start(cmd)
+	cmd, done, err := procgroup.StartFresh(build, guard.starter(), func(err error) {
+		log.linef("launcher: test database: start %s %s: %v", testPGProgram, run.command, err)
+	})
 	if err != nil {
 		return fmt.Errorf("start %s %s: %w", testPGProgram, run.command, err)
 	}
-	defer guard.done(pid)
+	defer done()
 	if err := cmd.Wait(); err != nil {
 		if bounded.Err() != nil && ctx.Err() == nil {
-			return fmt.Errorf("%s %s did not finish within %s", testPGProgram, run.command, run.bound)
+			return &testPGTimeout{command: run.command, bound: run.bound}
 		}
 		return fmt.Errorf("%s %s: %w", testPGProgram, run.command, err)
 	}

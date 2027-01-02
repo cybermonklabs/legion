@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { IssueSteps, StepRecord } from "../../api/types";
+import type { IssueSteps, StepRecord } from "@legion/contracts";
 import planBeforeAnyRun from "./fixtures/plan-before-any-run.json";
 import { taskNeedsLine } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
@@ -15,7 +15,7 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
         needs: null,
         steps: [
           defaultRuns.implement1,
-          defaultRuns.review1,
+          { ...defaultRuns.review1, session: "omp:review-original" },
           defaultRuns.implement2,
           record({ id: "retro-1", kind: "retro", step: 0, type: "" }),
           defaultRuns.merge1,
@@ -49,6 +49,7 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
     answered: "unknown",
     attempt: 1,
     commits: null,
+    conversationAvailable: false,
     ended: "2026-11-16T10:30:00Z",
     fixOf: null,
     id: "review-1",
@@ -56,6 +57,7 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
     model: "openai/gpt-6.1-sol",
     returnedTo: "step 2",
     role: "reviewer",
+    session: "omp:review-original",
     setModel: "",
     started: "2026-11-16T10:00:00Z",
     state: "failed",

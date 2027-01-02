@@ -1,0 +1,14 @@
+# nats-live-needed-answer-silent: FANOUT imports no stream info of the presence bucket, so a fan-out client's info request on that bucket crosses no import and goes unanswered.
+# package: ./infra/core/
+# must fail: TestTheReviewedFanoutGrantReadsItsBuckets/reviewed-grant
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -386,7 +386,7 @@
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 	}
+ 	for _, entry := range natsgrant.Fanout().Publish {
+-		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") {
++		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") && entry != jsAPI+"STREAM.INFO."+kvStream+native.PresenceBucket {
+ 			b.service(holder(stream), FanoutAccount, entry, Response{})
+ 		}
+ 	}

@@ -3,6 +3,13 @@
   "day": "2026-12-22",
   "read_at": "2026-12-23T00:10:00Z",
   "main_ref": "origin/main",
+  "target": {
+    "branch": "main",
+    "ruleset_id": 12331919,
+    "merge_bot_app_id": 5341240,
+    "merge_bot_check": "merge-bot",
+    "bot": { "login": "legion-implementer[bot]", "id": 343353655 }
+  },
   "journal": [],
   "main": [
     {
@@ -56,6 +63,7 @@
     }
   ],
   "open_pulls": [],
+  "closed_pulls": [],
   "checks": {},
   "ruleset": {
     "id": 12331919,
@@ -64,7 +72,7 @@
       {
         "actor_id": 5,
         "actor_type": "RepositoryRole",
-        "bypass_mode": "pull_request"
+        "bypass_mode": "always"
       }
     ],
     "rules": [

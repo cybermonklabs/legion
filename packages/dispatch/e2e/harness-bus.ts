@@ -12,6 +12,7 @@ import {
   startRefusal,
   watchOutput,
 } from "./local-instance-support";
+import { tearDown } from "./teardown-errors";
 
 const execFileAsync = promisify(execFile);
 
@@ -55,9 +56,24 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
   mkdirSync(builtDir, { recursive: true });
   const binary = join(builtDir, "natsd");
   try {
+    const { stdout: stamp } = await execFileAsync(
+      join(envoyDir, "scripts", "nats-server-stamp.sh"),
+      [],
+      {
+        signal,
+      }
+    );
     await execFileAsync(
       "flock",
-      [join(builtDir, ".build.lock"), "go", "build", "-o", binary, "./internal/testnats/cmd/natsd"],
+      [
+        join(builtDir, ".build.lock"),
+        "go",
+        "build",
+        ...stamp.trim().split("\n"),
+        "-o",
+        binary,
+        "./internal/testnats/cmd/natsd",
+      ],
       { cwd: envoyDir, env, maxBuffer: 16 * 1024 * 1024, signal }
     );
   } catch (error) {
@@ -86,6 +102,7 @@ export function stackBus(options: {
       const stackDir = join(options.dir, `worker-${index}`);
       const store = join(stackDir, "nats-store");
       mkdirSync(store, { recursive: true });
+      if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
       const what = `stack ${index}'s bus (${natsd})`;
       const supervisor = new Supervisor();
       const interrupt = () => supervisor.interrupt();
@@ -93,12 +110,20 @@ export function stackBus(options: {
       if (signal?.aborted === true) interrupt();
       const running = supervisor.startPiped(
         "natsd",
-        [natsd, "-envoy-stream", "-private-projects", "-p", "-1", "-store_dir", store],
+        [
+          natsd,
+          "-envoy-stream",
+          "-clickhouse-durable",
+          "-private-projects",
+          "-p",
+          "-1",
+          "-store_dir",
+          store,
+        ],
         stackDir,
         process.env
       );
       const log = logDir === undefined ? undefined : join(logDir, "natsd.log");
-      if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
       let clientAddress: string | undefined;
       let ready = false;
       const output = watchOutput(running, log, (line) => {
@@ -129,8 +154,11 @@ export function stackBus(options: {
         }
         return { stop, url: `nats://${address}` };
       } catch (error) {
-        await stop();
-        throw error;
+        return await tearDown(
+          { error },
+          [[`the stop of ${what}, which did not start`, stop]],
+          what
+        );
       } finally {
         signal?.removeEventListener("abort", interrupt);
       }

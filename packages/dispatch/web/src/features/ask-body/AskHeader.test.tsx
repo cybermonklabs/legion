@@ -1,17 +1,17 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
-import type { Ask } from "../../api/types";
-import { AskBlockCard } from "../doc/AskBlockCard";
+import { relativeTimeLabel } from "../../components/list/relative-time";
+import { TextAskBlockCard } from "../doc/TextAskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
-import { relativeTimeLabel } from "../refs/relative-time";
+import { AskAsker } from "./AskAsker";
 import { AskCompletionCard } from "./AskCompletionCard";
-import { AskHeader, askStateLabel } from "./AskHeader";
+import { askStateLabel, CardAskHeader } from "./AskHeader";
 
 const listAgents = spyOn(api, "listAgents");
 const getAsk = spyOn(api, "getAsk");
@@ -115,7 +115,15 @@ test("the card says when it was asked in one time, short under 32rem of body and
   const at = new Date(ask.created_at);
   const now = at.getTime() + 23 * 60 * 60_000;
   const nowSpy = spyOn(Date, "now").mockReturnValue(now);
-  const card = renderCard(<AskHeader ask={ask} place="card" />);
+  const card = renderCard(
+    <CardAskHeader
+      Asker={AskAsker}
+      agentNames="live"
+      ask={ask}
+      owner={undefined}
+      thread={undefined}
+    />
+  );
   const record = renderCard(
     <AskCompletionCard artifactSlug={undefined} ask={answeredAsk} edits={[]} />
   );
@@ -153,7 +161,7 @@ test("the answered record draws the urgency mark, the asker's name and the copy 
     expect(head.dataset.askAsker).toBe("Architect for CORE-1 (for sjawhar)");
     expect(head.dataset.askAt).toBe("2026-09-10T09:00:00Z");
     expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
-    expect(within(head).getByText("BLOCKING")).toBeDefined();
+    expect(within(head).getByText("Blocking")).toBeDefined();
     expect(labels(head)).toEqual(["Answered"]);
     expect(within(head).getByRole("link", { name: "Architect for CORE-1" })).toBeDefined();
     expect(
@@ -176,7 +184,7 @@ test("the resolved record draws the urgency mark and the copy control beside its
     expect(head.dataset.askAsker).toBe("Architect for CORE-1 (for sjawhar)");
     expect(head.dataset.askAt).toBe("2026-09-10T09:00:00Z");
     expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
-    expect(within(head).getByText("BLOCKING")).toBeDefined();
+    expect(within(head).getByText("Blocking")).toBeDefined();
     expect(within(head).getByTestId("ask-resolution-badge").textContent).toBe("Resolved");
     expect(labels(head)).toEqual(["Resolved"]);
     expect(
@@ -245,17 +253,7 @@ test("a decision block with no ask row shows one header with the fields its attr
       urgency: "high",
     }),
   };
-  const view = renderCard(
-    <AskBlockCard
-      ask={undefined}
-      detached
-      host={host}
-      inBody={false}
-      owner={undefined}
-      readOnly
-      rowResolution={false}
-    />
-  );
+  const view = renderCard(<TextAskBlockCard host={host} />);
   try {
     const drawn = header(section);
     expect(drawn.dataset.askUrgency).toBe("high");

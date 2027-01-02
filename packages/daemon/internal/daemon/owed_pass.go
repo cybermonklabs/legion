@@ -4,14 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	clocks "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const owedPassRest = 2 * time.Second
@@ -29,8 +36,11 @@ type owedPassTimer struct {
 
 	mu         sync.Mutex
 	owed, paid uint64
+	failedOn   uint64
+	paidBy     string
 	floor      time.Duration
 	last       admit.PassReport
+	pacedBegan time.Time
 	ended      time.Time
 	cycle      []time.Time
 	sum        time.Duration
@@ -54,9 +64,17 @@ func (o *owedPassTimer) Passed(report admit.PassReport) {
 	took := report.Ended.Sub(report.Began)
 	o.mu.Lock()
 	o.paid = max(o.paid, report.Paid)
-	o.count(report.Began, now.Add(-took), took)
+	if o.failedOn > 0 && o.paidBy == "" && report.Paid >= o.failedOn {
+		o.paidBy = owedPassPayer(report)
+	}
+	if !report.DeferredMembers {
+		o.count(report.Began, now.Add(-took), took)
+		if !report.Began.Before(o.pacedBegan) {
+			o.pacedBegan, o.ended = report.Began, now
+		}
+	}
 	if !report.Began.Before(o.last.Began) {
-		o.last, o.ended = report, now
+		o.last = report
 	}
 	o.mu.Unlock()
 	o.wake()
@@ -94,19 +112,55 @@ func (o *owedPassTimer) wake() {
 }
 
 type owedPassDue struct {
-	count uint64
-	since time.Time
-	ended time.Time
-	rest  time.Duration
+	count  uint64
+	paid   uint64
+	paidBy string
+	since  time.Time
+	ended  time.Time
+	rest   time.Duration
 }
 
 func (o *owedPassTimer) due() (owedPassDue, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.owed <= o.paid {
-		return owedPassDue{}, false
+		return owedPassDue{paid: o.paid, paidBy: o.paidBy}, false
 	}
-	return owedPassDue{count: o.owed, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
+	return owedPassDue{count: o.owed, paid: o.paid, paidBy: o.paidBy, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
+}
+
+func (o *owedPassTimer) tryFailed(count uint64) (owedPassDue, string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	paidBy := o.paidBy
+	o.failedOn, o.paidBy = 0, ""
+	if o.paid < count {
+		o.failedOn = count
+	}
+	return owedPassDue{count: count, paid: o.paid, rest: o.rest()}, paidBy
+}
+
+func (o *owedPassTimer) endRun() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	paidBy := o.paidBy
+	o.failedOn, o.paidBy = 0, ""
+	if paidBy == "" {
+		return owedPassPaidByOwed
+	}
+	return paidBy
+}
+
+const (
+	owedPassPaidByOwed  = "the owed pass"
+	owedPassPaidByOther = "another pass"
+)
+
+func owedPassPayer(report admit.PassReport) string {
+	if report.Owed {
+		return owedPassPaidByOwed
+	}
+	return owedPassPaidByOther
 }
 
 func (d owedPassDue) eventID(project, boot string) string {
@@ -115,6 +169,90 @@ func (d owedPassDue) eventID(project, boot string) string {
 		end = d.ended.UnixNano()
 	}
 	return fmt.Sprintf("owed-pass:%s:%s:%d:%d", project, boot, d.count, end)
+}
+
+func (w *workflowRuntime) applyAdmissionFact(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
+	var result intake.Result
+	err := store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			result.Duplicate = true
+			return nil
+		}
+		result, err = w.admission.Apply(ctx, tx, fact)
+		return err
+	})
+	return result, err
+}
+
+func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Context, error) {
+	if w.taskIssues == nil {
+		return ctx, nil
+	}
+	keys, err := store.ReadOnly(ctx, w.pool, "read the issues of the owed admission pass", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		live, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return nil, err
+		}
+		listed, err := w.records.DispatchIssues(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return nil, err
+		}
+		keys := make(map[string]struct{}, len(live))
+		for _, issue := range live {
+			if !record.OutOfWorkflow(issue.Status) {
+				keys[issue.Key] = struct{}{}
+			}
+		}
+		for _, row := range listed {
+			fact := intake.DispatchIssue{
+				Key: row.Key, Status: row.Status, Parent: row.Parent, HandedOver: dispatch.CarriesLegionLabel(row.Labels),
+			}
+			if fact.AdmissionBound() {
+				keys[row.Key] = struct{}{}
+			}
+		}
+		return slices.Sorted(maps.Keys(keys)), nil
+	})
+	if err != nil {
+		return ctx, err
+	}
+	return w.admission.ReadTaskAdmission(ctx, keys), nil
+}
+
+func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
+	if w.admission.OwesReread() {
+		w.forgetUnreadableWaits(ctx)
+	}
+	ctx, err := w.readOwedTaskAdmission(ctx)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	work, err := store.ReadOnly(ctx, w.pool, "read retained tree work for admission", w.admission.RetainedWork)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if work.Settle {
+		if err := store.TransactScoped(ctx, w.pool, "settle retained tree work for admission", treelock.Exclusive(), w.admission.ReconcileRetainedTrees); err != nil {
+			return intake.Result{}, err
+		}
+		ctx, err = w.readOwedTaskAdmission(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
+	ctx, err = w.readTaskGrantChecks(ctx)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	w.readOrderForPass(ctx, owedPassOrderLimit)
+	if work.PromoteMember {
+		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
+	}
+	return w.applyAdmissionFact(ctx, owedPassSource, eventID, fact)
 }
 
 func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
@@ -129,28 +267,36 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	}
 	apply := o.apply
 	if apply == nil {
-		apply = func(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
-			return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
-		}
+		apply = w.applyOwedAdmissionPass
 	}
 	timer := o.clock.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
 	var (
 		armed, failed time.Time
+		retryAt       time.Time
 		answered      string
 		failures      int
+		capped        bool
 	)
 	for {
 		var at time.Time
-		if due, owed := o.due(); owed {
+		due, owed := o.due()
+		if failures > 0 && due.paidBy != "" {
+			w.log.Info(owedPassRecoveredLine, "failures", failures, "by", o.endRun())
+			failures, capped = 0, false
+		}
+		if owed {
 			eventID := due.eventID(w.dispatchProject, w.bootID)
 			if eventID != answered {
 				at = due.ended.Add(due.rest)
-				if retry := failed.Add(due.rest); failures > 0 && retry.After(at) {
-					at = retry
+				if failures > 0 {
+					at = retryAt
 				}
 				if !at.After(o.clock.Now()) {
+					if ctx.Err() != nil {
+						return
+					}
 					timer.Stop()
 					armed = time.Time{}
 					began := o.clock.Now()
@@ -158,14 +304,36 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						if ctx.Err() != nil {
 							return
 						}
-						failures++
 						failed = o.clock.Now()
 						if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 							o.failedApply(began, failed)
 						}
-						w.log.Warn("admission: the owed pass failed; the pass stays owed", "error", err, "failures", failures)
+						after, paidBy := o.tryFailed(due.count)
+						if failures > 0 && paidBy != "" {
+							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", paidBy)
+							failures, capped = 0, false
+						}
+						if after.paid >= due.count {
+							continue
+						}
+						failures++
+						if failures == 1 {
+							w.log.Warn(owedPassFailedLine, "error", err, "failures", failures)
+						}
+						wait := owedPassBackoffCap
+						if !capped {
+							wait = bootprobe.Retry{Initial: after.rest, Max: owedPassBackoffCap}.Delay(failures - 1)
+						}
+						if wait >= owedPassBackoffCap && !capped {
+							capped = true
+							w.log.Error(owedPassCappedLine, "error", err, "failures", failures, "every", wait)
+						}
+						retryAt = failed.Add(wait)
 					} else {
-						answered, failures = eventID, 0
+						if failures > 0 {
+							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", o.endRun())
+						}
+						answered, failures, capped = eventID, 0, false
 					}
 					continue
 				}
@@ -187,3 +355,11 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 		}
 	}
 }
+
+const owedPassBackoffCap = 5 * time.Minute
+
+const (
+	owedPassFailedLine    = "admission: the owed pass failed; the pass stays owed"
+	owedPassCappedLine    = "admission: the owed pass keeps failing; it tries again at its longest wait until a try applies"
+	owedPassRecoveredLine = "admission: the owed admission work applied after the owed pass failed"
+)

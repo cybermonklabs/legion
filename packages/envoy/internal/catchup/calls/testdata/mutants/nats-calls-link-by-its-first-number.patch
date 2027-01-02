@@ -1,0 +1,15 @@
+# nats-calls-link-by-its-first-number: a renewed handover counts as read once fan-out has passed its first number.
+# package: ./internal/catchup/calls/
+# must fail: TestNewestNamesOnlyUnfinishedMailboxesThatLeadHere
+--- a/packages/envoy/internal/catchup/lists/chain.go
++++ b/packages/envoy/internal/catchup/lists/chain.go
+@@ -33,6 +33,9 @@
+ 	}
+ 	if at.Newest != nil {
+ 		out.Number, out.FirstNumber, out.Entry = at.Newest.Number, at.Newest.FirstNumber, *at.Newest
++	}
++	if out.FirstNumber != 0 {
++		out.Number = out.FirstNumber
+ 	}
+ 	return out
+ }

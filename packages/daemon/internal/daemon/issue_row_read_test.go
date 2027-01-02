@@ -53,10 +53,8 @@ func oneIssueRead(r *http.Request) (string, bool) {
 	if r.Method != http.MethodGet {
 		return "", false
 	}
-	for _, route := range []string{"/api/v2/issues/", "/api/v1/issues/"} {
-		if key, ok := strings.CutPrefix(r.URL.Path, route); ok && key != "" && !strings.Contains(key, "/") {
-			return key, route == "/api/v2/issues/" && r.URL.RawQuery == "exclude=artifacts"
-		}
+	if key, ok := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); ok && !strings.Contains(key, "/") {
+		return key, r.URL.RawQuery == "exclude=artifacts"
 	}
 	return "", false
 }
@@ -141,10 +139,6 @@ type statusOverHTTP struct {
 
 func (d *statusOverHTTP) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	return d.fake.SetStatusAt(ctx, issue, status)
-}
-
-func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
 }
 
 func (d *statusOverHTTP) PostComment(ctx context.Context, key, body, idempotencyKey string) error {

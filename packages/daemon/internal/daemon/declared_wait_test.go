@@ -3,157 +3,39 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the first release armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "wait-a", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the waiting worker retained or rearmed backstops: %v", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.pauses.records.EndRunWait(ctx, tx, run.Ref, "wait-a", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the ended wait still blocked backstops: %v, want %v", got, want)
-	}
-}
-
-func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	root := podIssueRecord()
-	root.Key, root.Tree = "LEGION-207", "LEGION-207"
-	putOutboxIssue(t, r.pool, r.pauses.records, root)
-	child := podIssueRecord()
-	child.Tree, child.Parent = root.Key, &root.Key
-	putOutboxIssue(t, r.pool, r.pauses.records, child)
-	c := r.claim(claim.RoleImplementer, supervise.StateIdle)
-	c.Tree = root.Key
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "idle-wait", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	decision, read := r.idleDecisionWithPastDueReminder(c)
-	if !read.WaitStanding {
-		t.Fatalf("the idle view lost the standing wait on %v under root %s: %+v", run.Ref, root.Key, read)
-	}
-	if !decision.Release {
-		t.Fatalf("the standing wait left the pod held by %s, want released despite the past-due reminder", decision.Hold)
-	}
-
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'done', status = 'done',
-		linger_until = now() + interval '1 hour' where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); read.WaitStanding {
-		t.Fatalf("the idle view retained the child's wait after root %s closed and lingered", root.Key)
-	}
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'implementing', status = 'in_progress',
-		linger_until = null where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); !read.WaitStanding {
-		t.Fatal("the idle view lost the unchanged wait after its root returned")
-	}
-
-	c.Session = "fresh-implementer-session"
-	r.putClaim(c)
-	decision, read = r.idleDecisionWithPastDueReminder(c)
-	if read.WaitStanding {
-		t.Fatal("the idle view retained a wait declared by the replaced session")
-	}
-	if decision.Hold != workflow.IdleHoldReminder {
-		t.Fatalf("the fresh session's pod is held by %s, want %s: the old session's wait no longer suppresses its reminder",
-			decision.Hold, workflow.IdleHoldReminder)
-	}
-}
-
 const mergeWindow = "the merge window opens at 09:00 UTC"
 
-func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
+func openRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
 	t.Helper()
 	var run record.Run
 	var found bool
@@ -164,13 +46,53 @@ func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue stri
 	}); err != nil {
 		t.Fatalf("read the run %s works: %v", token, err)
 	}
-	if !found || run.Ref.Kind() != record.PlaceMerge || run.Role != claim.RoleMerger || run.Claim != token || run.Mark != record.RunOpen {
-		t.Fatalf("%s works %+v (found %t), want its own open merge run", token, run, found)
+	if !found || run.Claim != token || run.Mark != record.RunOpen {
+		t.Fatalf("%s works %+v (found %t), want its own open run of %s", token, run, found, issue)
 	}
 	return run
 }
 
-func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run) {
+func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
+	t.Helper()
+	run := openRunOf(t, pool, records, issue, token)
+	if run.Ref.Kind() != record.PlaceMerge || run.Role != claim.RoleMerger {
+		t.Fatalf("%s works %+v, want its merge run", token, run)
+	}
+	return run
+}
+
+func reportsOf(published []listenerPublish) []string {
+	var reports []string
+	for _, publish := range published {
+		reports = append(reports, publish.Message+" "+publish.Payload)
+	}
+	return reports
+}
+
+func requireNoReportHolds(t *testing.T, pool *store.Pool, project, text string, acceptedOn func(topic string) []listenerPublish) {
+	t.Helper()
+	kinds := append(stateKindNames(), string(record.OutboxKindWorkerEvent))
+	testwait.Eventually(t, "the daemon to publish each report it queued", func() bool {
+		var queued int
+		if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = any($1)`, kinds).Scan(&queued); err != nil {
+			t.Fatalf("count the queued reports: %v", err)
+		}
+		return queued == 0
+	})
+	for _, topic := range []string{notify.WorkerTopic(project), notify.StateTopic(project)} {
+		reports := reportsOf(acceptedOn(topic))
+		if len(reports) == 0 {
+			t.Fatalf("the daemon published no report on %s, so this check proves nothing", topic)
+		}
+		for _, report := range reports {
+			if strings.Contains(report, text) {
+				t.Fatalf("a report on %s holds %q, the text an agent gave its wait: %s", topic, text, report)
+			}
+		}
+	}
+}
+
+func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run, wakeAt time.Time) {
 	t.Helper()
 	want := api.WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
 		Kind: record.PlaceMerge, Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim}
@@ -181,6 +103,9 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id s
 		Position: view.Position, Attempt: view.Attempt, Claim: view.Claim}
 	if got != want {
 		t.Fatalf("%s names the wait %+v, want %+v", reader, got, want)
+	}
+	if view.WaitingOn != mergeWindow || !view.WakeAt.Equal(wakeAt) {
+		t.Fatalf("%s names reason %q and wake %v, want %q at %v", reader, view.WaitingOn, view.WakeAt, mergeWindow, wakeAt)
 	}
 }
 
@@ -210,19 +135,118 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 	return answer.Secret
 }
 
+func (r *pauseDaemonRig) startsBlockedBy(issue, blocker string) {
+	r.t.Helper()
+	blockers := []string{blocker}
+	r.board.place(blocker, "in_progress", "", false)
+	r.board.block(issue, blockers)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: r.project, Seq: 1,
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry(blockers)}); err != nil {
+			return err
+		}
+		return r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: r.project, Seq: 1,
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+	}); err != nil {
+		r.t.Fatalf("mirror what %s waits on: %v", issue, err)
+	}
+}
+
+func (r *pauseDaemonRig) workerEventsOf(delivery string) []string {
+	r.t.Helper()
+	var kinds []string
+	for _, published := range r.envoy.acceptedOn(notify.WorkerTopic(r.project)) {
+		var report record.WorkerEvent
+		if err := json.Unmarshal([]byte(published.Payload), &report); err != nil {
+			r.t.Fatalf("decode the worker report %q: %v", published.Payload, err)
+		}
+		for _, event := range report.Events {
+			if event.Delivery == delivery {
+				kinds = append(kinds, event.Kind)
+			}
+		}
+	}
+	return kinds
+}
+
+func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {
+	t.Parallel()
+	const waitingOn = "the remote check with the marked text"
+	for _, tc := range []struct {
+		name      string
+		blockedBy int
+		wakeIn    time.Duration
+		task      string
+	}{
+		{name: "its time comes", task: "The time of your wait live-wait came."},
+		{name: "its blockers are done", blockedBy: 9, wakeIn: time.Hour,
+			task: "Every issue that blocked yours when you declared your wait live-wait is done or no longer blocks it: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseDaemonRig(t, nil)
+			issue := r.issue(1)
+			implementer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+			r.seed(r.root(issue, phase.Implementing), implementer, r.running(issue, claim.RoleArchitect, supervise.StateIdle))
+			var blockers []string
+			if tc.blockedBy != 0 {
+				blockers = []string{r.issue(tc.blockedBy)}
+				r.startsBlockedBy(issue, blockers[0])
+			}
+			r.boot()
+			sh := r.dialShim(pauseRigBootToken(implementer.Token))
+			run := openRunOf(t, r.pool, r.records, issue, implementer.Token)
+			declared := r.clock.Now().UTC().Add(-time.Minute)
+			r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Generation: implementer.Generation, Session: implementer.Session,
+				ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute + tc.wakeIn), TakenEntry: run.Entry.Entry})
+			if stored := openRunOf(t, r.pool, r.records, issue, implementer.Token); stored.Wait == nil || !slices.Equal(stored.Wait.Blockers, blockers) {
+				t.Fatalf("the declared wait is %+v, want one with the blockers %v", stored.Wait, blockers)
+			}
+			for _, blocker := range blockers {
+				r.board.place(blocker, "done", "", false)
+				r.board.sequence(blocker, "V", 100)
+				r.applyFact("dispatch", "blocker-done:"+blocker,
+					intake.DispatchIssue{Key: blocker, Seq: 100, Type: "issue.closed", Status: "done", Title: blocker, Rank: "V"})
+			}
+
+			prompt := promptWithin(t, sh, 10*time.Second)
+
+			if !strings.Contains(prompt.Message, tc.task) || !strings.Contains(prompt.Message, waitingOn) {
+				t.Fatalf("the live implementer was prompted %q, want its wait's task with %q and %q", prompt.Message, tc.task, waitingOn)
+			}
+			if launched := r.rt.launchesOf(implementer.Token); len(launched) != 0 {
+				t.Fatalf("the implementer was launched %+v, want its wait's task sent to the session that stood idle", launched)
+			}
+			if held := r.claim(implementer.Token); held.Pending == nil || held.Pending.WaitID != "live-wait" {
+				t.Fatalf("the implementer holds the task %+v, want the task of wait live-wait", held.Pending)
+			}
+			sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+			r.eventually("the reports of the wait's prompt and of its answer", func() bool {
+				kinds := r.workerEventsOf(prompt.DeliveryID)
+				return slices.Contains(kinds, workerevent.Prompt) && slices.Contains(kinds, workerevent.PromptResult)
+			})
+			requireNoReportHolds(t, r.pool, r.project, waitingOn, r.envoy.acceptedOn)
+		})
+	}
+}
+
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger-window"
+	const delivery = "retained-merge-delivery"
 	r := newLeftRig(t)
-	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: leftRoot, Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
-		LastDispatchSeq: 5})
+	recordtest.Seed(t, r.pool, mergeWaitIssue(), phase.Merging)
+	holdSlot(t, r.pool, leftRoot)
 	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
-	r.runStarts(leftRoot, claim.RoleMerger)
-	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
+	r.must(token, supervise.RequestDeliver{Claim: token, ID: delivery, Phase: phase.Merging, Role: claim.RoleMerger,
+		Generation: run.Ref.Generation(), PlanTask: run.Ref.Task().String(), Entry: run.Entry.Entry, Task: "Merge the change."})
+	if pending := r.machine(token).Claim().Pending; pending == nil || pending.ID != delivery {
+		t.Fatalf("the merger holds %+v, want the retained run's delivery %s", pending, delivery)
+	}
+	r.takeTask(token)
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
 		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, leftOperatorToken)
@@ -241,8 +265,9 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("the record of %s names the waits %+v before the merger declares, want none", leftRoot, waits)
 	}
 
+	wakeAt := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 	declared := r.call(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: token, SessionID: session, Secret: secret,
-		WaitingOn: mergeWindow, WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}, "")
+		WaitingOn: mergeWindow, WakeAt: wakeAt.Format(time.RFC3339)}, "")
 
 	if declared.Code != http.StatusOK {
 		t.Fatalf("the merger's declaration = %d, want 200; body %s", declared.Code, declared.Body)
@@ -255,16 +280,16 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("the declaration's answer %+v names no wait", answer)
 	}
 	id := answer.Wait.ID
-	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run)
+	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run, wakeAt)
 	if stored := mergeRunOf(t, r.pool, r.records, leftRoot, token); stored.Ref != run.Ref || stored.Wait == nil || stored.Wait.ID != id ||
-		stored.Wait.Session != session || stored.Wait.EndedAt != nil {
+		stored.Wait.Session != session || stored.Wait.EndedAt != nil || stored.Wait.WaitingOn != mergeWindow || !stored.Wait.WakeAt.Equal(wakeAt) {
 		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v", stored, id, session, run.Ref)
 	}
 	waits := recordedWaits()
 	if len(waits) != 1 {
 		t.Fatalf("the record of %s names the waits %+v, want the merger's one", leftRoot, waits)
 	}
-	requireWaitOnMergeRun(t, "read_record", waits[0], id, run)
+	requireWaitOnMergeRun(t, "read_record", waits[0], id, run, wakeAt)
 	owed := r.call(http.MethodPost, "/legion/v1/claims/owed", api.OwedRequest{ClaimToken: token, SessionID: session, Secret: secret}, "")
 	if owed.Code != http.StatusOK {
 		t.Fatalf("the merger's owed answer = %d, want 200; body %s", owed.Code, owed.Body)
@@ -273,123 +298,288 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	if err := json.Unmarshal(owed.Body.Bytes(), &told); err != nil {
 		t.Fatalf("decode the merger's owed answer: %v", err)
 	}
-	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
+	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run, wakeAt)
 }
 
-func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	r.standAt(phase.Merging)
-	records := record.NewStore()
-	recordPullRequest(t, r.pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	c := r.claim(claim.RoleMerger, supervise.StateSuspended)
-	run := mergeRunOf(t, r.pool, records, pauseIssue, c.Token)
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release of the merger with no wait armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "merge-window", WaitingOn: mergeWindow, Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the release of the waiting merger kept or armed the backstops %v, want none", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.EndRunWait(ctx, tx, run.Ref, "merge-window", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release after the merger's wait ended armed %v, want %v", got, want)
-	}
+func mergeWaitIssue() record.Issue {
+	return record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: leftRoot, Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
+		LastDispatchSeq: 5}
 }
 
-func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
+type mergerWaitDispatch struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.TaskWaitClient
+	snapshot dispatch.WorkflowSnapshot
+	launch   store.SavedTaskLaunch
+}
+
+func (d *mergerWaitDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != d.snapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, errors.New("unexpected issue for the merge task's snapshot")
+	}
+	return d.snapshot, nil
+}
+
+func (d *mergerWaitDispatch) TaskLaunchEligible(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	return launch == d.launch.TaskLaunch && session == d.launch.Session && proof == d.launch.TaskLaunchProof, nil
+}
+
+func (d *mergerWaitDispatch) DeclareTaskWait(_ context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {
+	if issue != d.launch.Issue || input.TaskWaitProof != d.launch.TaskWaitProof() || id == "" {
+		return report.TaskWait{}, errors.New("unexpected task launch proof for the merge wait")
+	}
+	wait := report.TaskWait{ID: id, Task: input.Task, Attempt: input.Attempt, Launch: input.Launch,
+		Session: input.Session, WaitingOn: input.WaitingOn, WakeAt: input.WakeAt, Current: true, DeclaredAt: time.Now().UTC()}
+	d.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{TaskWait: &wait}}}
+	return wait, nil
+}
+
+func TestAMergersTaskWaitIsOwedOnItsExactLaunch(t *testing.T) {
 	t.Parallel()
-	const session = "ses-merger"
-	w, pool, _ := wakeRuntime(t)
-	ctx := context.Background()
-	records := record.NewStore()
-	merging := podIssueRecord()
-	merging.Phase = phase.Merging
-	putOutboxIssue(t, pool, records, merging)
-	recordPullRequest(t, pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	merger := mustClaimToken(t, pauseIssue, claim.RoleMerger)
-	if err := w.idleStore.PutClaim(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
-		Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: session}); err != nil {
-		t.Fatalf("store the released merger: %v", err)
-	}
-	run := mergeRunOf(t, pool, records, pauseIssue, merger)
-	released := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if _, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: pauseIssue, Generation: 1,
-		Roles: []string{string(claim.RoleMerger)}, At: released}); err != nil {
-		t.Fatalf("record the pod's release: %v", err)
-	}
-	if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: pauseIssue, Claim: merger,
-		Role: claim.RoleMerger, ArmedAt: released, DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
-		t.Fatalf("arm the backstop: %v", err)
-	}
-	podRecords, err := w.idleStore.PodRecordsOf("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine := workflow.New(projectRecords{Store: records, project: "LEGION", wake: w.wakeOutbox, log: quietLogger()},
-		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	w.handlers = []intake.Handler{engine}
-	declared := time.Now().UTC().Truncate(time.Microsecond)
-	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,
-		ID: "merge-window", WaitingOn: mergeWindow, At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry}, engine)
-	starts := func() int {
+	const session = "ses-merger-task-wait"
+	r := newLeftRig(t)
+	r.put(mergeWaitIssue())
+	holdSlot(t, r.pool, leftRoot)
+	token := r.token(leftRoot, claim.RoleMerger)
+	setPhaseTaskDeps(r.st, r.sup)
+	task := newPhaseTaskFixture(t, r.st, r.runner, leftRoot, dispatch.WorkflowTask{
+		ID: "merge", Role: "merger", Agent: "merger", Type: "merge", Repository: "acme/widgets", Text: "Merge the change."})
+	secret := r.registersThroughTheAPI(token, session)
+	launch := task.give(1, session)
+	authority := &mergerWaitDispatch{snapshot: task.snapshot, launch: launch, TaskWorkflowClient: task.board}
+	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
+		Supervisor: r.sup, Pool: r.pool, Record: r.records, Project: "legion", DispatchProject: "LEGION",
+		Dispatch: authority, Handlers: r.runner.handlers, Log: quietLogger(),
+	}).Handler
+
+	readOwed := func() api.OwedResponse {
 		t.Helper()
-		var queued int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
-			pauseIssue).Scan(&queued); err != nil {
-			t.Fatalf("count the start rows of %s: %v", pauseIssue, err)
+		response := r.call(http.MethodPost, "/legion/v1/claims/owed",
+			api.OwedRequest{ClaimToken: token, SessionID: session, Secret: secret}, "")
+		var answer api.OwedResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil {
+			t.Fatalf("read the merger's owed work: code=%d body=%s error=%v", response.Code, response.Body, err)
 		}
-		return queued
+		return answer
+	}
+	owed := readOwed()
+	if !owed.Owes || owed.Wait != nil {
+		t.Fatalf("the merger owes %+v before declaring a wait, want its task with no wait", owed)
 	}
 
-	w.fireDueBackstops(ctx, time.Now().UTC())
-
-	if got := openBackstopTokens(t, pool, pauseIssue); !slices.Equal(got, []string{string(merger)}) {
-		t.Fatalf("the backstops of %s after a pass during the merger's wait = %v, want the merger's still armed", pauseIssue, got)
+	wakeAt := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	response := r.call(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: token, SessionID: session, Secret: secret,
+		WaitingOn: mergeWindow, WakeAt: wakeAt.Format(time.RFC3339)}, "")
+	var answer api.WaitResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil || answer.Wait == nil {
+		t.Fatalf("declare the merge wait: code=%d body=%s error=%v", response.Code, response.Body, err)
 	}
-	if queued := starts(); queued != 0 {
-		t.Fatalf("a pass during the merger's wait queued %d start rows, want none: no backstop wakes a merger whose wait stands", queued)
+	owed = readOwed()
+	if !owed.Owes {
+		t.Fatalf("the merger's task is no longer owed while its wait stands: %+v", owed)
 	}
-	applyFact(t, pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: pauseIssue, Claim: merger, Session: session,
-		ID: "merge-window"}, engine)
+	want := api.WaitView{ID: answer.Wait.ID, Issue: leftRoot, Task: "merge", Kind: "task", Claim: token,
+		TaskAttempt: launch.Attempt, TaskLaunch: 1, WaitingOn: mergeWindow, WakeAt: wakeAt}
+	for name, got := range map[string]*api.WaitView{"declaration": answer.Wait, "owed": owed.Wait} {
+		if got == nil || got.ID == "" || got.ID != want.ID || got.Issue != want.Issue || got.Claim != want.Claim ||
+			got.Kind != want.Kind || got.Task != want.Task || got.TaskAttempt != want.TaskAttempt || got.TaskLaunch != want.TaskLaunch ||
+			got.WaitingOn != want.WaitingOn || !got.WakeAt.Equal(want.WakeAt) {
+			t.Errorf("the %s names the wait %+v, want %+v", name, got, want)
+		}
+	}
+}
 
-	w.fireDueBackstops(ctx, time.Now().UTC())
+func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {
+	t.Helper()
+	if err := sh.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	for {
+		line, err := sh.lines.ReadBytes('\n')
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the daemon sent the agent no prompt within %s", d)
+		}
+		if err != nil {
+			t.Fatalf("read a frame from the daemon: %v", err)
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			sh.answerState(f.ID, false)
+		case shimwire.Prompt:
+			return f
+		default:
+			t.Fatalf("the daemon sent %#v, want the prompt", f)
+		}
+	}
+}
 
-	if woken := backstopWokeClaim(t, pool); woken != merger {
-		t.Fatalf("the backstop's wake after the wait ended queued a start for %s, want the merger %s", woken, merger)
+func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
+	t.Parallel()
+	t.Run("boot reconciliation", func(t *testing.T) {
+		parent := startedParent
+		client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: []dispatch.IssueSummary{
+			{Key: filedChild, Parent: &parent, Status: "triage", LastSeq: 1},
+		}}
+		pool, w := catchUpRig(t, client, 1)
+		w.consumers = bootClaimConsumers(t, pool)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, parent)
+		run := seedDaemonSettlementWait(t, pool, parent, "boot-wait", "boot-session")
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "")
+
+		if err := w.reconcile(t.Context()); err != nil {
+			t.Fatalf("reconcile the boot listing: %v", err)
+		}
+		assertDaemonSettlementParentHeld(t, pool, parent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "run ended")
+	})
+
+	t.Run("outbox handover drop", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "outbox-wait", "old-session")
+		const root, member = "CAPTURE-70", "CAPTURE-71"
+		linger := catchUpClock().Add(time.Hour)
+		closed := bootRecord(root, "done", phase.Done)
+		closed.LingerUntil = &linger
+		seedTickIssue(t, pool, *closed)
+		child := bootRecord(member, "in_progress", phase.Admitted)
+		child.Tree, child.Parent = root, new(string(root))
+		seedTickIssue(t, pool, *child)
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
+		})
+		applyFact(t, pool, "test", "outbox-wait-control", intake.ControllerTick{}, workflow.WaitReconciler{Engine: w.engine})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
+		tag, err := pool.Exec(t.Context(), "update claims set session = 'new-session' where token = $1", string(run.Claim))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change the claim's session outside intake: %s, %v", tag, err)
+		}
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
+
+		runner := &outbox{pool: pool, records: w.records, handlers: w.handlers}
+		if err := runner.dropHandover(t.Context(), member, record.HandOverStatusWrite("todo", "in_progress", root, 1)); err != nil {
+			t.Fatalf("drop the handover through outbox settlement: %v", err)
+		}
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			kept, err := records.Handover(ctx, tx, member)
+			if err == nil && kept != nil {
+				t.Fatalf("the outbox left the handover in place: %+v", kept)
+			}
+			return err
+		})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "fresh session")
+	})
+
+	t.Run("child issue fact", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		child := bootRecord(filedChild, "todo", phase.Admitted)
+		child.Tree, child.Parent, child.LastDispatchSeq = startedParent, new("CAPTURE-62"), 1
+		seedTickIssue(t, pool, *child)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "parent-wait", "parent-session")
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "")
+
+		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-moved-under-parent", intake.DispatchIssue{
+			Key: filedChild, Parent: startedParent, Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: filedChild, Rank: "B", ResolvedRepo: "acme/widgets", Blockers: []string{"CAPTURE-63"},
+		}, w.handlers...)
+		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+			t.Fatalf("apply the child fact: result %+v, error %v", result, err)
+		}
+		if parent := copied(t, pool, filedChild).parent; parent != startedParent {
+			t.Fatalf("the child fact copied parent %q, want %s", parent, startedParent)
+		}
+		assertDaemonSettlementParentHeld(t, pool, startedParent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "run ended")
+	})
+
+	t.Run("root of another project", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		seedStartedParent(t, pool, startedParent)
+		const foreignRoot, member = "OTHER-70", "CAPTURE-71"
+		root := bootRecord(foreignRoot, "in_progress", phase.Admitted)
+		root.Project = "OTHER"
+		seedTickIssue(t, pool, *root)
+		child := bootRecord(member, "in_progress", phase.Implementing)
+		child.Tree, child.Parent = foreignRoot, new(string(foreignRoot))
+		seedTickIssue(t, pool, *child)
+		foreign := seedDaemonSettlementWait(t, pool, member, "foreign-root-wait", "foreign-root-session")
+		local := seedDaemonSettlementWait(t, pool, startedParent, "local-root-wait", "local-root-session")
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+
+		engine := workflow.New(ProjectRecords("CAPTURE"), workflow.Config{
+			Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(),
+		}, quietLogger(), workflowtest.Core)
+		applyFact(t, pool, "test", "foreign-root-waits", intake.ControllerTick{}, workflow.WaitReconciler{Engine: engine})
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "tree closed or lingers")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+	})
+}
+
+func seedDaemonSettlementWait(t *testing.T, pool *store.Pool, issue, id, session string) record.Run {
+	t.Helper()
+	at := catchUpClock().Add(-time.Second)
+	var run record.Run
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		var found bool
+		var err error
+		run, found, err = records.LatestRun(ctx, tx, issue, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 2})
+		if err != nil {
+			return err
+		}
+		if !found || run.Mark != record.RunOpen || run.Role != claim.RoleImplementer {
+			t.Fatalf("seed %s: expected an open implementer run, got %+v", issue, run)
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			select $1, 'capture', tree, key, 'implementer', generation, $2, $3, 'ready', 0, 0, 0, 0
+			from issues where key = $4`, string(run.Claim), session, "/sessions/"+session+".jsonl", issue); err != nil {
+			return err
+		}
+		return records.PutRunWait(ctx, tx, run.Ref, run.Claim, record.RunWait{
+			ID: id, WaitingOn: "the remote check", Session: session, DeclaredAt: at,
+			WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry,
+		})
+	})
+	return run
+}
+
+func assertDaemonSettlementWait(t *testing.T, pool *store.Pool, run record.Run, id, cause string) {
+	t.Helper()
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		read, found, err := records.Run(ctx, tx, run.Ref)
+		if err != nil {
+			return err
+		}
+		if !found || read.Wait == nil || read.Wait.ID != id {
+			t.Fatalf("run of %s lost its wait %s: found=%t, wait=%+v", run.Ref.Issue(), id, found, read.Wait)
+		}
+		if open := read.Wait.EndedAt == nil; open != (cause == "") || read.Wait.EndCause != cause {
+			t.Fatalf("wait %s: open=%t, cause=%q; want open=%t, cause=%q", id, open, read.Wait.EndCause, cause == "", cause)
+		}
+		if read.Wait.EndedAt != nil && read.Wait.EndedAt.Before(read.Wait.DeclaredAt) {
+			t.Fatalf("wait %s ended at %s before it was declared at %s", id, read.Wait.EndedAt, read.Wait.DeclaredAt)
+		}
+		return nil
+	})
+}
+
+func assertDaemonSettlementParentHeld(t *testing.T, pool *store.Pool, parent, child string) {
+	t.Helper()
+	read := recordOf(t, pool, record.NewStore(), parent)
+	if read.Phase != phase.AwaitingChildren || read.ChildrenWait == nil || !slices.Equal(read.ChildrenWait.Children, []string{child}) {
+		t.Fatalf("%s stands at %s with wait %+v, want awaiting_children for %s", parent, read.Phase, read.ChildrenWait, child)
 	}
 }

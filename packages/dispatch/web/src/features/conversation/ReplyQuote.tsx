@@ -1,6 +1,6 @@
+import type { Actor, DisplayTree, ReplyBlockWithTrees } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, secondaryButtonBorder } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
@@ -59,6 +59,17 @@ export function ReplyQuote({
   const passage = block !== undefined && block !== null;
   const quotedText = passage ? block.text : excerpt;
   const quotedTree = passage ? block.text_tree : excerptTree;
+  const quotedSource =
+    source === undefined
+      ? undefined
+      : {
+          ...source,
+          authorKind: source.authorKind ?? author?.kind,
+          document:
+            passage && block.question_document !== undefined
+              ? block.question_document
+              : source.document,
+        };
   const unknownParent = passage ? "Replying to a passage" : "Replying to a message";
   const quoted =
     deleted !== null ? (
@@ -78,7 +89,7 @@ export function ReplyQuote({
         lead={author === undefined ? `${unknownParent}${quotedText === "" ? "" : " — "}` : "— "}
         lines={1}
         markdown={quotedText}
-        source={source}
+        source={quotedSource}
         surface="reply-quote"
         tree={quotedTree}
         wholeText={!passage}

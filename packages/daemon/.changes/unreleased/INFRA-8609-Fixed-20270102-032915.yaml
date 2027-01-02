@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  When Dispatch takes over the tasks of a project, a worker can still wait for another issue.
+  After that issue finished, the daemon started the worker again by itself when its process had ended or failed, beside the launch that Dispatch gives.
+  Now the daemon tells the session that waits, and starts nothing.
+time: 2027-01-02T03:29:15Z
+custom:
+  Issue: INFRA-8609

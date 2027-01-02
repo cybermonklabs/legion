@@ -22,9 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/testpool"
@@ -90,10 +93,14 @@ func newHoldRig(t *testing.T) *holdRig {
 			operator = entry
 		}
 	}
-	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{NATSHold: api.NATSHold{
-		Pool: pool, Schema: parsed.Query().Get("search_path"), Keys: []ed25519.PublicKey{public},
-		OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
-	}}}
+	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{
+		Enroll: &enroll.Service{Store: &store.Store{Pool: pool}},
+		NATSHold: api.NATSHold{
+			Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
+			OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
+		},
+		SessionPaths: api.SessionPaths{Token: tokens.Verify, Store: servingPaths()},
+	}}
 	rig.restart()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { rig.mux.Load().ServeHTTP(w, req) }))
 	t.Cleanup(server.Close)
@@ -118,6 +125,7 @@ type holdAnswer struct {
 	status int
 	fields map[string]json.RawMessage
 	body   []byte
+	header http.Header
 }
 
 func (a holdAnswer) str(name string) string {
@@ -134,7 +142,7 @@ func (a holdAnswer) num(name string) int64 {
 	return n
 }
 
-func (r *holdRig) do(method, path, token string, body any) holdAnswer {
+func (r *holdRig) do(method, path, token string, body any, headers ...http.Header) holdAnswer {
 	r.t.Helper()
 	var raw []byte
 	if body != nil {
@@ -143,10 +151,10 @@ func (r *holdRig) do(method, path, token string, body any) holdAnswer {
 			r.t.Fatal(err)
 		}
 	}
-	return r.doRaw(method, path, token, raw)
+	return r.doRaw(method, path, token, raw, headers...)
 }
 
-func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
+func (r *holdRig) doRaw(method, path, token string, raw []byte, headers ...http.Header) holdAnswer {
 	r.t.Helper()
 	var payload io.Reader
 	if raw != nil {
@@ -160,6 +168,11 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	for _, header := range headers {
+		for name, values := range header {
+			request.Header[name] = values
+		}
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		r.t.Fatalf("%s %s: %v", method, path, err)
@@ -169,7 +182,7 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	answer := holdAnswer{status: response.StatusCode, body: answered}
+	answer := holdAnswer{status: response.StatusCode, body: answered, header: response.Header.Clone()}
 	if len(bytes.TrimSpace(answered)) > 0 {
 		if err := json.Unmarshal(answered, &answer.fields); err != nil {
 			r.t.Fatalf("%s %s answered %d with a body that is no JSON object: %s", method, path, response.StatusCode, answered)
@@ -329,6 +342,9 @@ func TestTheCutoverRecordIsWrittenOnlyUnderItsHold(t *testing.T) {
 		require(t, "a cutover PUT naming another hold id", http.StatusConflict, "hold_mismatch")
 	rig.do(http.MethodPut, "/v1/nats-hold/cutover", rig.token(holdListenerAccount), rig.cutoverBody("session", "done", "hold-h", 3)).
 		require(t, "a listener entry's cutover PUT", http.StatusForbidden, "not_operator")
+
+	rig.do(http.MethodPut, "/v1/nats-hold/cutover", rig.operator(), rig.cutoverBody("daemon/ACME", "done", "hold-h", 3)).
+		require(t, "a cutover PUT for a family that no hold converts", http.StatusBadRequest, "bad_request")
 
 	done := rig.do(http.MethodPut, "/v1/nats-hold/cutover", rig.operator(), rig.cutoverBody("session", "done", "hold-h", 3)).
 		require(t, "the cutover PUT under held", http.StatusOK, "")
@@ -680,15 +696,15 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 		t.Fatalf("the convert record carries no written_at: %s", mustJSON(records[0]))
 	}
 
-	noSig := rig.cutoverBody("dispatch", "done", "hold-s", 3)
+	noSig := rig.cutoverBody("session", "done", "hold-s", 3)
 	delete(noSig, "sig")
 	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, noSig).require(t, "a cutover write with no sig", http.StatusBadRequest, "bad_signature")
-	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("dispatch", "done", "hold-s", 2)).
+	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("session", "done", "hold-s", 2)).
 		require(t, "a cutover write signed over another gen", http.StatusBadRequest, "bad_signature")
 	if stored := rig.count(`select count(*) from nats_cutover`); stored != 0 {
 		t.Fatalf("the unsigned and mis-signed cutover writes stored %d rows", stored)
 	}
-	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("dispatch", "done", "hold-s", 3)).require(t, "the signed cutover write", http.StatusOK, "")
+	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("session", "done", "hold-s", 3)).require(t, "the signed cutover write", http.StatusOK, "")
 	cutovers := rig.do(http.MethodGet, "/v1/nats-hold/cutover", op, nil).require(t, "GET /v1/nats-hold/cutover", http.StatusOK, "")
 	var families []map[string]json.RawMessage
 	if err := json.Unmarshal(cutovers.fields["families"], &families); err != nil || len(families) != 1 {
@@ -700,7 +716,7 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 	_ = json.Unmarshal(families[0]["state"], &state)
 	_ = json.Unmarshal(families[0]["hold_id"], &holdID)
 	_ = json.Unmarshal(families[0]["hold_gen"], &holdGen)
-	rig.requireSigned("the dispatch cutover row", families[0], signedrecord.Cutover(family, state, holdID, holdGen))
+	rig.requireSigned("the cutover row", families[0], signedrecord.Cutover(family, state, holdID, holdGen))
 
 	if _, err := rig.pool.Exec(context.Background(), `delete from nats_hold`); err != nil {
 		t.Fatal(err)

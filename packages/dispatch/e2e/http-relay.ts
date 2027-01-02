@@ -3,10 +3,10 @@ import { request as httpRequest } from "node:http";
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 
-type Message = ArrayBuffer | string | Uint8Array;
+type Message = ArrayBuffer | string | Uint8Array<ArrayBuffer>;
 
-/**
- *  before it upgraded the browser's side (`openUpstream`), which `relayWebSocket` takes over. */
+/** `opened` is the upstream socket that the proxy opened in passthrough mode before it upgraded
+ * the browser's side (`openUpstream`), which `relayWebSocket` takes over. */
 export interface RelaySocket {
   readonly headers: Record<string, string>;
   readonly pending: Message[];
@@ -99,6 +99,18 @@ export async function relayHttp(
     headers: relayed,
     status: response.status,
     statusText: response.statusText,
+  });
+}
+
+export function withPolicyAt(asked: string, served: string, answer: Response): Response {
+  const policy = answer.headers.get("content-security-policy");
+  if (policy === null) return answer;
+  const headers = new Headers(answer.headers);
+  headers.set("content-security-policy", policy.replaceAll(served, asked));
+  return new Response(answer.body, {
+    headers,
+    status: answer.status,
+    statusText: answer.statusText,
   });
 }
 

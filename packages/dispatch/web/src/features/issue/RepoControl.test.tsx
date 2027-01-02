@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Issue, IssueDetails, IssueSummary, Project } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
@@ -17,12 +18,11 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
-import { NOT_OWNER_NAME } from "../settings/classes";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -169,7 +169,7 @@ function renderControl(
     design_gates: [],
     open_asks: [],
     progress: { tasks: null, children: null },
-    referenced_by_count: 0,
+    referenced_by_count: null,
   });
   queryClient.setQueryData(listKey, [
     { ...summary, repo: own.repo, resolved_repo: own.resolvedRepo },
@@ -902,22 +902,20 @@ test("the issue header's Repository list says the repositories could not be load
 });
 
 test("the issue header's Repository badge's tooltip says what the badge means, never the Inherit row's text", async () => {
-  for (const [own, want, name] of [
+  for (const [own, name] of [
     [
       { repo: null, resolvedRepo: "acme/widgets" },
-      "Inherited or the project's default",
       "acme/widgets, inherited or the project's default",
     ],
-    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets", "acme/gadgets"],
-    [{ repo: null, resolvedRepo: null }, "", null],
+    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
+    [{ repo: null, resolvedRepo: null }, null],
   ] as const) {
     const { unmount } = renderControl({ ...own });
     try {
       const shown = await screen.findByRole("button", { name: pickNamed(REPOSITORY) });
       const which = own.repo ?? (own.resolvedRepo === null ? "no repository" : "inherited");
-      expect(shown.querySelector(".truncate"), `${which}: the trigger's text`).toHaveAttribute(
-        "title",
-        want
+      expect(shown.querySelectorAll("[title]"), `${which}: the badge's tooltips`).toHaveLength(
+        name === null ? 0 : 1
       );
       const named = shown.querySelector(badge);
       expect(named?.textContent, `${which}: the badge's name`).toBe(

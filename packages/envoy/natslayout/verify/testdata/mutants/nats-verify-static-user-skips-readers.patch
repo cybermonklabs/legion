@@ -1,0 +1,14 @@
+# nats-verify-static-user-skips-readers: static-user-account skips the reader accounts.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/static-user-in-reader
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -147,7 +147,7 @@
+ 			continue
+ 		}
+ 		for _, account := range []string{o.account, j.l.CalloutAccount} {
+-			if account != want {
++			if account != want && !strings.HasPrefix(account, "READER_") {
+ 				j.refuse(RuleStaticUserAccount, account, occupantName(o.Occupant), "a static user sits only in %s, and the hub writes each into the callout account", want)
+ 			}
+ 		}

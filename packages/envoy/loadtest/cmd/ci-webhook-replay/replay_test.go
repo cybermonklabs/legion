@@ -21,12 +21,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/githubbody"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type received struct {
-	guid, event, sum string
-	at               time.Time
-	signed           bool
+	guid, event, sum, copySum string
+	at                        time.Time
+	signed                    bool
 }
 
 type fakeListener struct {
@@ -41,8 +44,14 @@ func (l *fakeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mac.Write(body)
 	signed := err == nil && hmac.Equal([]byte(r.Header.Get("X-Hub-Signature-256")), []byte("sha256="+hex.EncodeToString(mac.Sum(nil))))
 	sum := sha256.Sum256(body)
+	copySum := ""
+	if copied, err := githubbody.ProjectCICopy(r.Header.Get("X-GitHub-Event"), body); err == nil {
+		sum := sha256.Sum256([]byte(copied))
+		copySum = hex.EncodeToString(sum[:])
+	}
 	l.mu.Lock()
-	l.got = append(l.got, received{guid: r.Header.Get("X-GitHub-Delivery"), event: r.Header.Get("X-GitHub-Event"), sum: hex.EncodeToString(sum[:]), at: time.Now(), signed: signed})
+	l.got = append(l.got, received{guid: r.Header.Get("X-GitHub-Delivery"), event: r.Header.Get("X-GitHub-Event"), sum: hex.EncodeToString(sum[:]),
+		copySum: copySum, at: time.Now(), signed: signed})
 	l.mu.Unlock()
 	if !signed {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -90,18 +99,19 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dir, "rates.json"), `{"concurrency": 32, "phases": [{"name": "test", "duration": "15s", "classes": [`+strings.Join(classes, ",")+`]}]}`)
 	listener := &fakeListener{secret: secret}
-	server := httptest.NewServer(listener)
-	defer server.Close()
 	sentPath := filepath.Join(dir, "sent.jsonl")
-	began := time.Now()
-	err := replay(context.Background(), []string{"-url", server.URL, "-secret-file", filepath.Join(dir, "secret"),
-		"-rates", filepath.Join(dir, "rates.json"), "-phase", "test", "-sent", sentPath})
-	if err != nil {
-		t.Fatalf("replay: %v", err)
-	}
-	if took := time.Since(began); took < 14*time.Second || took > 20*time.Second {
-		t.Errorf("the replay took %s, want about 15 s", took)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		err := replayThrough(t.Context(), []string{"-url", "http://listener.invalid", "-secret-file", filepath.Join(dir, "secret"),
+			"-rates", filepath.Join(dir, "rates.json"), "-phase", "test", "-sent", sentPath},
+			func(int) http.RoundTripper { return roundtrip.Handler(listener) })
+		if err != nil {
+			t.Fatalf("replay: %v", err)
+		}
+		if took := time.Since(began); took != 15*time.Second {
+			t.Errorf("the replay took %s, want 15 s", took)
+		}
+	})
 	listener.mu.Lock()
 	defer listener.mu.Unlock()
 	if len(listener.got) != 600 {
@@ -154,21 +164,12 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		switch {
 		case !ok:
 			t.Errorf("sent line %+v names a delivery the listener never took", line)
-		case line.Event != r.event || line.SHA256 != r.sum || line.Class != line.Event:
-			t.Errorf("sent line %+v does not match the request (event %s, body sha256 %s)", line, r.event, r.sum)
+		case line.Event != r.event || line.SHA256 != r.sum || line.CopySHA256 != r.copySum || line.Class != line.Event:
+			t.Errorf("sent line %+v does not match the request (event %s, body sha256 %s, copy sha256 %s)", line, r.event, r.sum, r.copySum)
 		case line.Status != http.StatusAccepted || line.Time.IsZero() || line.Due.IsZero() || line.BadSignature:
 			t.Errorf("sent line %+v: want status 202, a due time, a send time and no bad signature", line)
 		}
 	}
-}
-
-type handlerTransport struct{ http.Handler }
-
-func (transport handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	defer req.Body.Close()
-	recorder := httptest.NewRecorder()
-	transport.ServeHTTP(recorder, req)
-	return recorder.Result(), nil
 }
 
 func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
@@ -188,7 +189,7 @@ func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 				out := bufio.NewWriter(&sent)
 				r := &replayer{
 					url: "http://listener.invalid", secret: secret,
-					client: &http.Client{Transport: handlerTransport{listener}}, heads: &heads{},
+					client: &http.Client{Transport: roundtrip.Handler(listener)}, heads: &heads{},
 					slots: make(chan struct{}, 8), out: out, counts: map[string]*classCount{},
 				}
 				r.enc = json.NewEncoder(out)

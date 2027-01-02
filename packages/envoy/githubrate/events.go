@@ -45,6 +45,7 @@ const StatusRefused = "refused"
 
 type CallCount struct {
 	Resource    string `json:"resource"`
+	Method      string `json:"method,omitempty"`
 	StatusClass string `json:"status_class"`
 	Count       int    `json:"count"`
 }
@@ -91,7 +92,7 @@ type Accumulator struct {
 	held  map[holdKey]Hold
 }
 
-type callKey struct{ caller, resource, class string }
+type callKey struct{ caller, resource, method, class string }
 
 type holdKey struct {
 	scope     string
@@ -111,7 +112,7 @@ func (a *Accumulator) Record(call Call) {
 	if call.Status == http.StatusNotModified {
 		class = Status304
 	}
-	key := callKey{caller: call.Caller, resource: call.Resource, class: class}
+	key := callKey{caller: call.Caller, resource: call.Resource, method: call.Method, class: class}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	counts := a.calls[call.Installation]
@@ -164,7 +165,7 @@ func (c *Counter) Refused(ctx context.Context, authorization, resource string) {
 	if accumulator == nil {
 		return
 	}
-	call := Call{Installation: None, Resource: resource, Caller: CallerOf(ctx), StatusClass: StatusRefused}
+	call := Call{Installation: None, Resource: resource, Caller: requestCaller(ctx), StatusClass: StatusRefused}
 	if token, bearing := bearer(authorization); bearing {
 		hash := sha256.Sum256([]byte(token))
 		c.mu.Lock()
@@ -190,12 +191,12 @@ func (a *Accumulator) Take(scope string) ([]CallerCalls, []Hold) {
 		byCaller[caller] = []CallCount{}
 	}
 	for key, count := range counts {
-		byCaller[key.caller] = append(byCaller[key.caller], CallCount{Resource: key.resource, StatusClass: key.class, Count: count})
+		byCaller[key.caller] = append(byCaller[key.caller], CallCount{Resource: key.resource, Method: key.method, StatusClass: key.class, Count: count})
 	}
 	callers := make([]CallerCalls, 0, len(byCaller))
 	for caller, calls := range byCaller {
 		slices.SortFunc(calls, func(x, y CallCount) int {
-			return cmp.Or(strings.Compare(x.Resource, y.Resource), strings.Compare(x.StatusClass, y.StatusClass))
+			return cmp.Or(strings.Compare(x.Resource, y.Resource), strings.Compare(x.StatusClass, y.StatusClass), strings.Compare(x.Method, y.Method))
 		})
 		callers = append(callers, CallerCalls{Caller: caller, Calls: calls})
 	}
@@ -241,17 +242,23 @@ func (a *Accumulator) Retain(keep func(scope string) bool) map[string]Dropped {
 	return dropped
 }
 
+// Windows is the installation's live rate windows, one for each resource and exact reset GitHub
+// named, each with the largest used count GitHub named for that reset alone, by resource and then
+// reset.
 func (c *Counter) Windows(installation string) []Window {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now()
 	windows := []Window{}
 	for _, resource := range []string{Core, GraphQL} {
-		held := c.established(installation, resource)
-		if held == nil || held.limit <= 0 || held.reset.IsZero() {
-			continue
+		held := slices.Clone(c.resets[window{installation: installation, counter: resource}])
+		slices.SortFunc(held, func(a, b *resetUsed) int { return a.reset.Compare(b.reset) })
+		for _, r := range held {
+			if r.limit <= 0 || !now.Before(r.reset) {
+				continue
+			}
+			windows = append(windows, Window{Resource: resource, Limit: r.limit, Remaining: max(r.limit-r.used, 0), Used: r.used, Reset: r.reset.UTC()})
 		}
-		used := max(held.used, 0)
-		windows = append(windows, Window{Resource: resource, Limit: held.limit, Remaining: max(held.limit-used, 0), Used: used, Reset: held.reset.UTC()})
 	}
 	return windows
 }
@@ -268,5 +275,5 @@ func secondaryDetail(body []byte, retryAfter string) string {
 		}
 		detail += "Retry-After " + retryAfter
 	}
-	return errorText(detail)
+	return Clip(detail)
 }

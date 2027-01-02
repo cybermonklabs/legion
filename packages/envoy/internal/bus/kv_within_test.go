@@ -371,7 +371,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if sent := requestBeforeMarker(t, kv.owner.Connection(), watcher.Connection(), directGets, stream); sent != nil {
 		t.Fatalf("a WithStreamMessageReads handle sent the direct get %s", sent.Subject)
 	}
-	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, testwait.Margin())) == nil {
 		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
 	}
 
@@ -389,8 +389,50 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if _, err := plain.CreateWithin(ctx, key, []byte("plain")); err != nil {
 		t.Fatalf("the plain client creates %s over its delete marker: %v", key, err)
 	}
-	if requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if requestFor(t, directGets, stream, testwait.Remaining(t, testwait.Margin())) == nil {
 		t.Fatal("the plain client sent no direct get, so the watcher cannot distinguish the two modes")
+	}
+}
+
+func TestAWriteWithinRefusesACrossedAcknowledgement(t *testing.T) {
+	t.Parallel()
+	const bucket, other = "kv_crossed_write", `{"stream":"OTHER","seq":900000}`
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "asked")
+	last := put(t, kv.Legacy(), "asked")
+	relay := testnats.StartUnansweredRelayOn(t, uri, "$KV."+bucket+".asked")
+	through := openThrough(t, relay.URL(), bucket)
+	own := func(revision uint64) string { return fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, revision) }
+	update := func() (uint64, error) {
+		return through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last)
+	}
+	for i, row := range []struct {
+		name, acknowledged string
+		write              func() (uint64, error)
+	}{
+		{"an update, acknowledged at the revision it replaces", own(last), update},
+		{"an update, acknowledged below that revision", own(last - 1), update},
+		{"an update, acknowledged by another stream", other, update},
+		{"a create, acknowledged by another stream", other, func() (uint64, error) {
+			return through.CreateWithin(testwait.Context(t), "asked", []byte("new"))
+		}},
+		{"a put, acknowledged by another stream", other, func() (uint64, error) {
+			return through.PutWithin(testwait.Context(t), "asked", []byte("new"))
+		}},
+		{"a delete, acknowledged by another stream", other, func() (uint64, error) {
+			return 0, through.DeleteWithHeader(testwait.Context(t), "asked", last, nil)
+		}},
+	} {
+		answer := fmt.Sprintf("crossed.write.%d", i)
+		testnats.RespondOn(t, kv.Conn(), answer, row.acknowledged)
+		relay.Misdirect(0, 1, answer)
+		got, err := row.write()
+		if !errors.Is(err, ErrOtherAnswer) || IsCASConflict(err) || got != 0 || relay.Sent() != 1 {
+			t.Errorf("%s: %d, %v after %d sends; want %v after 1", row.name, got, err, relay.Sent(), ErrOtherAnswer)
+		}
+	}
+	if got, err := update(); err != nil || got != last+1 {
+		t.Errorf("the same update with its own acknowledgement gives %d, %v; want %d", got, err, last+1)
 	}
 }
 
@@ -469,7 +511,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 					badSpan = fmt.Sprintf("retry span ends at %v (present %t), want the limit from the first send's start", deadline, ok)
 					cancel()
 				}
-				retryDeadline = deadline.Add(-noStreamMargin)
+				retryDeadline = deadline.Add(-NoStreamMargin)
 				return nil, nil
 			}}
 			sends := 0
@@ -479,8 +521,8 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 				if sends == 1 {
 					firstEntered = time.Now()
 					if callerDeadline, bounded := caller.Deadline(); bounded {
-						if !ok || !deadline.Equal(callerDeadline.Add(-noStreamMargin)) {
-							t.Errorf("first send ends at %v (present %t), want only its caller's deadline less noStreamMargin", deadline, ok)
+						if !ok || !deadline.Equal(callerDeadline.Add(-NoStreamMargin)) {
+							t.Errorf("first send ends at %v (present %t), want only its caller's deadline less NoStreamMargin", deadline, ok)
 						}
 					} else if given != caller {
 						t.Error("a first send without a caller deadline did not keep its caller context")

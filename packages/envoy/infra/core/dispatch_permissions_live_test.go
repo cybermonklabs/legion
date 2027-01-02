@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"os"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -30,13 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -57,12 +55,12 @@ const (
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
 	dispatch := buildEnvoyCommand(t, "dispatch")
+	migrated := migratedDispatchDatabase(t, dispatch)
 	t.Run("envoy-dispatch needs no refused permission", func(t *testing.T) {
-		live := startLiveDispatch(t, dispatch, core.DispatchPermissions(dispatchMachineID))
+		live := startLiveDispatch(t, dispatch, migrated, core.DispatchPermissions(dispatchMachineID))
 		t.Parallel()
 
 		requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
-		requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
 		requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
 		requireDurablesAcknowledge(t, live.js)
 		requireIssueEventPublished(t, live.process, live.conn, live.port)
@@ -105,10 +103,9 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 			return subject == deliveryCreate || subject == deliveryFallbackCreateGrant
 		})
 		require.Len(t, grant.Publish.Allow, before-2, "the grant must hold both delivery create permissions")
-		live := startLiveDispatch(t, dispatch, grant)
+		live := startLiveDispatch(t, dispatch, migrated, grant)
 		t.Parallel()
 
-		requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryFallbackCreate)
 		requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
 		requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryFallbackCreate)
 		refused := [][]string{{"Publish", deliveryCreate}, {"Publish", deliveryFallbackCreate}}
@@ -137,14 +134,14 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) liveDispatch {
+func startLiveDispatch(t *testing.T, binary, migrated string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	began := time.Now()
 	seeds, server, uri := startDispatchServer(t, grant)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
 		Environment: testnats.SeedOnly(seeds.listener),
 	})
-	databaseURL := dispatchDatabase(t)
+	databaseURL := copyDatabase(t, migrated)
 	github := newDispatchGitHub(t)
 	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
@@ -187,7 +184,6 @@ func testClientPermissions() core.Permissions {
 	redelivery := "KV_" + bus.WebhookRedeliveryBucket
 	client.Publish.Allow = append(client.Publish.Allow,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable,
-		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchJobDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchLegionStateDurable,
 		"$JS.API.STREAM.INFO."+redelivery,
 		"$JS.API.DIRECT.GET."+redelivery+".>",
@@ -200,30 +196,38 @@ func testClientPermissions() core.Permissions {
 	return client
 }
 
-func dispatchDatabase(t *testing.T) string {
+func migratedDispatchDatabase(t *testing.T, binary string) string {
 	t.Helper()
-	var database *store.Store
-	var databaseURL string
-	if os.Getenv(storetest.DatabaseURLEnv) != "" {
-		database = storetest.Open(t)
-		databaseURL = database.Pool.Config().ConnString()
-	} else {
-		databaseURL = testpg.URL(t)
-		var err error
-		database, err = store.Open(t.Context(), databaseURL)
-		require.NoError(t, err)
-		defer database.Pool.Close()
-		require.NoError(t, database.Migrate(t.Context()))
-	}
-	_, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
-		DeployRepo:           "acme/widgets",
-		DeployWorkflowPath:   ".github/workflows/deploy.yml",
-		ProductionJobNames:   []string{"release"},
-		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors:    []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "dispatch-permissions-test"})
+	databaseURL := testpg.URL(t)
+	ctx := testwait.Context(t)
+	home := t.TempDir()
+	migrate := exec.CommandContext(ctx, binary, "migrate")
+	migrate.Dir = home
+	migrate.Env = []string{"DATABASE_URL=" + databaseURL, "DISPATCH_WEB_DIST=" + home, "HOME=" + home}
+	began := time.Now()
+	output, err := migrate.CombinedOutput()
+	require.NoError(t, err, "envoy-dispatch migrate printed:\n%s", output)
+	t.Logf("envoy-dispatch migrate ended in %s", time.Since(began).Round(time.Millisecond))
+	conn, err := pgx.Connect(ctx, databaseURL)
+	require.NoError(t, err)
+	defer conn.Close(context.WithoutCancel(ctx))
+	_, err = conn.Exec(ctx, `
+		insert into delivery_settings (
+			deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, population_authors, updated_by
+		)
+		values ('acme/widgets', '.github/workflows/deploy.yml', '{release}', '.github/workflows/pr-checks.yml', '{octocat}',
+			'{"kind": "system", "id": "dispatch-permissions-test"}')`)
 	require.NoError(t, err)
 	return databaseURL
+}
+
+func copyDatabase(t *testing.T, databaseURL string) string {
+	t.Helper()
+	server, err := url.Parse(databaseURL)
+	require.NoError(t, err)
+	template := strings.TrimPrefix(server.Path, "/")
+	server.Path = "/postgres"
+	return testdb.DatabaseOn(t, server.String(), template, "testpg")
 }
 
 func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL string) (*cmdtest.Process, int) {
@@ -243,6 +247,7 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 		"DISPATCH_SERVER_URL=" + dispatchURL(held.Port, ""),
 		"NATS_URLS=" + natsURL,
 		core.EnvNATSSeed + "=" + seed,
+		"ENVOY_MACHINE_ID=" + dispatchMachineID,
 		"DISPATCH_APP_CLIENT_ID=Iv1.e2efake",
 		"DISPATCH_APP_PEM_B64=" + base64.StdEncoding.EncodeToString([]byte(pemText)),
 		"DISPATCH_GITHUB_API_BASE=" + githubURL,
@@ -319,7 +324,6 @@ func requireDurablesAcknowledge(t *testing.T, js natsgo.JetStreamContext) {
 	require.NoError(t, err)
 	for durable, sequence := range map[string]uint64{
 		bus.DispatchDeliveryDurable:    jobAck.Sequence,
-		bus.DispatchJobDurable:         jobAck.Sequence,
 		bus.DispatchLegionStateDurable: stateAck.Sequence,
 	} {
 		testwait.Until(t, fmt.Sprintf("consumer %s to acknowledge stream sequence %d", durable, sequence), func() (string, bool) {
@@ -374,7 +378,7 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	require.NoError(t, json.Unmarshal(answer, &created))
 	require.NotEmpty(t, created.Key, "Dispatch named no issue key: %s", answer)
 
-	topic := "notifications.dispatch.issue." + created.Key + ".comment.created"
+	topic := contracts.DispatchIssueSubject("ACME", created.Key, "comment.created")
 	subscription, err := conn.SubscribeSync(topic)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
@@ -386,9 +390,13 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	var payload map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(envelope.Payload), &payload))
 	require.Contains(t, payload, "actor", "the comment frame names no actor: %s", envelope.Payload)
-	var wrote model.Actor
+	var wrote struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
 	require.NoError(t, json.Unmarshal(payload["actor"], &wrote))
-	require.Equal(t, model.Actor{Kind: "session", ID: dispatchSessionID}, wrote)
+	require.Equal(t, "session", wrote.Kind)
+	require.Equal(t, dispatchSessionID, wrote.ID)
 	require.Contains(t, payload, "quiet", "the comment frame carries no quiet field: %s", envelope.Payload)
 	var quiet bool
 	require.NoError(t, json.Unmarshal(payload["quiet"], &quiet))

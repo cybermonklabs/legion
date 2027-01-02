@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A task whose agent runs through the launcher (`acp_roles`) shows the model that answered, as other tasks
+    do. It appears when the first turn of the task ends.
+time: 2026-12-31T15:54:17Z
+custom:
+    Issue: INFRA-8609

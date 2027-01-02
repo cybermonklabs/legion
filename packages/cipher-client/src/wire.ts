@@ -22,6 +22,29 @@ export const FORM_AS_OF = "as_of";
 
 export const FORM_APPROVE = "approve";
 
+export const FORM_PATHS = "envoy_paths";
+
+export const FORM_MEMBER = "envoy_member";
+
+export const FORM_REPLACES = "envoy_replaces";
+
+export const ANSWER_PROJECTS_REQUIRED = "projects_required";
+
+export const PATH_TRY_AGAIN = "try_again";
+
+export const PATH_ANOTHER_LIST = "another_list";
+
+export function isPathPlace(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+const LIST_PARTS = ["projects", "access", "identity"];
+
+export function knownListParts(said: string): string {
+  const words = said.split(" ");
+  return LIST_PARTS.filter((part) => words.includes(part)).join(" ");
+}
+
 export const HEADER_DPOP_HOLDER = "DPoP-Holder";
 
 export const SUBJECT_TOKEN_TYPE_KUBERNETES =
@@ -30,6 +53,9 @@ export const SUBJECT_TOKEN_TYPE_KUBERNETES =
 export const SUBJECT_TOKEN_TYPE_GOOGLE = "urn:envoy:params:oauth:token-type:google-identity";
 
 export const SUBJECT_TOKEN_TYPE_GITHUB = "urn:envoy:params:oauth:token-type:github-workflow-run";
+
+/** RFC 8693's type for a JWT: a token that a Cipher provider of kind oidc verifies against its configured issuers. */
+export const SUBJECT_TOKEN_TYPE_JWT = "urn:ietf:params:oauth:token-type:jwt";
 
 export const SUBJECT_TOKEN_TYPE_PANE = "urn:envoy:params:oauth:token-type:pane-session";
 

@@ -1,19 +1,18 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { ApiError, api } from "../../api/client";
-import type { Ask } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { BOB, KEY, node, SPEC_SOURCE, STATEMENT_WORDS } from "./composer-fixture";
 import { IssueTree } from "./IssueTree";
 import type { TreeNode } from "./issue-tree";
@@ -428,7 +427,7 @@ test("a requirement block of the plan draws no Reply, and r on it aims the write
   const planned = node({
     id: "plan-md#b-r9",
     reference: `dispatch://${KEY}/artifact/plan-md#b-r9`,
-    source: { id: "artifact-plan", issue: KEY, kind: "artifact" },
+    source: { document: "artifact-plan", id: "artifact-plan", issue: KEY, kind: "artifact" },
     text: "The plan restates a requirement.",
     type: "requirement",
   });

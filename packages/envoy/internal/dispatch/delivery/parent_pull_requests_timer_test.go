@@ -178,11 +178,13 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	merged := parentPullJSON(9, "the work", "legion/work", headOf(9), "closed")
 	merged["merged_at"], merged["merge_commit_sha"] = "2026-12-04T00:00:00Z", fmt.Sprintf("%040x", 0xa009)
 	transferred := parentPullJSON(12, "the work", "legion/work", headOf(12), "open")
-	transferred["head"].(map[string]any)["repo"] = map[string]any{"full_name": "elsewhere/widgets"}
-	transferred["base"].(map[string]any)["repo"] = map[string]any{"full_name": "elsewhere/widgets"}
+	transferred["id"] = testPullRequestID("elsewhere/widgets", 12)
+	transferred["head"].(map[string]any)["repo"] = repositoryJSON("elsewhere/widgets", testRepositoryID("elsewhere/widgets"))
+	transferred["base"].(map[string]any)["repo"] = repositoryJSON("elsewhere/widgets", testRepositoryID("elsewhere/widgets"))
 	renamed := parentPullJSON(8, "the work", "legion/work", headOf(8), "open")
-	renamed["head"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/renamed"}
-	renamed["base"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/renamed"}
+	renamed["id"] = testPullRequestID(forkRepo, 8)
+	renamed["head"].(map[string]any)["repo"] = repositoryJSON("acme/renamed", testRepositoryID(forkRepo))
+	renamed["base"].(map[string]any)["repo"] = repositoryJSON("acme/renamed", testRepositoryID(forkRepo))
 	servePulls(t, fake, reads, map[string]map[string]any{
 		parentRepo + "#22415":  parentPullJSON(22415, "the work", "legion/work", headOf(22415), "open"),
 		parentRepo + "#9":      merged,
@@ -378,7 +380,7 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 		if row.state == "merged" {
 			head.MergeCommitSHA, head.MergedAt = fmt.Sprintf("%040x", 0xa000+row.number), &updated
 		}
-		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(head)); err != nil {
 			t.Fatalf("store (%s, %d): %v", repo, row.number, err)
 		}
 	}
@@ -389,7 +391,7 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 	for number := 9; number <= 13; number++ {
 		pulls[fmt.Sprintf("%s#%d", parentRepo, number)] = parentPullJSON(number, "the work", "legion/"+issue, fmt.Sprintf("%040x", number), "open")
 		own := parentPullJSON(number, "the work", "legion/"+issue, fmt.Sprintf("%040x", number), "open")
-		own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+		own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, number), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 		pulls[fmt.Sprintf("%s#%d", forkRepo, number)] = own
 	}
 	servePulls(t, fake, reads, pulls)
@@ -798,7 +800,7 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	serveForkOf(t, fake, forkRepo, parentRepo)
 	pull := parentPullJSON(14, "the work", "legion/work", fmt.Sprintf("%040x", 14), "open")
 	pull["html_url"] = "https://github.com/" + sibling + "/pull/14"
-	pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": sibling}
+	pull["id"], pull["base"].(map[string]any)["repo"] = testPullRequestID(sibling, 14), repositoryJSON(sibling, testRepositoryID(sibling))
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{sibling + "#14": pull})
 	var buffer lockedBuffer
@@ -824,6 +826,8 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	}
 }
 
+// A link can mark a row while its read fails. The failed read's stamp must not end that mark: the
+// next pass reads the row, an hour before its timer would.
 func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -833,17 +837,32 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	storeParentRow(t, ctx, pool, 31, headOf(31), issue, now.Add(-2*time.Hour))
 	storeParentRow(t, ctx, pool, 32, headOf(32), issue, now.Add(-2*time.Hour))
 	storeParentRow(t, ctx, pool, 33, headOf(33), issue, now.Add(-90*time.Minute))
+	storeParentRow(t, ctx, pool, 34, headOf(34), issue, now.Add(-2*time.Hour))
+	storeParentRow(t, ctx, pool, 35, headOf(35), issue, now.Add(-2*time.Hour))
 	fake := newFakeGitHub(t)
 	reads := &parentReads{}
+	var linked sync.Once
 	fake.handle("GET /repos/upstream/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		reads.add(fmt.Sprintf("%s#%d", parentRepo, number), installationIDFromToken(r))
 		switch number {
-		case 31:
+		case 31, 34:
+			if number == 34 {
+				linked.Do(func() {
+					if err := NewAttributor().LeaveLinkedHeadsUnread(ctx, pool, []string{"https://github.com/" + parentRepo + "/pull/34"}); err != nil {
+						t.Errorf("mark #34 during its read: %v", err)
+					}
+				})
+			}
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, `{"message":"Server Error"}`)
 		case 32:
 			mustEncode(t, w, parentPullJSON(32, "the work", "fix", headOf(32), "open"))
+		case 35:
+			pull := parentPullJSON(number, "the work", "legion/"+issue, headOf(number), "open")
+			delete(pull["head"].(map[string]any), "repo")
+			pull["updated_at"] = now
+			mustEncode(t, w, pull)
 		default:
 			mustEncode(t, w, parentPullJSON(number, "the work", "legion/"+issue, headOf(number), "open"))
 		}
@@ -853,9 +872,9 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 		fmt.Fprint(w, `{"message":"Service Unavailable"}`)
 	})
 	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
-	readCounts := func() [3]int {
-		var counts [3]int
-		for index, number := range []int{31, 32, 33} {
+	readCounts := func() [5]int {
+		var counts [5]int
+		for index, number := range []int{31, 32, 33, 34, 35} {
 			counts[index] = len(reads.of(fmt.Sprintf("%s#%d", parentRepo, number)))
 		}
 		return counts
@@ -864,22 +883,22 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	for _, pass := range []struct {
 		name  string
 		at    time.Time
-		reads [3]int
+		reads [5]int
 	}{
-		{"the first pass", now, [3]int{1, 1, 1}},
-		{"a pass 5 minutes on", now.Add(5 * time.Minute), [3]int{1, 1, 1}},
-		{"a pass 61 minutes on", now.Add(61 * time.Minute), [3]int{2, 2, 2}},
+		{"the first pass", now, [5]int{1, 1, 1, 1, 1}},
+		{"a pass 5 minutes on", now.Add(5 * time.Minute), [5]int{1, 1, 1, 2, 1}},
+		{"a pass 61 minutes on", now.Add(61 * time.Minute), [5]int{2, 2, 2, 2, 2}},
 	} {
 		if err := reconcile.ReadParentPullRequests(ctx, pass.at); err != nil {
 			t.Fatalf("%s: read the parent pull requests: %v", pass.name, err)
 		}
 		if got := readCounts(); got != pass.reads {
-			t.Fatalf("after %s #31, #32 and #33 were read %v times, want %v", pass.name, got, pass.reads)
+			t.Fatalf("after %s #31 through #35 were read %v times, want %v", pass.name, got, pass.reads)
 		}
 		if pass.at != now {
 			continue
 		}
-		for _, number := range []int{31, 32} {
+		for _, number := range []int{31, 32, 35} {
 			if row, _ := readParentRow(t, ctx, pool, parentRepo, number); row.checkedAt == nil || !row.checkedAt.Equal(now) {
 				t.Fatalf("after the first pass (%s, %d) is read at %v, want the pass's moment %s", parentRepo, number, row.checkedAt, now)
 			}

@@ -32,7 +32,7 @@ func TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth(t *testing.T)
 	}
 	var probeErr error
 	testwait.Until(t, "the self-health probe to fail", func() (string, bool) {
-		probeErr = checkSelfHealth(rig.caches, nil, nil)
+		probeErr = checkSelfHealth(rig.caches, nil, nil, nil)
 		return fmt.Sprint(probeErr), probeErr != nil
 	})
 	if !errors.Is(probeErr, bus.ErrRequestLostWithConnection) || errors.Is(probeErr, natsgo.ErrConnectionClosed) {
@@ -42,11 +42,11 @@ func TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth(t *testing.T)
 		t.Fatalf("the monitor reads %v, a cache left on the replaced connection, as transient, want a rebuild", probeErr)
 	}
 	monitorUntilRecovered(t, "the caches the reconnect left on the closed connection",
-		func() error { return checkSelfHealth(rig.caches, nil, nil) },
+		func() error { return checkSelfHealth(rig.caches, nil, nil, nil) },
 		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 		rig.client.Connected,
 		func() error {
-			return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil, nil)
+			return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, nil)
 		},
 	)
 	rig.awaitServed(t, "both lists once the monitor moved the caches to the client's connection")

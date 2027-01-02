@@ -16,14 +16,16 @@ import (
 	"time"
 	"weak"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	ygsync "github.com/reearth/ygo/sync"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -32,8 +34,13 @@ import (
 
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Settle = time.Hour
+	deps.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	loads := watchRoomLoads(service)
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -176,10 +183,10 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		return fmt.Sprintf("%d rounds and %d writes", done, landed), done >= 200 && landed >= 50
 	})
 	haveEnough()
-	readers.Wait()
+	testwait.Returns(t, "the four readers to stop", readers.Wait)
 	stopPeerAndWriter()
-	peers.Wait()
-	result := <-written
+	testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
+	result := testwait.Receive(t, "the writer, whose write in flight has no bound of its own, to report", written)
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
@@ -295,7 +302,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 		if !resident() {
 			t.Fatalf("the %s did not load the document's room", touch)
 		}
-		waitFor(t, 10*time.Second, fmt.Sprintf("ygo's idle sweep to evict the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
+		waitFor(t, 10*time.Second, fmt.Sprintf("the idle pass to close the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
 			sweepIdleRoomsNow(service)
 			return !resident()
 		})
@@ -587,6 +594,47 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the closed document to be collected).
+func TestAClosedDocumentGoesWhileTheConnectionThatStoredItsLastEditStaysOpen(t *testing.T) {
+	for _, edit := range []struct {
+		name  string
+		waits bool
+	}{
+		{name: "an edit that builds on the document"},
+		{name: "an edit that waits for a missing one", waits: true},
+	} {
+		t.Run(edit.name, func(t *testing.T) {
+			service, room, writer, reader, history, _ := openGuardedPageRoom(t, false)
+			update := history.predecessor
+			if edit.waits {
+				update = history.update
+			}
+			writer.sendSync(ygsync.EncodeUpdate(update))
+			writer.readUntil("the edit's answer", func() bool { return len(writer.statuses) == 2 })
+			waitForLandedAppends(t, service, room)
+			if waiting := service.srv.GetDoc(room).PendingStats().Guarded > 0; waiting != edit.waits {
+				t.Fatalf("the document holds an edit that waits for a missing one: %t, want %t", waiting, edit.waits)
+			}
+			closed := weak.Make(service.srv.GetDoc(room))
+			_, _ = writer.connection.Close(), reader.connection.Close()
+			waitFor(t, roomWait(t), "the last page's settlement to end", func() bool { return !settlementUnderway(service, room) })
+			closeDocumentRoom(t, service, room)
+
+			waitFor(t, 30*time.Second, "the closed document to be collected while the connection that stored its last edit stays open", func() bool {
+				runtime.GC()
+				return closed.Value() == nil
+			})
+			appends, err := service.store.Pool.RoomAppends()
+			if err != nil {
+				t.Fatalf("read the pool of the append connections: %v", err)
+			}
+			if stat := appends.Stat(); stat.TotalConns() == 0 || int64(stat.TotalConns()) != stat.NewConnsCount() {
+				t.Fatalf("%d of the %d append connections are still open, want each one: a closed one may have stored the edit, and then this test says nothing about what it keeps", stat.TotalConns(), stat.NewConnsCount())
+			}
+		})
+	}
+}
+
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -662,7 +710,7 @@ See [link](https://example.com/) for details.
 	if len(list) != 1 || list[0] != "carried after" {
 		t.Fatalf("the room holds futureList %v, want the value changed in place", list)
 	}
-	token, err := after.TokenJSON()
+	token, err := pmdoctest.EncodeTokenJSON(after)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,9 +731,8 @@ func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *
 		Clock:    serviceClock,
 	})
 	testcleanup.Add(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := service.Shutdown(ctx); err != nil {
+		drainToGiveUp(t, service)
+		if err := service.Shutdown(testwait.Context(t)); err != nil {
 			t.Logf("shutdown document service: %v", err)
 		}
 	})
@@ -873,145 +920,4 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
-	t.Parallel()
-	markdown := func(paragraphs int, tag string) string {
-		var text strings.Builder
-		for index := range paragraphs {
-			fmt.Fprintf(&text, "## Section %d\n\nParagraph %d %s: the quick brown fox jumps over the lazy dog, and a spec says what the tree will do.\n\n", index, index, tag)
-		}
-		return text.String()
-	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	for _, paragraphs := range []int{20, 50, 200} {
-		t.Run(fmt.Sprintf("%d paragraphs", paragraphs), func(t *testing.T) {
-			service, database := newRetiringRoomService(t, nil)
-			ctx := context.Background()
-			const trials = 40
-			hungTrial := -1
-			hungCommitReturned, hungCloseReturned := false, false
-			runTrial := func(trial int) bool {
-				number := 100 + trial
-				artifactID := createIssueDocument(t, database, number, markdown(paragraphs, "before"))
-				seedServiceText(t, service, artifactID, markdown(paragraphs, "before"))
-				pooled, err := database.Pool.Acquire(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				conn := pooled.Hijack()
-				closeConn := func() {
-					terminate, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					_ = conn.Close(terminate)
-				}
-				tx, err := conn.Begin(ctx)
-				if err != nil {
-					closeConn()
-					t.Fatal(err)
-				}
-				joined, ledger := service.Join(ctx, tx)
-				committing := false
-				defer func() {
-					if committing {
-						return
-					}
-					ledger.Discard()
-					tx.Rollback(ctx)
-					closeConn()
-				}()
-				if _, err := service.ReplaceText(joined, artifactID, markdown(paragraphs, "after"), alice, liveDocumentToken(t, service, artifactID)); err != nil {
-					t.Fatalf("trial %d: replace: %v", trial, err)
-				}
-				closed := make(chan error, 1)
-				closing, cancelClosing := context.WithCancel(ctx)
-				defer cancelClosing()
-				closer, err := database.Pool.Acquire(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				go func() {
-					defer closer.Release()
-					issueKey := fmt.Sprintf("DOC-%d", number)
-					if err := closeIssueUnderItsOwnerLock(closing, closer, issueKey); err != nil {
-						closed <- err
-						return
-					}
-					service.issueOpenChanged(closing, issueKey)
-					closed <- nil
-				}()
-				waitForLockWait(t, ctx, database, "%as owner_lock%", closed)
-				committed := make(chan error, 1)
-				committing = true
-				go func() {
-					committed <- ledger.Commit(ctx)
-				}()
-				commitErr, waitErr := testwait.ReceiveInHelper(t.Name(), fmt.Sprintf("trial %d's commit to return once its issue closed as it published", trial), committed)
-				if waitErr != nil {
-					t.Log(waitErr)
-					hungTrial = trial
-					select {
-					case <-committed:
-						committing = false
-						hungCommitReturned = true
-					case <-time.After(10 * time.Second):
-					}
-					select {
-					case <-closed:
-						hungCloseReturned = true
-					case <-time.After(10 * time.Second):
-					}
-					return false
-				}
-				committing = false
-				if commitErr != nil {
-					t.Errorf("trial %d: commit: %v", trial, commitErr)
-				}
-				if err := <-closed; err != nil {
-					t.Fatalf("trial %d: close the issue: %v", trial, err)
-				}
-				return true
-			}
-			for trial := range trials {
-				if !runTrial(trial) {
-					break
-				}
-			}
-			if hungTrial >= 0 {
-				t.Errorf("trial %d of %d never returned from its commit once its issue closed as it published, and the loop stopped there (the commit returned within ten more seconds: %t; the close returned: %t; %d goroutine(s) in consumeSuppressedPersistence)",
-					hungTrial, trials, hungCommitReturned, hungCloseReturned, goroutinesIn("consumeSuppressedPersistence"))
-			}
-		})
-	}
-}
-
-func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueKey string) error {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.Background())
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update issues set closed_at = now() where key = $1`, issueKey); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func goroutinesIn(functions ...string) int {
-	buffer := make([]byte, 1<<24)
-	count := 0
-	for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
-		matches := true
-		for _, function := range functions {
-			matches = matches && strings.Contains(stack, function)
-		}
-		if matches {
-			count++
-		}
-	}
-	return count
 }

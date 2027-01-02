@@ -41,6 +41,7 @@ export const NAMED_PRESS_NAMES = [
   TIMING_MARK.issueComment,
   TIMING_MARK.liveSend,
 ] as const;
+export const PHONE_THREAD_ATTRIBUTE = "data-phone-thread";
 export const PRESS_LIMIT_MS = 15_000;
 export const FIRST_LOAD_BYTES_BOUND = 2_000_000;
 export const FIRST_SCREEN_BOUND_MS = 2_500;
@@ -120,10 +121,15 @@ type SendTiming = {
   duration_ms?: number;
 };
 
-export type ModelAid = "rewrite" | "define";
+export type ModelAid = "rewrite" | "define" | "bar-card";
 type ModelAidTiming = { instructions?: boolean } & (
   | { aid: ModelAid; outcome: "shown"; first_word_ms: number; whole_ms: number }
-  | { aid: ModelAid; outcome: "failed" | "abandoned"; first_word_ms?: never; whole_ms?: never }
+  | {
+      aid: ModelAid;
+      outcome: "failed" | "abandoned" | "stopped" | "replaced";
+      first_word_ms?: never;
+      whole_ms?: never;
+    }
 );
 
 export const DISPLAY_MISSING_REASON = {

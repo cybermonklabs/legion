@@ -1,0 +1,69 @@
+{
+  "source": {
+    "read": "2026-12-28T02:10:13Z",
+    "command": "bazel test --config=ci --nocache_test_results //packages/dispatch:e2e_verified_github, one target at a time on four CPUs, at 76238aa4cc76b9ea736fc714664b2c56a70b221e with the split into twelve targets",
+    "runs": []
+  },
+  "projects": { "chromium": 2.45 },
+  "files": {
+    "chromium": {
+      "github-account-link.multiprocess.e2e.ts": 4.51,
+      "github-line-snippets.e2e.ts": 2.52
+    }
+  },
+  "rows": {
+    "chromium": {
+      "github-account-link.multiprocess.e2e.ts": {
+        "GitHub verifies the linked numeric identity": 1.81,
+        "a callback carrying another flow's authorization code is refused": 2,
+        "a relink over a connected account revokes the access token it replaces": 1.22,
+        "a shared authorization address links no other browser's account": 1.03,
+        "an existing link is not inherited by another issuer's same email and subject": 6.95,
+        "connect and disconnect do not replace Dispatch sign-in": 4.95,
+        "cross-site Strict-cookie callback completes only as its initiating person": 2.25,
+        "email-only headers and owner-bearing machine tokens cannot link": 1.58,
+        "lost or invalid refresh requires reconnect: invalid": 1.71,
+        "lost or invalid refresh requires reconnect: lost": 1.74,
+        "one callback completes from either Dispatch hostname": 3.52,
+        "same email with another provider subject inherits no link": 1.77,
+        "same subject reconnects after Dispatch logout": 2.73,
+        "signed IAP › a shared authorization address links no other browser's account": 8.45,
+        "signed IAP › connect and disconnect do not replace Dispatch sign-in": 9.13,
+        "signed IAP › cross-site Strict-cookie callback completes only as its initiating person": 9.56,
+        "signed IAP › forged or wrong IAP assertions and unsigned headers cannot link": 12.4,
+        "signed IAP › same email with another provider subject inherits no link": 9.8,
+        "signed IAP › wrong expired replayed or switched-person completion is refused": 9.52,
+        "stored tokens are sealed and absent from browser and logs": 5.04,
+        "the relay says a release is in progress after its last wait": 8.07,
+        "the relay sends its completion again past an older build's missing route": 4.03,
+        "the relay sends no completion again after any other refusal": 2.16,
+        "the relay shows a completion whose outcome is unknown as possibly linked": 0.81,
+        "two replicas rotate one refresh pair": 2.94,
+        "unlink defeats held callback and refresh": 1.88,
+        "wrong expired replayed or switched-person completion is refused": 4.66
+      },
+      "github-line-snippets.e2e.ts": {
+        "a GitHub line link draws its lines in a agent for a reader of a project that names its repository, and a link for another reader": 2.33,
+        "a GitHub line link draws its lines in a ask for a reader of a project that names its repository, and a link for another reader": 4.3,
+        "a GitHub line link draws its lines in a comment for a reader of a project that names its repository, and a link for another reader": 3.72,
+        "a GitHub line link draws its lines in a document for a reader of a project that names its repository, and a link for another reader": 3.2,
+        "a GitHub line link draws its lines in a message for a reader of a project that names its repository, and a link for another reader": 3.15,
+        "a cold page of twenty line links to two files, half at a branch and half at its commit, reads GitHub at most once for each file and ref": 1.13,
+        "a link alone in the first paragraph of a task item keeps its whole checkbox in the header": 1.62,
+        "a linked reader whose stored token cannot be opened still reads public source": 1.06,
+        "a page of twenty line links at a branch reads each of its two files from GitHub once, and the same files at the branch's commit read none": 1.8,
+        "a page of twenty line links at a commit reads each of its two files from GitHub once, and a second draw reads none": 2.88,
+        "header and source link at a branch and commit": 1.62,
+        "metadata edits cannot grant private source": 2.56,
+        "missing visibility grants nothing": 1.57,
+        "one line and inline sentence": 0.86,
+        "private and internal reader authority": 9.59,
+        "public outside installation uses only available public authority": 1.45,
+        "public project filter": 1.63,
+        "unlinked and machine readers receive no private source": 1.12,
+        "unreadable oversized and out-of-range files stay links": 1.27,
+        "warm and in-flight source never grants another reader": 2.66
+      }
+    }
+  }
+}

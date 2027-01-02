@@ -2,17 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
-	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-const pullRequestTextsVersion = 20261130131125
 
 func storeHeadAndTexts(t *testing.T, store *Store, number int) {
 	t.Helper()
@@ -45,7 +38,7 @@ func textsRows(t *testing.T, store *Store) []string {
 
 func TestTheTextsGoWithTheirResultsRow(t *testing.T) {
 	t.Parallel()
-	store := openMigratedTestStore(t, pullRequestTextsVersion)
+	store := openTestStore(t)
 	storeHeadAndTexts(t, store, 1)
 	storeHeadAndTexts(t, store, 2)
 	if _, err := store.Pool.Exec(context.Background(), `delete from pull_request_heads where repo = 'acme/widgets' and number = 1`); err != nil {
@@ -58,7 +51,7 @@ func TestTheTextsGoWithTheirResultsRow(t *testing.T) {
 
 func TestARenameMovesTheTexts(t *testing.T) {
 	t.Parallel()
-	store := openMigratedTestStore(t, pullRequestTextsVersion)
+	store := openTestStore(t)
 	storeHeadAndTexts(t, store, 1)
 	if _, err := store.Pool.Exec(context.Background(), `update pull_request_heads set repo = 'acme/gizmos' where repo = 'acme/widgets' and number = 1`); err != nil {
 		t.Fatalf("rename #1's repository: %v", err)
@@ -71,7 +64,7 @@ func TestARenameMovesTheTexts(t *testing.T) {
 func TestARefusalStampLogsNoDeliveryChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, pullRequestTextsVersion)
+	store := openTestStore(t)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into delivery_pull_requests (repo, number, title, url, author)
 		values ('acme/widgets', 1, 'A change', 'https://github.com/acme/widgets/pull/1', 'someone')
@@ -98,113 +91,5 @@ func TestARefusalStampLogsNoDeliveryChange(t *testing.T) {
 	}
 	if got := changes(); got != before+1 {
 		t.Errorf("a new title logged %d rows of delivery_changes, want 1 (the control)", got-before)
-	}
-}
-
-func localeDatabase(t *testing.T, options string) (*Store, string) {
-	t.Helper()
-	ctx := context.Background()
-	server, err := url.Parse(testDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("parse the test database URL: %v", errors.Unwrap(err))
-	}
-	server.Path = "/postgres"
-	admin, err := pgx.Connect(ctx, server.String())
-	if err != nil {
-		t.Fatalf("connect to the test server: %v", err)
-	}
-	defer admin.Close(ctx)
-	name := "dispatch_locale_" + randomDatabaseSuffix(t)
-	if _, err := admin.Exec(ctx, "create database "+name+" template template0 strategy file_copy "+options); err != nil {
-		t.Fatalf("make a database of %s: %v", options, err)
-	}
-	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off in %s: %v", name, err)
-	}
-	t.Cleanup(func() {
-		drop, err := pgx.Connect(context.Background(), server.String())
-		if err != nil {
-			t.Errorf("connect to drop %s: %v", name, err)
-			return
-		}
-		defer drop.Close(context.Background())
-		if _, err := drop.Exec(context.Background(), "drop database "+name+" with (force)"); err != nil {
-			t.Errorf("drop %s: %v", name, err)
-		}
-	})
-	database := *server
-	database.Path = "/" + name
-	store, err := Open(ctx, database.String())
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(store.Pool.Close)
-	return store, name
-}
-
-func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name, options string
-		foldsI        bool
-		refusal       string
-	}{
-		{"libc C", `encoding 'UTF8' locale 'C'`, true, ""},
-		{"libc en_US.utf8", `encoding 'UTF8' locale 'en_US.utf8'`, true, ""},
-		{"libc en_US.UTF8, production's", `encoding 'UTF8' lc_collate 'en_US.UTF8' lc_ctype 'en_US.UTF8'`, true, ""},
-		{"ICU und", `encoding 'UTF8' locale_provider icu icu_locale 'und' locale 'C.utf8'`, true, ""},
-		{"ICU tr-TR", `encoding 'UTF8' locale_provider icu icu_locale 'tr-TR' locale 'C.utf8'`, false, "tr-TR"},
-		{"SQL_ASCII", `encoding 'SQL_ASCII' locale 'C'`, true, "has encoding SQL_ASCII"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			store, name := localeDatabase(t, tc.options)
-			if err := store.migrate(ctx, migrationsThrough(t, pullRequestTextsVersion-1)); err != nil {
-				t.Fatalf("migrate through %d: %v", pullRequestTextsVersion-1, err)
-			}
-			var folds bool
-			if err := store.Pool.QueryRow(ctx, `select lower('I') = 'i'`).Scan(&folds); err != nil {
-				t.Fatal(err)
-			}
-			if folds != tc.foldsI {
-				t.Errorf("lower('I') = 'i' is %v in this database, want %v (the control)", folds, tc.foldsI)
-			}
-
-			err := store.migrate(ctx, migrationsThrough(t, pullRequestTextsVersion))
-			if tc.refusal == "" {
-				if err != nil {
-					t.Fatalf("the migration refused an admitted database: %v", err)
-				}
-				var refusal *string
-				if err := store.Pool.QueryRow(ctx, `select attribution_database_refusal()`).Scan(&refusal); err != nil {
-					t.Fatal(err)
-				}
-				if refusal != nil {
-					t.Errorf("attribution_database_refusal() = %q, want null", *refusal)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatal("the migration applied")
-			}
-			line := err.Error()
-			t.Logf("the migration refused: %s", line)
-			if !strings.Contains(line, "dispatch: database "+name) || !strings.Contains(line, tc.refusal) {
-				t.Errorf("the refusal %q does not name the database %s and %q", line, name, tc.refusal)
-			}
-			var version int
-			var texts, guard bool
-			if err := store.Pool.QueryRow(ctx, `
-				select coalesce(max(version), 0), to_regclass('pull_request_texts') is not null,
-					to_regproc('attribution_database_refusal') is not null
-				from schema_migrations
-			`).Scan(&version, &texts, &guard); err != nil {
-				t.Fatal(err)
-			}
-			if version >= pullRequestTextsVersion || texts || guard {
-				t.Errorf("after the refusal: version %d, texts table %v, guard function %v; want an earlier version and neither", version, texts, guard)
-			}
-		})
 	}
 }

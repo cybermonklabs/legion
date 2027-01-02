@@ -1,10 +1,9 @@
+import type { Actor } from "@legion/contracts";
 import { expect } from "@playwright/test";
-import type { Actor } from "../web/src/api/types";
 
 import { type FakeSession, setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
-  baseUrl,
   claimIssue,
   createAsk,
   createComment,
@@ -25,7 +24,6 @@ import {
   requestApproval,
   syncArchitectureSource,
   uploadAgentPicture,
-  userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -159,23 +157,6 @@ function stressSession(index: number): FakeSession {
   return session;
 }
 
-async function seedSessionGroup(): Promise<void> {
-  const response = await fetch(new URL("/api/v1/delivery/session-groups", baseUrl), {
-    body: JSON.stringify({
-      name: "Layout stress crew",
-      sessions: stressSessions.slice(0, 11).map((session) => session.session_id),
-    }),
-    headers: {
-      ...(await userHeaders("alice")),
-      "Content-Type": "application/json",
-      "Idempotency-Key": crypto.randomUUID(),
-    },
-    method: "POST",
-  });
-  if (!response.ok) {
-    throw new Error(`session group: ${response.status} ${await response.text()}`);
-  }
-}
 async function seedGithub(issue: string): Promise<void> {
   const pulls: Record<string, { head_sha: string; state: string; title: string }> = {};
   const checkRuns: Record<
@@ -232,7 +213,6 @@ export async function seedLayoutStress({
   const review = await seedReviewRoutes({ boundMs });
   const issue = review.issue;
   await setLiveSessions([...workspaceSessions, ...stressSessions, excludedLongSession]);
-  await seedSessionGroup();
   await seedGithub(issue);
   await putArchitectureSource("CORE", { branch: "main", repo: ARCHITECTURE_REPO });
   const source = await syncArchitectureSource("CORE", ARCHITECTURE_REPO);
@@ -303,7 +283,6 @@ export async function seedLayoutStress({
     commit: headOf(1),
     negative_control: "Dropped a row of the route table and the test named the route it lost.",
     observed: "every route of the router reviewed or excluded",
-    role: "tester",
     run: `packages/dispatch/e2e/__tests__/review-routes.test.ts::${"covers-every-route-of-the-router-reviewed-or-excluded-with-a-reason/".repeat(3)}`.slice(
       0,
       200
@@ -491,7 +470,7 @@ export async function seedLayoutStress({
     owner: "alice",
     title: prose("Every check of the layout rule reads production's own data", 110),
   });
-  const [firstPriority, nextPriority] = (await listPriorities()).priorities ?? [];
+  const [firstPriority, nextPriority] = await listPriorities();
   if (firstPriority === undefined || nextPriority === undefined) {
     throw new Error("seedLayoutStress: the priorities read holds fewer than two priorities");
   }

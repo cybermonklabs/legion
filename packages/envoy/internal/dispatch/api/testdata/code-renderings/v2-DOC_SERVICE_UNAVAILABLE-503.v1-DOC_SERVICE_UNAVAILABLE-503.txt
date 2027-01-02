@@ -1,0 +1,3 @@
+v1 v2 DOC_SERVICE_UNAVAILABLE 503, v1 DOC_SERVICE_UNAVAILABLE 503	503	application/json	{}	{"code":"DOC_SERVICE_UNAVAILABLE","error":"m"}
+v2 problem v2 DOC_SERVICE_UNAVAILABLE 503, v1 DOC_SERVICE_UNAVAILABLE 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#doc_service_unavailable","title":"Service Unavailable","status":503,"detail":"m","code":"DOC_SERVICE_UNAVAILABLE","error":"m"}
+v2 v2 DOC_SERVICE_UNAVAILABLE 503, v1 DOC_SERVICE_UNAVAILABLE 503	503	application/json	{}	{"code":"DOC_SERVICE_UNAVAILABLE","error":"m"}

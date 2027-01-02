@@ -24,6 +24,7 @@ func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 		{name: "the default metrics address", edge: "0.0.0.0:13382", other: "BROKER_METRICS_LISTEN_ADDR"},
 		{name: "the default API address", edge: "0.0.0.0:13380", other: "BROKER_LISTEN_ADDR"},
 		{name: "the default airlock address", edge: "0.0.0.0:13381", other: "BROKER_AIRLOCK_LISTEN_ADDR"},
+		{name: "an airlock TLS address the deployment names", edge: "0.0.0.0:8443", set: map[string]string{"BROKER_AIRLOCK_TLS_LISTEN_ADDR": "0.0.0.0:8443"}, other: "BROKER_AIRLOCK_TLS_LISTEN_ADDR"},
 		{name: "a metrics address the deployment names", edge: ":13390", set: map[string]string{"BROKER_METRICS_LISTEN_ADDR": "0.0.0.0:13390"}, other: "BROKER_METRICS_LISTEN_ADDR"},
 		{name: "an API address the deployment names", edge: "127.0.0.1:8080", set: map[string]string{"BROKER_LISTEN_ADDR": "0.0.0.0:8080"}, other: "BROKER_LISTEN_ADDR"},
 		{name: "the default metrics port written with a leading zero", edge: "0.0.0.0:013382", other: "BROKER_METRICS_LISTEN_ADDR"},
@@ -161,5 +162,29 @@ func TestTheEdgeReadsTheWorkspaceDomains(t *testing.T) {
 	off["BROKER_SIGNIN_WORKSPACE_DOMAINS"] = "second.example"
 	if _, err := Load(env(off)); err == nil || !strings.Contains(err.Error(), "BROKER_SIGNIN_WORKSPACE_DOMAINS") {
 		t.Fatalf("Load(BROKER_SIGNIN=off, BROKER_SIGNIN_WORKSPACE_DOMAINS) = %v, want a refusal naming it", err)
+	}
+}
+
+func TestTheMainDomainIsConvertedAsItIsWritten(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, written, want string }{
+		{"small-letters", "example.com", "example.com"},
+		{"capitals", "Example.COM", "example.com"},
+		{"international-capitals", "BÜCHER.example", "xn--bcher-kva.example"},
+		{"dotted-capital-i", "exİt.example", "xn--exit-swc.example"},
+		{"refused-by-the-conversion", "xn--Example-.com", "xn--example-.com"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := validEnv()
+			e["BROKER_SIGNIN_DOMAIN"], e["BROKER_SIGNIN_WORKSPACE_DOMAINS"] = row.written, "second.example"
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := cfg.WorkspaceDomains(), []string{row.want, "second.example"}; !slices.Equal(got, want) {
+				t.Fatalf("the domains of BROKER_SIGNIN_DOMAIN=%s are %q, want %q", row.written, got, want)
+			}
+		})
 	}
 }

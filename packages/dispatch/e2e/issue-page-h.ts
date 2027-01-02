@@ -1,6 +1,5 @@
+import type { Actor } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import type { Actor } from "../web/src/api/types";
 import type { MarginSection } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
@@ -89,7 +88,7 @@ export const COMPONENT_TITLE = "Details panel";
 export const PLANNER = "details-planner";
 export const PLANNER_TITLE = "Planner (details)";
 const planner: Actor = { id: PLANNER, kind: "session", origin: { session_title: PLANNER_TITLE } };
-const asPlanner = { actor: planner, as: "agent" as const };
+export const asPlanner = { actor: planner, as: "agent" as const };
 export const PRIORITY_TITLE = "Details hold every property";
 export const TWENTY_LABELS = Array.from(
   { length: 20 },
@@ -238,7 +237,7 @@ export const NO_DAEMON_PROJECT = "QUIET";
 export const RUN_AGENT = "legion-lgn-one-implementer";
 
 export const IMPLEMENTING: LegionStateSeed = {
-  claims: { architect: "working", implementer: "working", planner: "suspended", tester: "idle" },
+  claims: { architect: "working", implementer: "working", planner: "queued", tester: "idle" },
   phase: "implementing",
   slot: 0,
 };

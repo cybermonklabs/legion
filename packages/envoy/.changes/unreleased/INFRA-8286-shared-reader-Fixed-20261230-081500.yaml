@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+    `envoy-listener`: a message on a followed topic that the stream stored before a
+    session's reader starts no longer goes back up to 20 times with an ERROR at each try.
+    The listener skips that session at each delivery of the message and logs INFO `listener
+    skipped a message stored before the session's consumer starts`, with the message's
+    `stream_seq` and the reader's `consumer_start`, and logs no `listener delivery failed`
+    line for that session. These messages now count under `delivery_status="skipped"` of
+    `envoy_listener_durable_outcomes_total` and no longer under `failed`. The listener's
+    shared reader sets no limit on the deliveries of a message (`max_deliver` is -1), so
+    deliveries that a dead connection spent no longer lose the message. The first pod of
+    this build to take the reader over moves it to a new delivery subject, which can delay
+    waiting messages by up to 6 seconds, and so does the first pod after a rollback. After a
+    rollback the server again drops a message at the older build's limit.
+time: 2026-12-30T08:15:00.000000000Z
+custom:
+    Issue: INFRA-8286

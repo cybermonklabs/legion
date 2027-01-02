@@ -16,7 +16,6 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 	started := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	retro := started.Add(time.Hour)
 	opened := started.Add(2 * time.Hour)
-	bound := retro.Add(24 * time.Hour)
 	ended := opened.Add(30 * time.Minute)
 	for _, tc := range []struct {
 		name                         string
@@ -35,20 +34,20 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 		{
 			name: "a retro opened after the close, not yet reported",
 			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
-				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer"},
+				OpenedAt: &opened, Agent: "legion-legion-legion-208-implementer"},
 			retroHad: true, afterClose: true, isOpen: true,
 		},
 		{
 			name: "a retro after the close that its report ended",
 			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
-				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer",
+				OpenedAt: &opened, Agent: "legion-legion-legion-208-implementer",
 				EndedAt: &ended, Outcome: RetroOutcomePassed, EndedBy: RetroEndReport},
 			retroHad: true, afterClose: true,
 		},
 		{
 			name: "a retro beside the merge that the merger's return stopped",
 			row: RunRetro{Issue: "LEGION-208", Generation: 2, Tree: "LEGION-200", StartedAt: started, RetroStartedAt: &retro,
-				OpenedAt: &opened, BoundAt: &bound, Agent: "legion-legion-legion-208-implementer",
+				OpenedAt: &opened, Agent: "legion-legion-legion-208-implementer",
 				EndedAt: &ended, Outcome: RetroOutcomeStopped, EndedBy: RetroEndReturn},
 			retroHad: true, afterClose: true,
 		},
@@ -106,6 +105,80 @@ func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestANewRunBeganWhereItsFirstStepDidWhateverItsDate(t *testing.T) {
+	t.Parallel()
+	const issue, root, other = "LEGION-2", "LEGION-1", "LEGION-3"
+	const agent claim.Token = "legion-legion-legion-2-implementer"
+	place := StepPlace{Task: "a", Kind: PlaceStep, Place: 1}
+	message := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	type run struct {
+		tree    string
+		dated   int
+		carried bool
+		undated bool
+		steps   []int
+	}
+	first := run{tree: root, dated: -3, steps: []int{-3}}
+	for _, tc := range []struct {
+		name       string
+		runs       []run
+		unrecorded bool
+		want       bool
+	}{
+		{name: "the one run goes on", runs: []run{{tree: root, dated: -3, steps: []int{-3, 1}}}},
+		{name: "a new run is dated before the message and began after it", runs: []run{first, {tree: root, dated: -1, steps: []int{1}}}, want: true},
+		{name: "a new run began before the message and goes on", runs: []run{first, {tree: root, dated: -2, steps: []int{-2, 1}}}},
+		{name: "a new run began with a step of no date and goes on", runs: []run{first, {tree: root, dated: -2, undated: true, steps: []int{1}}}},
+		{name: "a new run has no step yet", runs: []run{first, {tree: root, dated: -1}}},
+		{name: "a new run is dated after the message and has no step yet", runs: []run{first, {tree: root, dated: 1}}, want: true},
+		{name: "the issue is at a new run that the record holds no row of", runs: []run{first}, unrecorded: true, want: true},
+		{name: "the run is carried into a tree of its own", runs: []run{first, {tree: issue, dated: -3, carried: true, steps: []int{1}}}},
+		{name: "the run is carried two times", runs: []run{first, {tree: issue, dated: -3, carried: true, steps: []int{1}}, {tree: issue, dated: -3, carried: true, steps: []int{2}}}},
+		{name: "a new run began after the message and is carried", runs: []run{first, {tree: root, dated: -1, steps: []int{1}}, {tree: issue, dated: -1, carried: true, steps: []int{2}}}, want: true},
+		{name: "a new run is in another tree and is dated as the run before it", runs: []run{first, {tree: issue, dated: -3, steps: []int{1}}}, want: true},
+		{name: "a new run is in another tree and has a later date", runs: []run{first, {tree: other, dated: -1, steps: []int{1}}}, want: true},
+		{name: "a new run follows a carried one", runs: []run{first, {tree: issue, dated: -3, carried: true, steps: []int{1}}, {tree: issue, dated: -1, steps: []int{2}}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			records := NewStore()
+			current := len(tc.runs)
+			if tc.unrecorded {
+				current++
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				_, err := tx.Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, $1, 'LEGION', $1, 'implementing', $2, 'in_progress', 'a', 1)`, issue, current)
+				must(t, err)
+				for i, r := range tc.runs {
+					generation := uint64(i + 1)
+					must(t, records.MarkRunStarted(t.Context(), tx, issue, generation, r.tree, message.Add(time.Duration(r.dated)*time.Hour), true))
+					if r.carried {
+						must(t, records.PutHandedOverRoot(t.Context(), tx, HandedOverRoot{Issue: issue, Generation: generation}))
+					}
+					task := runTask(t, tx, issue, generation, place.Task)
+					if r.undated {
+						started, err := records.StartRun(t.Context(), tx, task, place.TaskPlace(), runStart(place, agent, time.Time{}))
+						must(t, err)
+						end(t, tx, started.Ref)
+					}
+					for _, at := range r.steps {
+						started, err := records.StartRun(t.Context(), tx, task, place.TaskPlace(), runStart(place, agent, message.Add(time.Duration(at)*time.Hour)))
+						must(t, err)
+						end(t, tx, started.Ref)
+					}
+				}
+				newest, err := records.NewestRunRetro(t.Context(), tx, issue)
+				must(t, err)
+				if got, err := records.RunBeganAfter(t.Context(), tx, Issue{Key: issue, Generation: uint64(current)}, newest, message); err != nil || got != tc.want {
+					t.Fatalf("a new run began after the message: %t, %v; want %t", got, err, tc.want)
+				}
+			})
+		})
+	}
 }
 
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
@@ -185,4 +258,66 @@ func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
 			t.Errorf("PhaseAt(%v) at the retro = %s, want retro", line, got)
 		}
 	}
+}
+
+// The rules a next change carries onto its plan (CarryRunRules) are no start of its run: the
+// change's generation holds no run_retros row after the carry, whose started_at stays not null, and
+// its plan reads the carried rules where it would read none. The run's start (MarkRunStarted) then
+// writes the row with its start and the carried rules, not the column's default; a generation that
+// carried none takes the default; and a row that stands keeps its rules whatever a later carry
+// writes on its plan. Run 1 attests (the default of a run its first phase starts) and is carried to
+// 2; run 3 does not (a run whose retro started with no row) and is carried to 4; 5 carries nothing.
+//
+// The faults it catches are a carry that writes a run row (a start before the run's), a plan read
+// that ignores the carried rules, and a start that takes the default over them.
+func TestCarriedRunRulesAreNoStartAndTheRunsStartTakesThem(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	const issue = "LEGION-1"
+	at := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		for generation := 1; generation <= 5; generation++ {
+			if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ($1, $2, 1, 'owner', 'doc', 'legion-legion-legion-1-architect', $3)`, issue, generation, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		must(t, records.MarkRunStarted(ctx, tx, issue, 1, issue, at, true))
+		must(t, records.MarkRunStarted(ctx, tx, issue, 3, issue, at, false))
+		must(t, records.CarryRunRules(ctx, tx, issue, 1, 2))
+		must(t, records.CarryRunRules(ctx, tx, issue, 3, 4))
+		run := func(generation uint64) *RunRetro {
+			t.Helper()
+			row, err := records.RunRetro(ctx, tx, issue, generation)
+			must(t, err)
+			return row
+		}
+		for generation, want := range map[uint64]bool{2: true, 4: false, 5: false} {
+			if row := run(generation); row != nil {
+				t.Fatalf("generation %d holds a run row %+v after the carry, want none: a carry starts no run", generation, *row)
+			}
+			if got := readPlan(t, tx, issue, generation).TaskAttestations; got != want {
+				t.Errorf("the plan at generation %d attests %t before its run starts, want %t", generation, got, want)
+			}
+		}
+		start := at.Add(time.Hour)
+		for _, generation := range []uint64{2, 4, 5} {
+			must(t, records.MarkRunStarted(ctx, tx, issue, generation, issue, start, true))
+		}
+		for generation, want := range map[uint64]bool{2: true, 4: false, 5: true} {
+			row := run(generation)
+			if row == nil || !row.StartedAt.Equal(start) || row.TaskAttestations != want || !row.RetroBesideMerge {
+				t.Errorf("the run row at generation %d after its start = %+v, want started at %s, attesting %t, beside the merge", generation, row, start, want)
+			}
+			if got := readPlan(t, tx, issue, generation).TaskAttestations; got != want {
+				t.Errorf("the plan at generation %d attests %t after its run started, want %t", generation, got, want)
+			}
+		}
+		must(t, records.CarryRunRules(ctx, tx, issue, 3, 2))
+		must(t, records.MarkRunStarted(ctx, tx, issue, 2, issue, at, true))
+		if row := run(2); row == nil || !row.TaskAttestations || !row.StartedAt.Equal(at) {
+			t.Errorf("run 2 after a later carry and an earlier start = %+v, want it attesting still, started at %s", row, at)
+		}
+	})
 }

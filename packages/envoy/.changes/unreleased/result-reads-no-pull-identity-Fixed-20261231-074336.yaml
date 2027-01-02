@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch no longer confirms a task's launch or report from a pull request that it knows only
+  from recording a result. Recording a result still checks the commit with GitHub and can store
+  the pull request that GitHub names for it, but those IDs are not the pull request's identity: a
+  named launch or report answers 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` until the
+  pull_request webhook of that pull request arrives, and the same submission is then accepted.
+  The same holds where a result's read changes the IDs that Dispatch already holds for the pull
+  request. A native import's read of the pull request it names still gives its identity.

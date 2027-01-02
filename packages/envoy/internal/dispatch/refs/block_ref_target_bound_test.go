@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -45,7 +45,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 		t.Fatalf("the citing block's address is %d bytes, want the bound %d", len(address), graphstore.MaxAddressBytes)
 	}
 
-	blocks := []model.ArtifactBlock{{ID: blockID, Type: "paragraph", From: 0, To: len(markdown)}}
+	blocks := []pmdoc.BlockOffset{{ID: blockID, Type: "paragraph", From: 0, To: len(markdown)}}
 	_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index the version (won %v): %v", won, err)
@@ -57,7 +57,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, BlockNodeKind, address); err != nil || !held {
 		t.Fatalf("the store holds the citing block's node %t (err %v), want it", held, err)
 	}
-	inDocument, err := graphstore.History(ctx, tx, BlockNodeKind, address, TupleInDocument)
+	inDocument, err := graphstore.History(ctx, tx, BlockNodeKind, address, graphstore.TupleInDocument)
 	if err != nil {
 		t.Fatalf("read the block's in_document tuples: %v", err)
 	}

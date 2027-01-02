@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -77,7 +79,7 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 			UID               string            `json:"uid"`
 			Labels            map[string]string `json:"labels"`
 			CreationTimestamp string            `json:"creationTimestamp"`
-			OwnerReferences   []podOwner        `json:"ownerReferences"`
+			OwnerReferences   []OwnerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
 	}
 	who := "the read of the pod " + namespace + "/" + name
@@ -120,6 +122,8 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 }
 
 func (a *APIServer) call(ctx context.Context, method, path string, body []byte, who string, out any) error {
+	began := time.Now()
+	defer func() { answer.FromContext(ctx).NotePodClusterCall(time.Since(began)) }()
 	bearer, err := a.Source.Token()
 	if err != nil || bearer.AccessToken == "" {
 		return fmt.Errorf("%w: the broker's account gave no token for %s", ErrClusterUnavailable, who)
@@ -147,6 +151,13 @@ func (a *APIServer) call(ctx context.Context, method, path string, body []byte, 
 	case err != nil:
 		return fmt.Errorf("%w: %s %s", ErrClusterUnavailable, who, secrets.TransportFailure(ctx, err))
 	case response.StatusCode == http.StatusNotFound && method == http.MethodGet:
+		var status struct {
+			Kind   string `json:"kind"`
+			Reason string `json:"reason"`
+		}
+		if len(payload) > answerLimit || json.Unmarshal(payload, &status) != nil || status.Kind != "Status" || status.Reason != "NotFound" {
+			return fmt.Errorf("%w: %s answered 404 with no NotFound status, so the route itself may be missing", ErrClusterUnavailable, who)
+		}
 		return ErrPodNotFound
 	case response.StatusCode < 200 || response.StatusCode > 299:
 		return fmt.Errorf("%w: %s answered %d", ErrClusterUnavailable, who, response.StatusCode)

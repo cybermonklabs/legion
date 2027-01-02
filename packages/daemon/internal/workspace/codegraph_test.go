@@ -158,16 +158,6 @@ func waitFor(t *testing.T, done func() bool, what string) {
 	testwait.Eventually(t, what, done)
 }
 
-func TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	if _, err := os.Stat(filepath.Join(dir, ".codegraph", ".codegraph-initialized")); !os.IsNotExist(err) {
-		t.Fatalf("stat .codegraph/.codegraph-initialized = %v, want it absent with no codegraph on PATH", err)
-	}
-}
-
 func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
 	logDir := filepath.Join(t.TempDir(), "tmp-glob[x")
 	if err := os.Mkdir(logDir, 0o700); err != nil {
@@ -277,7 +267,7 @@ esac
 func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("codegraph"); err != nil {
-		t.Skip("no codegraph CLI on PATH")
+		t.Skip("the machine lacks the codegraph CLI: codegraph is not on PATH")
 	}
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
@@ -296,7 +286,7 @@ func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRea
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := runCodegraph(context.Background(), clock.Real(), procgroup.NoReaper, true, codegraphPath, dir, "status", "--json")
+	status, err := runCodegraph(context.Background(), clock.Real(), procgroup.NoReaper, true, codegraphPath, dir, nil, "status", "--json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,11 +474,12 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		return names
 	}
 
-	t.Run("a fresh lease held by another process skips the warm-up", func(t *testing.T) {
+	t.Run("a lease whose holder lives skips the warm-up", func(t *testing.T) {
 		callLog := filepath.Join(t.TempDir(), "calls.log")
 		stubCodegraph(t, callLog)
 		dir := t.TempDir()
 		lease := leaseOf(t, dir, 0)
+		t.Cleanup(holdWarmLease(lease, "", 100*time.Millisecond))
 
 		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		if calls := stubCalls(t, callLog); calls != nil {
@@ -496,6 +487,34 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		}
 		if _, err := os.Stat(lease); err != nil {
 			t.Fatalf("the holder's lease: %v, want it left in place", err)
+		}
+	})
+	t.Run("a lease that nobody touches is waited out, and the build runs", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		stubCodegraph(t, callLog)
+		dir := t.TempDir()
+		leaseOf(t, dir, warmLeaseStale-2*time.Second)
+
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status --json", "init"}) {
+			t.Fatalf("codegraph calls = %v, want status --json then init once the lease of a dead build is stale", calls)
+		}
+	})
+	t.Run("a stop ends the wait for a lease that nobody touches", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		stubCodegraph(t, callLog)
+		dir := t.TempDir()
+		leaseOf(t, dir, 0)
+		ctx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer stop()
+		before := time.Now()
+
+		WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+		if took := time.Since(before); took > 10*time.Second {
+			t.Errorf("the warm-up went on for %s after its stop", took)
+		}
+		if calls := stubCalls(t, callLog); calls != nil {
+			t.Errorf("codegraph calls = %v, want none", calls)
 		}
 	})
 	t.Run("a stale lease is taken over and the build runs", func(t *testing.T) {
@@ -580,8 +599,8 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		dir, lease := staleLease(t)
 		var releaseA func()
 		var heldA bool
-		at(t, "judged stale", func() { releaseA, heldA = acquireWarmLease(dir, lease) })
-		releaseB, heldB := acquireWarmLease(dir, lease)
+		at(t, "judged stale", func() { releaseA, heldA = acquireWarmLease(dir, lease, "") })
+		releaseB, heldB := acquireWarmLease(dir, lease, "")
 		if !heldA || heldB {
 			t.Fatalf("A holds = %v, B holds = %v; want A, which acted first, to hold and B to skip", heldA, heldB)
 		}
@@ -591,8 +610,8 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		dir, lease := staleLease(t)
 		var releaseA func()
 		var heldA bool
-		at(t, "marker held", func() { releaseA, heldA = acquireWarmLease(dir, lease) })
-		releaseB, heldB := acquireWarmLease(dir, lease)
+		at(t, "marker held", func() { releaseA, heldA = acquireWarmLease(dir, lease, "") })
+		releaseB, heldB := acquireWarmLease(dir, lease, "")
 		if heldA || !heldB {
 			t.Fatalf("A holds = %v, B holds = %v; want B, whose takeover was under way, to hold and A to skip", heldA, heldB)
 		}
@@ -608,7 +627,7 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		if err := os.Chtimes(marker, mtime, mtime); err != nil {
 			t.Fatal(err)
 		}
-		release, held := acquireWarmLease(dir, lease)
+		release, held := acquireWarmLease(dir, lease, "")
 		if !held {
 			t.Fatal("the contender skipped behind a dead contender's marker, want it to take the lease over")
 		}
@@ -619,7 +638,7 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		if err := os.WriteFile(lease+".takeover", nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if release, held := acquireWarmLease(dir, lease); held {
+		if release, held := acquireWarmLease(dir, lease, ""); held {
 			release()
 			t.Fatal("the contender took the lease over behind a live contender's marker")
 		}
@@ -631,7 +650,7 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		release, held := acquireWarmLease(dir, lease)
+		release, held := acquireWarmLease(dir, lease, "")
 		if !held {
 			t.Fatal("the contender skipped after the holder released, want it to take the free lease")
 		}
@@ -671,7 +690,7 @@ func TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode(t *testing.T) {
 	}
 	t.Cleanup(func() { warmLeaseStep = nil })
 
-	release, held := acquireWarmLease(dir, lease)
+	release, held := acquireWarmLease(dir, lease, "")
 	if held {
 		release()
 		t.Fatal("B took the lease over although A, acting first, holds a fresh lease at the path: two builds would run on one index")
@@ -695,7 +714,7 @@ func TestAStalledHoldersReleaseLeavesItsSuccessorsLeaseAtTheSameInode(t *testing
 	if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	releaseA, heldA := acquireWarmLease(dir, lease)
+	releaseA, heldA := acquireWarmLease(dir, lease, "")
 	if !heldA {
 		t.Fatal("A did not take the free lease")
 	}
@@ -1052,7 +1071,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; exec sleep 86400", procgroup.NoReaper, nil)
 		r.reached("the stub's init to print its line", "printed")
 		r.endTheBound()
-		r.answered("timed out after 1s: parsing 512 files")
+		r.answered("timed out after " + (codegraphLockWait + codegraphTimeout).String() + ": parsing 512 files")
 	})
 	t.Run("a build a signal ended before its bound, its pipes held past it: the signal named", func(t *testing.T) {
 		grace := codegraphStopGrace
@@ -1111,7 +1130,7 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 	})
 	go func() {
 		defer close(r.done)
-		warmCodegraphIndexOn(ctx, r.c, start, true, r.dir, time.Now(), "")
+		warmCodegraphIndexOn(ctx, r.c, start, true, r.dir, time.Now(), "", "")
 	}()
 	return r
 }
@@ -1121,10 +1140,12 @@ func (r *boundRow) reached(what, name string) {
 	testwait.Eventually(r.t, what, func() bool { _, err := os.Stat(filepath.Join(r.marks, name)); return err == nil })
 }
 
+// endTheBound ends the build's bound: codegraphLockWait and codegraphTimeout in one, as the stand-ins write no child
+// file.
 func (r *boundRow) endTheBound() {
 	r.t.Helper()
 	r.c.AwaitArmed(r.t, "the build's bound", 1)
-	r.c.Advance(codegraphTimeout)
+	r.c.Advance(codegraphLockWait + codegraphTimeout)
 }
 
 func (r *boundRow) settle() {

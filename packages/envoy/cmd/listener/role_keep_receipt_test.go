@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
@@ -18,7 +19,7 @@ func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
 		r.t.Fatalf("encode event %s: %v", item.EventID, err)
 	}
 	msg := &natsgo.Msg{Subject: bus.KeptRoleSubject(role), Data: data, Header: natsgo.Header{}}
-	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, role))
+	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(bus.MsgIDKey(item).String(), role))
 	msg.Header.Set(receiptsWire, "true")
 	if _, err := r.client().JS().PublishMsg(msg); err != nil {
 		r.t.Fatalf("write event %s to role %s's kept lane asking for receipts: %v", item.EventID, role, err)
@@ -86,13 +87,13 @@ func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.
 func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 	t.Parallel()
 	const role, holder, idempotencyKey = "receipt-key-field", "ses_receipt_key_holder", "legion-outbox:13"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true}}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 47, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true}}
 	at := stored.Time.Add(time.Minute)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: receiptDaemon, Text: "a kept message"},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 	const frameSeq = 3
 	copied := item
-	copied.DedupeKey = takenFrameDedupeKey(item.DedupeKey, frameSeq)
+	copied.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, frameSeq)
 	field := func(t *testing.T, what string, letter contracts.Envelope) string {
 		t.Helper()
 		data, err := json.Marshal(letter)
@@ -111,23 +112,23 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		item  contracts.Envelope
 		msgID string
 	}{
-		{"a copy the publish route kept", item, bus.KeptMsgID(item.DedupeKey, role)},
-		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
+		{"a copy the publish route kept", item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)},
+		{"a takeover's copy of a frame the publish route forwarded", copied, bus.TakenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		held := stored
 		held.MsgID = tc.msgID
-		letter, _ := keptRoleDeadLetter(role, held, tc.item, at, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ := keptRoleDeadLetter(role, held, tc.item, at, rolenotice.Drop{Reason: rolenotice.Expired})
 		if got := field(t, "dead letter", letter); got != idempotencyKey {
 			t.Errorf("%s: the dead letter's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
-		owed := keptCopyReceipt(role, bus.ForwardMsgID(tc.item.DedupeKey, contracts.LegacyAgentSubject(holder)), held, tc.item)
+		owed := keptCopyReceipt(role, bus.KeyedMsgID(tc.item, contracts.LegacyAgentSubject(holder)), held, tc.item)
 		receipt, _, _ := keptRoleReceipt(owed, tc.item, holder, stored.Time, at)
 		if got := field(t, "receipt", receipt); got != idempotencyKey {
 			t.Errorf("%s: the receipt's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
 		unasked := held
 		unasked.Keep.Receipts = false
-		letter, _ = keptRoleDeadLetter(role, unasked, tc.item, at, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ = keptRoleDeadLetter(role, unasked, tc.item, at, rolenotice.Drop{Reason: rolenotice.Expired})
 		if got := field(t, "dead letter", letter); got != "" {
 			t.Errorf("%s: the dead letter of a copy whose sender asked for no receipts carries source_dedupe_key %q, want none", tc.name, got)
 		}

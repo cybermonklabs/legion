@@ -17,10 +17,10 @@ func TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown(t *testing.T) {
 		now    time.Time
 		want   int64
 	}{
-		{"a token a quarter hour from its expiry holds eight seconds",
-			oauthwire.Introspection{Active: true, ExpiresAt: second(900)}, at, 8},
-		{"a token nine seconds from its expiry holds eight, its expiry less a second",
-			oauthwire.Introspection{Active: true, ExpiresAt: second(9)}, at, 8},
+		{"a token a quarter hour from its expiry holds six seconds",
+			oauthwire.Introspection{Active: true, ExpiresAt: second(900)}, at, 6},
+		{"a token seven seconds from its expiry still holds six",
+			oauthwire.Introspection{Active: true, ExpiresAt: second(7)}, at, 6},
 		{"a token five seconds from its expiry holds four",
 			oauthwire.Introspection{Active: true, ExpiresAt: second(5)}, at, 4},
 		{"3.999 seconds before its expiry less a second holds 3",
@@ -49,12 +49,12 @@ func TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown(t *testing.T) {
 			oauthwire.Introspection{Active: true, ExpiresAt: second(5), NotHeldUntil: second(7)}, at, 4},
 		{"of a deadline and a later expiry the deadline bounds it",
 			oauthwire.Introspection{Active: true, ExpiresAt: second(7), NotHeldUntil: second(3)}, at, 3},
-		{"a deadline later than eight seconds leaves the cap",
-			oauthwire.Introspection{Active: true, ExpiresAt: second(900), NotHeldUntil: second(60)}, at, 8},
+		{"a deadline later than six seconds leaves the cap",
+			oauthwire.Introspection{Active: true, ExpiresAt: second(900), NotHeldUntil: second(60)}, at, 6},
 		{"an answer naming no expiry holds 0",
 			oauthwire.Introspection{Active: true, NotHeldUntil: second(60)}, at, 0},
-		{"a held answer far from its expiry holds eight seconds",
-			oauthwire.Introspection{Active: true, Held: true, ExpiresAt: second(900)}, at, 8},
+		{"a held answer far from its expiry holds six seconds",
+			oauthwire.Introspection{Active: true, Held: true, ExpiresAt: second(900)}, at, 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := validFor(row.answer, row.now); got != row.want {

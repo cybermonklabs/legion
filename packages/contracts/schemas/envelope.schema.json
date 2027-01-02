@@ -1,6 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://legion.dev/schemas/envelope.schema.json",
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]",
+      "description": "Text that is not blank: it holds a character that Go's strings.TrimSpace keeps."
+    }
+  },
   "type": "object",
   "required": [
     "event_id",
@@ -14,7 +22,7 @@
   ],
   "properties": {
     "format": { "type": "integer", "minimum": 1, "x-go-type": "EnvelopeFormat" },
-    "event_id": { "type": "string", "minLength": 1 },
+    "event_id": { "$ref": "#/$defs/text" },
     "source": {
       "type": "string",
       "enum": [
@@ -27,28 +35,42 @@
         "ghostwispr",
         "dispatch",
         "dispatch-repair",
-        "legion-daemon"
+        "legion-daemon",
+        "program"
       ]
     },
-    "source_event_id": { "type": "string", "minLength": 1 },
+    "source_event_id": { "$ref": "#/$defs/text" },
     "source_session": { "type": "string" },
     "source_dedupe_key": {
-      "type": "string",
-      "minLength": 1,
-      "description": "The dedupe key the sender gave the message this one reports on. Envoy sets it only on its reports to a sender that asked for receipts, a Legion daemon's role publish under its own session: the dead letter of a kept copy of the message that no session took, and the receipt that a holder's session took it. Both go on the daemon's report subject, notifications.legion.<project>.reports, where the daemon's notice core maps each report to its notice by this key without reading the report's text; source_event_id names the same message by the event id the listener assigned."
+      "$ref": "#/$defs/text",
+      "description": "The dedupe key the sender gave the message this one reports on. Envoy sets it only on its reports to a sender that asked for receipts, a Legion daemon's role publish under its own session: the dead letter of a kept copy of the message that no session took, and the receipt that a holder's session took it. Both go on the report subject of the daemon's project, notifications.legion.<project>.reports, so a reader of that subject can map each report to the message it reports on by this key without reading the report's text; source_event_id names the same message by the event id the listener assigned."
     },
-    "topic": { "type": "string", "minLength": 1 },
-    "dedupe_key": { "type": "string", "minLength": 1 },
-    "issued_at": { "type": "integer" },
-    "expires_at": { "type": "integer" },
+    "topic": { "$ref": "#/$defs/text" },
+    "dedupe_key": { "$ref": "#/$defs/text" },
+    "issued_at": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "x-time": "milliseconds since 1970"
+    },
+    "expires_at": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "x-time": "milliseconds since 1970"
+    },
     "kept_at": {
       "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "x-time": "milliseconds since 1970",
       "description": "Unix milliseconds when the listener kept a copy it could not deliver, so the next holder can judge its age."
     },
     "holder_epoch": {
       "type": "integer",
       "minimum": 1,
-      "description": "The holder epoch of the role claim whose holder this message was forwarded to, set only on a role message the listener stored for a role's holder on that holder's own agent subject. It is a clock reading in microseconds that only a change of the role's holder raises, so it is never 0; a message with no epoch omits the field, and a copy on a role's kept lane carries none."
+      "maximum": 9007199254740991,
+      "description": "The holder epoch of the role claim whose holder this message was forwarded to, set only on a role message the listener stored for a role's holder on that holder's own agent subject, and on the notice the relay sends that holder in place of such a message too large to relay. It is a clock reading in microseconds, so it is never 0, and a change of the role's holder raises it, as the raise after a restore does (envoy-listener raise-holder-epochs); a message with no epoch omits the field, and a copy on a role's kept lane carries none."
     },
     "mention_dedupe_keys": {
       "type": "object",
@@ -56,19 +78,18 @@
       "description": "Per-mentioned-session keys whose sends have settled, written on Dispatch's kept role copies. Each holder claims only its own entry, so handover and drain do not duplicate that holder's settled mention."
     },
     "role": {
-      "type": "string",
-      "minLength": 1,
+      "$ref": "#/$defs/text",
       "description": "The role addressed by Dispatch, retained so the listener can find the message when the holder changes."
     },
-    "payload_summary": { "type": "string", "minLength": 1 },
+    "payload_summary": { "$ref": "#/$defs/text" },
     "payload_ref": { "type": "string" },
     "payload": { "type": "string" },
-    "trace_id": { "type": "string", "minLength": 1 },
+    "trace_id": { "$ref": "#/$defs/text" },
     "sender": {
       "type": "object",
       "required": ["session_id"],
       "properties": {
-        "session_id": { "type": "string", "minLength": 1 },
+        "session_id": { "$ref": "#/$defs/text" },
         "machine": { "type": "string" },
         "cwd": { "type": "string" },
         "title": { "type": "string" },
@@ -79,28 +100,30 @@
       },
       "additionalProperties": false
     },
-    "in_reply_to": { "type": "string", "minLength": 1 },
-    "supersedes": { "type": "string", "minLength": 1 },
+    "in_reply_to": { "$ref": "#/$defs/text" },
+    "supersedes": { "$ref": "#/$defs/text" },
     "urgency": {
       "type": "string",
       "enum": ["low", "med", "high", "blocking"]
     },
     "expects_reply": {
       "enum": [false, "optional", "required"],
-      "x-go-type": "ExpectsReply"
+      "x-go-type": "ExpectsReply",
+      "x-old-forms": [{ "form": "none", "read": false }, { "form": null }],
+      "description": "What the sender wants back; an absent field says nothing about a reply. A sender writes one of the enum's values. A reader also takes each form of x-old-forms, which a stored message can hold, as the value it names, or as an absent field where it names none."
     },
-    "github_event": { "type": "string", "minLength": 1 },
-    "github_body": { "type": "string", "minLength": 2 },
+    "github_event": { "$ref": "#/$defs/text" },
+    "github_body": { "$ref": "#/$defs/text", "minLength": 2 },
     "github_body_omitted": {
       "type": "object",
       "required": ["body_omitted", "body_bytes", "event", "delivery", "repository"],
       "properties": {
-        "body_omitted": { "type": "string", "minLength": 1 },
-        "body_bytes": { "type": "integer", "minimum": 0 },
-        "event": { "type": "string", "minLength": 1 },
+        "body_omitted": { "$ref": "#/$defs/text" },
+        "body_bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "event": { "$ref": "#/$defs/text" },
         "action": { "type": "string" },
-        "delivery": { "type": "string", "minLength": 1 },
-        "repository": { "type": "string", "minLength": 1 },
+        "delivery": { "$ref": "#/$defs/text" },
+        "repository": { "$ref": "#/$defs/text" },
         "object_id": { "type": "string" },
         "object_name": { "type": "string" },
         "number": { "type": "string" },

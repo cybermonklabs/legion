@@ -1,0 +1,14 @@
+# nats-verify-catchup-mapping-unchecked: catchup-live-export reads only the subject an account exports, so a stream that the sessions' account maps onto one of catch-up's subjects passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/stream-mapped-onto-a-live-subject
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1055,7 +1055,7 @@
+ 		}
+ 	}
+ 	for _, x := range j.arrivals {
+-		if x.Stream != nil && x.Account == sessions && x.From != natslayout.ServingAccount && natsgrant.SubjectsOverlap(x.Subject, catchup) {
++		if x.Stream != nil && x.Account == sessions && x.From != natslayout.ServingAccount && natsgrant.SubjectsOverlap(x.Stream.Subject, catchup) {
+ 			j.refuse(RuleCatchupLiveExport, x.From, x.Subject, "%s, which holds sessions, takes %s only from %s", sessions, catchup, natslayout.ServingAccount)
+ 		}
+ 	}

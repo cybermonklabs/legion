@@ -13,12 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -56,91 +53,123 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 	return nil
 }
 
-func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, steps decisionStepCases, sink func(model.Event)) error {
+func storedReview(ctx context.Context, tx pgx.Tx, artifactID string) (*model.ArtifactReview, error) {
+	newest, err := NewestReview(ctx, tx, artifactID)
+	if err == nil {
+		queueFor(ctx, tx).keepStoredReview(artifactID, newest)
+	}
+	return newest, err
+}
+
+func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, sink func(model.Event)) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
-	newest, err := NewestReview(ctx, tx, artifactID)
+	newest, err := storedReview(ctx, tx, artifactID)
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, steps, sink)
+	return s.carryStandingApproval(ctx, tx, artifactID, version, rendered, *newest, sink)
 }
 
-func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, steps, sink)
+func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, newest model.ArtifactReview, sink func(model.Event)) error {
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, version, rendered, newest, sink)
 }
 
-func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, origins text.Origins) error {
+func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, version model.Version, markdown string, tree *pmdoc.Node) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
-	newest, err := NewestReview(ctx, tx, artifactID)
+	newest, err := storedReview(ctx, tx, artifactID)
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	logger := ledgerFrom(ctx).logger()
-	if tree == nil {
-		if tree, err = pmdoc.ParseRendering(markdown); err != nil {
-			return skipUnreadableVersion(logger, artifactID, number, err)
+	return carryNewestApproval(ctx, ledgerFrom(ctx).logger(), tx, broker, gate, artifactID, version, renderedTree{markdown: markdown, tree: tree}, *newest, eventSink(ctx))
+}
+
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, version model.Version, rendered renderedTree, newest model.ArtifactReview, sink func(model.Event)) error {
+	decision, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (carryDecision, error) {
+		judged := rendered
+		if judged.tree == nil {
+			parsed, err := pmdoc.ParseRendering(rendered.markdown)
+			if err != nil {
+				return carryDecision{unreadable: err}, nil
+			}
+			judged.tree, overtaken = parsed, false
 		}
-	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))
-}
-
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
-	// The parent's decision names the child's exact versions, even after an equivalent edit.
-	if newest.Kind == ReviewKindParentOwner {
+		return decideCarry(ctx, logger, tx, artifactID, judged, overtaken, newest)
+	})
+	switch {
+	case err != nil:
+		return err
+	case decision.unreadable != nil:
+		return skipUnreadableVersion(logger, artifactID, version.Number, decision.unreadable)
+	case decision.reason == "":
 		return nil
 	}
+	if len(decision.actors) != 0 {
+		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, decision.actors)
+	}
+	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, version, newest, decision.reason, decision.origin, sink)
+}
+
+type carryDecision struct {
+	reason     string
+	origin     int
+	actors     []model.Actor
+	unreadable error
+}
+
+func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, overtaken bool, newest model.ArtifactReview) (carryDecision, error) {
+	// The parent's decision names the child's exact versions, even after an equivalent edit: it carries
+	// over an edit of how the child's work runs alone, never over a restore, an answer or a mark.
+	parent := newest.Kind == ReviewKindParentOwner
+	cases := carryCases[:]
+	if parent {
+		cases = executionCarryCases
+	}
+	tree := rendered.tree
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
-		return err
+		return carryDecision{}, err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
-	if err != nil {
-		return err
+	if !parent {
+		restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
+		if err != nil {
+			return carryDecision{}, err
+		}
+		if restored {
+			reason, origin := restoredReason(newest)
+			return carryDecision{reason: reason, origin: origin}, nil
+		}
 	}
-	if restored {
-		reason, origin := restoredReason(newest)
-		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, origins, sink)
-	}
-	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
-		return nil
+	if !provedByItsText(overtaken, rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsBlockOf(tree, "check", "requirement") {
+		return carryDecision{}, nil
 	}
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
 	if err != nil || !readable {
-		return err
+		return carryDecision{}, err
 	}
 	answered, err := answeredAskBlocks(ctx, tx, shown, approved)
 	if err != nil {
-		return err
+		return carryDecision{}, err
 	}
 	input := carryInput{
 		approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree,
 		approverAnswered: approverAnswers(shown, newest), answered: answered,
-		// kept for one release: decisions-step
-		decided: decidedAskBlocks(shown), steps: steps,
-	}
-	// kept for one release: decisions-step
-	if steps.restore {
-		input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
 	}
 	origin := approvalOrigin(newest)
 	if origin != newest.Version {
 		input.carriedTo = newest.Version
 	}
-	change, carried, err := carryVerdict(input)
+	change, carried, err := carryVerdictOver(input, cases)
 	if err != nil {
-		return skipUnreadableVersion(logger, artifactID, number, err)
+		return carryDecision{unreadable: err}, nil
 	}
 	if !carried {
-		return nil
+		return carryDecision{}, nil
 	}
-	if actors := copiedCarryActors(shown, approved); len(actors) != 0 {
-		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, actors)
-	}
-	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
+	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, approved)}, nil
 }
 
 func restoredReason(newest model.ArtifactReview) (string, int) {
@@ -160,7 +189,7 @@ func approvalOrigin(newest model.ArtifactReview) int {
 
 type versionAsks struct {
 	nodes   map[string]*pmdoc.Node
-	rows    map[string]model.Ask
+	rows    map[string]asks.Ask
 	answers map[string]askNodeAnswer
 	sources map[string]copiedSource
 }
@@ -311,14 +340,14 @@ func holdsDecision(tree *pmdoc.Node) bool {
 	return held
 }
 
-func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
+func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode asks.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	return showsItsAsksState(node, source.ask, onNode, source.document)
 }
 
-func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
+func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode asks.Ask) bool {
 	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
@@ -329,20 +358,15 @@ func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
 		return true
 	}
 	block, err := parseAskBlock(node)
-	return err == nil && block.asks(model.NewAskEditPrevious(ask))
+	return err == nil && block.asks(ask.Previous())
 }
 
-func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) bool {
+func showsItsAsksState(node *pmdoc.Node, ask, onNode asks.Ask, copied string) bool {
 	return !withoutStoredAskAttributes(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
-		// kept for one release: catch-up
-		!keptAskState(ask, copied)(attributesOf(node)) ||
-		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributesWithheld(ask, copied)(attributesOf(node)) ||
-		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributes(true, ask, copied)(attributesOf(node))
+		!keptAskState(ask, copied)(attributesOf(node))
 }
 
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {
@@ -351,12 +375,19 @@ func attributesOf(node *pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: node.Type, Attrs: attributes}
 }
 
-func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, origins text.Origins, sink func(model.Event)) error {
+// writeCarriedReview writes the approval review again for version, and the answer that it gives to an open request. It stays
+// the approver's, and the authors of version are its causes: their edits brought it about.
+func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, version model.Version, review model.ArtifactReview, reason string, carries int, sink func(model.Event)) error {
 	if gate == nil {
 		return nil
 	}
+	actor := review.Actor.After(version.Authors...)
 	var askID *string
-	open, err := openApprovalAsk(ctx, tx, artifactID)
+	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
+	if err != nil {
+		return err
+	}
+	open, err := asks.OpenRequest(ctx, unsent, lock, artifactID)
 	if err != nil {
 		return err
 	}
@@ -364,29 +395,44 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if open != nil {
 		request = open.Approval
 	}
-	if breaks, err := gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number}); err != nil || breaks {
+	breaks, err := underDocumentSchema(ctx, artifactID, func() (bool, error) {
+		return gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: version.Number})
+	})
+	if err != nil || breaks {
 		return err
 	}
-	artifact, spec, err := reviewedArtifact(ctx, tx, artifactID)
+	artifact, err := reviewedArtifact(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
 	kind := cmp.Or(review.Kind, ReviewKindPerson)
-	if open != nil {
+	// A parent's approval answers no person's request: the request stays open for the person, as the
+	// parent approval route leaves it.
+	if open != nil && kind != ReviewKindParentOwner {
 		closes, err := namedDocumentsApproved(ctx, tx, open.Approval.Documents, artifactID,
-			kind == ReviewKindPerson && carriedAtNamedVersion(open, artifactID, number), queueFor(ctx, tx))
+			kind == ReviewKindPerson && carriedAtNamedVersion(open, artifactID, version.Number), queueFor(ctx, tx))
 		if err != nil {
 			return err
 		}
 		if closes {
-			if err := answerApprovalAsk(ctx, tx, broker, artifactID, open, review.Actor, reason, spec, origins, sink); err != nil {
+			answeredAt, err := transactionNow(ctx, tx)
+			if err != nil {
+				return err
+			}
+			answer := model.AskAnswer{User: review.Actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: answeredAt.UTC()}
+			_, answered, err := asks.Settle(ctx, unsent, lock, open.ID, asks.NowCarried(answer, actor))
+			if err != nil {
+				return fmt.Errorf("answer approval ask: %w", err)
+			}
+			if err := appendAskEvent(ctx, tx, broker, answered); err != nil {
 				return err
 			}
 		}
 		askID = &open.ID
 	}
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, nil, func(_ model.ArtifactReview, event model.Event) {
+		// A parent's approval carried keeps the parent that gave it, which the standing approval read checks.
+		return queueReview(logger, b, broker, artifact, version.Number, "approved", kind, actor, &reason, askID, &carries, review.ParentIssueKey, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -394,31 +440,34 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	}
 	return recordPendingReview(ctx, tx, artifactID, model.ArtifactReview{
 		ArtifactID:     artifactID,
-		Version:        number,
+		Version:        version.Number,
 		State:          "approved",
 		Kind:           kind,
 		CarriesVersion: &carries,
 		Actor:          review.Actor,
 		Reason:         &reason,
 		AskID:          askID,
+		ParentIssueKey: review.ParentIssueKey,
 	})
 }
 
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
+	stored, stamp, declared, _, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
 		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
 }
 
-func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
+func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {
 	named := open.Approval.Document(carried)
 	return named == nil || named.Version == version
 }
 
+func holdsNewerContent(err error) bool { return errors.Is(err, pmdoc.ErrUnknownElement) }
+
 func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
-	if errors.Is(err, pmdoc.ErrUnknownElement) {
+	if holdsNewerContent(err) {
 		newer := newerContent(fmt.Errorf("version %d: %w", number, err))
 		newer.Version = number
 		return newer
@@ -469,48 +518,6 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, 
 		return nil, "", false, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return tree, stored.Text, pmdoc.OtherRenderer(stored.RendererVersion), true, nil
-}
-
-func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, ask *model.Ask, actor model.Actor, reason, spec string, origins text.Origins, sink func(model.Event)) error {
-	answeredAt, err := transactionNow(ctx, tx)
-	if err != nil {
-		return err
-	}
-	answer := model.AskAnswer{User: actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: answeredAt.UTC()}
-	var held graphstore.Uncaused
-	change := asks.Answered(answer)
-	change.From, change.Who, change.At, change.Held = asks.StateOpen, actor, answer.At, &held
-	settled, err := planSettle(ctx, tx, ask.ID, change)
-	if err != nil {
-		return fmt.Errorf("answer approval ask: %w", err)
-	}
-	answered := *ask
-	answered.State, answered.Answer, answered.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
-	changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins),
-		answered, refs.AskIndexedText(answered, false), answer.At, false, model.ReferenceChanges{})
-	if err != nil {
-		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
-	}
-	recordPendingApproval(ctx, tx, artifactID, &answered)
-	return write(ctx, tx, func(b *store.WriteBatch) error {
-		if err := settled.Queue(b); err != nil {
-			return fmt.Errorf("answer approval ask: %w", err)
-		}
-		if err := parts(b); err != nil {
-			return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
-		}
-		if err := broker.QueueAppendWithLogins(b, model.Event{
-			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-			Type: "ask.answered", Actor: actor,
-			Payload: model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec))},
-		}, events.ThreadLoginsOf(ask.ID), sink); err != nil {
-			return fmt.Errorf("append approval ask answer: %w", err)
-		}
-		refs.QueueStamp(b, "ask", ask.ID)
-		graphstore.QueueCaused(b, settled.Held, graphstore.LatestEvent)
-		ask.State, ask.Answer, ask.Resolution = answered.State, answered.Answer, answered.Resolution
-		return nil
-	})
 }
 
 func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {

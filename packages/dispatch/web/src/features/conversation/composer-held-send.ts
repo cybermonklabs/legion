@@ -1,9 +1,10 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { KeyboardEvent, RefObject, SyntheticEvent } from "react";
 
+import { pressThroughReads } from "../../api/read-bound";
 import {
   armHeldControl,
   focusOnHeldControlLanding,
-  holdHandOff,
   type WritePress,
 } from "../../components/focus-place";
 
@@ -21,22 +22,26 @@ export function heldThroughAnswer(
 }
 
 interface HeldSendInput {
+  readonly client: QueryClient;
   readonly clearDraft: () => void;
   readonly finishingRetry: RefObject<WritePress | null>;
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
+  readonly keepNothing?: () => void;
   readonly onClose: (byReader: boolean) => void;
-  readonly onSent: (answer: unknown) => unknown;
+  readonly onSent: (answer: unknown, byReader: boolean) => unknown;
   readonly outgoing: ComposerSend;
   readonly outlined: boolean;
   readonly sending: boolean;
 }
 
 export function createHeldSend({
+  client,
   clearDraft,
   finishingRetry,
   formRef,
   inline,
+  keepNothing,
   onClose,
   onSent,
   outgoing,
@@ -55,8 +60,9 @@ export function createHeldSend({
       armHeldControl(active);
     }
     finishingRetry.current = null;
+    keepNothing?.();
     clearDraft();
-    holdThrough(onSent(answer), press);
+    pressThroughReads(client, press, () => onSent(answer, press !== null));
     if (!inline && sentEdit === undefined && !outlined) onClose(false);
   };
   const stopHeldComposerInput = (event: SyntheticEvent) => {
@@ -80,10 +86,4 @@ export function createHeldSend({
     onPasteCapture: stopHeldComposerInput,
   };
   return { heldFieldset, landed };
-}
-
-function holdThrough(read: unknown, press: WritePress): void {
-  if (!(read instanceof Promise)) return;
-  const release = holdHandOff(press);
-  read.then(release, release);
 }

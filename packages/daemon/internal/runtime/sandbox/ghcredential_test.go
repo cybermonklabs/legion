@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -19,10 +20,12 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -248,6 +251,61 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	}
 	if strings.Contains(logged, "holds no directory for the Secret's default owner") {
 		t.Errorf("the runtime logged %q, want the controller's default owner refreshed", logged)
+	}
+}
+
+func TestARefreshPassDeliversTheChangedSecretToItsRunningSlot(t *testing.T) {
+	t.Parallel()
+	var lease atomic.Pointer[string]
+	lease.Store(new("first"))
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			return namedAppBundle(*lease.Load())(ctx, issue, role, repo)
+		})
+	}))
+	loc := g.spawn(rootSpec(t))
+	before := len(g.sent(rootToken))
+	if state, connected := g.r.launchers.State(rootToken, loc.Sandbox.PodUID); !connected || state.Child == nil {
+		t.Fatal("the role is not running before credential refresh")
+	}
+	lease.Store(new("second"))
+	clock := clocktest.New(rigNow)
+	tick := clock.NewTimer(gitHubRefreshInterval)
+	ctx, cancel := context.WithCancel(g.ctx)
+	defer cancel()
+	go g.r.refreshGitHubCredentialsEvery(ctx, tick, gitHubRefreshInterval)
+	clock.Advance(gitHubRefreshInterval)
+	clock.AwaitArmedAt(t, "the next credential refresh", rigNow.Add(2*gitHubRefreshInterval))
+
+	secret := g.secret(roleSecretName(loc.Sandbox.Name, claim.RoleArchitect))
+	owner := string(secret.Data[GitHubDefaultKey])
+	const want = "ghs_review_second"
+	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
+		t.Fatalf("the API Secret did not hold the new credential: %v", err)
+	}
+	sent := g.sent(rootToken)[before:]
+	if len(sent) != 1 {
+		t.Fatalf("one refresh pass sent %d frames to the running slot, want one credential update", len(sent))
+	}
+	wire, err := json.Marshal(sent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"role", "roles", "slot", "launcherToken"} {
+		if _, exists := fields[field]; exists {
+			t.Errorf("a running slot's GitHub refresh carries %q; the receiving connection already names the destination", field)
+		}
+	}
+	frame, ok := sent[0].(shimwire.LauncherRefreshGitHub)
+	if !ok {
+		t.Fatalf("the frame is %T, want the running slot's GitHub refresh", sent[0])
+	}
+	if token, err := ghconfig.TokenFromHosts([]byte(frame.GH[owner+"/"+ghconfig.HostsFile])); err != nil || token != want {
+		t.Fatalf("the running slot was not sent its refreshed file: %v", err)
 	}
 }
 
@@ -1394,9 +1452,7 @@ func staleGhKeys(g *rig, pod, dflt string, dirs ...string) {
 }
 
 func ownerRoutedItems(dirs ...string) []corev1.KeyToPath {
-	return slices.DeleteFunc(ghItemsFor(dirs...), func(item corev1.KeyToPath) bool {
-		return item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey
-	})
+	return slices.DeleteFunc(ghItemsFor(dirs...), func(item corev1.KeyToPath) bool { return item.Key == GitHubPairsKey })
 }
 
 func hostsTokens(t *testing.T, secret *corev1.Secret, dirs ...string) map[string]string {
@@ -1786,60 +1842,44 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 	}
 }
 
-func TestACredentialRefreshRewritesThePrepushList(t *testing.T) {
+func TestACredentialRefreshKeepsTheKeyOfEarlierPodsHeldAndEmpty(t *testing.T) {
 	t.Parallel()
-	launched := []string{"https://github.com/cybermonklabs/legion.git"}
-	restarted := []string{"https://github.com/cybermonklabs/legion.git", "git@git.example.test:acme/widgets.git"}
-	g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = launched }))
+	g := newRig(t, nil)
 	pod := g.spawn(rootSpec(t)).Sandbox.Name
 	roles := podKindFor(claim.RoleArchitect).roles(g.r.issueRoles)
 	secrets := make([]string, 0, len(roles))
 	for _, role := range roles {
 		secrets = append(secrets, roleSecretName(pod, role))
 	}
-	holds := func(t *testing.T, when, want string) {
+	holds := func(t *testing.T, when string) {
 		t.Helper()
 		for _, name := range secrets {
-			if got := string(g.secret(name).Data[PrepushRepositoriesKey]); got != want {
-				t.Errorf("%s: %s holds the trusted list %q, want %q", when, name, got, want)
+			if kept, held := g.secret(name).Data[earlierPodsPrepushRepositoriesKey]; !held || len(kept) != 0 {
+				t.Errorf("%s: %s holds %s %q (held: %t), want it held and empty: a pod made before the trusted list was retired projects the key",
+					when, name, earlierPodsPrepushRepositoriesKey, kept, held)
 			}
 		}
 	}
 	roleUpdates := func() []string {
 		return slices.DeleteFunc(secretUpdates(g.writes()), func(name string) bool { return !slices.Contains(secrets, name) })
 	}
-	holds(t, "the launch", "https://github.com/cybermonklabs/legion.git\n")
+	holds(t, "the launch")
 
 	g.clearActions()
 	g.r.refreshGitHubCredentials(g.ctx)
 	if updated := roleUpdates(); len(updated) != 0 {
 		t.Errorf("a tick with nothing changed updated %v, want no role Secret written", updated)
 	}
+	holds(t, "after a tick with nothing changed")
 
 	stale := roleSecretName(pod, claim.RoleArchitect)
 	editSecret(g, stale, func(s *corev1.Secret) {
-		s.Data[PrepushRepositoriesKey] = []byte("https://github.com/acme/planted.git\n")
+		s.Data[earlierPodsPrepushRepositoriesKey] = []byte("https://github.com/cybermonklabs/legion.git\n")
 	})
 	g.clearActions()
 	g.r.refreshGitHubCredentials(g.ctx)
 	if updated := roleUpdates(); !slices.Equal(updated, []string{stale}) {
-		t.Errorf("a tick over a Secret whose list alone is stale updated %v, want %s alone", updated, stale)
+		t.Errorf("a tick over a Secret holding a list an earlier daemon wrote updated %v, want %s alone", updated, stale)
 	}
-	holds(t, "after the tick over the stale list", "https://github.com/cybermonklabs/legion.git\n")
-
-	held := map[string]map[string][]byte{}
-	for _, name := range secrets {
-		held[name] = maps.Clone(g.secret(name).Data)
-	}
-	r2 := secondRuntime(t, g, func(o *Options) { o.PrepushRepositories = restarted })()
-	r2.refreshGitHubCredentials(g.ctx)
-	holds(t, "the restarted daemon's first tick", "https://github.com/cybermonklabs/legion.git\ngit@git.example.test:acme/widgets.git\n")
-	for _, name := range secrets {
-		after := maps.Clone(g.secret(name).Data)
-		delete(after, PrepushRepositoriesKey)
-		delete(held[name], PrepushRepositoriesKey)
-		if !maps.EqualFunc(after, held[name], func(a, b []byte) bool { return string(a) == string(b) }) {
-			t.Errorf("the restarted daemon's tick changed %s beside its trusted list", name)
-		}
-	}
+	holds(t, "after the tick over the list an earlier daemon wrote")
 }

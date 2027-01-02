@@ -2,6 +2,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
+import type { RoleClaimRetryState } from "@legion/envoy-client/transport";
 import {
   callReadyWithRetry,
   LegionDaemonApiError,
@@ -11,6 +12,7 @@ import {
   type RegisterInput,
 } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
+import { REGISTER_RETRY_BUDGET_MS } from "./register-retry-budget";
 import { ROLE_CLAIM_RETRY_FIRST_DELAY_MS } from "./role-claim-retry-delay";
 
 export interface LegionClaimHost {
@@ -18,11 +20,16 @@ export interface LegionClaimHost {
   readonly registration: RegisterInput;
   readonly afterRegister?: (claim: LegionRegistration) => Promise<void>;
   readonly setCapability: (capability: ClaimCapability) => void;
-  readonly claimRole: (role: string, replaces?: string) => Promise<void>;
+  readonly claimRole: (
+    role: string,
+    replaces: string | undefined,
+    retryState: RoleClaimRetryState
+  ) => Promise<void>;
   readonly onFirstTurn: (started: () => void) => void;
   readonly firstTurnBoundMs: number;
   readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
   readonly roleClaimRetryFirstDelayMs?: number;
+  readonly registerRetryBudgetMs?: number;
   readonly signal?: AbortSignal;
   readonly onRoleRegained: (listener: (role: string, reason: string) => Promise<void>) => void;
   readonly log: (line: string) => void;
@@ -46,10 +53,8 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
-const REGISTER_RETRY_BUDGET_MS = 20_000;
-
-async function registerWhileDaemonStarts(
-  host: LegionClaimHost,
+export async function registerWhileDaemonStarts(
+  host: Pick<LegionClaimHost, "daemon" | "registration" | "log">,
   signal: AbortSignal
 ): Promise<LegionRegistration> {
   let waiting = false;
@@ -71,16 +76,15 @@ async function registerWhileDaemonStarts(
 export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClaimBoot> {
   const { daemon } = host;
   let claim: LegionRegistration;
-  const deadline = AbortSignal.timeout(REGISTER_RETRY_BUDGET_MS);
+  const budgetMs = host.registerRetryBudgetMs ?? REGISTER_RETRY_BUDGET_MS;
+  const deadline = AbortSignal.timeout(budgetMs);
   const signal = host.signal ? AbortSignal.any([host.signal, deadline]) : deadline;
   try {
     claim = await registerWhileDaemonStarts(host, signal);
   } catch (error) {
     if (!host.signal?.aborted) {
       if (deadline.aborted) {
-        host.log(
-          `claims/register did not answer within ${REGISTER_RETRY_BUDGET_MS} ms; ${host.stopping}`
-        );
+        host.log(`claims/register did not answer within ${budgetMs} ms; ${host.stopping}`);
       } else if (error instanceof LegionDaemonApiError) {
         host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
       } else {
@@ -174,11 +178,15 @@ function claimRoleAtFirstTurn(
     host.recordClaimStep?.({ claimedBy: by, at: Date.now() });
     void (async () => {
       try {
-        await claimRoleAgainOnBusy(() => host.claimRole(role, replaces), roleClaimWords(role), {
-          log: host.log,
-          firstDelayMs: host.roleClaimRetryFirstDelayMs,
-          signal: host.signal,
-        });
+        await claimRoleAgainOnBusy(
+          (retryState) => host.claimRole(role, replaces, retryState),
+          roleClaimWords(role),
+          {
+            log: host.log,
+            firstDelayMs: host.roleClaimRetryFirstDelayMs,
+            signal: host.signal,
+          }
+        );
       } catch (error) {
         if (!host.signal?.aborted) stopAfterRegistration(host, role, error);
       }
@@ -206,7 +214,7 @@ export function roleClaimWords(role: string): AgainOnBusyWords {
 }
 
 export async function claimRoleAgainOnBusy(
-  claim: () => Promise<void>,
+  claim: (retryState: RoleClaimRetryState) => Promise<void>,
   words: AgainOnBusyWords,
   options: {
     readonly log: (line: string, error: unknown) => void;
@@ -215,16 +223,19 @@ export async function claimRoleAgainOnBusy(
     readonly maxAttempts?: number | undefined;
   }
 ): Promise<void> {
+  const retryState: RoleClaimRetryState = { conditioned: false, legacy: false };
   let wait = options.firstDelayMs ?? ROLE_CLAIM_RETRY_FIRST_DELAY_MS;
   for (let attempt = 1; ; attempt++) {
     try {
-      await claim();
+      await claim(retryState);
       return;
     } catch (error) {
-      if (!listenerAskedToClaimAgain(error) || options.signal?.aborted) throw error;
+      const reason = claimAgainReason(error);
+      if (reason === undefined || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
+      retryState.conditioned = !retryState.legacy;
       options.log(
-        `${words.what} was answered 503 at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
+        `${words.what} ${reason} at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
         error
       );
       const waited = Promise.withResolvers<void>();
@@ -243,10 +254,32 @@ export async function claimRoleAgainOnBusy(
   }
 }
 
-export function listenerAskedToClaimAgain(error: unknown): boolean {
-  if (!(error instanceof Error) || error.name !== "EnvoyApiError" || !("details" in error)) {
-    return false;
+const CLAIMED_AGAIN: Record<string, true> = {
+  EnvoyUnreachedError: true,
+  EnvoyUnansweredError: true,
+  EnvoyNoAnswerError: true,
+  NoRelaySubjectError: true,
+  AbandonedTaskError: true,
+};
+
+export function claimAgainReason(error: unknown): "was answered 503" | "did not land" | undefined {
+  let reason: "did not land" | undefined;
+  for (let failure = error; failure instanceof Error; failure = failure.cause) {
+    if (failure.name === "EnvoyApiError") {
+      return answered503(failure) ? "was answered 503" : undefined;
+    }
+    if (failure.name === "EnvoyCredentialError" || olderCredentialError(failure)) return undefined;
+    if (CLAIMED_AGAIN[failure.name] === true) reason = "did not land";
   }
+  return reason;
+}
+
+function olderCredentialError({ name, message, cause }: Error): boolean {
+  return name === "EnvoyUnansweredError" && cause instanceof Error && message === messageFor(cause);
+}
+
+function answered503(error: Error): boolean {
+  if (!("details" in error)) return false;
   const { details } = error;
   return (
     typeof details === "object" && details !== null && "status" in details && details.status === 503
@@ -256,7 +289,7 @@ export function listenerAskedToClaimAgain(error: unknown): boolean {
 const HANDOVER_UNRECORDED_CODE = "handover_unrecorded";
 
 export function claimStandsWithoutHandover(error: unknown): boolean {
-  if (!(error instanceof Error) || !listenerAskedToClaimAgain(error)) return false;
+  if (!(error instanceof Error) || !answered503(error)) return false;
   const { code } = error as Error & { readonly code?: unknown };
   return code === HANDOVER_UNRECORDED_CODE;
 }

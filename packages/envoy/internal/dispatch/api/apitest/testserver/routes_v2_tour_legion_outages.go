@@ -1,0 +1,28 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+func init() { addTourSteps("legion-outages", legionOutagesTourSteps) }
+
+func legionOutagesTourSteps() []TourStep {
+	return []TourStep{
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/legion-outages", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.Project(t)
+				return OutageByItsDaemon(t, tour, project, map[string]any{
+					"action": "join", "item": 1, "effect": 1, "kind": "step",
+					"subject": project + "-9/a/1/tester/1", "episode": 1, "last_error": "no start error is recorded",
+				})
+			},
+			Missing: []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.ProjectScope}},
+		},
+	}
+}

@@ -4,7 +4,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
+import {
+  answerQuestionOf,
+  NAMED_ASK,
+  NAMED_DOCUMENT,
+  NAMED_QUESTION,
+} from "../../__tests__/question-answers";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { TextSource } from "../refs/text-references";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
 beforeAll(async () => {
@@ -104,4 +111,70 @@ test("a quote of an edited parent says so after its author, and a parent nobody 
     { author: planner, edited: null, excerpt: "Alpha." },
     "Replying to Planner — Alpha."
   );
+});
+function parentSource(document: string | null | undefined): TextSource {
+  return { document, id: "c-parent", issue: "CORE-1", kind: "comment" };
+}
+
+function quoted(questionDocument: string | null): ComponentProps<typeof ReplyQuote>["block"] {
+  return { ...passage, question_document: questionDocument, text: "Settle #q2 first." };
+}
+
+test("a passage the reply's read names a document for draws its #id from that map alone", async () => {
+  const answers = answerQuestionOf("comment", "c-parent");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReplyQuote
+          author={planner}
+          block={quoted(NAMED_DOCUMENT)}
+          excerpt=""
+          source={parentSource(undefined)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector(`a[data-dispatch-ref="${NAMED_ASK}"]`)?.textContent).toBe(
+        NAMED_QUESTION
+      )
+    );
+    expect(answers.questions.mock.calls).toEqual([["artifact", NAMED_DOCUMENT]]);
+  } finally {
+    view.unmount();
+    answers.restore();
+  }
+});
+
+test("a passage the reply's read names no document for keeps its #id over the parent's named map", async () => {
+  const answers = answerQuestionOf("comment", "c-parent");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["references", "questions", "artifact", NAMED_DOCUMENT], {
+    document: NAMED_DOCUMENT,
+    questions: [{ ask: "ask-held", block_id: "q2", reference: NAMED_ASK }],
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReplyQuote
+          author={planner}
+          block={quoted(null)}
+          excerpt=""
+          source={parentSource(NAMED_DOCUMENT)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.textContent).toBe("Replying to Planner's passage — Settle #q2 first.")
+    );
+    expect(view.container.querySelector("a[data-dispatch-ref]")).toBeNull();
+    expect(answers.questions).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    answers.restore();
+  }
 });

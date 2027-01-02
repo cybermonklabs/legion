@@ -2,9 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -12,7 +11,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
@@ -43,49 +44,30 @@ func (l *tookLaunches) all() []runtime.TakenPod {
 	return slices.Clone(l.taken)
 }
 
-func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why, because string) {
-	t.Helper()
-	l.wantRead(t, want, why, fmt.Sprintf("why no read could be made naming %q (\"\" for a read made)", because), func(err error) bool {
-		return (err == nil) == (because == "") && (err == nil || strings.Contains(err.Error(), because))
-	})
-}
-
-func (l *tookLaunches) wantRead(t *testing.T, want runtime.TakenPod, why, read string, accepts func(error) bool) {
+func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why string) {
 	t.Helper()
 	taken := l.all()
 	if len(taken) != 1 {
 		t.Fatalf("the daemon was handed %d replacements %+v, want the one this launch made", len(taken), taken)
 	}
 	got := taken[0]
-	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) || !accepts(got.Err) {
-		t.Fatalf("the daemon was handed %+v, want an operation of its own, why it was made (naming %q), and %s", got, why, read)
+	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) {
+		t.Fatalf("the daemon was handed %+v, want an operation and a reason naming %q", got, why)
 	}
-	got.Operation, got.Why, got.Err = "", "", nil
-	if !reflect.DeepEqual(got, want) {
+	got.Operation, got.Why = "", ""
+	if got != want {
 		t.Fatalf("the daemon was handed %+v, want %+v", got, want)
 	}
 }
 
-func readTaken(claim claim.Token, pod string, act runtime.RecordedAct, repo string) runtime.TakenPod {
-	return runtime.TakenPod{Claim: claim, Issue: testTree, PodUID: pod, Act: act, Repository: repo,
-		Work: runtime.WorkspaceWork{Head: oneCommitRead.Head, Commits: []string{tookCommit}, Count: 1, PodUID: pod}}
-}
-
-func noReadSent(t *testing.T, g *rig, tokens ...claim.Token) {
-	t.Helper()
-	for _, token := range tokens {
-		for _, frame := range g.sent(token) {
-			if _, ok := frame.(shimwire.WorkspaceWork); ok {
-				t.Fatalf("the launcher of %s was sent a workspace read, want none: no process of the pod could make it", token)
-			}
-		}
-	}
+func takenBy(token claim.Token, pod string, act runtime.RecordedAct, repo string) runtime.TakenPod {
+	return runtime.TakenPod{Claim: token, Issue: testTree, PodUID: pod, Act: act, Repository: repo}
 }
 
 func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
-	g := newRig(t, nil, withWorkspaceRead(oneCommitRead))
+	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, func(o *Options) {
 		moveStream(o)
@@ -96,27 +78,198 @@ func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "", "")
+	took.want(t, takenBy(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "")
+}
+
+func TestNativeTaskRechecksReplacementAfterRecordingTheTake(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"unchanged", "pod became running", "sandbox changed", "sandbox changed at write"} {
+		t.Run(change, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := workerSpec(t)
+			original := g.spawn(spec)
+			name := original.Sandbox.Name
+			g.editPod(name, "the original pod to be waiting for its node", notReadyToStart(*g.now.Load()))
+			g.advance(2 * g.r.bootTimeout)
+
+			var takes int
+			g.r.launchTakes = func(_ context.Context, take runtime.TakenPod) error {
+				takes++
+				if take.PodUID != original.Sandbox.PodUID {
+					t.Fatalf("the take named %s, want the original Pod %s", take.PodUID, original.Sandbox.PodUID)
+				}
+				switch change {
+				case "pod became running":
+					g.update(g.pod(name), func(pod *corev1.Pod) {
+						pod.Status = runningStatusOf(pod.Spec)
+						pod.ResourceVersion = nextRigVersion()
+					})
+				case "sandbox changed":
+					object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+					if err != nil {
+						return err
+					}
+					s := object.(*unstructured.Unstructured).DeepCopy()
+					if err := unstructured.SetNestedField(s.Object, true, "spec", "service"); err != nil {
+						return err
+					}
+					s.SetResourceVersion(nextRigVersion())
+					return g.dyn.Tracker().Update(sandboxGVR, s, testNamespace)
+				}
+				return nil
+			}
+			suspend := errors.New("the launch attempted to suspend its judged Sandbox")
+			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				patch := a.(k8stesting.PatchAction)
+				if patch.GetName() == name && modePatched(t, string(patch.GetPatch()), modeSuspended) {
+					if change == "sandbox changed at write" {
+						object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+						if err != nil {
+							return true, nil, err
+						}
+						current := object.(*unstructured.Unstructured).DeepCopy()
+						version := current.GetResourceVersion()
+						current.SetResourceVersion(nextRigVersion())
+						if err := g.dyn.Tracker().Update(sandboxGVR, current, testNamespace); err != nil {
+							return true, nil, err
+						}
+						var submitted string
+						switch patch.GetPatchType() {
+						case types.JSONPatchType:
+							var ops []jsonPatchOp
+							if err := json.Unmarshal(patch.GetPatch(), &ops); err != nil {
+								return true, nil, err
+							}
+							for _, op := range ops {
+								if op.Op == "test" && op.Path == "/metadata/resourceVersion" {
+									submitted, _ = op.Value.(string)
+								}
+							}
+						case types.MergePatchType:
+							var body struct{ Metadata metav1.ObjectMeta }
+							if err := json.Unmarshal(patch.GetPatch(), &body); err != nil {
+								return true, nil, err
+							}
+							submitted = body.Metadata.ResourceVersion
+						}
+						if version == "" || submitted != version {
+							return true, nil, suspend
+						}
+						return true, nil, apierrors.NewConflict(sandboxGVR.GroupResource(), name, errors.New("the judged revision changed"))
+					}
+					return true, nil, suspend
+				}
+				return false, nil, nil
+			})
+			spec = nextGeneration(spec, 2)
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				t.Error("the replacement check reached task preparation")
+				return nil
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if takes != 1 {
+				t.Fatalf("the launch reached %d take callbacks, want one before reporting %v", takes, err)
+			}
+			want := runtime.ErrTaskPodHeld
+			if change == "unchanged" {
+				want = suspend
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("replace after %s: %v, want %v", change, err, want)
+			}
+		})
+	}
+}
+
+func TestFirstNativeTaskStartRechecksItsSandboxAndPod(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"controller reports suspension", "controller creates a pod"} {
+		t.Run(change, func(t *testing.T) {
+			spec := workerSpec(t)
+			name := SandboxName(spec.Claim)
+			createsPod := change == "controller creates a pod"
+			var objects []k8sruntime.Object
+			if createsPod {
+				objects = append(objects, sandboxObject(t, name, "uid-running", modeRunning, claimLabels(spec.Role)))
+			}
+			var g *rig
+			var reads int
+			var podUID types.UID
+			var reported string
+			g = newRig(t, objects, withoutController(), withPodReads(func(ctx context.Context, read string) error {
+				if read != name {
+					return nil
+				}
+				reads++
+				switch {
+				case reads <= 2 && g.pod(name) != nil:
+					t.Fatal("the launch did not judge an empty Sandbox")
+				case reads == 2 && !createsPod:
+					s := g.sandbox(name)
+					if s == nil || s.mode() != modeSuspended || len(s.Status.Conditions) != 0 {
+						t.Fatalf("first start did not create a suspended Sandbox without status: %+v", s)
+					}
+					s.Status.Conditions = []metav1.Condition{{Type: conditionSuspended, Status: metav1.ConditionTrue,
+						ObservedGeneration: s.Generation, LastTransitionTime: metav1.NewTime(rigNow), Reason: "PodTerminated"}}
+					object, err := encodeSandbox(*s)
+					if err != nil {
+						return err
+					}
+					object.SetResourceVersion(nextRigVersion())
+					updated, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).UpdateStatus(ctx, object, metav1.UpdateOptions{})
+					if err != nil {
+						return err
+					}
+					reported = updated.GetResourceVersion()
+					if reported == s.ResourceVersion || updated.GetGeneration() != s.Generation {
+						t.Fatalf("status update: resource version %s to %s, generation %d to %d", s.ResourceVersion, reported, s.Generation, updated.GetGeneration())
+					}
+					go g.control(g.trackerChanges())
+				case reads == 3 && createsPod:
+					g.createPod(g.sandbox(name))
+					podUID = g.pod(name).UID
+				}
+				return nil
+			}))
+			g.launcher(spec.Claim)
+			refused := errors.New("the task confirmation refused")
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return refused }
+			_, err := g.r.Spawn(g.ctx, spec)
+			if createsPod {
+				if podUID == "" || !errors.Is(err, runtime.ErrTaskPodHeld) || g.sandbox(name).mode() != modeRunning {
+					t.Fatalf("start after pod %q appeared: %v, want the launch held and the Sandbox still running", podUID, err)
+				}
+				if pod := g.pod(name); pod == nil || pod.UID != podUID || pod.DeletionTimestamp != nil {
+					t.Fatalf("the launch did not leave the new pod %s intact: %+v", podUID, pod)
+				}
+			} else if reported == "" || !errors.Is(err, refused) {
+				t.Fatalf("start after status update to %q: %v, want it to reach task confirmation", reported, err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
+				t.Fatalf("a refused start sent commands %q", commands)
+			}
+		})
+	}
 }
 
 func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
-	g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
+	g := supersededIssue(t, withOptions(func(o *Options) { o.LaunchTook = took.record }))
 	g.connectRunning(otherToken, 1)
 	loc := g.spawn(workerSpec(t))
 	if loc.Sandbox.PodUID == "uid-pod-old" {
 		t.Fatalf("the launch kept the pod uid-pod-old of the superseded disk shape, want a pod of the Sandbox it created")
 	}
-	want := readTaken(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "")
+	want := takenBy(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "")
 	want.WithPod = true
-	took.want(t, want, "disk shape", "")
+	took.want(t, want, "disk shape")
 }
 
 func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
-	g := newRig(t, nil, withWorkspaceRead(oneCommitRead))
+	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, func(o *Options) {
 		withBrokerAndOverlay(o)
@@ -131,25 +284,10 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template", "")
+	took.want(t, takenBy(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template")
 }
 
-func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *testing.T) {
-	t.Parallel()
-	var took tookLaunches
-	g := newRig(t, nil, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
-	testerLoc := g.spawn(workerSpec(t))
-	editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
-		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
-	})
-	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
-	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
-		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
-	}
-	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound", "")
-}
-
-func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *testing.T) {
+func TestALaunchIntoAPodWithUnboundLaunchersReportsTheReplacedPod(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
 	g := newRig(t, nil, withOptions(func(o *Options) { o.LaunchTook = took.record }))
@@ -161,55 +299,10 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
-	pod := testerLoc.Sandbox.PodUID
-	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
-		Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{PodUID: pod}},
-		"not bound", "a read that no reader of pod "+pod+" can make", func(err error) bool {
-			var noReader *runtime.NoWorkspaceReaderError
-			return errors.Is(err, runtime.ErrNoWorkspaceReader) && errors.As(err, &noReader) && noReader.Issue == testTree && noReader.PodUID == pod
-		})
-	noReadSent(t, g, workerToken, otherToken)
-}
-
-func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		heads   []string
-		because string
-	}{
-		{name: "the heads the record names", heads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}},
-		{name: "more heads than a frame carries", heads: headsOverTheBound(), because: "malformed frame"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var took tookLaunches
-			g := newRig(t, nil, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
-			testerLoc := g.spawn(workerSpec(t))
-			editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
-				s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
-			})
-			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			spec.MergedHeads = tc.heads
-			if reviewerLoc := g.spawn(spec); reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
-				t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
-			}
-			pod := testerLoc.Sandbox.PodUID
-			want := readTaken(otherToken, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
-			if tc.because != "" {
-				want.Work = runtime.WorkspaceWork{PodUID: pod}
-				took.want(t, want, "not bound", tc.because)
-				if sent := g.workspaceReadsSent(); len(sent) != 0 {
-					t.Fatalf("the pod's launchers were sent %+v, want no read: its frame is over the bound", sent)
-				}
-				return
-			}
-			took.want(t, want, "not bound", "")
-			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, tc.heads) {
-				t.Fatalf("the pod's launchers were sent %+v, want the one read, carrying the spec's merged heads %q", sent, tc.heads)
-			}
-		})
+	if pod := g.pod(reviewerLoc.Sandbox.Name); pod == nil || string(pod.UID) != reviewerLoc.Sandbox.PodUID {
+		t.Fatalf("reviewer launch returned pod UID %s, but Kubernetes has %+v", reviewerLoc.Sandbox.PodUID, pod)
 	}
+	took.want(t, takenBy(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound")
 }
 
 func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, runtime.Locator) {
@@ -258,29 +351,27 @@ func TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook(t *testing.T) {
 	}
 	t.Run("the launch keeps no volume now", func(t *testing.T) {
 		var took tookLaunches
-		g, loc := suspendedKept(t, false, withWorkspaceRead(oneCommitRead))
+		g, loc := suspendedKept(t, false)
 		old := g.sandbox(loc.Sandbox.Name).UID
 		r2 := secondRuntime(t, g, func(o *Options) { o.LaunchTook = took.record })()
 		_, err := relaunchKept(g, r2, loc)
 		newSandbox(t, g, loc, old, err)
-		took.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
-		noReadSent(t, g, workerToken)
+		took.want(t, volumeTaken(old), "the volume it keeps")
 	})
 	t.Run("the volume carries the reset mark", func(t *testing.T) {
 		var took tookLaunches
-		g, loc := suspendedKept(t, true, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
+		g, loc := suspendedKept(t, true, withOptions(func(o *Options) { o.LaunchTook = took.record }))
 		if mark := g.sandbox(loc.Sandbox.Name).Annotations[volumeResetAnnotation]; mark == "" {
 			t.Fatal("the suspension wrote no reset mark, so this case proves nothing")
 		}
 		old := g.sandbox(loc.Sandbox.Name).UID
 		_, err := relaunchKept(g, g.r, loc)
 		newSandbox(t, g, loc, old, err)
-		took.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
-		noReadSent(t, g, workerToken)
+		took.want(t, volumeTaken(old), "the volume it keeps")
 	})
 	t.Run("control: the launch keeps the volume", func(t *testing.T) {
 		var took tookLaunches
-		g, loc := suspendedKept(t, false, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
+		g, loc := suspendedKept(t, false, withOptions(func(o *Options) { o.LaunchTook = took.record }))
 		old := g.sandbox(loc.Sandbox.Name).UID
 		if _, err := relaunchKept(g, g.r, loc); err != nil {
 			t.Fatalf("Resume: %v", err)
@@ -326,7 +417,7 @@ func TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone(t *testing.T) {
 			if stopped := tc.stopAtRecord || tc.refuseDelete; stopped != (err != nil) {
 				t.Fatalf("Resume = %v, want it to fail=%t", err, stopped)
 			}
-			takes.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
+			takes.want(t, volumeTaken(old), "the volume it keeps")
 			state, decided := runtime.ActUncertain, false
 			if err := g.r.ReadAct(g.ctx, testTree, takes.all()[0].Act,
 				func(_ context.Context, read runtime.ActState) error { state, decided = read, true; return nil }); err != nil || !decided {
@@ -339,7 +430,7 @@ func TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone(t *testing.T) {
 	}
 }
 
-func TestALaunchOverAPodThatIsNotLiveSaysNoReadCouldBeMade(t *testing.T) {
+func TestALaunchOverAPodThatIsNotLiveReportsTheReplacedPod(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
 	name := SandboxName(workerToken)
@@ -356,7 +447,7 @@ func TestALaunchOverAPodThatIsNotLiveSaysNoReadCouldBeMade(t *testing.T) {
 			Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 137, "Error")},
 		}),
 		oldSecret,
-	}, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
+	}, withOptions(func(o *Options) { o.LaunchTook = took.record }))
 	g.suspendDelay.Store(int64(50 * time.Millisecond))
 	g.launcher(workerToken)
 	spec := workerSpec(t)
@@ -369,6 +460,5 @@ func TestALaunchOverAPodThatIsNotLiveSaysNoReadCouldBeMade(t *testing.T) {
 	if loc.Sandbox.PodUID == "uid-pod-dead" {
 		t.Fatalf("the Resume kept the failed pod uid-pod-dead")
 	}
-	took.want(t, runtime.TakenPod{Claim: workerToken, Issue: testTree, PodUID: "uid-pod-dead", Act: runtime.PodAct("uid-pod-dead")}, "not live", "not live")
-	noReadSent(t, g, workerToken)
+	took.want(t, runtime.TakenPod{Claim: workerToken, Issue: testTree, PodUID: "uid-pod-dead", Act: runtime.PodAct("uid-pod-dead")}, "not live")
 }

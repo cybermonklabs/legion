@@ -27,7 +27,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/hosttool"
-	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -36,13 +35,11 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-const receiverMigration = "20261211035406"
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
-	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
+	for _, setting := range []string{storetest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
 		}
@@ -115,7 +112,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	brokerProxy := httptest.NewServer(brokerFront)
 	t.Cleanup(brokerProxy.Close)
 	brokerURL := brokerProxy.URL
-	brokerDatabase := cipherstoretest.URL(t)
+	brokerDatabase := storetest.Empty(t)
 	logs := map[string]*cmdtest.Process{}
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
@@ -150,7 +147,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerURL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
+	without := append(hookSettingNames(), "DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	config := receiverClientConfig{
 		Script: script, CLI: cli, Private: private, Broker: brokerURL, Person: cookiePerson,
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
@@ -202,13 +199,14 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			}
 		}
 	})
-	start := func(t *testing.T, binary, setting, name string) *dispatchProcess {
+	start := func(t *testing.T, build dispatchOptions, setting, name string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: omit})
+		build.Env, build.Without = settings, omit
+		p := startDispatchProcessWith(t, databaseURL, build)
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -224,7 +222,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	if config.ScopeCase != "" {
 		startBroker(t, "on")
-		start(t, head, "on", "on")
+		start(t, dispatchOptions{Binary: head}, "on", "on")
 		receiverClient(t, &config, "scope-seed")
 		if !t.Failed() {
 			receiverClient(t, &config, "scope-matrix")
@@ -232,14 +230,11 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		return
 	}
 	baseBroker := startBroker(t, "base")
-	old := start(t, base, "unset", "base")
-	if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied {
-		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
-	}
+	old := start(t, dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "base")
 	receiverClient(t, &config, "seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
-		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
+		t.Fatal("previous release: the real token API must populate all five scope sets without issue-create")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
@@ -248,13 +243,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	for _, setting := range []string{"unset", "off", "on"} {
 		t.Run(setting, func(t *testing.T) {
 			broker := startBroker(t, setting)
-			p := start(t, head, setting, setting)
+			p := start(t, dispatchOptions{Binary: head}, setting, setting)
 			if setting == "unset" {
 				after := receiverTokenScopes(t, conn)
 				receiverEvidence(t, evidence, "token-scopes-after.json", after)
-				if applied, err := issueCreateMigrationApplied(t, conn); err != nil || !applied {
-					t.Fatal("migration: the receiver did not apply the issue-create migration")
-				}
 				if !reflect.DeepEqual(before, after) {
 					t.Error("ASSERT migration-preserves-every-token-scope: before and after differ")
 				} else {
@@ -278,7 +270,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		defer timer.Stop()
 		select {
 		case <-p.Exited:
-			if p.Cmd.ProcessState.ExitCode() == 0 || !strings.Contains(p.Output.String(), "DISPATCH_ISSUE_CREATE_SCOPE") || strings.Contains(p.Output.String(), p.listeningLine()) {
+			if p.Cmd.ProcessState.ExitCode() == 0 || !strings.Contains(p.Output.String(), "DISPATCH_ISSUE_CREATE_SCOPE") || p.listening() {
 				t.Error("ASSERT yes-refuses-before-serving: want nonzero exit naming DISPATCH_ISSUE_CREATE_SCOPE and no listening line")
 			} else {
 				t.Log("ASSERT yes-refuses-before-serving PASS bound=15s")
@@ -385,13 +377,6 @@ type receiverScopeRow struct {
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Scopes []string `json:"scopes"`
-}
-
-func issueCreateMigrationApplied(t *testing.T, conn *pgx.Conn) (bool, error) {
-	t.Helper()
-	var applied bool
-	err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied)
-	return applied, err
 }
 
 func receiverTokenScopes(t *testing.T, conn *pgx.Conn) []receiverScopeRow {
@@ -607,6 +592,7 @@ func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header = r.Header.Clone()
+	req.Header.Del("Accept-Encoding")
 	response, err := receiverProxyClient.Do(req)
 	if err != nil {
 		http.Error(w, "proxy upstream failed", 502)

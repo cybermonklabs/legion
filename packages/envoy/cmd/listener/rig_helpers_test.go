@@ -81,6 +81,18 @@ func awaitSessionConsumerStored(t *testing.T, conn *natsgo.Conn, sessionID strin
 	testnats.AwaitConsumerStored(t, conn, bus.Stream, fixedConsumerName(t, sessionID))
 }
 
+func deleteStoredConsumer(t *testing.T, conn *natsgo.Conn, name string) error {
+	t.Helper()
+	if err := testnats.ConsumerStored(t, conn, bus.Stream, name); err != nil {
+		return err
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		return err
+	}
+	return js.DeleteConsumer(bus.Stream, name)
+}
+
 func fixedConsumerName(t *testing.T, sessionID string) string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
@@ -94,7 +106,7 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 	t.Helper()
 	last := "no call was answered"
 	testwait.Until(t, fmt.Sprintf("the listener on port %d to list %s as registered through %s", p.port, sessionID, machineID), func() (string, bool) {
-		status, body, gaveUp := callListenerInWait(t, p.port, http.MethodGet, "/v1/sessions", "")
+		status, body, gaveUp := p.listInWait(t, "/v1/sessions")
 		if gaveUp != nil {
 			return fmt.Sprintf("%s; the next call had no answer by the give-up: %v", last, gaveUp), false
 		}

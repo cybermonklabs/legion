@@ -8,23 +8,22 @@ import (
 )
 
 func Charges(o runtime.Outcome) bool {
-	switch o {
-	case runtime.OutcomeAgentBusy:
+	if agentAnswered(o) {
 		return false
-	case runtime.OutcomePromptRefused:
-		return true
+	}
+	switch o {
 	case runtime.OutcomeWorkerEventUnavailable:
 		return false
 	case runtime.OutcomeTransportLost:
 		return false
 	case runtime.OutcomeNoTurnStarted:
 		return true
-	case runtime.OutcomeNoTurnRun:
-		return true
 	case runtime.OutcomeProviderError:
 		return false
 	case runtime.OutcomeProcessDied:
 		return true
+	case runtime.OutcomePodFailed:
+		return false
 	case runtime.OutcomeLaunchFailed:
 		return true
 	case runtime.OutcomeNeverRegistered:
@@ -71,7 +70,7 @@ func sendOutcome(err error) runtime.Outcome {
 
 func agentAnswered(o runtime.Outcome) bool {
 	switch o {
-	case runtime.OutcomeAgentBusy, runtime.OutcomePromptRefused, runtime.OutcomeUnrecognised:
+	case runtime.OutcomeAgentBusy, runtime.OutcomePromptRefused, runtime.OutcomeUnrecognised, runtime.OutcomeNoTurnRun:
 		return true
 	}
 	return false

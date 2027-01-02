@@ -30,7 +30,8 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		var issuePhase, status string
 		var lingering bool
 		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null
-			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
+			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2
+			and not exists (select 1 from handovers h where h.issue = i.key and h.tree = i.tree and not h.cancelled)`,
 			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -90,18 +91,22 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	var stopping bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox where issue = $1 and id < $2 and kind = 'supervise'
-		and payload->>'op' in ('suspend', 'step_stop', 'issue_close', 'release') and (payload->>'generation')::bigint = $3)`,
+		and payload->>'op' in ('end_session', 'step_stop', 'issue_close') and (payload->>'generation')::bigint = $3)`,
 		issue, row, generation).Scan(&stopping); err != nil {
 		return false, err
 	}
 	if stopping {
 		return false, wait.Errorf("issue %s %s waits for its role stop effects", issue, what)
 	}
-	var pending string
-	err := tx.QueryRow(ctx, `select token || ':' || state from claims where project = $1 and issue = $2 and `+claimMayRun+`
-		order by token limit 1`, project, issue).Scan(&pending)
+	var pending, reason string
+	err := tx.QueryRow(ctx, `select token || ':' || state, case
+		when state in ('shim_connected', 'registered', 'ready', 'working', 'idle')
+			and nullif(locator->>'incarnation', '') is not null and process_ended_at is null and uncertain_streak = 0
+		then 'process recorded as running' else 'process liveness unknown' end
+		from claims where project = $1 and issue = $2 and `+claimMayRun+`
+		order by token limit 1`, project, issue).Scan(&pending, &reason)
 	if err == nil {
-		return false, wait.Errorf("issue %s %s waits for stored claim %s", issue, what, pending)
+		return false, wait.Errorf("issue %s %s waits for stored claim %s, %s", issue, what, pending, reason)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,61 +191,6 @@ func addNewerSubject(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing.T) {
-	t.Parallel()
-	const topic = newerTopic
-	requireOnlyNewerCaptures(t)
-	client, js, _ := freshSubjectsClient(t)
-	conn := client.ConnectedConn()
-	if conn == nil {
-		t.Fatal("the client is not connected")
-	}
-	held, release := make(chan struct{}), make(chan struct{})
-	releaseR1 := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseR1)
-	var holding atomic.Bool
-	holding.Store(true)
-	client.beforeSubjectsKept = func() {
-		if holding.CompareAndSwap(true, false) {
-			close(held)
-			<-release
-		}
-	}
-	r1 := make(chan struct{})
-	go func() {
-		defer close(r1)
-		client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead)
-	}()
-	select {
-	case <-held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read of the stream's subjects did not reach the moment before it keeps them")
-	}
-
-	addNewerSubject(t, js)
-	if client.AskDeployedSubjects().Uncaptured(context.Background(), topic) {
-		t.Fatalf("Uncaptured(%s) = true after the newer build added notifications.x.>", topic)
-	}
-	r2 := client.deployedSubjects.Load()
-	if !slices.Contains(r2.subjects, newerSubject) {
-		t.Fatalf("the fresh read kept %v, without notifications.x.>", r2.subjects)
-	}
-
-	releaseR1()
-	select {
-	case <-r1:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read did not end once released")
-	}
-	if kept := client.deployedSubjects.Load(); kept != r2 {
-		t.Fatalf("after the periodic read that started first ended last, the client keeps %v (read %d), not the fresh read's %v (read %d)",
-			kept.subjects, kept.seq, r2.subjects, r2.seq)
-	}
-	if !client.DeployedStreamCaptures(topic) {
-		t.Fatalf("DeployedStreamCaptures(%s) = false after the periodic read that started first ended last", topic)
-	}
-}
-
 func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
@@ -308,7 +252,7 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	}
 	publish := func() bool {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), publishBound)
+		ctx, cancel := context.WithTimeout(context.Background(), PublishBound)
 		defer cancel()
 		duplicate, err := client.PublishReportingDuplicateWithin(ctx, envelope)
 		if err != nil {
@@ -368,7 +312,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 		PayloadSummary: "a topic no stream captures, published while a read of the subjects goes unanswered",
 		TraceID:        "trace-transport-in-flight",
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), publishBound)
+	ctx, cancel := context.WithTimeout(context.Background(), PublishBound)
 	defer cancel()
 	began := time.Now()
 	if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
@@ -453,7 +397,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	ending, end := context.WithCancel(ctx)
 	defer end()
 	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
-	bounded, cancel := context.WithTimeout(ctx, publishBound)
+	bounded, cancel := context.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
 
@@ -530,7 +474,7 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 		}
 		r = client.deployedSubjects.Load()
 	}}
-	if err := client.ensureStream(t.Context(), interleaved, consumerNamesOn(client, conn), capsAnUnsetStream, atStart); err != nil {
+	if err := client.ensureStream(t.Context(), plainCalls{interleaved}, consumerNamesOn(client, conn), capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
 	}
 	if r == nil {

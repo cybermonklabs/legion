@@ -1,0 +1,5 @@
+kind: Fixed
+body: During a Dispatch outage, the broker can issue tokens naming saved public projects for people with a saved full member kind whom the hold check admits.
+time: 2026-12-31T20:47:13Z
+custom:
+  Issue: INFRA-4143

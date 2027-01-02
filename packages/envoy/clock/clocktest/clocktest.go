@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,6 +31,22 @@ func New(start time.Time) *Fake { return &Fake{now: start} }
 
 func Held() *Fake { return &Fake{held: true} }
 
+// AfterSleep is noted as the clocks of a machine read it that slept for slept since: the wall clock went on, and the
+// monotonic one stood still. No other way to make a time moves one reading without the other.
+func AfterSleep(t *testing.T, noted time.Time, slept time.Duration) time.Time {
+	t.Helper()
+	now := noted.Add(slept)
+	(*struct {
+		wall uint64
+		ext  int64
+		loc  *time.Location
+	})(unsafe.Pointer(&now)).ext -= int64(slept)
+	if now.Sub(noted) != 0 || now.Round(0).Sub(noted.Round(0)) != slept {
+		t.Fatalf("UNKNOWN: the clocks say %s and %s after a sleep of %s, want none and all of it", now.Sub(noted), now.Round(0).Sub(noted.Round(0)), slept)
+	}
+	return now
+}
+
 func WithNow(c clock.Clock, now func() time.Time) clock.Clock {
 	return nowFrom{Clock: c, now: now}
 }
@@ -40,6 +57,41 @@ type nowFrom struct {
 }
 
 func (c nowFrom) Now() time.Time { return c.now() }
+
+// Ahead is c with its hands moved on by by. A time that it is asked to wait for is one of its own.
+func Ahead(c clock.Clock, by time.Duration) clock.Clock { return ahead{c, by} }
+
+type ahead struct {
+	clock.Clock
+	by time.Duration
+}
+
+func (a ahead) Now() time.Time { return a.Clock.Now().Add(a.by) }
+
+func (a ahead) NewTimer(d time.Duration) clock.Timer { return aheadTimer{a.Clock.NewTimer(d), a.by} }
+
+func (a ahead) NewTimerAt(at time.Time) clock.Timer {
+	return aheadTimer{a.Clock.NewTimerAt(at.Add(-a.by)), a.by}
+}
+
+func (a ahead) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return aheadTimer{a.Clock.AfterFunc(d, f), a.by}
+}
+
+func (a ahead) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return a.Clock.WithDeadline(ctx, at.Add(-a.by))
+}
+
+func (a ahead) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return a.Clock.WithDeadlineCause(ctx, at.Add(-a.by), cause)
+}
+
+type aheadTimer struct {
+	clock.Timer
+	by time.Duration
+}
+
+func (a aheadTimer) ResetAt(at time.Time) bool { return a.Timer.ResetAt(at.Add(-a.by)) }
 
 func (c *Fake) Now() time.Time {
 	c.mu.Lock()
@@ -80,6 +132,18 @@ func (c *Fake) Advance(d time.Duration) {
 func (c *Fake) Set(at time.Time) { c.moveTo(at) }
 
 func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	return c.moveWhen(to, true)
+}
+
+// AdvanceWhen asks the same question as SetWhen, under the hold of the fake's lock that the
+// move begins with, but never moves the fake back. It fires every timer due by the target, even
+// when the target is no later than the fake's present. If the fake passes the target while a
+// timer's function runs, the move leaves it there.
+func (c *Fake) AdvanceWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	return c.moveWhen(to, false)
+}
+
+func (c *Fake) moveWhen(to func(now time.Time, armed []time.Time) (time.Time, bool), back bool) ([]time.Time, bool) {
 	c.mu.Lock()
 	armed := c.armedLocked()
 	target, move := to(c.nowLocked(), armed)
@@ -87,7 +151,7 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 		c.mu.Unlock()
 		return armed, false
 	}
-	c.moveLocked(target, true, sharedWait)
+	c.moveLocked(target, back, sharedWait)
 	return armed, true
 }
 

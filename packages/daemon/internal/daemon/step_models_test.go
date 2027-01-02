@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,13 +16,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -33,346 +33,6 @@ const stepRecordsModelB = "stand-in/model-b"
 var plannedRound = api.HandoffCompleteRequest{Summary: "planned"}
 
 var implementedRound = api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}
-
-func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
-	t.Parallel()
-	t.Run("a completion counts the calls of two models", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		clock := holdReadClock(r)
-		planner := twoModelsAnswer(r)
-		_, before := clock.armed(streamDrainBound)
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		if _, after := clock.armed(streamDrainBound); after <= before {
-			t.Fatalf("the planner's completion armed no bound for its read of the planner's calls: %d bounds armed before it, %d after", before, after)
-		}
-		if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
-			live, total := clock.armed(streamDrainBound)
-			t.Fatalf("%d of the %d bounds armed for a read stay armed, want each stopped once its reads returned, with none fired", live, total)
-		}
-		twoModelsCounted(r, planner, "passed", "agent")
-	})
-	t.Run("a stop by the tree's architect counts the calls of the agent it stops", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		planner := twoModelsAnswer(r)
-		stopTheTask(r)
-		twoModelsCounted(r, planner, "stopped", "TaskStopped")
-	})
-	t.Run("a second run counts from the read its start used", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		implementer := implementAgain(r)
-		implementer.take()
-		implementer.answer()
-		r.finish(implementer, "implement", implementedRound, phase.Testing)
-		r.waitModels(r.key, 2, 1, stepModels{result: "passed", setModel: stepRecordsModel,
-			answers: answerList(answerOf(stepRecordsModel, 5)), model: stepRecordsModel})
-		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel,
-			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
-	})
-	t.Run("a run counts across a restart of the daemon", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		implementer := implementAgain(r)
-		implementer.take()
-		implementer.answer()
-		r.restart()
-		implementer.ownTurn()
-		r.finish(implementer, "implement", implementedRound, phase.Testing)
-		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel,
-			answers: answerList(answerOf(stepRecordsModel, 3)), model: stepRecordsModel})
-	})
-	t.Run("a run with no call names an empty list", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		planner := r.worker(claim.RolePlanner)
-		planner.takeQuietly()
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, answers: answerList(), model: ""})
-	})
-}
-
-func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
-	t.Parallel()
-	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{})
-	rig := func(t *testing.T) *stepRecordsRig {
-		t.Helper()
-		return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), dispatch, 1)
-	}
-	t.Run("a launch that exited with no final totals", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		implementer := implementAgain(r)
-		implementer.take()
-		implementer.exit(false)
-		implementer.relaunched()
-		implementer.take()
-		r.finish(implementer, "implement", implementedRound, phase.Testing)
-		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
-	})
-	t.Run("an agent with no connection when its step stops", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		clock := holdReadClock(r)
-		implementer := implementAgain(r)
-		implementer.take()
-		implementer.disconnect()
-		stopTheTask(r)
-		if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
-			t.Fatalf("%d bounds of a read stay armed after the stop, want none: a read of %s with no connection waits on no bound", readBoundsArmed(clock), implementer.token)
-		}
-		if read := r.waitEmptyRead(implementer.token, "no connection"); read.Waited != 0 {
-			t.Fatalf("the read of %s with no connection waited %s on the read's own held clock, want 0", implementer.token, read.Waited)
-		}
-		r.waitModels(r.key, 2, 2, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
-	})
-	t.Run("an agent that answers no read within the bound", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		clock := holdReadClock(r)
-		implementer := implementAgain(r)
-		implementer.take()
-		implementer.holdReads.Store(true)
-		completeAtTheBound(r, clock, implementer, "implement", implementedRound, "the implementer answered no read")
-		implementer.holdReads.Store(false)
-		if read := r.waitEmptyRead(implementer.token, "no answer within the bound"); read.Waited != streamDrainBound {
-			t.Fatalf("the read of %s that met its bound waited %s on the held clock, want exactly the bound, %s", implementer.token, read.Waited, streamDrainBound)
-		}
-		implementer.endTurn()
-		r.waitPhase(phase.Testing)
-		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
-	})
-	t.Run("a model whose name is outside the form", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		planner := r.worker(claim.RolePlanner)
-		planner.take()
-		planner.model = "stand-in/model with space"
-		planner.answer()
-		planner.model = stepRecordsModel
-		planner.answer()
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
-	})
-	t.Run("more models than a record names", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		planner := r.worker(claim.RolePlanner)
-		planner.take()
-		for n := range 16 {
-			planner.model = fmt.Sprintf("stand-in/m-%02d", n+1)
-			planner.answer()
-		}
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, model: "stand-in/m-16"})
-	})
-	t.Run("a launch that exited after the fact's read", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		r.plan()
-		r.implement()
-		r.test()
-		reviewer := r.worker(claim.RoleReviewer)
-		reviewer.take()
-		reviewer.endTurn()
-		implementer := r.worker(claim.RoleImplementer)
-		implementer.mu.Lock()
-		sh := implementer.sh
-		implementer.mu.Unlock()
-		implementer.reportActivity(r.d, sh, claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}})
-		reached, done := make(chan struct{}), make(chan struct{})
-		relaunchDone := sync.OnceFunc(func() { close(done) })
-		t.Cleanup(relaunchDone)
-		var acted atomic.Bool
-		var read uint64
-		r.onRead(func(_ []claim.Token, reads workflow.FactReads) {
-			key, _, ok := readOf(reads, implementer.token)
-			if !ok || !acted.CompareAndSwap(false, true) {
-				return
-			}
-			read = key.Generation
-			close(reached)
-			<-done
-		})
-		gone := r.d.claim(implementer.token).Generation
-		r.publishReview(r.number, "CHANGES_REQUESTED")
-		select {
-		case <-reached:
-		case <-time.After(stepRecordsWait):
-			t.Fatalf("no fact read the calls of %s within %s of the request for changes", implementer.token, stepRecordsWait)
-		}
-		if read != gone {
-			t.Fatalf("the held fact read launch %d of %s, want launch %d, the one about to exit", read, implementer.token, gone)
-		}
-		implementer.exit(false)
-		implementer.relaunched()
-		if told := implementer.takeQuietly(); !(supervise.Delivery{ID: told.DeliveryID}).Relaunch() {
-			t.Fatalf("the next launch of %s was first prompted with delivery %q, want the daemon's own delivery of what its relaunch ended", implementer.token, told.DeliveryID)
-		}
-		implementer.endTurn()
-		relaunchDone()
-		r.waitPhase(phase.Implementing)
-		r.onRead(nil)
-		implementer.take()
-		r.finish(implementer, "implement", implementedRound, phase.Testing)
-		again := r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
-		r.waitUsedRead("the read of "+string(implementer.token)+" that the end of "+again.ID+" used", func(line usedRead) bool {
-			return line.Side == "end" && line.Step == again.ID && line.Claim == string(implementer.token) && line.Generation > gone
-		})
-		for _, line := range r.usedReads() {
-			if line.Side == "start" && line.Step == again.ID {
-				t.Fatalf("the start of %s used the read %+v, want none: the fact read only launch %d of %s, which had exited by its transaction", again.ID, line, gone, implementer.token)
-			}
-		}
-	})
-	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		child, number := r.seedChildInReviewing()
-		own := r.tokenOf(child, claim.RoleImplementer)
-		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
-			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-		}); err != nil {
-			t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
-		}
-		writePrompt(t, r.cfg, own)
-		r.restart()
-		childImpl := r.workerOf(child, claim.RoleImplementer)
-		r.publishReview(number, "CHANGES_REQUESTED")
-		r.waitPhaseOf(child, phase.Implementing)
-		childImpl.take()
-		r.personMoves(record.DoneStatus, "issue.closed")
-		stopped := r.waitModels(child, 2, 1, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
-		r.waitUsedRead("the read of "+string(own)+" that the start of "+stopped.ID+" used", func(line usedRead) bool {
-			return line.Side == "start" && line.Step == stopped.ID && line.Claim == string(own)
-		})
-		for _, line := range r.usedReads() {
-			if line.Side == "end" && line.Step == stopped.ID {
-				t.Fatalf("the end of %s, stopped by the root's done, used the read %+v, want none: that fact reads only the root's agents", stopped.ID, line)
-			}
-		}
-	})
-	t.Run("a merge whose merger is still starting", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		r.plan()
-		r.implement()
-		r.test()
-		r.review("APPROVED", phase.Accepting)
-		release := r.holdSpawns()
-		r.accept()
-		merger := r.token(claim.RoleMerger)
-		r.awaitLaunch(merger)
-		r.github.merged(r.number)
-		r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
-		r.waitPhase(phase.Done)
-		r.waitKindModels(r.key, "merge", 0, 1, stepModels{result: "passed"})
-		if state := r.d.claim(merger).State; state != string(supervise.StateLaunching) {
-			t.Fatalf("%s is %s once the merge's record ended, want %s: the walk holds its Spawn", merger, state, supervise.StateLaunching)
-		}
-		release()
-	})
-}
-
-func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
-	t.Parallel()
-	t.Run("the final totals of one launch and the reads of the next", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		implementer := implementAgain(r)
-		implementer.take()
-		implementer.exit(true)
-		implementer.relaunched()
-		implementer.take()
-		r.finish(implementer, "implement", implementedRound, phase.Testing)
-		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel,
-			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
-	})
-	t.Run("two launches on two set models", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		implementer := implementAgain(r)
-		implementer.take()
-		implementer.exit(true)
-		implementer.mu.Lock()
-		implementer.setModel = stepRecordsModelB
-		implementer.mu.Unlock()
-		implementer.model = stepRecordsModelB
-		implementer.relaunched()
-		implementer.take()
-		r.finish(implementer, "implement", implementedRound, phase.Testing)
-		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: "",
-			answers: answerList(answerOf(stepRecordsModel, 1), answerOf(stepRecordsModelB, 1)), model: stepRecordsModelB})
-	})
-	t.Run("final totals kept after the next launch came up", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		planner, _ := r.plannerTakes()
-		kept := make(chan struct{})
-		var once sync.Once
-		keep := func() { once.Do(func() { close(kept) }) }
-		t.Cleanup(keep)
-		r.tune = func(o *overrides) {
-			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
-			o.finalsWaitBegan = func([]claim.Token) { keep() }
-		}
-		r.restart()
-		planner.exit(true)
-		r.relaunchTakes(planner)
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel,
-			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
-		if lines := linesOf(t, r.logs, finalsWaitLine); len(lines) != 0 {
-			t.Fatalf("a fact went on at its bound while the final totals were held, so the write did not end the wait: %v", lines)
-		}
-	})
-	t.Run("final totals kept after the step's end", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		planner, _ := r.plannerTakes()
-		kept := make(chan struct{})
-		keep := sync.OnceFunc(func() { close(kept) })
-		t.Cleanup(keep)
-		r.tune = func(o *overrides) {
-			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
-		}
-		r.restart()
-		planner.exit(true)
-		r.relaunchTakes(planner)
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: "", model: stepRecordsModel})
-		if lines := linesOf(t, r.logs, finalsWaitLine); len(lines) == 0 {
-			t.Fatal("planning ended not knowing its calls with no fact gone on at its bound, so the held write was not what it lacked")
-		}
-		keep()
-		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel,
-			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
-	})
-	t.Run("a harness that exits during a fact's read", func(t *testing.T) {
-		t.Parallel()
-		r := newStepRecordsRig(t, 1)
-		implementer := implementAgain(r)
-		implementer.take()
-		kept := make(chan struct{})
-		var once sync.Once
-		keep := func() { once.Do(func() { close(kept) }) }
-		t.Cleanup(keep)
-		r.tune = func(o *overrides) {
-			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
-			o.finalsWaitBegan = func([]claim.Token) { keep() }
-		}
-		r.restart()
-		implementer.harnessExits.Store(true)
-		stopTheTask(r)
-		r.waitModels(r.key, 2, 2, stepModels{result: "stopped", setModel: stepRecordsModel,
-			answers: answerList(answerOf(stepRecordsModel, 1)), model: ""})
-		if lines := linesOf(t, r.logs, finalsWaitLine); len(lines) != 0 {
-			t.Fatalf("a fact went on at its bound while the final totals were held, so the write did not end the wait: %v", lines)
-		}
-	})
-}
 
 func TestABootEnablesStreamPasses(t *testing.T) {
 	t.Parallel()
@@ -387,59 +47,6 @@ func TestABootEnablesStreamPasses(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the daemon marked its stream pump running, but it did not answer a pass mark within 5 seconds")
 	}
-}
-
-func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
-	t.Parallel()
-	t.Run("the completion answers once the read's bound fires", func(t *testing.T) {
-		proof := newLiveProofOn(t, workflowNATS(t))
-		proof.cfg.WorkerRPCTimeout = time.Hour
-		r := newStepRecordsRigWith(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1)
-		clock := holdReadClock(r)
-		planner := r.worker(claim.RolePlanner)
-		planner.take()
-		planner.holdTheSocket()
-		r.built.mu.Lock()
-		conn, ok := r.built.conns.Conn(planner.token)
-		r.built.mu.Unlock()
-		if !ok {
-			t.Fatalf("the daemon holds no connection of %s", planner.token)
-		}
-		asked, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		_, err := conn.GetState(asked)
-		cancel()
-		if err != nil {
-			t.Fatalf("get_state on the connection of %s: %v", planner.token, err)
-		}
-		send := runtime.NewSend("held-writer-" + randomSuffix(t)[:6])
-		message := strings.Repeat("x", shimwire.MaxFrameBytes-4096)
-		if size, err := shimwire.FrameLen(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}); err != nil || size >= shimwire.MaxFrameBytes {
-			t.Fatalf("the prompt's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
-		}
-		ctx := t.Context()
-		go func() { _ = conn.Prompt(ctx, send, message) }()
-		planner.mu.Lock()
-		held := planner.held
-		planner.mu.Unlock()
-		select {
-		case <-held:
-		case <-time.After(stepRecordsWait):
-			t.Fatalf("the shim of %s never read the head of the prompt within %s", planner.token, stepRecordsWait)
-		}
-		completeAtTheBound(r, clock, planner, "plan", plannedRound, "the daemon's writer to the planner was held behind a prompt the planner does not read")
-		if read := r.waitEmptyRead(planner.token, "no answer within the bound"); read.Waited != streamDrainBound {
-			t.Fatalf("the read of %s behind the held writer waited %s on the held clock, want exactly the bound, %s", planner.token, read.Waited, streamDrainBound)
-		}
-		r.waitSteps("the end of planning past the held writer", func(read stepRecordsRead) error {
-			switch got := read.find("step", 1, 1); {
-			case got.ID == "" || got.EndedAt == nil || got.Result != "passed":
-				return fmt.Errorf("planning reads %+v, want it ended passed", got)
-			case got.Answers != nil || got.Model != stepRecordsModel:
-				return fmt.Errorf("planning names answers %s and model %q, want null and %s", answersText(got.Answers), got.Model, stepRecordsModel)
-			}
-			return nil
-		})
-	})
 }
 
 func TestTheReasonOfAReadThatGaveNoTotals(t *testing.T) {
@@ -476,7 +83,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			<-ctx.Done()
 			return runtime.LaunchTotals{}, context.Cause(ctx)
 		})
-		t.Cleanup(walk.sup.finals.begin(ended))
+		t.Cleanup(walk.sup.finals.begin(ended, record.LaunchRead{}))
 		returned := walk.reads()
 		testwait.Receive(t, "the planner's read", read)
 		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
@@ -497,6 +104,26 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			t.Fatalf("the read the bound ended logged %v, want no answer within the bound after %s", line, streamDrainBound)
 		}
 	})
+	t.Run("an agent that withholds its count holds each of two facts in a row for one bound alone", func(t *testing.T) {
+		walk := newTotalsWalk(t, func(ctx context.Context) (runtime.LaunchTotals, error) {
+			<-ctx.Done()
+			return runtime.LaunchTotals{}, context.Cause(ctx)
+		})
+		for fact := 1; fact <= 2; fact++ {
+			returned := walk.reads()
+			if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+				t.Fatalf("%d bounds armed while fact %d waits for the count, want one", readBoundsArmed(walk.clock), fact)
+			}
+			walk.clock.advance(streamDrainBound)
+			if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+				t.Fatalf("firing the bound of fact %d ran %d timers, want its one", fact, fired)
+			}
+			testwait.Receive(t, fmt.Sprintf("the read of fact %d after its bound fired", fact), returned)
+		}
+		if _, total := walk.clock.armed(streamDrainBound); total != 2 {
+			t.Fatalf("the two facts armed %d bounds in all, want one each", total)
+		}
+	})
 	refused := func(context.Context) (runtime.LaunchTotals, error) {
 		return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
 	}
@@ -510,13 +137,13 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			t.Fatal("the fact went on before the final totals that follow its refused read were kept")
 		default:
 		}
-		walk.sup.finals.begin(live)()
+		walk.sup.finals.begin(live, record.LaunchRead{})()
 		testwait.Receive(t, "the fact's read once the final totals were kept", returned)
 		walk.unbounded(t)
 	})
 	t.Run("a read refused after the final totals were kept goes on at once", func(t *testing.T) {
 		walk := newTotalsWalk(t, refused)
-		walk.sup.finals.begin(live)()
+		walk.sup.finals.begin(live, record.LaunchRead{})()
 		testwait.Receive(t, "the fact's read", walk.reads())
 		walk.unbounded(t)
 	})
@@ -530,7 +157,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		waiting := walk.waits()
 		returned := walk.reads()
 		testwait.Receive(t, "the fact's ask for the stream's mark", asked)
-		end := walk.sup.finals.begin(live)
+		end := walk.sup.finals.begin(live, record.LaunchRead{})
 		close(passed)
 		testwait.Receive(t, "the fact's wait for the final totals", waiting)
 		select {
@@ -574,18 +201,486 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{Generation: 2}, nil
 		})
-		t.Cleanup(walk.sup.finals.begin(record.LaunchKey{Claim: "tester", Generation: 1}))
+		walk.keepSamples()
+		t.Cleanup(walk.sup.finals.begin(record.LaunchKey{Claim: "tester", Generation: 1}, record.LaunchRead{}))
 		testwait.Receive(t, "the fact's read while another claim's write is under way", walk.reads())
 		walk.unbounded(t)
 	})
 }
 
-const totalsPlanner = claim.Token("planner")
+func TestAFactSendsNoReadToAStartingAgentNoStepNeeds(t *testing.T) {
+	t.Parallel()
+	const caseBudget = time.Minute
+	const cleanupReserve = caseBudget / 4
+	const readBound = 5 * time.Second
+	started := time.Now()
+	t.Cleanup(func() {
+		if elapsed := time.Since(started); elapsed > caseBudget {
+			t.Errorf("the starting-agent read cases took %s including setup and cleanup, want at most %s", elapsed, caseBudget)
+		}
+	})
+	probeEnd := started.Add(testwait.Bounded(t, caseBudget-cleanupReserve, testwait.Margin()))
+	probes, cancel := context.WithDeadline(t.Context(), probeEnd)
+	defer cancel()
+	checkProbeStart := func(t *testing.T) {
+		t.Helper()
+		if !time.Now().Before(probeEnd) {
+			t.Fatal("the starting-agent read probe deadline passed before this case began")
+		}
+	}
+	sampleWalk := func(t *testing.T) *totalsWalk {
+		t.Helper()
+		walk := newTotalsWalk(t, nil)
+		walk.keepSamples()
+		if !time.Now().Before(probeEnd) {
+			t.Fatal("the starting-agent read probe deadline passed during database setup")
+		}
+		walk.sup.ctx = t.Context()
+		return walk
+	}
+
+	booting := record.LaunchKey{Claim: totalsArchitect, Generation: 2}
+	answered := func(sent *atomic.Int64) func(context.Context) (runtime.LaunchTotals, error) {
+		return func(context.Context) (runtime.LaunchTotals, error) {
+			sent.Add(1)
+			return runtime.LaunchTotals{Generation: 2}, nil
+		}
+	}
+	t.Run("more than twenty facts while the architect starts send it no read and wait for nothing", func(t *testing.T) {
+		checkProbeStart(t)
+		var sent atomic.Int64
+		walk := newTotalsWalk(t, nil)
+		walk.agent(totalsArchitect, supervise.StateLaunching, answered(&sent))
+		const facts = 21
+		for range facts {
+			skipped := map[record.LaunchKey]bool{}
+			reads, pending := walk.readTotalsFor([]claim.Token{totalsArchitect}, func(key record.LaunchKey) bool {
+				skipped[key] = true
+				return true
+			})
+			if len(reads) != 0 || len(pending) != 0 || len(skipped) != 1 || !skipped[booting] {
+				t.Fatalf("a fact while the architect starts read %+v, marked %+v and skipped %+v, want only its launch skipped", reads, pending, skipped)
+			}
+		}
+		if n := sent.Load(); n != 0 {
+			t.Fatalf("%d facts sent %d model_totals reads to the starting architect, want none", facts, n)
+		}
+		if _, total := walk.clock.armed(streamDrainBound); total != 0 {
+			t.Fatalf("%d facts armed %d bounds, want none: no fact waits for a starting agent no step needs", facts, total)
+		}
+		lines := linesOf(t, walk.logs, skippedReadLine)
+		if len(lines) != facts || lines[0]["claim"] != string(totalsArchitect) || lines[0]["generation"] != float64(2) {
+			t.Fatalf("%d facts logged %v, want %d lines of the architect's generation 2", facts, lines, facts)
+		}
+	})
+	t.Run("a step can request the starting architect's read after collection skips it", func(t *testing.T) {
+		checkProbeStart(t)
+		walk := sampleWalk(t)
+		walk.clock.advance(0)
+		readClock := &startingReadClock{Clock: walk.clock}
+		walk.w.totalsClock = readClock
+		reply := make(chan runtime.LaunchTotals, 1)
+		requested := make(chan context.Context, 1)
+		initialDone, targetedDone := make(chan struct{}), make(chan struct{})
+		initialAgents := []claim.Token{totalsArchitect, "unsupervised"}
+		walk.w.totalsRead = func(agents []claim.Token, _ workflow.FactReads) {
+			switch {
+			case slices.Equal(agents, initialAgents):
+				close(initialDone)
+			case slices.Equal(agents, []claim.Token{totalsArchitect}):
+				close(targetedDone)
+			default:
+				panic(fmt.Sprintf("unexpected model totals collection for %v", agents))
+			}
+		}
+		var sent atomic.Int64
+		walk.agent(totalsArchitect, supervise.StateLaunching, func(ctx context.Context) (runtime.LaunchTotals, error) {
+			if sent.Add(1) != 1 {
+				panic("the starting architect received more than one model totals request")
+			}
+			readClock.readContext.Store(ctx)
+			requested <- ctx
+			select {
+			case totals := <-reply:
+				return totals, nil
+			case <-ctx.Done():
+				return runtime.LaunchTotals{}, context.Cause(ctx)
+			}
+		})
+		sample := walk.w.collectFactTotals("LEGION-209", func(context.Context) ([]claim.Token, error) {
+			return initialAgents, nil
+		})
+		receiveStartingReadProbe(t, probes, "the initial collection to finish without a model totals request", initialDone)
+		if n := sent.Load(); n != 0 {
+			t.Fatalf("the initial collection sent %d reads to a starting agent, want none", n)
+		}
+		if readClock.armed.Load() {
+			t.Fatal("the initial collection armed a timer for a starting agent, want none")
+		}
+		listen := func(step string) <-chan *record.LaunchRead {
+			seen := make(chan *record.LaunchRead, 1)
+			var notified atomic.Bool
+			sample.AfterRead(booting, func(_ context.Context, read *record.LaunchRead) {
+				if notified.Swap(true) {
+					panic(step + " received more than one model totals response")
+				}
+				seen <- read
+			})
+			return seen
+		}
+		first := listen("the first step")
+		readCtx := receiveStartingReadProbe(t, probes, "a read requested by the first step", requested)
+		if live, total := walk.clock.armed(readBound); live != 1 || total != 1 {
+			t.Fatalf("the requested read armed %d bounds, %d still live, want one live bound", total, live)
+		}
+		second := listen("the second step")
+		reply <- runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 10}, StableSince: sample.Boundary, ObservedAt: time.Now()}
+		if got := receiveStartingReadProbe(t, probes, "the first step's observation", first); got == nil || got.Totals.Read != 10 || !got.StableSince.Equal(sample.Boundary) {
+			t.Fatalf("the first step received %+v, want read 10 covering the boundary %s", got, sample.Boundary)
+		}
+		if got := receiveStartingReadProbe(t, probes, "the second step's observation", second); got == nil || got.Totals.Read != 10 || !got.StableSince.Equal(sample.Boundary) {
+			t.Fatalf("the second step received %+v, want read 10 covering the boundary %s", got, sample.Boundary)
+		}
+		receiveStartingReadProbe(t, probes, "the deferred collection to finish", targetedDone)
+		receiveStartingReadProbe(t, probes, "the requested read to cancel its context", readCtx.Done())
+		if cause := context.Cause(readCtx); cause != context.Canceled {
+			t.Fatalf("the requested read ended with %v, want normal cancellation", cause)
+		}
+		if n := sent.Load(); n != 1 {
+			t.Fatalf("two listeners sent %d reads of the same launch, want one", n)
+		}
+		walk.unbounded(t)
+		if !readClock.stoppedBeforeCancel.Load() {
+			t.Fatal("the requested read did not stop its bound while its context was live")
+		}
+	})
+	t.Run("the initial collection cannot consume a requested live read with a later final", func(t *testing.T) {
+		checkProbeStart(t)
+		walk := sampleWalk(t)
+		scanHeld, scanReleased := make(chan struct{}), make(chan struct{})
+		releaseScan := sync.OnceFunc(func() { close(scanReleased) })
+		t.Cleanup(releaseScan)
+		walk.sup.deps.Conns = totalsConnLookup(func(agent claim.Token) (runtime.Conn, bool) {
+			if agent == totalsPlanner {
+				close(scanHeld)
+				<-scanReleased
+			}
+			return walk.conns.Conn(agent)
+		})
+		requested := make(chan struct{})
+		reply := make(chan runtime.LaunchTotals, 1)
+		walk.agent(totalsArchitect, supervise.StateLaunching, func(ctx context.Context) (runtime.LaunchTotals, error) {
+			close(requested)
+			select {
+			case totals := <-reply:
+				return totals, nil
+			case <-ctx.Done():
+				return runtime.LaunchTotals{}, context.Cause(ctx)
+			}
+		})
+		initialDone := make(chan struct{})
+		walk.w.totalsRead = func(agents []claim.Token, _ workflow.FactReads) {
+			if slices.Contains(agents, totalsPlanner) {
+				close(initialDone)
+			}
+		}
+		sample := walk.w.collectFactTotals("LEGION-209", func(context.Context) ([]claim.Token, error) {
+			return []claim.Token{totalsArchitect, totalsPlanner}, nil
+		})
+		receiveStartingReadProbe(t, probes, "the initial scan to skip the starting architect", scanHeld)
+		seen := make(chan *record.LaunchRead, 2)
+		sample.AfterRead(booting, func(_ context.Context, read *record.LaunchRead) { seen <- read })
+		receiveStartingReadProbe(t, probes, "the requested live read to start", requested)
+		finishedFinal := sync.OnceFunc(walk.sup.finals.begin(booting, record.LaunchRead{
+			At: sample.Boundary.Add(time.Second), Totals: shimwire.Totals{Read: 11},
+		}))
+		t.Cleanup(finishedFinal)
+		releaseScan()
+		receiveStartingReadProbe(t, probes, "the initial scan to wait for the later final", walk.waits())
+		finishedFinal()
+		receiveStartingReadProbe(t, probes, "the initial scan to finish while the live read is still held", initialDone)
+		select {
+		case got := <-seen:
+			t.Fatalf("the initial scan notified the step with %+v before its requested live read returned", got)
+		default:
+		}
+		reply <- runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 10}, StableSince: sample.Boundary, ObservedAt: time.Now()}
+		if got := receiveStartingReadProbe(t, probes, "the covering live read to reach the step", seen); got == nil || got.Totals.Read != 10 {
+			t.Fatalf("the step received %+v, want its covering live read numbered 10", got)
+		}
+	})
+	t.Run("a needed read of the starting architect gives up at the bound from its own start", func(t *testing.T) {
+		checkProbeStart(t)
+		walk := newTotalsWalk(t, nil)
+		started := make(chan struct{})
+		walk.agent(totalsArchitect, supervise.StateLaunching, func(ctx context.Context) (runtime.LaunchTotals, error) {
+			close(started)
+			<-ctx.Done()
+			return runtime.LaunchTotals{}, context.Cause(ctx)
+		})
+		done := make(chan workflow.FactReads, 1)
+		go func() {
+			reads, _ := walk.readTotalsFor([]claim.Token{totalsArchitect}, nil)
+			done <- reads
+		}()
+		receiveStartingReadProbe(t, probes, "the needed read of the starting architect", started)
+		if !testwait.Holds(min(5*time.Second, time.Until(probeEnd)), time.Millisecond, func() bool {
+			live, _ := walk.clock.armed(readBound)
+			return live == 1
+		}) {
+			live, _ := walk.clock.armed(readBound)
+			t.Fatalf("%d bounds armed while the needed read waits, want one", live)
+		}
+		walk.clock.advance(readBound)
+		if fired := walk.clock.fire(readBound); fired != 1 {
+			t.Fatalf("firing the bound ran %d timers, want the needed read's one", fired)
+		}
+		if reads := receiveStartingReadProbe(t, probes, "the needed read after its bound fired", done); len(reads) != 0 {
+			t.Fatalf("the needed read the bound ended gave %+v, want no totals", reads)
+		}
+		if line := walk.noTotals(t); line["claim"] != string(totalsArchitect) || line["reason"] != "no answer within the bound" || line["waited"] != float64(readBound) {
+			t.Fatalf("the needed read the bound ended logged %v, want the architect's with no answer within the bound after %s", line, readBound)
+		}
+	})
+	t.Run("a needed read of a starting architect that exited waits for the final that follows", func(t *testing.T) {
+		checkProbeStart(t)
+		walk := newTotalsWalk(t, nil)
+		walk.agent(totalsArchitect, supervise.StateLaunching, func(context.Context) (runtime.LaunchTotals, error) {
+			return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsArchitect, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
+		})
+		done := make(chan workflow.FactPendingFinals, 1)
+		go func() {
+			_, pending := walk.readTotalsFor([]claim.Token{totalsArchitect}, nil)
+			done <- pending
+		}()
+		receiveStartingReadProbe(t, probes, "the needed read's wait for the final totals that follow its refusal", walk.waits())
+		select {
+		case <-done:
+			t.Fatal("the needed read went on before the final totals that follow its refusal were kept")
+		default:
+		}
+		walk.sup.finals.begin(booting, record.LaunchRead{})()
+		if pending := receiveStartingReadProbe(t, probes, "the needed read once the final totals were kept", done); !pending[booting] {
+			t.Fatalf("the needed read refused as the architect exited marked %+v, want its launch's final", pending)
+		}
+		walk.unbounded(t)
+	})
+	t.Run("the skip leaves the finals under way and the launches with no connection as they were", func(t *testing.T) {
+		checkProbeStart(t)
+		var sent atomic.Int64
+		walk := newTotalsWalk(t, nil)
+		walk.agent(totalsArchitect, supervise.StateLaunching, answered(&sent))
+		ended := record.LaunchKey{Claim: totalsArchitect, Generation: 1}
+		end := walk.sup.finals.begin(ended, record.LaunchRead{})
+		asked, passed := make(chan struct{}), make(chan struct{})
+		walk.sup.streamPassed = func() <-chan struct{} {
+			close(asked)
+			return passed
+		}
+		done := make(chan workflow.FactPendingFinals, 1)
+		go func() {
+			_, pending := walk.readTotalsFor([]claim.Token{totalsArchitect, totalsPlanner}, func(record.LaunchKey) bool { return true })
+			done <- pending
+		}()
+		receiveStartingReadProbe(t, probes, "the fact's wait for the final the architect's last launch is writing", walk.waits())
+		select {
+		case <-done:
+			t.Fatal("the fact went on before the final of the starting architect's last launch was kept")
+		default:
+		}
+		end()
+		receiveStartingReadProbe(t, probes, "the fact's ask for the stream's mark for the planner with no connection", asked)
+		close(passed)
+		pending := receiveStartingReadProbe(t, probes, "the fact once the final was kept and the stream passed", done)
+		if !pending[ended] {
+			t.Fatalf("the fact marked %+v, want the final the starting architect's last launch was writing", pending)
+		}
+		if n := sent.Load(); n != 0 {
+			t.Fatalf("the fact sent %d model_totals reads to the starting architect, want none", n)
+		}
+		if line := walk.noTotals(t); line["claim"] != string(totalsPlanner) || line["reason"] != "no connection" {
+			t.Fatalf("the fact logged %v of a read that gave no totals, want the planner's with no connection", line)
+		}
+		walk.unbounded(t)
+	})
+}
+
+type startingReadClock struct {
+	supervise.Clock
+	armed               atomic.Bool
+	readContext         atomic.Value
+	stoppedBeforeCancel atomic.Bool
+}
+
+func (c *startingReadClock) checkArm() {
+	if c.armed.Swap(true) {
+		panic("the starting architect's read armed more than one timer")
+	}
+}
+
+func (c *startingReadClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	c.checkArm()
+	return startingReadTimer{Cancel: c.Clock.AfterFunc(d, f), clock: c}
+}
+
+func (c *startingReadClock) At(at time.Time, f func()) supervise.Cancel {
+	c.checkArm()
+	return startingReadTimer{Cancel: c.Clock.At(at, f), clock: c}
+}
+
+type startingReadTimer struct {
+	supervise.Cancel
+	clock *startingReadClock
+}
+
+func (timer startingReadTimer) Stop() bool {
+	if !timer.Cancel.Stop() {
+		return false
+	}
+	if ctx, ok := timer.clock.readContext.Load().(context.Context); ok && ctx.Err() == nil {
+		timer.clock.stoppedBeforeCancel.Store(true)
+	}
+	return true
+}
+
+func receiveStartingReadProbe[T any](t *testing.T, probes context.Context, what string, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-probes.Done():
+	}
+	select {
+	case value := <-ch:
+		return value
+	default:
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
+	}
+}
+
+func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
+	t.Parallel()
+	walk := newTotalsWalk(t, nil)
+	walk.keepSamples()
+	counts := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}
+	totals := shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: counts}
+	reads, pending := readTotalsFromReplacement(t, walk, shimwire.ModelTotalsResult{OK: true, Totals: &totals}, nil)
+	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
+	if got, ok := reads[key]; len(reads) != 1 || !ok || got.Totals.Read != 1 || !slices.Equal(got.Totals.Counts, counts) {
+		t.Fatalf("totals read returned %#v, want one call keyed to the planner on launch 3", reads)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("the successful reply still awaited final totals for %v", pending)
+	}
+	var generation uint64
+	var kept record.LaunchRead
+	var samples int
+	err := walk.w.pool.QueryRow(t.Context(), `select generation, newest, count(*) over() from claim_launches where claim = $1`, totalsPlanner).Scan(&generation, &kept, &samples)
+	if err != nil || samples != 1 || generation != 3 || kept.Totals.Read != 1 || !slices.Equal(kept.Totals.Counts, counts) {
+		t.Fatalf("committed samples = %d, first = %+v on launch %d, error %v, want only the replacement's one call", samples, kept, generation, err)
+	}
+	walk.unbounded(t)
+}
+
+func TestAnExitingReplacementConnectionMarksItsOwnLaunch(t *testing.T) {
+	t.Parallel()
+	walk := newTotalsWalk(t, nil)
+	reads, pending := readTotalsFromReplacement(t, walk, shimwire.ModelTotalsResult{Error: shimwire.ModelTotalsExited}, func() {
+		testwait.Receive(t, "the sampler waiting for the exiting worker's final", walk.waits())
+		walk.clock.advance(streamDrainBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the read bound ran %d timers, want one", fired)
+		}
+	})
+	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
+	if len(reads) != 0 || len(pending) != 1 || !pending[key] {
+		t.Fatalf("the refused read returned %v and awaits %v, want only the final for %v", reads, pending, key)
+	}
+}
+
+func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.ModelTotalsResult, afterReply func()) (workflow.FactReads, workflow.FactPendingFinals) {
+	t.Helper()
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(bootToken string) (claim.Token, uint64, bool, bool, error) {
+		switch bootToken {
+		case "first-launch":
+			return totalsPlanner, 2, false, true, nil
+		case "replacement-launch":
+			return totalsPlanner, 3, false, true, nil
+		default:
+			return "", 0, false, false, nil
+		}
+	}, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "first-launch", ModelTotals: true})
+	if got := testwait.Receive(t, "the original worker registration", listener.Events()); got != (stream.Hello{Claim: totalsPlanner, Generation: 2}) {
+		t.Fatalf("the original registration was %#v, want the planner on launch 2", got)
+	}
+
+	lookup, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(resume)
+	walk.sup.deps.Conns = totalsConnLookup(func(token claim.Token) (runtime.Conn, bool) {
+		close(lookup)
+		<-release
+		return listener.Conn(token)
+	})
+	type result struct {
+		reads   workflow.FactReads
+		pending workflow.FactPendingFinals
+	}
+	sampled := make(chan result, 1)
+	go func() {
+		reads, pending := walk.readFactTotals()
+		sampled <- result{reads, pending}
+	}()
+
+	testwait.Receive(t, "the totals reader reaching the connection lookup", lookup)
+	if err := old.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the original worker disconnecting", listener.Events()); got != (stream.Closed{Claim: totalsPlanner}) {
+		t.Fatalf("the listener reported %#v, want the original planner disconnect", got)
+	}
+	replacement := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "replacement-launch", ModelTotals: true})
+	if got := testwait.Receive(t, "the replacement worker registration", listener.Events()); got != (stream.Hello{Claim: totalsPlanner, Generation: 3}) {
+		t.Fatalf("the replacement registration was %#v, want the planner on launch 3", got)
+	}
+
+	resume()
+	frame := replacement.next()
+	read, ok := frame.(shimwire.ModelTotals)
+	if !ok {
+		t.Fatalf("the replacement received %#v, want a model totals request", frame)
+	}
+	reply.ID = read.ID
+	replacement.send(reply)
+	if afterReply != nil {
+		afterReply()
+	}
+	got := testwait.Receive(t, "the replacement worker's totals result", sampled)
+	return got.reads, got.pending
+}
+
+type totalsConnLookup func(claim.Token) (runtime.Conn, bool)
+
+func (lookup totalsConnLookup) Conn(token claim.Token) (runtime.Conn, bool) {
+	return lookup(token)
+}
+
+const (
+	totalsPlanner   = claim.Token("planner")
+	totalsArchitect = claim.Token("architect")
+)
 
 type totalsWalk struct {
 	t     *testing.T
 	w     *workflowRuntime
 	sup   *supervisor
+	conns totalsConns
 	clock *heldClock
 	logs  *syncBuffer
 	began chan struct{}
@@ -593,23 +688,10 @@ type totalsWalk struct {
 
 func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotals, error)) *totalsWalk {
 	t.Helper()
-	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
-		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: totalsPlanner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
-	if err != nil {
-		t.Fatalf("build the planner's machine: %v", err)
-	}
 	sup := &supervisor{}
 	sup.pumping.Store(true)
-	sup.members.Store(totalsPlanner, &member{machine: machine})
-	conns := totalsConns{}
-	if read != nil {
-		conns[totalsPlanner] = totalsConn{read: read}
-	}
-	sup.deps.Conns = conns
-	walk := &totalsWalk{t: t, sup: sup, clock: &heldClock{}, logs: &syncBuffer{}, began: make(chan struct{}, 8)}
+	walk := &totalsWalk{t: t, sup: sup, conns: totalsConns{}, clock: &heldClock{}, logs: &syncBuffer{}, began: make(chan struct{}, 8)}
+	sup.deps.Conns = walk.conns
 	walk.clock.advance(0)
 	walk.w = &workflowRuntime{log: jsonLogger(walk.logs), totalsClock: walk.clock, finalsWaitBegan: func([]claim.Token) {
 		select {
@@ -618,16 +700,51 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 		}
 	}}
 	walk.w.outboxWake.Store(&outbox{supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now})
+	walk.agent(totalsPlanner, supervise.StateReady, read)
 	return walk
+}
+
+func (walk *totalsWalk) agent(token claim.Token, state supervise.ClaimState, read func(context.Context) (runtime.LaunchTotals, error)) {
+	walk.t.Helper()
+	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: token, Generation: 2, State: state,
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
+	if err != nil {
+		walk.t.Fatalf("build the machine of %s: %v", token, err)
+	}
+	walk.sup.members.Store(token, &member{machine: machine})
+	if read != nil {
+		walk.conns[token] = totalsConn{Conn: fake.NewConn(), read: read}
+	}
 }
 
 func (walk *totalsWalk) reads() <-chan struct{} {
 	returned := make(chan struct{})
 	go func() {
-		walk.w.readTotals(walk.t.Context(), []claim.Token{totalsPlanner})
+		walk.readFactTotals()
 		close(returned)
 	}()
 	return returned
+}
+
+func (walk *totalsWalk) keepSamples() {
+	walk.t.Helper()
+	walk.w.pool = store.NewPool(testpg.ClonePool(walk.t, "legion_sample_test"))
+}
+
+func (walk *totalsWalk) readFactTotals() (workflow.FactReads, workflow.FactPendingFinals) {
+	return walk.readTotalsFor([]claim.Token{totalsPlanner}, nil)
+}
+
+func (walk *totalsWalk) readTotalsFor(agents []claim.Token, skip func(record.LaunchKey) bool) (workflow.FactReads, workflow.FactPendingFinals) {
+	return walk.w.readTotals(walk.t.Context(), agents, factTotalsObserver{
+		issue: "LEGION-209", boundary: time.Now(),
+		started:     func(record.LaunchKey) {},
+		observe:     func(record.LaunchKey, *record.LaunchRead) func() { return func() {} },
+		skipBooting: skip,
+	})
 }
 
 func (walk *totalsWalk) waits() <-chan struct{} { return walk.began }
@@ -667,24 +784,6 @@ func (c totalsConn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, erro
 	return c.read(ctx)
 }
 
-func implementAgain(r *stepRecordsRig) *stepClaimant {
-	r.t.Helper()
-	r.plan()
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
-	for range 4 {
-		implementer.answer()
-	}
-	r.finish(implementer, "implement", implementedRound, phase.Testing)
-	r.test()
-	r.review("CHANGES_REQUESTED", phase.Implementing)
-	five := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 5}}
-	r.waitUsedRead("the read of the implementer's five calls that its second run's start used", func(line usedRead) bool {
-		return line.Side == "start" && line.Claim == string(implementer.token) && line.Place == 2 && slices.Equal(line.Counts, five)
-	})
-	return implementer
-}
-
 func twoModelsAnswer(r *stepRecordsRig) *stepClaimant {
 	r.t.Helper()
 	planner := r.worker(claim.RolePlanner)
@@ -714,15 +813,6 @@ func holdReadClock(r *stepRecordsRig) *heldClock {
 	r.readClock.use(clock)
 	clock.advance(0)
 	return clock
-}
-
-func stopTheTask(r *stepRecordsRig) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: "default"}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the architect's stop of %s's task default = %d %s, want 200", r.key, status, body)
-	}
 }
 
 func completeAtTheBound(r *stepRecordsRig, clock *heldClock, c *stepClaimant, word string, req api.HandoffCompleteRequest, held string) {

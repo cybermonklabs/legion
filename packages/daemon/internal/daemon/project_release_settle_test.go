@@ -22,6 +22,8 @@ import (
 
 const roundReleasePod = "legion-legion-legion-484"
 
+const settledReleasePod = "legion-legion-legion-208"
+
 const releaseForgotLine = "project release: forgot the record of a replacement of the issue's pod that took nothing, before it deletes the pod"
 
 type roundPods struct {
@@ -34,8 +36,8 @@ func (p *roundPods) SuspendIssue(ctx context.Context, issue, _ string, authorize
 	return p.rt.EndIssuePod(ctx, issue, authorize, settle...)
 }
 
-func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return p.rt.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
+func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return p.rt.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
 func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) *projectReleaser {
@@ -84,6 +86,8 @@ func (r *podUpdateRig) standingOperation() string {
 	return standing[0].Operation
 }
 
+// wantSettledByTheRelease releases the pod, and wants the standing record forgotten, the pod deleted and its
+// workspace unread.
 func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 	r.t.Helper()
 	operation := r.standingOperation()
@@ -96,8 +100,11 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 		forgot[0]["pod"] != podUpdatePod || forgot[0]["operation"] != operation {
 		r.t.Errorf("the release logged %v for the records it forgot, want one line naming %s, pod %s and operation %s", forgot, podUpdateIssue, podUpdatePod, operation)
 	}
-	if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != roundUnpushed.Count || line.Reason != releaseLauncherRead {
-		r.t.Errorf("the pod's line is %s, want deleted_lost with the %d commit its launcher read, and that read as its reason", lineJSON(line), roundUnpushed.Count)
+	if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.Reason != "" {
+		r.t.Errorf("the pod's line is %s, want deleted with no count and no reason: the release reads no workspace", lineJSON(line))
+	}
+	if reads := len(r.rt.CallsOf("WorkspaceWork")) + len(r.rt.CallsOf("PodWorkspaceWork")); reads != 0 {
+		r.t.Errorf("the release made %d workspace reads, want none", reads)
 	}
 	if ended := r.rt.CallsOf("EndIssuePod"); len(ended) != 1 || ended[0].Issue != podUpdateIssue {
 		r.t.Errorf("the release ended the pods %+v, want %s's once", ended, podUpdateIssue)
@@ -105,23 +112,43 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 	r.wantNoNoticeAtTheNextBoot()
 }
 
+// wantNoNoticeAtTheNextBoot restarts the daemon over the released pod and wants its walk of the standing records to
+// queue no notice or controller notice about the issue, and to leave no record standing. The workspace-taken notice
+// this walk once queued is retired: #13801 removed its writer (podreplace.go:213 at 993265ea55fd^) and its kind.
 func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	r.t.Helper()
+	before := r.issueNoticeRows()
 	next := r.restart()
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
-	claims, err := next.s.sweepClaims(next.ctx)
+	claims, _, err := next.s.sweepClaims(next.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims at the next boot: %v", err)
 	}
 	if _, err := next.s.finishReplacements(next.ctx, claims); err != nil {
 		r.t.Fatalf("the next boot's finish of the standing records: %v", err)
 	}
-	if told := next.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-		r.t.Errorf("the next boot told the architect %+v, want no notice: no recorded replacement took the pod the release deleted", told)
+	for id, row := range next.issueNoticeRows() {
+		if _, held := before[id]; !held {
+			r.t.Errorf("the next boot queued outbox row %d about %s: %s, want no notice: the release settled the pod's record", id, podUpdateIssue, row)
+		}
 	}
 	if records := next.replacementRecords(); records != 0 {
-		r.t.Errorf("the store holds %d pod_replacements record(s) after the next boot's sweep, want none", records)
+		r.t.Errorf("the store holds %d pod_replacements record(s) after the next boot's walk, want none", records)
 	}
+}
+
+// issueNoticeRows reads the notice and controller-notice rows of the outbox about the round's issue, by row id.
+func (r *podUpdateRig) issueNoticeRows() map[int64]string {
+	r.t.Helper()
+	rows := map[int64]string{}
+	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
+		for _, row := range r.rows(kind) {
+			if row.Issue == podUpdateIssue {
+				rows[row.ID] = string(row.Kind) + " " + string(row.Payload)
+			}
+		}
+	}
+	return rows
 }
 
 func TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds(t *testing.T) {
@@ -193,24 +220,23 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 			if tc.stopped {
 				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateSuspended,
-					SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued, ProjectReleaseStopped: true}); err != nil {
 					t.Fatal(err)
 				}
 				records.stop = []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-					Session: "ses_implementer", State: supervise.StateSuspended}}
+					Session: "ses_implementer", State: supervise.StateQueued}}
 			}
-			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue,
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: settledReleasePod, Kind: runtime.ProjectSandboxIssue,
 				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
-				acts: acts, actErr: tc.actErr, launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}}}
+				acts: acts, actErr: tc.actErr}
 			release := api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}
-			line := releaseLine(t, release, launcherReadPod)
+			line := releaseLine(t, release, settledReleasePod)
 			pods.mu.Lock()
 			deleted := slices.Clone(pods.deleted)
 			pods.mu.Unlock()
 			if tc.says == nil {
-				if line.Outcome != api.ReleaseDeletedClean || !slices.Equal(deleted, []string{"LEGION-208"}) {
-					t.Errorf("the pod's line is %s and the release deleted the pods of %v, want LEGION-208's deleted_clean", lineJSON(line), deleted)
+				if line.Outcome != api.ReleaseDeleted || !slices.Equal(deleted, []string{"LEGION-208"}) {
+					t.Errorf("the pod's line is %s and the release deleted the pods of %v, want LEGION-208's deleted", lineJSON(line), deleted)
 				}
 			} else {
 				if line.Outcome != api.ReleaseLeft || len(deleted) != 0 {
@@ -235,13 +261,13 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 			if !tc.stopped {
 				return
 			}
-			if ended := releaseClaimLine(t, release, token); ended.Ended != api.ReleasedClaimEnd(supervise.SuspendedByOperator) || ended.BootStarts {
-				t.Errorf("the stopped claim's line is %+v, want it ended operator, which the next boot does not start: the release holds each claim of a pod it leaves for an operator",
+			if ended := releaseClaimLine(t, release, token); ended.Ended != api.ReleasedClaimEnd(supervise.StateQueued) || ended.BootStarts {
+				t.Errorf("the stopped claim's line is %+v, want it ended queued, which the next boot does not start: the release stops each claim of a pod it leaves with the daemon's stop, which clears its mark",
 					ended)
 			}
 			stored, ok, err := records.ReadClaim(context.Background(), token)
-			if err != nil || !ok || stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByOperator {
-				t.Errorf("the stopped claim is stored %s by %q (%t, %v), want suspended by an operator", stored.State, stored.SuspendedBy, ok, err)
+			if err != nil || !ok || stored.State != supervise.StateQueued || stored.ProjectReleaseStopped {
+				t.Errorf("the stopped claim is stored %s with the release mark %t (%t, %v), want queued with no mark", stored.State, stored.ProjectReleaseStopped, ok, err)
 			}
 		})
 	}
@@ -286,8 +312,8 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	}
 	line := rig.roundReleaseLine()
 
-	if line.Outcome != api.ReleaseDeletedLost {
-		t.Errorf("the pod's line is %s, want deleted_lost by what its launcher read", lineJSON(line))
+	if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.Reason != "" {
+		t.Errorf("the pod's line is %s, want deleted with no count and no reason: the release reads no workspace", lineJSON(line))
 	}
 	methods := rig.rt.Methods()
 	replaced := slices.IndexFunc(methods, func(method string) bool { return strings.HasPrefix(method, "ReplaceIssuePod") })
@@ -365,7 +391,7 @@ func TestProjectReleaseConfirmsSettlementOfAnEvictedClaim(t *testing.T) {
 		state      supervise.ClaimState
 		wantReason string
 	}{
-		{name: "durably retired", state: supervise.StateRetired},
+		{name: "durably stopped", state: supervise.StateQueued},
 		{name: "still working", state: supervise.StateWorking, wantReason: "the store holds it working"},
 		{name: "missing record", wantReason: "the store holds no record of it"},
 	} {
@@ -375,11 +401,11 @@ func TestProjectReleaseConfirmsSettlementOfAnEvictedClaim(t *testing.T) {
 				claims[token] = supervise.Claim{Token: token, State: tc.state}
 			}
 			release := projectReleaser{machines: sup, store: &releaseRecord{claims: &outboxClaimStore{claims: claims}}}
-			refused := release.suspend(t.Context(), []claim.Token{token}, supervise.RequestSuspend{}, newRefusals())
-			got := release.awaitSettled(t.Context(), []claim.Token{token}, false, time.Time{}, refused)
+			refused := release.endClaims(t.Context(), &releaseRun{}, []claim.Token{token}, supervise.RequestEnd{ProjectRelease: true}, newRefusals())
+			got := release.awaitSettled(t.Context(), []claim.Token{token}, stopSettled, time.Time{}, refused)
 			if tc.wantReason == "" {
 				if len(got) != 0 {
-					t.Fatalf("settlement = %v, want the durably retired claim accepted", got)
+					t.Fatalf("settlement = %v, want the durably stopped claim accepted", got)
 				}
 			} else if want := releaseNoMachine + "; " + tc.wantReason; len(got) != 1 || got[token] != want {
 				t.Fatalf("settlement = %v, want %s: %s", got, token, want)

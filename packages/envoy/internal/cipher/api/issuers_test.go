@@ -164,6 +164,7 @@ func TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 2},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
+			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	for i := range 4 {
@@ -376,6 +377,7 @@ func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operat
 	}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{pods.CallerVerifier([]string{holdNATSAudience})}}
 	r.deps.NATSHold.OperatorToken, r.deps.NATSHold.OperatorIssuers = tokens.Verify, operatorIssuers
+	r.deps.SessionPaths.Token = tokens.Verify
 	r.restart()
 }
 

@@ -1,0 +1,8 @@
+INVALID_ISSUE issue input invalid
+INVALID_MARKDOWN document's block pointer breaks a rule
+INVALID_MARKDOWN the selected plan version is no valid document
+INVALID_STATUS issue status invalid
+ISSUE_CHANGED issue sequence moved
+NOT_FOUND the selected plan version has no row
+STATUS_WRITE_INPUT marked status write without status, expected sequence or a uuid write id
+WRITE_ID_TAKEN marked status write whose uuid an event already carries

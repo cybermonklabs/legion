@@ -85,17 +85,8 @@ type ProjectResumeResponse struct {
 
 type PauseFailure struct {
 	Failure
-	Setting   string             `json:"setting,omitempty"`
-	Pause     *PauseView         `json:"pause,omitempty"`
-	LastPause *PauseView         `json:"lastPause,omitempty"`
-	HeldPods  []PauseHeldPodView `json:"heldPods,omitempty"`
-}
-
-type PauseHeldPodView struct {
-	Issue  string        `json:"issue"`
-	Pause  int64         `json:"pause"`
-	HeldAt time.Time     `json:"heldAt"`
-	Claims []claim.Token `json:"claims"`
+	Pause     *PauseView `json:"pause,omitempty"`
+	LastPause *PauseView `json:"lastPause,omitempty"`
 }
 
 const projectPaused = "PROJECT_PAUSED"
@@ -161,9 +152,8 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 	}
 	began, err := s.pause.Pause(r.Context(), by, reason)
 	var (
-		unavailable *pause.UnavailableError
-		standing    *store.AlreadyPausedError
-		releasing   *store.ProjectReleasingError
+		standing  *store.AlreadyPausedError
+		releasing *store.ProjectReleasingError
 	)
 	switch {
 	case err == nil:
@@ -171,11 +161,6 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 	case errors.Is(err, pause.ErrReasonRequired):
 		s.writeFailure(w, r, http.StatusBadRequest, pause.CodeReasonRequired,
 			"a pause needs a reason: say in reason why the project is paused; nothing was paused")
-	case errors.As(err, &unavailable):
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{
-			Failure: Failure{Code: pause.CodeUnavailable, Error: unavailable.Error() + "; nothing was paused"},
-			Setting: string(unavailable.Setting),
-		})
 	case errors.As(err, &standing):
 		view := pauseViewOf(standing.Standing)
 		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{
@@ -187,7 +172,7 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 		release := releasing.Release
 		s.log.Info("api: refused a pause: a project release runs", "release", release.ID, "by", string(by.Kind), "by_session", by.Session)
 		s.writeFailure(w, r, http.StatusConflict, pause.CodeReleasing, fmt.Sprintf(
-			"project release %d runs (started %s, bound %s): it reads each pod's unpushed work through a running role and asks those roles to push it, and a pause would stop them, so the release would read their pods only through their launchers, with a narrower count, and delete them with nobody asked to push; nothing was paused and no role was stopped. Pause once the release has finished (legion project release reads it)",
+			"project release %d runs (started %s, bound %s). Pause once the release has finished (legion project release reads it)",
 			release.ID, release.StartedAt.UTC().Format(time.RFC3339), release.BoundAt.UTC().Format(time.RFC3339)))
 	default:
 		s.logRequestFailure(r, err, "api: the project's pause failed", "by", string(by.Kind), "by_session", by.Session)
@@ -228,7 +213,7 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 
 func (s *server) refuseWithoutPause(w http.ResponseWriter, r *http.Request, act string) {
 	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{Failure: Failure{Code: pause.CodeUnavailable, Error: fmt.Sprintf(
-		"this daemon cannot %s its project: it runs no workflow (legion.yaml names no dispatch_url), and a pause stops the project's roles and holds their work through the workflow's outbox; nothing changed",
+		"this daemon cannot %s its project: it runs no workflow (legion.yaml names no dispatch_url), and the workflow's outbox holds task delivery during a pause",
 		act)}})
 }
 
@@ -246,6 +231,10 @@ func PauseStateTx(ctx context.Context, tx pgx.Tx, project string, now time.Time)
 		return nil, nil, err
 	}
 	held, err := record.NewStore().PauseHeldRows(ctx, tx, project, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	held, err = pause.AppendHeldTaskStarts(ctx, tx, held, p.ID, now)
 	if err != nil {
 		return nil, nil, err
 	}

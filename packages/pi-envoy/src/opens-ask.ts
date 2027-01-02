@@ -1,4 +1,4 @@
-import { asObject } from "@legion/envoy-client/dispatch-execute";
+import { asObject } from "@legion/envoy-client/dispatch-commands/context";
 
 function adviceCount(details: unknown, key: "decision_blocks" | "decision_blocks_added"): number {
   const count = asObject(asObject(details)?.advice)?.[key];
@@ -14,6 +14,7 @@ export function opensAsk({
 }): boolean {
   switch (toolName) {
     case "dispatch_ask":
+      return asObject(details)?.not_asked !== true;
     case "dispatch_request_approval":
       return true;
     case "dispatch_issue":

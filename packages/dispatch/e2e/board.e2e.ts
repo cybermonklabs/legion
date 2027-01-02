@@ -5,7 +5,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
-import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
+import { expectTimeout } from "./expect-timeout";
+import { listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import {
@@ -20,6 +21,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import { expectClearPresses } from "./press-areas";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -28,6 +30,7 @@ import {
 } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
+import { pickBoardLabel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
@@ -64,7 +67,7 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
   try {
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
-    const board = page.getByRole("region", { name: "Project board" });
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
     const triage = page.getByRole("region", { name: "Triage" });
     await expect(triage.getByRole("article")).toHaveText([/Second card/, /Third card/]);
 
@@ -205,6 +208,15 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(page.getByRole("button", { name: "Board" })).toHaveCount(0);
     await page.getByRole("tab", { name: "Issues" }).click();
     await page.locator("body").focus();
+    await page.keyboard.press("v");
+    await expect(boardButton).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Show lanes" }).focus();
+    await page.keyboard.press("v");
+    await expect(listButton).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.locator("main :focus"),
+      "the focus after the List took Show lanes away"
+    ).toBeVisible();
     await page.keyboard.press("v");
     await expect(boardButton).toHaveAttribute("aria-pressed", "true");
 
@@ -481,7 +493,7 @@ test("project list rows and board cards set an issue's priority in place", async
     ]);
 
     const unsetCard = page.getByRole("article", { name: `${unset.key} Unprioritized card` });
-    await expect(priorityBadge(unsetCard, "Priority")).toBeVisible();
+    await expect(priorityBadge(unsetCard, "No priority")).toBeVisible();
     const unsetPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
@@ -585,25 +597,21 @@ async function armLift(card: Locator): Promise<() => Promise<void>> {
 }
 
 async function columnArrived(column: Locator, within: number): Promise<number> {
-  return column.evaluate(async (element, within) => {
-    const scroller = document.querySelector('[data-testid="board-scroll-container"]');
-    if (scroller === null) {
-      throw new Error("the board scroller is not in the page");
-    }
-    for (;;) {
-      const left = element.getBoundingClientRect().left;
-      if (left <= within) {
-        return left;
+  return column.evaluate(
+    async (element, { boundMs, within }) => {
+      const deadline = performance.now() + boundMs;
+      for (;;) {
+        const left = element.getBoundingClientRect().left;
+        if (left <= within || performance.now() >= deadline) {
+          return left;
+        }
+        const frame = Promise.withResolvers<void>();
+        requestAnimationFrame(() => frame.resolve());
+        await frame.promise;
       }
-      const was = scroller.scrollLeft;
-      const frame = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frame.resolve()));
-      await frame.promise;
-      if (scroller.scrollLeft === was) {
-        return element.getBoundingClientRect().left;
-      }
-    }
-  }, within);
+    },
+    { boundMs: expectTimeout, within }
+  );
 }
 
 async function scrollToColumn(scroller: Locator, index: number): Promise<void> {
@@ -691,7 +699,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await backAtTop();
 
     const priority = listTrigger(alphaCard, `Priority of ${alpha.key}`);
-    await touchHold(page, await centerOf(priority), 0);
+    await priority.tap();
     await expect(priority).toHaveAttribute("aria-expanded", "true");
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
     await page.keyboard.press("Escape");
@@ -706,7 +714,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
       await expect(priority).toHaveAttribute("aria-expanded", "false");
     }
 
-    await touchHold(page, await centerOf(alphaCard.getByRole("link")), 0);
+    await alphaCard.getByRole("link").tap();
     await expect(page).toHaveURL(new RegExp(`/issues/${alpha.key}$`));
     await page.goBack();
     await expect(todo.getByRole("article")).toHaveCount(7);
@@ -722,7 +730,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
 
     const bravoCard = todo.getByRole("article", { name: `${bravo.key} Bravo` });
     const from = await centerOf(bravoCard);
-    const movePatch = patchOf(page, bravo.key);
     const finger = await pressFinger(page, from);
     await expect(bravoCard).toHaveClass(/opacity-50/);
     await expect(scroller).toBeVisible();
@@ -745,6 +752,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await expect(inProgress.getByTestId("board-column-header")).toHaveClass(
       new RegExp(`(^|\\s)${selectedCardBorder}(\\s|$)`)
     );
+    const movePatch = patchOf(page, bravo.key);
     await finger.lift();
     const moveResponse = await movePatch;
     expect(moveResponse.status()).toBe(200);
@@ -779,7 +787,7 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     await expect(page.getByText("Plain card")).toBeHidden();
 
     await page.getByRole("button", { name: "Board" }).click();
-    const board = page.getByRole("region", { name: "Project board" });
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
     await expect(page).toHaveURL(/[?&]label=frontend(?:&|$)/);
 
@@ -787,7 +795,7 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
     await expect(page.getByRole("button", { name: "Filter · 1", exact: true })).toBeVisible();
 
-    await controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" }).click();
+    await pickBoardLabel(page, "frontend");
     await expect(board.getByRole("article")).toHaveCount(3);
     await expect(page).not.toHaveURL(/[?&]label=/);
   } finally {
@@ -832,7 +840,7 @@ test("a filtered drag names the visible neighbours and the hidden card interleav
     });
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Delta/, /Charlie/]);
 
-    await controlRow(page).getByRole("button", { name: "Remove Label: keep filter" }).click();
+    await pickBoardLabel(page, "keep");
     await expect(todo.getByRole("article")).toHaveCount(4);
     await expect(todo.getByRole("article").first()).toHaveText(/Alpha/);
     await expect(todo.getByRole("article").last()).toHaveText(/Charlie/);
@@ -921,26 +929,46 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
   }
 });
 
-test("the board's view, lanes and edge toggles keep touch-sized targets @phone @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Toggle card" });
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE");
-    const boardToggle = page.getByRole("button", { name: "Board" });
-    await expect(boardToggle).toHaveCSS("min-height", "44px");
-    await boardToggle.click();
-    for (const name of ["Show lanes", "Show Icebox and Done"]) {
-      await expect(page.getByRole("button", { name })).toHaveCSS("min-height", "44px");
+for (const width of [1280, 800, 390]) {
+  // SLOW(>=2s): a sign-in on a touch screen, and the project opened as a list and as a Board.
+  test(`by touch at ${width} px, List, Board and the two choices of the Board each take a 44 px press that covers no words and meets no other control${width === 390 ? " @phone" : ""}`, async ({
+    browser,
+  }) => {
+    await createProject({
+      key: "CORE",
+      name: "A project whose long name leaves its tabs and its views no room on one line",
+    });
+    await createIssue({ project: "CORE", title: "Toggle card" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/issues");
+      const view = page.getByRole("group", { exact: true, name: "Issue view" });
+      const choices = page.getByRole("button", { name: /^(Show|Hide) (lanes|Icebox and Done)$/ });
+      const expectClear = async (count: number, where: string) => {
+        const controls = view.getByRole("button").or(choices);
+        await expect(controls, where).toHaveCount(count);
+        await expectClearPresses(controls, where);
+      };
+      await expectClear(2, "beside the list");
+      await view.getByRole("button", { name: "Board" }).tap();
+      await expectClear(4, "beside the Board");
+      for (const name of ["Show Icebox and Done", "Show lanes"]) {
+        await page.getByRole("button", { exact: true, name }).tap();
+      }
+      await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText([
+        "Hide Icebox and Done",
+        "Hide lanes",
+      ]);
+      await expectClear(4, "with both choices on");
+    } finally {
+      await context.close();
     }
-  } finally {
-    await context.close();
-  }
-});
+  });
+}
 
 async function boardWithIssueAtP3(): Promise<{ key: string; other: string }> {
   await createProject({ key: "CORE", name: "Core" });
@@ -955,7 +983,7 @@ async function boardWithIssueAtP3(): Promise<{ key: string; other: string }> {
 
 async function openBoard(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Board" }).click();
-  await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+  await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
 }
 
 const todoBoardRead = (url: URL) =>

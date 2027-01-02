@@ -24,6 +24,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/approve-check.XXXXXX")"
 FAILED=0
 UNKNOWN=0
 STACK_PID=""
+STACK_DIR=""
 METADATA_PID=""
 stop_stack() {
   [ -z "$METADATA_PID" ] || kill "$METADATA_PID" 2>/dev/null || true
@@ -33,6 +34,7 @@ stop_stack() {
     wait "$STACK_PID" 2>/dev/null || true
   fi
   STACK_PID=""
+  [ -z "${STACK_DIR:-}" ] || rm -f -- "$STACK_DIR/revoke-url"
 }
 trap stop_stack EXIT
 echo "approve-check: work directory $WORK" >&2
@@ -43,6 +45,8 @@ echo "approve-check: work directory $WORK" >&2
 . "$SCRIPT_DIR/lib/go-overlay.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$SCRIPT_DIR/lib/pg-url.sh"
 
 build_with_patch() {
   local patch="$1" out="$2" package="$3" scratch
@@ -131,7 +135,7 @@ sign_in_box() {
   if ! grep -qF -- "$PERSON is signed in" "$BOX/login.out"; then
     stop_unknown "sign-in" "$PERSON's agent-secrets login did not sign in: $(tr '\n' ' ' <"$BOX/login.err")"
   fi
-  psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
+  pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "insert into people (email) values ('$PERSON') on conflict do nothing" >/dev/null
 }
 
 run_on_box() {
@@ -147,8 +151,8 @@ session() { run_on_box session.ts "$@"; }
 
 session_scan_paths() { printf '%s\n' "$BOX" "$STACK_DIR/session.err" "$STACK_DIR/session.out"; }
 
-broker_sql() { psql "$BROKER_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
-dispatch_sql() { psql "$DISPATCH_DB_URL" -v ON_ERROR_STOP=1 -Atqc "$1"; }
+broker_sql() { pg_url_run "$BROKER_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
+dispatch_sql() { pg_url_run "$DISPATCH_DB_URL" psql -v ON_ERROR_STOP=1 -Atqc "$1"; }
 
 body_count() { jq --arg member "$1" '[.body | if type == "array" then .[] else (.[$member] // [])[] end] | length'; }
 
@@ -171,13 +175,13 @@ start_stack approve --approve
 sign_in_box
 setup_issue
 review_keys() {
-  dispatch_sql "select count(*) from request_keys where method = 'POST' and path like '/api/v1/artifacts/%/reviews' and status between 200 and 299"
+  dispatch_sql "select count(*) from request_keys where method = 'POST' and path like '/api/v2/artifacts/%/reviews' and status between 200 and 299"
 }
 keys_before="$(review_keys)"
 approved="$(session approve)"
 keys_after="$(review_keys)"
 reviews="$(session reviews)"
-author="$(jq -r '[.body | if type == "array" then .[] else (.reviews // [])[] end | (.actor.person // .actor.email // .actor // empty)] | map(tostring) | join(",")' <<<"$reviews")"
+author="$(jq -r '[(.body.items // [])[] | (.actor.person // .actor.email // .actor // empty)] | map(tostring) | join(",")' <<<"$reviews")"
 grant="$(broker_sql "select session, extra->>'person', array_to_string(scopes, ','), floor(extract(epoch from expires_at - created_at))::int from approve_grants order by created_at desc limit 1")"
 columns="$(broker_sql "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_name = 'approve_grants'")"
 if [ "$(jq -r .recorded <<<"$approved")" = true ] && [[ "$author" == *"$PERSON"* ]] &&
@@ -191,24 +195,25 @@ state="$(cat "$STACK_DIR/state.json")"
 artifact="$(jq -r .artifact <<<"$state")"
 version="$(jq -r .version <<<"$state")"
 issue="$(jq -r .issue <<<"$state")"
-keyless="$(session proxy POST "/api/v1/artifacts/$artifact/versions/$version/reviews" '{"state":"approved"}')"
+review_body="{\"state\":\"approved\",\"version\":$version}"
+keyless="$(session proxy POST "/api/v2/artifacts/$artifact/reviews" "$review_body")"
 keys_keyless="$(review_keys)"
 if [[ "$(jq -r .status <<<"$keyless")" == 2?? ]] && [ "$keys_keyless" = 1 ]; then
   result "1a control: a review with no key leaves no key row" PASS "the keyless review through the proxy answered $(jq -r .status <<<"$keyless") and the reviews route still holds $keys_keyless answered key row, 1a's"
 else
   result "1a control: a review with no key leaves no key row" FAIL "the keyless review answered $(jq -c 'del(.body)' <<<"$keyless"); answered key rows $keys_keyless, want 1"
 fi
-box_review="$(session box POST "/api/v1/artifacts/$artifact/versions/$version/reviews" '{"state":"approved"}')"
+box_review="$(session box POST "/api/v2/artifacts/$artifact/reviews" "$review_body")"
 if [ "$(jq -r .status <<<"$box_review")" = 403 ]; then
   result "1b the box's token reviews" PASS "403 $(jq -r .code <<<"$box_review")"
 else
   result "1b the box's token reviews" FAIL "$(jq -c 'del(.body)' <<<"$box_review")"
 fi
 comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve placeholder must not write."}')"
-mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
-change="$(session proxy PATCH /api/v1/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
+mint="$(session proxy POST /api/v2/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
+change="$(session proxy PATCH /api/v2/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
 comments="$(session comments | body_count comments)"
-tokens="$(session agent-tokens | body_count tokens)"
+tokens="$(session agent-tokens | body_count items)"
 for step in "1c comment:$comment" "1d token mint:$mint" "1d token change:$change"; do
   name="${step%%:*}"
   answer="${step#*:}"
@@ -229,7 +234,8 @@ if [[ "$(jq -r .status <<<"$box_comment")" == 2?? ]]; then
 else
   result "1b control: the box's token comments" FAIL "$(jq -c 'del(.body)' <<<"$box_comment")"
 fi
-REVOKE_COMMAND="psql '$BROKER_DB_URL' -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
+(umask 077 && printf '%s\n' "$BROKER_DB_URL" >"$STACK_DIR/revoke-url")
+REVOKE_COMMAND=". $(printf %q "$SCRIPT_DIR/lib/pg-url.sh") && pg_url_run \"\$(<$(printf %q "$STACK_DIR/revoke-url"))\" psql -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
 revoked="$(session approve-then-revoked)"
 if [[ "$(jq -r .first.status <<<"$revoked")" == 2?? ]] && [ "$(jq -r .second.status <<<"$revoked")" = 407 ]; then
   result "1a control: the grant revoked" PASS "the review $(jq -r .first.status <<<"$revoked"), then on the same placeholder after the sign-in's credential was revoked 407 $(jq -r .second.proxy_code <<<"$revoked")"
@@ -237,6 +243,7 @@ else
   result "1a control: the grant revoked" FAIL "$(jq -c 'del(.second.body)' <<<"$revoked")"
 fi
 REVOKE_COMMAND=""
+rm -f -- "$STACK_DIR/revoke-url"
 mapfile -t scan_paths < <(session_scan_paths)
 run_scan "${scan_paths[@]}"
 if [ "$(jq '(.hash_matches // []) + (.key_matches // []) | length' <<<"$scan")" != 0 ]; then
@@ -255,7 +262,7 @@ sign_in_box
 setup_issue
 issue="$(jq -r .issue <"$STACK_DIR/state.json")"
 comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve-only token must not write."}')"
-mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
+mint="$(session proxy POST /api/v2/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
 comments="$(session comments | body_count comments)"
 approved="$(session approve)"
 if [ "$(jq -r .status <<<"$comment")" = 403 ] && [ "$(jq -r .code <<<"$comment")" = APPROVE_ONLY_TOKEN ] && [ "$comments" = 0 ]; then

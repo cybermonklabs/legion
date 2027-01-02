@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 
 func unkeyedTrustDigest(environ []string, caPEM string) string {
 	h := sha256.New()
-	writeProxyTrustDirInput(h, trustBundle(environ, caPEM), commandWgetrcLines(environ))
+	writeProxyTrustDirInput(h, trustBundle(environ, caPEM), commandWgetrcLines(environ), nil, nil)
 	return hex.EncodeToString(h.Sum(nil))[:proxyTrustDirHashLen]
 }
 
@@ -62,12 +63,29 @@ func TestProxyTrustDirNameTellsTheBundleFromTheWgetrc(t *testing.T) {
 		{{"ab", "c"}, {"a", "bc"}},
 		{{"a", "b\x00c"}, {"a\x00b", "c"}},
 	} {
-		first := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1]))
-		if other := proxyTrustDirName(key, "grant-one", []byte(pair[1][0]), []byte(pair[1][1])); other == first {
+		first := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1]), nil, nil)
+		if other := proxyTrustDirName(key, "grant-one", []byte(pair[1][0]), []byte(pair[1][1]), nil, nil); other == first {
 			t.Errorf("the bundle %q with the wgetrc %q and the bundle %q with the wgetrc %q both take %s", pair[0][0], pair[0][1], pair[1][0], pair[1][1], first)
 		}
-		if again := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1])); again != first {
+		if again := proxyTrustDirName(key, "grant-one", []byte(pair[0][0]), []byte(pair[0][1]), nil, nil); again != first {
 			t.Errorf("the same trust took %s and then %s", first, again)
+		}
+	}
+	type files struct {
+		wgetrc             string
+		curlrc, proxyRoots []byte
+	}
+	for _, pair := range [][2]files{
+		{{"a", nil, nil}, {"a", []byte{}, []byte{}}},
+		{{"ab", nil, nil}, {"a", []byte("b"), []byte{}}},
+		{{"a\x01b", nil, nil}, {"a", []byte("b"), []byte{}}},
+		{{"a", []byte("b"), []byte("root one")}, {"a", []byte("b"), []byte("root two")}},
+		{{"a", []byte("bc"), []byte("d")}, {"a", []byte("b"), []byte("cd")}},
+	} {
+		first := proxyTrustDirName(key, "grant-one", []byte("a bundle"), []byte(pair[0].wgetrc), pair[0].curlrc, pair[0].proxyRoots)
+		if other := proxyTrustDirName(key, "grant-one", []byte("a bundle"), []byte(pair[1].wgetrc), pair[1].curlrc, pair[1].proxyRoots); other == first {
+			t.Errorf("the wgetrc %q, curlrc %q and roots %q and the wgetrc %q, curlrc %q and roots %q both take %s",
+				pair[0].wgetrc, pair[0].curlrc, pair[0].proxyRoots, pair[1].wgetrc, pair[1].curlrc, pair[1].proxyRoots, first)
 		}
 	}
 }
@@ -96,9 +114,28 @@ func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 	}
 
 	first := run(t, environ)
-	want := proxyTrustDirName(planted, "grant-one", trustBundle(environ, release.CACertificate), commandWgetrcLines(environ))
+	want := proxyTrustDirName(planted, "grant-one", trustBundle(environ, release.CACertificate), commandWgetrcLines(environ), nil, nil)
 	if got := filepath.Base(filepath.Dir(first.bundle)); got != want {
 		t.Errorf("the directory is %s, want %s, the name the root's key gives this trust", got, want)
+	}
+	direct, err := prepareProxyTrustForCommand(environ, releasedEnv{tlsProxy: "airlock.example:8443"}, release, "grant-one", nil, io.Discard)
+	if err != nil {
+		t.Fatalf("prepareProxyTrustForCommand: %v", err)
+	}
+	written := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read what the run wrote: %v", err)
+		}
+		return data
+	}
+	wgetrcLines := bytes.TrimSuffix(written(direct.wgetrc), []byte("ca_certificate = "+direct.bundle+"\n"))
+	curlrcForm := bytes.ReplaceAll(written(direct.curlrc), []byte(`"`+direct.proxyRoots+`"`), []byte(`""`))
+	curlrcForm = bytes.ReplaceAll(curlrcForm, []byte(`"`+direct.proxyCAPath+`"`), []byte(`""`))
+	wantDirect := proxyTrustDirName(planted, "grant-one", written(direct.bundle), wgetrcLines, curlrcForm, written(direct.proxyRoots))
+	if got := filepath.Base(filepath.Dir(direct.bundle)); got != wantDirect {
+		t.Errorf("the TLS port's directory is %s, want %s, the name the root's key gives the files the run wrote there", got, wantDirect)
 	}
 	if second := run(t, environ); filepath.Dir(second.bundle) != filepath.Dir(first.bundle) {
 		t.Errorf("a second run of the same trust got %s, want the first run's directory %s", filepath.Dir(second.bundle), filepath.Dir(first.bundle))

@@ -2,14 +2,18 @@ import {
   DISPLAY_HIGHLIGHT_MARK,
   DOMSerializer,
   documentFromJSON,
+  linkedImageAnchor,
   type RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
+import { timeTitle } from "../../components/list/age";
+import { withDrawnAddress } from "./file-address";
 import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
+import { reconcileMarkdown } from "./reconcile-markdown";
 import {
   buildDispatchReference,
   pendingPictureSpec,
@@ -17,7 +21,6 @@ import {
   referenceHref,
 } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
-import { timeTitle } from "./Timestamp";
 import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
 
 function pictureSerializer(schema: Schema, held = false): DOMSerializer {
@@ -29,30 +32,37 @@ function pictureSerializer(schema: Schema, held = false): DOMSerializer {
   return new DOMSerializer(
     {
       ...base.nodes,
-      image: (node) => {
+      image: (stored) => {
+        const node = withDrawnAddress(stored);
         const pending = pendingPictureSpec(node.attrs);
         if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
           const spec = image(node);
-          if (held && Array.isArray(spec) && spec[0] === "img") {
-            return ["img", { ...spec[1], [HELD_IMAGE_SOURCE]: spec[1]?.src, src: null }];
-          }
-          return spec;
+          if (!held || !Array.isArray(spec)) return spec;
+          const pictureSpec = spec[0] === "a" ? spec[2] : spec;
+          if (!Array.isArray(pictureSpec) || pictureSpec[0] !== "img") return spec;
+          const heldPicture = [
+            "img",
+            { ...pictureSpec[1], [HELD_IMAGE_SOURCE]: pictureSpec[1]?.src, src: null },
+          ] as const;
+          return pictureSpec === spec ? heldPicture : ["a", spec[1], heldPicture];
         }
         const { named, route } = picture;
+        const placeholder = {
+          "data-dispatch-picture": buildDispatchReference(route),
+          "data-picture-caption": picture.caption,
+          "data-picture-title": node.attrs.title || null,
+        };
+        const anchor = linkedImageAnchor(node);
+        if (anchor !== undefined) {
+          return ["a", anchor, ["span", placeholder]];
+        }
         const href = named === undefined ? undefined : referenceHref(route);
         if (href === undefined) {
           return ["a", { href: picture.source }];
         }
-        return [
-          "a",
-          {
-            "data-dispatch-picture": buildDispatchReference(route),
-            "data-picture-caption": picture.caption,
-            href,
-          },
-        ];
+        return ["a", { ...placeholder, href }];
       },
     },
     base.marks
@@ -106,6 +116,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     heldSerializer: timeSerializer(pictureSerializer(displaySchema, true)),
     serializer: timeSerializer(pictureSerializer(displaySchema)),
     serialize: proof.serializeMarkdown,
+    reconcile: reconcileMarkdown,
     draw(tree) {
       try {
         const node = tree as unknown as DocumentJSON;

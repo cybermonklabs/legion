@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -111,7 +111,7 @@ func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 var versionsRefill = []string{
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at\n" +
-		"FROM events.dispatch_events WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version')",
+		"FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version')",
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0\n" +
 		"FROM events.dispatch_events_history\n" +
@@ -242,7 +242,7 @@ func TestTheDocumentVersionsOfAnIssueReadInLinearMemory(t *testing.T) {
 	}
 	rows, mib, err = read("control.document_versions")
 	switch {
-	case telemetry.IsCode(err, memoryLimitExceeded):
+	case eventstoreaccess.IsCode(err, memoryLimitExceeded):
 		t.Logf("control: the view before 20261223150000_document_versions_linear fails to read TL-90's versions at a memory limit: %v", err)
 	case err != nil:
 		t.Errorf("control: the view before the linear one fails to read TL-90's versions with %v, want more than 256 MiB or a memory limit (code %d)", err, memoryLimitExceeded)
@@ -427,7 +427,7 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	if after-before >= 1000 {
 		t.Errorf("TL's blocker summary read %d rows more once 2,000 waits of another project are stored, want fewer than 1,000", after-before)
 	}
-	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits",
+	restore := changedView(t, store, "issue_blocker_waits_of_snapshot",
 		"AND project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}",
 		"AND lower(toString(project)) = lower(splitByChar('-', {issues:String})[1]) AND ilike(issue_key, {issues:String})")
 	if unbounded := read(); unbounded-after < 1000 {
@@ -456,7 +456,7 @@ func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *tes
 		t.Errorf("legion_reader reads %q of TL's public views before TL is marked public, want none", got)
 	}
 	for _, view := range []string{"document_versions", "prompts", "session_releases", "issue_blocker_waits(issues = 'TL-%')"} {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
 	}

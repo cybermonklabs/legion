@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { LegionIssueResponse, LegionIssueState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -13,8 +13,8 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { LegionIssueResponse, LegionIssueState } from "../../api/types";
 import { LegionBlock } from "./LegionBlock";
+import { NoTooltips } from "./NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
@@ -41,9 +41,9 @@ const IMPLEMENTING: LegionIssueState = {
   phase_since: "2026-11-20T18:35:00Z",
   phase_start_seen: true,
   roles: [
-    { role: "architect", state: "working" },
-    { role: "implementer", state: "working" },
-    { role: "tester", state: "idle" },
+    { role: "architect", state: "working", in_turn: true },
+    { role: "implementer", state: "working", in_turn: true },
+    { role: "tester", state: "idle", in_turn: false },
   ],
   slot: 0,
   waiting_line: null,
@@ -69,7 +69,8 @@ function renderBlock(): void {
       <QueryClientProvider client={client}>
         <LegionBlock issueKey={KEY} />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
 }
 
@@ -233,9 +234,9 @@ test("a delta of the live view changes the words", async () => {
     ...IMPLEMENTING,
     phase: "testing",
     roles: [
-      { role: "architect", state: "working" },
-      { role: "implementer", state: "idle" },
-      { role: "tester", state: "working" },
+      { role: "architect", state: "working", in_turn: true },
+      { role: "implementer", state: "idle", in_turn: false },
+      { role: "tester", state: "working", in_turn: true },
     ],
   };
   act(() =>

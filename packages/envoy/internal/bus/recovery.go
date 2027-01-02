@@ -16,16 +16,21 @@ import (
 )
 
 func (c *Client) callbacks() connectCallbacks {
-	return connectCallbacks{
+	callbacks := connectCallbacks{
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,
 		asyncErr:     c.onAsyncError,
 		state:        c.noteConnection,
 	}
+	if c.observer != nil {
+		callbacks.tryFailed = c.observer.tryFailed
+	}
+	return callbacks
 }
 
 func (c *Client) queueReconnect(nc *nats.Conn) {
+	c.heard.reconnected(nc)
 	c.connectionChanged()
 	c.countConnectionEvent(nc)
 	c.reconnectQueueMu.Lock()
@@ -52,9 +57,10 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	c.markHooksDueLocked()
 	c.clearPublishDenials()
 	c.subscriptionsMu.Lock()
-	core := &c.subscriptions[coreSubscription]
-	core.refused = false
-	core.sentOn, core.sentReconnects = nc, reconnects
+	for _, core := range c.coreSubscriptions {
+		core.refused = false
+		core.sentOn, core.sentReconnects = nc, reconnects
+	}
 	c.subscriptionsMu.Unlock()
 }
 
@@ -75,9 +81,8 @@ func (c *Client) workThroughReconnects() {
 }
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
-	if c.closedHook != nil {
-		c.closedHook()
-	}
+	c.closedHookForTest()
+	c.heard.forget(nc)
 	c.connectionChanged()
 	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)
@@ -136,12 +141,18 @@ func (c *Client) closeStopped(nc *nats.Conn) {
 	}
 }
 
+type reconnectHook struct {
+	run            func(context.Context, *nats.Conn) error
+	succeededOn    *nats.Conn
+	succeededEvent uint64
+}
+
 func (c *Client) AddReconnectHook(hook func(ctx context.Context, conn *nats.Conn) error) {
 	if hook == nil {
 		return
 	}
 	c.reconnectHooksMu.Lock()
-	c.reconnectHooks = append(c.reconnectHooks, hook)
+	c.reconnectHooks = append(c.reconnectHooks, &reconnectHook{run: hook})
 	c.reconnectHooksMu.Unlock()
 }
 
@@ -154,8 +165,11 @@ func (c *Client) AddDisconnectHook(hook func()) {
 	c.reconnectHooksMu.Unlock()
 }
 
-func (c *Client) onDisconnect() {
+func (c *Client) onDisconnect(nc *nats.Conn) {
 	c.connectionChanged()
+	if nc != c.Connection() {
+		return
+	}
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.disconnectHooks)
 	c.reconnectHooksMu.Unlock()
@@ -220,7 +234,7 @@ func (c *Client) rewatch() error {
 		return nil
 	}
 	defer c.endHookRun()
-	if err := c.runReconnectHooks(conn); err != nil {
+	if err := c.runReconnectHooks(conn, events); err != nil {
 		if errors.Is(err, errRunSuperseded) {
 			return err
 		}
@@ -267,20 +281,33 @@ func (c *Client) reportSuperseded(err error) {
 	c.log().Info("envoy nats reconnect hooks superseded by a newer connection event", slog.String("name", c.name), slog.String("error", err.Error()))
 }
 
-func (c *Client) runReconnectHooks(conn *nats.Conn) error {
+func (c *Client) runReconnectHooks(conn *nats.Conn, events uint64) error {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.reconnectHooks)
 	c.reconnectHooksMu.Unlock()
 	ctx, cancel := c.whileConnected(conn)
 	defer cancel()
-	var hookErr error
+	var hookErrs []error
+	var succeeded []*reconnectHook
 	for _, hook := range hooks {
-		if hookErr = hook(ctx, conn); hookErr != nil {
+		if RunEnded(ctx, conn) {
 			break
 		}
+		if hook.succeededOn == conn && hook.succeededEvent == events {
+			continue
+		}
+		if err := hook.run(ctx, conn); err != nil {
+			hookErrs = append(hookErrs, err)
+		} else {
+			succeeded = append(succeeded, hook)
+		}
 	}
+	hookErr := errors.Join(hookErrs...)
 	if err := runSuperseded(ctx, conn); err != nil {
 		return errors.Join(err, hookErr)
+	}
+	for _, hook := range succeeded {
+		hook.succeededOn, hook.succeededEvent = conn, events
 	}
 	return hookErr
 }
@@ -417,7 +444,7 @@ func (c *Client) subscriptionsHealthy() bool {
 	connOK := c.connOpen()
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	for _, subscription := range c.subscriptions {
+	for subscription := range c.subscriptions {
 		if subscription.handler != nil && (subscription.active == nil || !subscription.active.IsValid()) {
 			return false
 		}
@@ -437,8 +464,7 @@ func (c *Client) restoreSubscriptions() (pending bool, err error) {
 	var errs []error
 	var restoring []*recoverableSubscription
 	var pendingSubjects []string
-	for index := range c.subscriptions {
-		subscription := &c.subscriptions[index]
+	for subscription := range c.subscriptions {
 		if subscription.handler == nil || subscription.active.IsValid() {
 			continue
 		}

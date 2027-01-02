@@ -143,7 +143,10 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		t.Errorf("supervise.Claim.DeathCharged stands in %q for %q, want %q with a reason of its own: it is the supervisor's accounting of one dead process",
 			entry.Column, entry.Reason, api.ColumnWithheld)
 	}
-	for _, field := range []string{"ProcessGone", "SuspensionHeld", "SuspensionHeldBy", "Compacting"} {
+	if entry := claimTable["NativeTaskStartBinding"]; entry.Column != api.ColumnWithheld {
+		t.Errorf("supervise.Claim.NativeTaskStartBinding stands in %q, want %q", entry.Column, api.ColumnWithheld)
+	}
+	for _, field := range []string{"ProcessGone", "Compacting"} {
 		if entry := claimTable[field]; entry.Column != api.ColumnOperator {
 			t.Errorf("supervise.Claim.%s stands in %q, want %q: the store never writes it, so the state route would serve a constant for it",
 				field, entry.Column, api.ColumnOperator)
@@ -201,7 +204,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	working := ghrepo.MustParse("acme/widgets")
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: root, Issue: root, Role: claim.RoleImplementer,
-		Generation: 3, TreeEpoch: 2,
+		Generation: 3, OperatorTree: true, NativeTaskStartBinding: "164de72a-b13f-4d13-a0a5-95b262676f8a",
 		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
 		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
 		AnsweredModel:  "anthropic/claude-sonnet-4-5",
@@ -232,9 +235,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
-		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
-		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
-		RetireNoStop:   true,
+		Compacting:      true, ProcessGone: true, DeathCharged: true, EndKeptTask: true,
 		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
 		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
 		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3, LaunchProfile: "rebuilt",
@@ -268,28 +269,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 	}
 
-	mergedAt := projectedAt.Add(-3 * time.Hour)
-	nextLook := projectedAt.Add(time.Hour)
-	opened := mergedAt.Add(time.Minute)
-	productionHold := record.WaitProduction{State: "open", Generation: 3, MergeSHA: "c0ffee", OpenedAt: &opened, NextLookAt: &nextLook, Since: mergedAt}
-	const waiting = "LEGION-502"
-	waitingIssue := withStoredWait(t, record.Issue{
-		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		CloseWaitSince: &mergedAt, NextChanges: 2,
-	}, record.StoredWait{
-		Entered:          mergedAt,
-		Checks:           []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
-		Production:       &productionHold,
-		ProductionChecks: []record.WaitProduction{productionHold},
-		Beneath:          []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
-		OpenChildren:     []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
-		PullRequests:     []record.WaitPullRequest{{Repo: "acme/gadgets", Number: 7, Hold: record.PullRequestHoldOpen, Since: mergedAt}},
-		Defects:          []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
-		Unread:           &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
-		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
-	})
-
 	const atStep = "LEGION-505"
 	stepIssue := record.Issue{
 		Key: atStep, Tree: atStep, Project: "OTHER", Phase: phase.Step, Generation: 3, Status: "in_progress",
@@ -297,7 +276,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	}
 
 	store := projectionStore{
-		issues:      []record.Issue{tree, issue, waitingIssue, stepIssue},
+		issues:      []record.Issue{tree, issue, stepIssue},
 		assignments: map[string][]record.Assignment{root: {drawn}, held: {planning}},
 		planTasks: []record.PlanTask{
 			{Issue: issue.Key, Task: "a", State: record.TaskRunning, Place: issue.Running[0].Place},
@@ -318,11 +297,24 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			t.Fatalf("%s carries no implementer: the claim was projected onto no view", root)
 		}
 		document := wire(t, worker.Claim)
-		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]))
+		booting := current
+		booting.State, booting.Failure, booting.FailureCause, booting.FailedAt = supervise.StateRegistered, "", "", time.Time{}
+		watched := api.ClaimViewOf(booting).WithRegistration(&booting, supervise.RegistrationWatch{
+			Claim: booting.Token, Incarnation: booting.Locator.Incarnation,
+			Deadline: projectedAt.Add(time.Minute), LaunchFailureLimit: 5,
+		})
+		if watched.LaunchFailures == nil || *watched.LaunchFailures != current.Budgets.LaunchFailures {
+			t.Fatalf("the watched variant carries launchFailures %v, want the stored count %d", watched.LaunchFailures, current.Budgets.LaunchFailures)
+		}
+		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]), wire(t, watched))
+		if strings.Contains(canonical(t, wire(t, state)), current.NativeTaskStartBinding) {
+			t.Error("the projected state carries the native task start binding")
+		}
 
 		want := wire(t, map[string]any{
 			"session":            current.Session,
-			"state":              string(current.State),
+			"state":              string(api.ClaimWordOf(current.State)),
+			"inTurn":             api.InTurn(current.State),
 			"locator":            current.Locator,
 			"servingGeneration":  current.ServingGeneration,
 			"pluginContract":     current.PluginContract,
@@ -379,7 +371,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		document := wire(t, view)
 		servedKeys(t, "record.Issue", document, api.IssueRecordFields,
 			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"},
-			wire(t, state.Issues[waiting]), wire(t, state.Issues[atStep]))
+			wire(t, state.Issues[atStep]))
 
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,

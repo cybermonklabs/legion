@@ -9,6 +9,7 @@ import {
 } from "@legion/cipher-client/test/device-logins"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
+import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -25,6 +26,12 @@ import {
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
+import {
+  readForkedFrom,
+  readLeftSession,
+  readSessionHandoff,
+  sessionHandoffFile,
+} from "../src/session-identity"
 import { hostKillsWaitingHook, readerDone } from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { collected, rowStarted } from "./row-deadline"
@@ -588,6 +595,39 @@ test("names an unreachable Dispatch whose password holds an '@' by no part of th
   }
 })
 
+test("a SessionStart of a fork names the session it came from, and one of a /clear alone names the session that it replaces, until the person resumes that one", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-fork-"))
+  const pluginData = join(scratch, "plugin-data")
+  const file = sessionHandoffFile(pluginData, process.pid)
+  const start = async (session: string, source: string): Promise<number> => {
+    const input = { ...hookInput, session_id: session, source }
+    return (await runHook(input, { HOME: scratch, CLAUDE_PLUGIN_DATA: pluginData })).exitCode
+  }
+  try {
+    expect(await start("s-1", "startup")).toBe(0)
+    expect(await start("s-fork", "fork")).toBe(0)
+    expect(await readSessionHandoff(file)).toBe("s-fork")
+    expect(await readForkedFrom(file, "s-fork")).toEqual(["s-1"])
+
+    expect(await start("s-cleared", "clear")).toBe(0)
+    expect(await readSessionHandoff(file)).toBe("s-cleared")
+    expect(await readForkedFrom(file, "s-cleared")).toEqual([])
+    expect(await readLeftSession(pluginData, "s-cleared")).toBe("s-fork")
+
+    expect(await start("s-resumed", "resume")).toBe(0)
+    for (const session of ["s-fork", "s-resumed"]) {
+      expect(await readLeftSession(pluginData, session)).toBeUndefined()
+    }
+
+    expect(await start("s-later", "clear")).toBe(0)
+    expect(await start("s-fork", "resume")).toBe(0)
+    expect(await readLeftSession(pluginData, "s-cleared")).toBeUndefined()
+    expect(await readLeftSession(pluginData, "s-later")).toBe("s-resumed")
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
 test("a SessionStart carrying a session title records it, and one carrying none removes it", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-title-"))
   const pluginData = join(scratch, "plugin-data")
@@ -767,7 +807,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
       dispatch: { enabled: true, serverUrl: "http://127.0.0.1:1", token: checkoutToken },
     }),
   )
-  const rename = `envoy: ${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}\n`
+  const rename = `envoy: ${old} is not read: mkdir -p ${shellWord(join(checkout, ".envoy"))} && mv ${shellWord(old)} ${shellWord(join(checkout, ".envoy", "envoy.json"))}\n`
   try {
     const result = await runHook(
       { ...hookInput, cwd: checkout },

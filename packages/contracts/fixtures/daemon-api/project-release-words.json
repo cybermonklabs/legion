@@ -13,7 +13,6 @@
   ],
   "ended": [
     "queued",
-    "launch_uncertain",
     "launching",
     "shim_connected",
     "registered",
@@ -21,13 +20,7 @@
     "working",
     "idle",
     "failed",
-    "retired",
-    "unknown",
-    "operator",
-    "controller",
-    "daemon",
-    "exit",
-    "released",
+    "exhausted",
     "project_release",
     "unrecorded"
   ]

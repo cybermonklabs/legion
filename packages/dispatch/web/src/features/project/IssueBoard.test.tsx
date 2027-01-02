@@ -1,5 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type {
+  DispatchEvent,
+  Issue,
+  IssueSummary,
+  StatusChangeAnswer,
+  UserState,
+} from "@legion/contracts";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the mouse and pointer presses that drive dnd-kit, the key inside one of those drags, and the clicks whose boolean return it reads
@@ -10,38 +17,52 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
   answerBoardReads,
   type BoardFixtureIssue,
   installBoardViewport,
+  showColumnEnd,
 } from "../../__tests__/board-reads";
-import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
+import {
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pick, pickNamed } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { boardPageQuery } from "../../api/board-reads";
+import { stubWindowScroll } from "../../__tests__/window-scroll";
+import {
+  type BoardCellAddress,
+  type BoardFilters,
+  type BoardPages,
+  boardPageQuery,
+  boardProjectKey,
+} from "../../api/board-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  DispatchEvent,
-  Issue,
-  IssueSummary,
-  StatusChangeAnswer,
-  UserState,
-} from "../../api/types";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
+import { pressLive, pressOfWrite } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
+import { useDialog } from "../../hooks/useDialog";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { issueStatuses } from "../../lib/issue-status";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
@@ -52,12 +73,7 @@ import {
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
 
@@ -65,15 +81,20 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-let restoreViewport: () => void;
+let viewport: IntersectionControl;
 beforeEach(() => {
-  restoreViewport = installBoardViewport();
+  viewport = installBoardViewport();
 });
-afterEach(() => restoreViewport());
+afterEach(() => viewport.restore());
 
 function CurrentRoute(): ReactNode {
   const location = useLocation();
   return <output data-testid="current-route">{location.pathname}</output>;
+}
+
+function Navigation({ into }: { into: { go?: NavigateFunction } }): null {
+  into.go = useNavigate();
+  return null;
 }
 
 function issue(overrides: Partial<BoardFixtureIssue> = {}): BoardFixtureIssue {
@@ -124,23 +145,34 @@ function renderBoard(
   showEdges?: boolean,
   list: BoardFixtureIssue[] = issues,
   initialEntry = "/projects/CORE",
-  lanes?: boolean
+  lanes?: boolean,
+  container?: HTMLElement,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const { list: listIssues, requests } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (edges: boolean | undefined) => (
+  const navigation: { go?: NavigateFunction } = {};
+  const tree = (edges: boolean | undefined, board = true) => (
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <IssueBoard lanes={lanes} project="CORE" showEdges={edges} />
+          <Navigation into={navigation} />
+          {board && <IssueBoard lanes={lanes} project="CORE" showEdges={edges} />}
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(tree(showEdges));
+  const view = render(tree(showEdges), container === undefined ? undefined : { container });
   return {
+    navigate(to: string) {
+      act(() => {
+        void navigation.go?.(to);
+      });
+    },
+    leave() {
+      view.rerender(tree(showEdges, false));
+    },
     listIssues,
     requests,
     queryClient,
@@ -655,12 +687,18 @@ test("a board card's opened labels stay open after the card moves to another col
       const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
       const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
       queryClient.setQueryData(old, {
-        pages: [{ items: [], limit: 50, offset: 0, total: 0 }],
+        pages: [{ items: [], limit: 50, offset: 0, total: 0, next: null }],
         pageParams: [0],
       });
       queryClient.setQueryData(updated, {
         pages: [
-          { items: [issue({ labels, status: "in_progress" })], limit: 50, offset: 0, total: 1 },
+          {
+            items: [issue({ labels, status: "in_progress" })],
+            limit: 50,
+            offset: 0,
+            total: 1,
+            next: null,
+          },
         ],
         pageParams: [0],
       });
@@ -993,6 +1031,257 @@ test("Shift+J uses the next page to move the last loaded card down one position"
   }
 });
 
+test("Shift+K cancels the Shift+J that waits for the next page", async () => {
+  const user = userEvent.setup();
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...patched, key: "CORE-50" });
+  const column = pagedTodoColumn();
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const card = await within(todo).findByRole("article", { name: "CORE-50 Row 50" });
+    act(() => card.focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() => expect(column.nextReads()).toBe(1));
+    await user.keyboard("{Shift>}K{/Shift}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await act(async () => column.nextPage.resolve());
+    await within(todo).findByRole("article", { name: "CORE-52 Row 52" });
+    await afterFrameAndTasks();
+    expect(patchIssue.mock.calls).toEqual([
+      ["CORE-50", { rank: { after: "CORE-48", before: "CORE-49" } }, keyedAttempt],
+    ]);
+  } finally {
+    column.end();
+    patchIssue.mockRestore();
+  }
+});
+
+function pagedTodoColumn(container?: HTMLElement) {
+  const rows = Array.from({ length: 52 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      status: "todo",
+      rank: String(index).padStart(4, "0"),
+      title: `Row ${index + 1}`,
+    })
+  );
+  const nextPage = Promise.withResolvers<void>();
+  let nextReads = 0;
+  let refresh: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let refreshReads = 0;
+  const board = renderBoard({}, undefined, rows, undefined, undefined, container);
+  answerRequests(
+    http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get("status") !== "todo") return;
+      if (params.get("offset") === "50") {
+        nextReads += 1;
+        await nextPage.promise;
+        return Response.json({ items: rows.slice(50), total: rows.length, limit: 50, offset: 50 });
+      }
+      if (refresh === undefined) return;
+      refreshReads += 1;
+      await refresh.promise;
+    })
+  );
+  return {
+    ...board,
+    rows,
+    nextPage,
+    nextReads: () => nextReads,
+    refreshReads: () => refreshReads,
+    holdRefresh() {
+      refresh = Promise.withResolvers<void>();
+      return refresh;
+    },
+    end() {
+      nextPage.resolve();
+      refresh?.resolve();
+      board.cleanup();
+    },
+  };
+}
+
+async function loadMoreAfterLastCard(user: UserEvent) {
+  const board = await screen.findByRole("region", { name: "Project board" });
+  const todo = within(board).getByRole("region", { name: "Todo" });
+  const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
+  const last = within(todo).getAllByRole("article").at(-1);
+  if (last === undefined) throw new Error("the column drew no card");
+  act(() => within(last).getAllByRole("link")[0]?.focus());
+  await user.tab();
+  expect(within(last).getByRole("button", { name: /^Priority of CORE-50\b/ })).toHaveFocus();
+  return { more, todo };
+}
+
+function expectFocusOnACardOf(todo: HTMLElement) {
+  const focused = document.activeElement;
+  expect(
+    within(todo)
+      .getAllByRole("article")
+      .some((card) => focused !== card && card.contains(focused)),
+    `the focus Load more had goes to a card's control in its column, not ${focused?.tagName}`
+  ).toBe(true);
+}
+
+test("Load more pressed from the keyboard keeps the focus, says it is busy and sends no second read while the next page is read", async () => {
+  const user = userEvent.setup();
+  const column = pagedTodoColumn();
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
+    await pressHeld(user, more, { name: "Load more", sent: column.nextReads });
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+  } finally {
+    column.end();
+  }
+});
+
+async function inMainWithPagedColumn(
+  run: (column: ReturnType<typeof pagedTodoColumn>, user: UserEvent) => Promise<void>
+) {
+  const user = userEvent.setup();
+  const main = document.body.appendChild(document.createElement("main"));
+  const column = pagedTodoColumn(main);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await run(column, user);
+  } finally {
+    stopFixup();
+    column.end();
+    main.remove();
+  }
+}
+
+function loadMoreThenLastPageLands(start: "read before the Tab" | "read after the Tab" | "Enter") {
+  return inMainWithPagedColumn(async (column, user) => {
+    const { more, todo } = await loadMoreAfterLastCard(user);
+    if (start === "read before the Tab") {
+      showColumnEnd(todo);
+      await waitFor(() => expect(column.nextReads()).toBe(1));
+      expect(more).toHaveAccessibleName("Loading more Todo cards…");
+      await user.tab();
+    } else {
+      await user.tab();
+      expect(more).toHaveFocus();
+      if (start === "Enter") await user.keyboard("{Enter}");
+      else showColumnEnd(todo);
+      await waitFor(() => expect(column.nextReads()).toBe(1));
+    }
+    expect(more).toHaveFocus();
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+    await act(async () => column.nextPage.resolve());
+    await waitFor(() => expect(within(todo).getAllByRole("article")).toHaveLength(52));
+    await afterFrameAndTasks();
+    expect(within(todo).queryByRole("button", { name: /Load(?:ing)? more Todo cards/ })).toBeNull();
+    expectFocusOnACardOf(todo);
+  });
+}
+
+test("Load more reached from the keyboard hands the focus on once its last page lands", () =>
+  loadMoreThenLastPageLands("read before the Tab"));
+
+test("guard: Load more that holds the focus when its read starts hands the focus on once its last page lands", () =>
+  loadMoreThenLastPageLands("read after the Tab"));
+
+test("Load more pressed with Enter hands the focus on once its last page lands", () =>
+  loadMoreThenLastPageLands("Enter"));
+
+test("guard: returning to held Load more by keyboard does not revive its last-page hand-off", () =>
+  inMainWithPagedColumn(async (column, user) => {
+    const { more, todo } = await loadMoreAfterLastCard(user);
+    showColumnEnd(todo);
+    await waitFor(() => expect(column.nextReads()).toBe(1));
+    await user.tab();
+    expect(more).toHaveFocus();
+    expect(more).toHaveAttribute("aria-disabled", "true");
+
+    await user.tab({ shift: true });
+    expect(within(todo).getByRole("button", { name: /^Priority of CORE-50\b/ })).toHaveFocus();
+    const flushFrames = holdFrames();
+    try {
+      await user.tab();
+      expect(more).toHaveFocus();
+      expect(column.nextReads()).toBe(1);
+
+      await act(async () => column.nextPage.resolve());
+      await waitFor(() => expect(within(todo).getAllByRole("article")).toHaveLength(52));
+    } finally {
+      await flushFrames();
+    }
+    await afterFrameAndTasks();
+    expect(more).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+  }));
+
+test("Load more held by a refresh of its column says the column is refreshing, reads no next page and keeps the focus; it says it loads more only while the next page is read", async () => {
+  const user = userEvent.setup();
+  const column = pagedTodoColumn();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const { more } = await loadMoreAfterLastCard(user);
+    await user.tab();
+    expect(more).toHaveFocus();
+    const refresh = column.holdRefresh();
+    await act(async () => {
+      refreshQueries(
+        column.queryClient,
+        eventRefreshTargets(issueChange(column.rows[0] as IssueSummary, 2, "title"), "alice")
+      );
+    });
+    await waitFor(() => expect(column.refreshReads()).toBe(1));
+    expect(more).toHaveAttribute("aria-disabled", "true");
+    expect(more, "a refresh of the column reads no next page").toHaveAccessibleName(
+      "Refreshing Todo cards…"
+    );
+    await user.keyboard("{Enter}");
+    expect(column.nextReads()).toBe(0);
+    expect(more).toHaveFocus();
+    await act(async () => refresh.resolve());
+    await waitFor(() => expect(more).toHaveAccessibleName("Load more Todo cards"));
+    expect(more).not.toHaveAttribute("aria-disabled");
+    expect(more).toHaveFocus();
+    expect(column.nextReads()).toBe(0);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(column.nextReads()).toBe(1));
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+    expect(more).toHaveFocus();
+  } finally {
+    stopFixup();
+    column.end();
+  }
+});
+
+test.each([
+  {
+    away: "a filter change takes its column's next-page read away",
+    leave: (column: ReturnType<typeof pagedTodoColumn>) => column.navigate("/projects/CORE?q=Row"),
+  },
+  {
+    away: "the reader leaves the Board",
+    leave: (column: ReturnType<typeof pagedTodoColumn>) => column.leave(),
+  },
+])(
+  "Load more's press ends when $away, and the read that lands later holds no press",
+  ({ away, leave }) =>
+    inMainWithPagedColumn(async (column, user) => {
+      const { more } = await loadMoreAfterLastCard(user);
+      await user.tab();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(column.nextReads()).toBe(1));
+      const press = pressOfWrite();
+      expect(pressLive(press), "Load more's press is live while its next page is read").toBe(true);
+      expect(more).toHaveFocus();
+      leave(column);
+      await afterFrameAndTasks();
+      expect(pressLive(press), `the press ends when ${away}`).toBe(false);
+      await act(async () => column.nextPage.resolve());
+      await afterFrameAndTasks();
+      expect(pressLive(press)).toBe(false);
+    })
+);
+
 test("a refused Shift+L puts the card back in its column with the focus on it", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<Issue>();
@@ -1131,7 +1420,9 @@ test("a keyboard move refused under the rule keeps its focus through the questio
     act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
     await waitFor(() =>
-      expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+      expect(
+        within(retro).getByRole("article", { hidden: true, name: "CORE-2 Bravo" })
+      ).toBeTruthy()
     );
     const question = await screen.findByRole("dialog", { name: "Move CORE-2 to Done?" });
     expect(
@@ -1144,7 +1435,7 @@ test("a keyboard move refused under the rule keeps its focus through the questio
       )
     );
     const moveThem = within(question).getByRole("button", { name: /Move them with it/ });
-    await waitFor(() => expect(moveThem).toBeEnabled());
+    await waitFor(() => expect(moveThem).not.toHaveAttribute("aria-disabled"));
     await user.click(moveThem);
     const done = within(board).getByRole("region", { name: "Done" });
     await waitFor(() =>
@@ -1383,6 +1674,278 @@ const ownP2Child = issue({
   status: "todo",
 });
 
+async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.resolve()) {
+  const list = [
+    ...others,
+    issue({ key: "CORE-1", priority: 0, rank: "z", status: "todo", title: "P0 card" }),
+  ];
+  const picked = { priority: 3, priority_from: null, resolved_priority: 3 } as const;
+  const answer = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => answer.promise);
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+  });
+  const { cleanup, listIssues, requests } = renderBoard(
+    {},
+    undefined,
+    list,
+    "/projects/CORE",
+    true,
+    undefined,
+    client
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const lane = (level: "0" | "3") => screen.getByRole("region", { name: `P${level} lane` });
+  const triggerInP3 = () =>
+    within(lane("3")).queryByRole("button", { name: pickNamed("Priority of CORE-1") });
+  const reads = { "0": Promise.withResolvers<void>(), "3": Promise.withResolvers<void>() };
+  await screen.findByRole("region", { name: "P0 lane" });
+  const priority = within(lane("0")).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+  act(() => priority.focus());
+  await pick(userEvent.setup(), "Priority of CORE-1", "P3");
+  await waitFor(() => expect(triggerInP3()).toHaveFocus());
+  const asked = new Set<string>();
+  let taken = false;
+  listIssues.mockImplementation(async () => {
+    const level = requests.at(-1)?.get("priority");
+    if (level === "0" || level === "3") {
+      asked.add(level);
+      await reads[level].promise;
+    } else if (level === "1") await p1;
+    return list.flatMap((row) =>
+      row.key !== "CORE-1" ? [row] : taken ? [] : [{ ...row, ...picked }]
+    );
+  });
+  await act(async () => answer.resolve({ ...patched, ...picked, key: "CORE-1" }));
+  await waitFor(() => expect([...asked].sort()).toEqual(["0", "3"]));
+  return {
+    async cleanup() {
+      onlineManager.setOnline(true);
+      for (const read of Object.values(reads)) read.resolve();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      stopFixup();
+      cleanup();
+      patch.mockRestore();
+    },
+    async lanePauses(level: "0" | "3") {
+      const read = reads[level];
+      reads[level] = Promise.withResolvers();
+      await act(async () => {
+        onlineManager.setOnline(false);
+        read.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")));
+        await settle();
+      });
+      await afterFrameAndTasks();
+      expect(client.getQueryCache().findAll({ fetchStatus: "paused" }).length).toBeGreaterThan(0);
+    },
+    async laneAnswers(level: "0" | "3") {
+      await act(async () => {
+        reads[level].resolve();
+        onlineManager.setOnline(true);
+        await settle();
+      });
+      await afterFrameAndTasks();
+    },
+    async othersLeave() {
+      list.splice(0, others.length);
+      await act(async () => {
+        void client.invalidateQueries({ queryKey: boardProjectKey("CORE") });
+        await settle();
+      });
+      await afterFrameAndTasks();
+    },
+    cards: () => articleLabels(lane("3")).map((label) => label?.split(" ")[0]),
+    sent: () => patch.mock.calls.slice(1).map(([key, body]) => [key, body]),
+    takenAway: () => {
+      taken = true;
+    },
+    todoInP3: () => within(lane("3")).getByRole("region", { name: "Todo" }),
+    triggerInP3,
+  };
+}
+
+for (const order of [
+  ["0", "3"],
+  ["3", "0"],
+] as const) {
+  test(`${order[0] === "3" ? "guard: " : ""}Priority of CORE-1 has the focus once its write's reads end, the P${order[0]} lane's before the P${order[1]} lane's, and the page never has it`, async () => {
+    const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
+    try {
+      for (const level of order) {
+        await board.laneAnswers(level);
+        expect(boardFocus(), `once the P${level} lane answers`).not.toBe("the body");
+      }
+      const trigger = board.triggerInP3();
+      expect(trigger).not.toBeNull();
+      expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+const fullP3Lane = Array.from({ length: 55 }, (_, at) =>
+  issue({
+    key: `CORE-${at + 100}`,
+    priority: 3,
+    rank: `b${String(at).padStart(3, "0")}`,
+    status: "todo",
+    title: `P3 card ${at}`,
+  })
+);
+
+for (const order of [
+  ["0", "3"],
+  ["3", "0"],
+] as const) {
+  test(`Priority of CORE-1, picked into a lane that draws its first 50 cards and not this one, leaves the focus on the lane's column, also once a later refresh draws it, the P${order[0]} lane answering first`, async () => {
+    const board = await pickIntoP3Lane(fullP3Lane);
+    try {
+      for (const level of order) await board.laneAnswers(level);
+      expect(board.triggerInP3()).toBeNull();
+      expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
+      await board.othersLeave();
+      await waitFor(() => expect(board.triggerInP3()).not.toBeNull());
+      expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+const firstFifty = fullP3Lane.slice(0, 50).map(({ key }) => key);
+
+for (const [who, key, press, rank, order] of [
+  [
+    "the second card",
+    "CORE-101",
+    "K",
+    { before: "CORE-100" },
+    ["CORE-101", "CORE-100", ...firstFifty.slice(2), "CORE-1"],
+  ],
+  [
+    "the first card",
+    "CORE-100",
+    "J",
+    { after: "CORE-101", before: "CORE-102" },
+    ["CORE-101", "CORE-100", ...firstFifty.slice(2), "CORE-1"],
+  ],
+  [
+    "the picked card",
+    "CORE-1",
+    "K",
+    { after: "CORE-148", before: "CORE-149" },
+    [...firstFifty.slice(0, 49), "CORE-1", "CORE-149"],
+  ],
+] as const) {
+  test(`Shift+${press} on ${who} moves it by one place in a lane that draws a picked card behind its first 50 cards`, async () => {
+    const board = await pickIntoP3Lane(fullP3Lane);
+    try {
+      expect(board.cards()).toEqual([...firstFifty, "CORE-1"]);
+      act(() => screen.getByRole("article", { name: new RegExp(`^${key} `) }).focus());
+      await userEvent.setup().keyboard(`{Shift>}${press}{/Shift}`);
+      await waitFor(() => expect(board.sent()).toEqual([[key, { rank }]]));
+      expect(board.cards()).toEqual([...order]);
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+test("guard: a reader who moves on before the picked card's lane answers keeps the focus once it does", async () => {
+  const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
+  try {
+    await board.laneAnswers("0");
+    const trigger = board.triggerInP3();
+    expect(trigger, "the picked card stays in its lane").not.toBeNull();
+    expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
+    const other = within(board.todoInP3()).getByRole("article", { name: "CORE-2 P3 card" });
+    act(() => other.focus());
+    await board.laneAnswers("3");
+    expect(board.triggerInP3()).not.toBeNull();
+    expect(document.activeElement === other, `Focus was ${boardFocus()}`).toBe(true);
+  } finally {
+    await board.cleanup();
+  }
+});
+
+for (const paused of [false, true]) {
+  test(`the one card on the board, picked into another lane, stays drawn with the focus on its Priority until that lane answers${paused ? ", also where a lost network pauses the lane's read" : ""}`, async () => {
+    const board = await pickIntoP3Lane([]);
+    try {
+      const trigger = board.triggerInP3();
+      expect(trigger).not.toBeNull();
+      await board.laneAnswers("0");
+      if (paused) await board.lanePauses("3");
+      expect(screen.queryByRole("region", { name: "Empty project board" })).toBeNull();
+      expect(board.triggerInP3() === trigger, "the same control").toBe(true);
+      expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
+      await board.laneAnswers("3");
+      expect(board.triggerInP3() === trigger, "the same control").toBe(true);
+      expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+test("the one card on the board, taken away by someone else before its new lane answers, leaves the focus on the empty board", async () => {
+  const board = await pickIntoP3Lane([]);
+  try {
+    board.takenAway();
+    await board.laneAnswers("0");
+    await board.laneAnswers("3");
+    const empty = await screen.findByRole("region", { name: "Empty project board" });
+    await waitFor(() => expect(empty, `Focus was ${boardFocus()}`).toHaveFocus());
+  } finally {
+    await board.cleanup();
+  }
+});
+
+for (const [way, leave] of [
+  ["to the next column", async (user) => user.keyboard("{ArrowRight}")],
+  [
+    "by Escape, then to another card",
+    async (user) => {
+      await user.keyboard("{Escape}");
+      act(() => screen.getByRole("article", { name: "CORE-100 P3 card 0" }).focus());
+    },
+  ],
+  [
+    "by Escape, then to a control outside the board",
+    async (user, outside) => {
+      await user.keyboard("{Escape}");
+      act(() => outside.focus());
+    },
+  ],
+] as const satisfies readonly (readonly [
+  string,
+  (user: UserEvent, outside: HTMLElement) => Promise<void>,
+])[]) {
+  test(`guard: a reader who leaves the column of a lane that does not draw the picked card ${way}, and comes back while another lane is still read, keeps the focus there when the card is drawn`, async () => {
+    const p1 = Promise.withResolvers<void>();
+    const board = await pickIntoP3Lane(fullP3Lane, p1.promise);
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      await board.laneAnswers("0");
+      await board.laneAnswers("3");
+      expect(board.triggerInP3()).toBeNull();
+      const todo = board.todoInP3();
+      expect(document.activeElement === todo, `Focus was ${boardFocus()}`).toBe(true);
+      await leave(userEvent.setup(), outside);
+      expect(document.activeElement === todo, `Focus was ${boardFocus()}`).toBe(false);
+      act(() => todo.focus());
+      await board.othersLeave();
+      await waitFor(() => expect(board.triggerInP3()).not.toBeNull());
+      expect(document.activeElement === todo, `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      p1.resolve();
+      outside.remove();
+      await board.cleanup();
+    }
+  });
+}
+
 function priorityCard(): HTMLElement {
   return screen.getByRole("article", { name: "CORE-1 Plan the work" });
 }
@@ -1474,7 +2037,7 @@ test.each(lanePicks)(
       act(() => trigger.focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
-      await user.keyboard("{Enter}");
+      if (picked === "Unset") await user.keyboard("{Enter}");
       expect(patchIssue).toHaveBeenCalledWith(
         "CORE-1",
         { priority: unset ? null : 3 },
@@ -1502,6 +2065,435 @@ test.each(lanePicks)(
     }
   }
 );
+
+test.each([
+  ["with the digit", "3"],
+  ["with the arrow keys and Enter", "{ArrowDown}{ArrowDown}{ArrowDown}{Enter}"],
+] as const)(
+  "with lanes on, a pick made %s that Dispatch refuses puts the card back with the focus on its Priority trigger, and another person's change after it takes the focus nowhere",
+  async (_how, keys) => {
+    const user = userEvent.setup();
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+    const { cleanup, listIssues, queryClient } = renderBoard(
+      {},
+      undefined,
+      [ownP0],
+      "/projects/CORE",
+      true
+    );
+    const controlIn = async (lane: string) =>
+      within(await screen.findByRole("region", { name: lane })).findByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
+    try {
+      const own = await controlIn("P0 lane");
+      act(() => own.focus());
+      await user.keyboard(`{Enter}${keys}`);
+      const moved = await controlIn("P3 lane");
+      await waitFor(() => expect(moved).toHaveFocus());
+      await act(async () => {
+        save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+      });
+      const back = await controlIn("P0 lane");
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
+      listIssues.mockResolvedValue([{ ...ownP0, last_seq: 2, priority: 1, resolved_priority: 1 }]);
+      await act(() => queryClient.invalidateQueries());
+      await controlIn("P1 lane");
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(document.body, `Focus was ${boardFocus()}`).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+test("with lanes on, a card that a refused pick put back stays drawn with the focus when the reads after it take it out of its old lane before its own lane has it", async () => {
+  const user = userEvent.setup();
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(async () => ({ ...patched, priority: 0, resolved_priority: 0 }))
+    .mockImplementation(() => save.promise);
+  const { cleanup, listIssues, queryClient, requests } = renderBoard(
+    {},
+    undefined,
+    [{ ...ownP0, priority: 3, resolved_priority: 3 }],
+    "/projects/CORE",
+    true,
+    undefined,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  const ownLane = Promise.withResolvers<void>();
+  const oldLanes = Promise.withResolvers<void>();
+  const controlIn = async (lane: string) =>
+    within(await screen.findByRole("region", { name: lane })).findByRole("button", {
+      name: pickNamed("Priority of CORE-1"),
+    });
+  try {
+    const own = await controlIn("P3 lane");
+    listIssues.mockImplementation(async () => {
+      await (requests.at(-1)?.get("priority") === "0" ? ownLane : oldLanes).promise;
+      return [{ ...ownP0, last_seq: 2 }];
+    });
+    act(() => own.focus());
+    await user.keyboard("{Enter}0");
+    const top = await controlIn("P0 lane");
+    await waitFor(() => expect(top).toHaveFocus());
+    await user.keyboard("{Enter}3");
+    const moved = await controlIn("P3 lane");
+    await waitFor(() => expect(moved).toHaveFocus());
+    await act(async () => {
+      save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+    });
+    const back = await controlIn("P0 lane");
+    await waitFor(() => expect(back, `Focus was ${boardFocus()}`).toHaveFocus());
+    const reading = () =>
+      new Set(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: boardProjectKey("CORE"), fetchStatus: "fetching" })
+          .map(({ queryKey }) => queryKey[5])
+      );
+    await waitFor(() => expect([...reading()]).toEqual(expect.arrayContaining([0, 3])));
+    await act(async () => oldLanes.resolve());
+    await waitFor(() => expect([...reading()]).toEqual([0]));
+    expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
+    await act(async () => ownLane.resolve());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+type LaneReads = "held" | "answered" | "failed";
+
+async function pickIntoP0Lane(
+  status: IssueSummary["status"],
+  reads: { readonly oldLane: LaneReads; readonly newLane: LaneReads },
+  beforePick?: (read: {
+    readonly client: DispatchQueryClient;
+    readonly fails: () => void;
+  }) => Promise<void>
+) {
+  const low = issue({ key: "CORE-1", priority: 3, rank: "m", status, title: "Picked" });
+  const top = issue({ key: "CORE-5", priority: 0, rank: "b", status, title: "Top" });
+  const bottom = issue({ key: "CORE-6", priority: 0, rank: "z", status, title: "Bottom" });
+  const level = (priority: 0 | 1 | 3) => ({ priority, resolved_priority: priority });
+  let server: IssueSummary[] = [top, low, bottom];
+  const first = Promise.withResolvers<void>();
+  const later = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches()
+    .mockImplementationOnce(async () => {
+      await first.promise;
+      server = [top, { ...low, ...level(0), last_seq: 2 }, bottom];
+      return { ...patched, ...level(0), rank: "m", status };
+    })
+    .mockImplementation(() => later.promise);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { cleanup, listIssues, requests } = renderBoard(
+    {},
+    undefined,
+    server,
+    "/projects/CORE",
+    true,
+    undefined,
+    client
+  );
+  const release = Promise.withResolvers<void>();
+  const user = userEvent.setup();
+  const lane = (name: string) => screen.getByRole("region", { name: `${name} lane` });
+  const cards = (name: string) => articleLabels(lane(name)).map((label) => label?.split(" ")[0]);
+  const card = (key: string) => screen.getByRole("article", { name: new RegExp(`^${key} `) });
+  const control = () => screen.getByRole("button", { name: pickNamed("Priority of CORE-1") });
+  await screen.findByRole("region", { name: "P3 lane" });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const reading = () =>
+    client
+      .getQueryCache()
+      .findAll({ queryKey: boardProjectKey("CORE"), fetchStatus: "fetching" })
+      .map(({ queryKey }) => queryKey[5]);
+  const answersAs = (next: typeof reads) =>
+    listIssues.mockImplementation(async () => {
+      const asked = requests.at(-1)?.get("priority");
+      const how = asked === "0" ? next.newLane : asked === "3" ? next.oldLane : "answered";
+      if (how === "failed") throw new ApiError(500, { code: "BROKEN", error: "broken" });
+      if (how === "held") await release.promise;
+      return server;
+    });
+  await beforePick?.({
+    client,
+    fails: () => answersAs({ newLane: "failed", oldLane: "answered" }),
+  });
+  act(() => control().focus());
+  await user.keyboard("{Enter}0");
+  await waitFor(() => expect(cards("P0")).toEqual(["CORE-5", "CORE-1", "CORE-6"]));
+  return {
+    card,
+    cards,
+    client,
+    async cleanup() {
+      first.resolve();
+      later.resolve({ ...patched, ...level(1), rank: "m", status });
+      release.resolve();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      cleanup();
+      patch.mockRestore();
+    },
+    control,
+    lane,
+    async lands() {
+      answersAs(reads);
+      await act(async () => first.resolve());
+      const held = [
+        ...(reads.newLane === "held" ? [0] : []),
+        ...(reads.oldLane === "held" ? [3] : []),
+      ];
+      await waitFor(() => expect([...new Set(reading())].sort()).toEqual(held));
+      expect(cards("P0")).toEqual(["CORE-5", "CORE-1", "CORE-6"]);
+    },
+    lanesAnswer: () => act(async () => release.resolve()),
+    async laterLands() {
+      server = [top, { ...low, ...level(1), last_seq: 3 }, bottom];
+      await act(async () => later.resolve({ ...patched, ...level(1), rank: "m", status }));
+    },
+    said: () => screen.getByRole("status", { name: "Board announcements" }).textContent,
+    sent: () => patch.mock.calls.slice(1).map(([key, body]) => [key, body]),
+    user,
+  };
+}
+
+for (const newLane of ["held", "failed"] as const) {
+  test(`a card picked from P3 into P0 takes another pick at once while the P0 lane's read is ${newLane}`, async () => {
+    const board = await pickIntoP0Lane("todo", { newLane, oldLane: "answered" });
+    try {
+      await board.lands();
+      act(() => board.control().focus());
+      await board.user.keyboard("{Enter}1");
+      await waitFor(() => expect(board.cards("P1")).toEqual(["CORE-1"]));
+      expect(board.cards("P0")).toEqual(["CORE-5", "CORE-6"]);
+      expect(board.control()).toHaveAccessibleName("Priority of CORE-1 P1");
+      expect(board.sent()).toEqual([["CORE-1", { priority: 1 }]]);
+      await board.laterLands();
+      await waitFor(() => expect(board.cards("P1")).toEqual(["CORE-1"]));
+      expect(board.cards("P0")).toEqual(["CORE-5", "CORE-6"]);
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+for (const [oldLane, when] of [
+  ["answered", "while only the P0 lane is still read"],
+  ["held", "before either lane has answered"],
+] as const) {
+  for (const [key, press, rank, order, place] of [
+    ["CORE-5", "J", { after: "CORE-1", before: "CORE-6" }, ["CORE-1", "CORE-5", "CORE-6"], 2],
+    ["CORE-6", "K", { after: "CORE-5", before: "CORE-1" }, ["CORE-5", "CORE-6", "CORE-1"], 2],
+  ] as const) {
+    test(`Shift+${press} on the neighbour of a card picked into P0 moves it by one place ${when}`, async () => {
+      const board = await pickIntoP0Lane("todo", { newLane: "held", oldLane });
+      try {
+        await board.lands();
+        act(() => board.card(key).focus());
+        await board.user.keyboard(`{Shift>}${press}{/Shift}`);
+        await waitFor(() => expect(board.sent()).toEqual([[key, { rank }]]));
+        expect(board.cards("P0")).toEqual([...order]);
+        expect(board.said()).toBe(`${key} → Todo, position ${place} of 3`);
+      } finally {
+        await board.cleanup();
+      }
+    });
+  }
+
+  test(`Shift+L closes a card picked into P0 from Retro ${when}`, async () => {
+    const board = await pickIntoP0Lane("retro", { newLane: "held", oldLane });
+    try {
+      await board.lands();
+      act(() => board.card("CORE-1").focus());
+      await board.user.keyboard("{Shift>}L{/Shift}");
+      await waitFor(() =>
+        expect(board.sent()).toEqual([["CORE-1", expect.objectContaining({ status: "done" })]])
+      );
+      expect(board.said()).toBe("CORE-1 → Done, closed");
+      expect(screen.queryByRole("article", { name: /^CORE-1 / })).toBeNull();
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+test("the line about a lane that could not be read stays from a pick into that lane until the lane is read", async () => {
+  const line = "Could not load some board columns.";
+  const board = await pickIntoP0Lane(
+    "todo",
+    { newLane: "held", oldLane: "held" },
+    async ({ client, fails }) => {
+      fails();
+      const { queryKey } = boardPageQuery("CORE", {}, { lane: 0, status: "todo" });
+      await act(() => client.invalidateQueries({ queryKey }));
+      await screen.findByText(line);
+    }
+  );
+  try {
+    expect(screen.queryByText(line), "once the card is picked").not.toBeNull();
+    await board.lands();
+    expect(screen.queryByText(line), "once the pick is saved").not.toBeNull();
+    await board.lanesAnswer();
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+  } finally {
+    await board.cleanup();
+  }
+});
+
+test("each lane counts a picked card once while the card stands in the lists of both", async () => {
+  const board = await pickIntoP0Lane("todo", { newLane: "held", oldLane: "held" });
+  const counts = () =>
+    ["P0", "P1", "P2", "P3"].map((name) => {
+      const heading = within(board.lane(name)).getByRole("heading", {
+        name: new RegExp(`^${name}`),
+      });
+      return heading.textContent?.replace(name, "");
+    });
+  try {
+    await board.lands();
+    const held = [0, 3].map((lane) =>
+      board.client
+        .getQueryData<BoardPages>(
+          boardPageQuery("CORE", {}, { lane: lane as 0 | 3, status: "todo" }).queryKey
+        )
+        ?.pages[0]?.items?.some(({ key }) => key === "CORE-1")
+    );
+    expect(held, "the card is kept in both lists").toEqual([true, true]);
+    expect(counts()).toEqual(["3", "0", "0", "0"]);
+  } finally {
+    await board.cleanup();
+  }
+});
+
+test("a card picked into P0 stays there for the keys when the P0 lane is read before the write has landed", async () => {
+  const board = await pickIntoP0Lane("todo", { newLane: "answered", oldLane: "answered" });
+  try {
+    await act(() =>
+      board.client.refetchQueries({
+        queryKey: boardPageQuery("CORE", {}, { lane: 0, status: "todo" }).queryKey,
+      })
+    );
+    expect(board.cards("P0")).toEqual(["CORE-5", "CORE-1", "CORE-6"]);
+    act(() => board.card("CORE-5").focus());
+    await board.user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() => expect(board.cards("P0")).toEqual(["CORE-1", "CORE-5", "CORE-6"]));
+  } finally {
+    await board.cleanup();
+  }
+});
+
+for (const { press, later, todo, progress, rank } of [
+  {
+    press: "J",
+    later: "CORE-2",
+    todo: ["CORE-1", "CORE-3"],
+    progress: ["CORE-2", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+  {
+    press: "L",
+    later: "CORE-2",
+    todo: ["CORE-1", "CORE-3"],
+    progress: ["CORE-2", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+  {
+    press: "J",
+    later: "CORE-1",
+    todo: ["CORE-2", "CORE-3"],
+    progress: ["CORE-1", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+]) {
+  test(`a refused Shift+${press} on CORE-1 leaves ${later} in the column of its later Shift+L, for the board and for the keys`, async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<Issue>();
+    const second = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    const moves = async (key: string, letter: string) => {
+      act(() => screen.getByRole("article", { name: new RegExp(`^${key} `) }).focus());
+      await user.keyboard(`{Shift>}${letter}{/Shift}`);
+    };
+    const cards = (name: string) =>
+      articleLabels(screen.getByRole("region", { name })).map((label) => label?.split(" ")[0]);
+    try {
+      await screen.findByRole("article", { name: /^CORE-1 / });
+      await moves("CORE-1", press);
+      await moves(later, "L");
+      await waitFor(() => expect(cards("In progress")).toContain(later));
+      await act(async () => {
+        first.reject(new ApiError(409, { code: "RANK_INPUT", error: "stale" }));
+      });
+      await screen.findByText(staleBoardMessage);
+      expect(cards("Todo")).toEqual(todo);
+      expect(cards("In progress")).toEqual(progress);
+      await moves(later, "J");
+      await act(async () => second.resolve(patched));
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(3));
+      expect(patchIssue.mock.calls[2]?.slice(0, 2)).toEqual([later, { rank }]);
+    } finally {
+      second.resolve(patched);
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
+
+test("the line about a column that could not be read stays through a move in that column until the column is read", async () => {
+  const line = "Could not load some board columns.";
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => write.promise);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { cleanup, listIssues } = renderBoard(
+    {},
+    undefined,
+    keyboardIssues,
+    "/projects/CORE",
+    undefined,
+    undefined,
+    client
+  );
+  try {
+    const todo = await screen.findByRole("region", { name: "Todo" });
+    await within(todo).findByRole("article", { name: "CORE-1 Alpha" });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    listIssues.mockImplementationOnce(async () => {
+      throw new ApiError(500, { code: "BROKEN", error: "broken" });
+    });
+    await act(() =>
+      client.invalidateQueries({
+        queryKey: boardPageQuery("CORE", {}, { status: "todo" }).queryKey,
+        exact: true,
+      })
+    );
+    await screen.findByText(line);
+    act(() => within(todo).getByRole("article", { name: "CORE-1 Alpha" }).focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() =>
+      expect(articleLabels(todo)).toEqual(["CORE-2 Bravo", "CORE-1 Alpha", "CORE-3 Charlie"])
+    );
+    expect(screen.queryByText(line), "while the move is out").not.toBeNull();
+    await act(async () => write.resolve(patched));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+  } finally {
+    write.resolve(patched);
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
 
 test("a resolved-priority event moves the board card to P1 with its source and sends no write", async () => {
   const patchIssue = answerIssuePatches();
@@ -2107,17 +3099,25 @@ async function openFilters(): Promise<void> {
   }
 }
 
-function bar(): HTMLElement {
-  return controlBar("the Board");
-}
-
 async function pickOption(picker: "Labels", option: string): Promise<void> {
   const user = userEvent.setup();
-  const trigger = screen.getByRole("button", { name: new RegExp(`^${picker}( · \\d+)?$`) });
+  const trigger = screen.getByRole("button", {
+    name: `Filter by ${picker === "Labels" ? "label" : picker}`,
+  });
   if (trigger.getAttribute("aria-expanded") === "false") {
     await user.click(trigger);
   }
   await user.click(await screen.findByRole("option", { name: option }));
+}
+
+async function setFlag(label: string, choice: "Any" | "Only"): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+  await user.click(
+    within(screen.getByRole("listbox", { name: `${label} options` })).getByRole("option", {
+      name: choice,
+    })
+  );
 }
 
 function renderControlRow(
@@ -2144,7 +3144,6 @@ function renderControlRow(
 }
 
 test("Needs you keeps only issues with open asks and lives in the URL", async () => {
-  const user = userEvent.setup();
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", open_asks: 1, title: "Answer me" }),
     issue({ key: "CORE-2", title: "Quiet" }),
@@ -2153,11 +3152,14 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
   try {
     await screen.findByText("Answer me");
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await setFlag("Needs you", "Only");
+    expect(screen.getByRole("button", { name: "Filter by needs you" }).textContent).toBe(
+      "Needs youOnly"
+    );
     expect(screen.getByText("Answer me")).toBeTruthy();
     expect(screen.queryByText("Quiet")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?needs-you=1");
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
+    await setFlag("Needs you", "Any");
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Quiet")).toBeTruthy();
   } finally {
@@ -2168,7 +3170,6 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
 });
 
 test("Unread keeps only issues with events past last_read_seq and lives in the URL", async () => {
-  const user = userEvent.setup();
   const { getMyState, listIssues, view } = renderControlRow(
     [
       issue({ key: "CORE-1", last_seq: 4, title: "Unread" }),
@@ -2183,7 +3184,7 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
   try {
     await screen.findByRole("link", { name: /CORE-1.*Unread/ });
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Unread" }));
+    await setFlag("Unread", "Only");
     expect(screen.getByRole("link", { name: /CORE-1.*Unread/ })).toBeTruthy();
     expect(screen.queryByText("Read")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?unread=1");
@@ -2194,30 +3195,25 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
   }
 });
 
-test("Roots only keeps only issues with no parent, counts on the trigger, and lives in the URL", async () => {
-  const user = userEvent.setup();
+test("Roots keeps only issues with no parent, counts on the trigger, and lives in the URL", async () => {
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", title: "Root" }),
     issue({ key: "CORE-2", parent: "CORE-1", title: "Child" }),
   ]);
-  const roots = () => screen.getByRole("button", { name: "Roots only" });
+  const roots = () => screen.getByRole("button", { name: "Filter by roots" });
   try {
     await screen.findByText("Child");
     await openFilters();
-    expect(roots()).toHaveAttribute("aria-pressed", "false");
-    await user.click(roots());
-    expect(roots()).toHaveAttribute("aria-pressed", "true");
+    expect(roots().textContent).toBe("RootsAny");
+    await setFlag("Roots", "Only");
+    expect(roots().textContent).toBe("RootsOnly");
     expect(screen.getByText("Root")).toBeTruthy();
     expect(screen.queryByText("Child")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?roots=1");
     expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
 
-    await user.click(roots());
-    expect(screen.getByTestId("location-search").textContent).toBe("");
-    expect(await screen.findByText("Child")).toBeTruthy();
-
-    await user.click(roots());
-    await user.click(within(bar()).getByRole("button", { name: "Remove Roots only filter" }));
+    await setFlag("Roots", "Any");
+    expect(roots().textContent).toBe("RootsAny");
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Child")).toBeTruthy();
   } finally {
@@ -2227,7 +3223,7 @@ test("Roots only keeps only issues with no parent, counts on the trigger, and li
   }
 });
 
-test("label chips send every selection to the API and retain only AND matches", async () => {
+test("label picks send every selection to the API and retain only AND matches", async () => {
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", labels: ["frontend", "api"], title: "Navigation" }),
     issue({ key: "CORE-2", labels: ["frontend", "docs"], title: "Guidance" }),
@@ -2272,7 +3268,9 @@ test("restores every filter from the URL and writes changes back to it", async (
     await waitFor(() =>
       expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: "CORE" })
     );
-    await user.click(screen.getByRole("button", { name: "Labels · 1" }));
+    const labels = screen.getByRole("button", { name: "Filter by label" });
+    expect(labels.textContent).toBe("Labelsdocs");
+    await user.click(labels);
     expect(screen.getByRole("option", { name: "docs" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("location-search").textContent).toBe("?label=docs");
 
@@ -2287,10 +3285,11 @@ test("restores every filter from the URL and writes changes back to it", async (
     expect(screen.getByTestId("location-search").textContent).toBe(
       "?label=docs&label=frontend&q=guid"
     );
-    await user.click(screen.getByRole("button", { name: "Remove Search: guid filter" }));
+    expect(screen.getByRole("button", { name: "Filter · 3" })).toBeTruthy();
+    await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
 
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Labels · 2" }));
+    await user.click(screen.getByRole("button", { name: "Filter by label" }));
     await user.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(screen.getByTestId("location-search").textContent).toBe("");
   } finally {
@@ -2311,21 +3310,22 @@ test("collapses filter controls by default and retains the disclosure preference
     await screen.findByText("Core work");
     const disclosure = screen.getByRole("button", { name: "Filter" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: "Labels" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by label" })).not.toBeInTheDocument();
 
     await user.click(disclosure);
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await setFlag("Needs you", "Only");
     expect(screen.getByRole("button", { name: "Filter · 1" })).toHaveAttribute(
       "aria-expanded",
       "true"
     );
 
     await user.click(screen.getByRole("button", { name: "Filter · 1" }));
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     expect(
       window.localStorage.getItem(userPreferenceStorageKey("alice", "project.issue-filters"))
     ).toBe("collapsed");
+    await openFilters();
+    await setFlag("Needs you", "Any");
+    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
   } finally {
     view.unmount();
     getMyState.mockRestore();
@@ -2373,7 +3373,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     const trigger = screen.getByRole("button", { name: "Filter · 1" });
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     const panel = screen.getByRole("dialog", { name: "Filter" });
-    expect(within(panel).getByRole("button", { name: "Labels · 1" })).not.toHaveFocus();
+    expect(within(panel).getByRole("button", { name: "Filter by label" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBeNull();
 
@@ -2383,7 +3383,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     expect(
       within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
-        name: "Remove Label: bug filter",
+        name: "Filter by label",
       })
     ).toHaveFocus();
   } finally {
@@ -2428,36 +3428,40 @@ test("the trigger's press either way, Escape and a press outside that closes the
 });
 
 // If this test fails because it is brittle, delete it.
-test("a move the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const queryKey = ["issues", "project", "CORE"] as const;
-  queryClient.setQueryData(queryKey, issues);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
-  const hook = renderMoves(queryClient);
-  try {
-    let moved: Promise<void> | undefined;
-    act(() => {
-      moved = hook.result.current.moveCard("CORE-1", "todo", 1);
-    });
-    await stopTheLateWrite(queryClient);
-    await act(async () => moved);
-    expect(hook.result.current.error).toBe(
-      stoppedWriteNote("the move of CORE-1", "made", {
-        anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
-      })
+test.each(lateEndings)(
+  "a move %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["issues", "project", "CORE"] as const;
+    queryClient.setQueryData(queryKey, issues);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    hook.unmount();
-    queryClient.clear();
-    patchIssue.mockRestore();
-    listIssues.mockRestore();
+    const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
+    const hook = renderMoves(queryClient);
+    try {
+      let moved: Promise<void> | undefined;
+      act(() => {
+        moved = hook.result.current.moveCard("CORE-1", "todo", 1);
+      });
+      await end(queryClient, patchIssue);
+      await act(async () => moved);
+      expect(hook.result.current.error).toBe(
+        stoppedWriteNote("the move of CORE-1", "made", {
+          anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      hook.unmount();
+      queryClient.clear();
+      patchIssue.mockRestore();
+      listIssues.mockRestore();
+    }
   }
-});
+);
 
 const parentCard = issue({
   key: "CORE-1",
@@ -2472,6 +3476,57 @@ const parentIssues: IssueSummary[] = [
   issue({ key: "CORE-2", rank: "b", status: "retro", title: "Bravo" }),
   issue({ key: "CORE-3", rank: "c", status: "done", title: "Charlie" }),
 ];
+
+test.each([
+  [409, "ISSUE_CHECKS_NOT_PASSING", "The deployment check did not pass."],
+  [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the deployment check."],
+] as const)(
+  "a board close refused with %i %s puts the card back and shows the server's message",
+  async (status, code, message) => {
+    const user = userEvent.setup();
+    const refusal = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<IssueSummary[]>();
+    const fetch = globalThis.fetch;
+    const patches: unknown[] = [];
+    const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (String(input) === "/api/v1/issues/CORE-2" && init?.method === "PATCH") {
+        patches.push(JSON.parse(String(init.body)));
+        await refusal.promise;
+        return Response.json({ code, error: message }, { status });
+      }
+      return fetch(input, init);
+    }) as typeof globalThis.fetch);
+    const { cleanup, listIssues } = renderBoard({}, true, parentIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const retro = within(board).getByRole("region", { name: "Retro" });
+      const done = within(board).getByRole("region", { name: "Done" });
+      listIssues.mockReturnValue(refresh.promise);
+      act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      expect(
+        await within(done).findByRole("article", { name: "CORE-2 Bravo" })
+      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(patches).toEqual([{ rank: { before: "CORE-3" }, status: "done" }])
+      );
+
+      await act(async () => {
+        refusal.resolve();
+      });
+      expect((await within(board).findByRole("alert")).textContent).toBe(message);
+      await waitFor(() => {
+        expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toBeInTheDocument();
+        expect(within(done).queryByRole("article", { name: "CORE-2 Bravo" })).toBeNull();
+      });
+      expect(patches).toHaveLength(1);
+    } finally {
+      cleanup();
+      refresh.resolve(parentIssues);
+      fetched.mockRestore();
+    }
+  }
+);
 
 function statusChangeOf(input: { dry_run?: boolean; include_children?: boolean }): string {
   const option = input.include_children === true ? "include_children" : "another option";
@@ -2581,9 +3636,11 @@ for (const reader of [
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const doneColumn = within(board).getByRole("region", { name: "Done" });
+      const doneColumn = within(board).getByRole("region", { hidden: true, name: "Done" });
       await waitFor(() =>
-        expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(
+          within(doneColumn).getByRole("article", { hidden: true, name: "CORE-1 Parent" })
+        ).toBeDefined()
       );
       expect(pressed).not.toBeInTheDocument();
       await afterFrameAndTasks();
@@ -2592,6 +3649,7 @@ for (const reader of [
         "opened another dialog and put the focus on the body": document.body,
         "put the focus on the body": document.body,
         "put the focus on the card's own link": within(doneColumn).getByRole("article", {
+          hidden: true,
           name: "CORE-1 Parent",
         }),
       };
@@ -2715,7 +3773,7 @@ test("Move them with it hands the focus on once its write lands", async () => {
     }
     const dialog = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     const choice = within(dialog).getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     await afterFrameAndTasks();
     act(() => choice.focus());
     await user.keyboard("{Enter}");
@@ -2933,7 +3991,15 @@ test("board: asking - a list read that fails while the question is open leaves t
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
   const patchIssue = patchInFlight();
-  const { cleanup, listIssues, queryClient } = renderBoard({}, true, parentIssues);
+  const { cleanup, listIssues, queryClient } = renderBoard(
+    {},
+    true,
+    parentIssues,
+    undefined,
+    undefined,
+    undefined,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();
@@ -3093,7 +4159,7 @@ test("Shift+L of a card with an open child, its question's Move them with it lan
     await user.keyboard("{Shift>}L{/Shift}");
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     const moveThem = within(question).getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(moveThem).toBeEnabled());
+    await waitFor(() => expect(moveThem).not.toHaveAttribute("aria-disabled"));
     expect(status.textContent).toBe("");
 
     await user.click(moveThem);
@@ -3184,3 +4250,418 @@ describe("board keymap with pointer focus on a scroll box", () => {
     }
   });
 });
+
+describe("each Board column mounts one window of its cards", () => {
+  const SCREEN_PX = 768;
+  const cardOf = (key: string) =>
+    document.querySelector<HTMLElement>(`[data-board-card="${key}"]`) ?? null;
+  const cardsOf = (status: string) =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        `[data-board-column="${status}"] [data-board-card]`
+      ),
+    ].map((card) => card.dataset.boardCard);
+  const rows = (["triage", "todo"] as const).flatMap((status, column) =>
+    Array.from({ length: 50 }, (_, index) =>
+      issue({
+        key: `CORE-${column * 50 + index + 1}`,
+        rank: String(index).padStart(4, "0"),
+        status,
+        title: `Row ${index + 1}`,
+      })
+    )
+  );
+  let todoLeft = 304;
+  let opened = 0;
+  const restores: (() => void)[] = [];
+
+  const setScrollY = (value: number) =>
+    Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
+
+  const scrollPageTo = (top: number) => {
+    setScrollY(top);
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+  };
+
+  const openWindowedBoard = async (cardPx = (_row: Element) => 0) => {
+    window.innerHeight = SCREEN_PX;
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.closest("[data-board-column] li") !== null) {
+        return new DOMRect(0, 0, 0, cardPx(this));
+      }
+      const left = this.closest('[data-board-column="todo"]') === null ? 0 : todoLeft;
+      const width = this.closest("[data-board-column]") === null ? 1_000 : 288;
+      return new DOMRect(left, -window.scrollY, width, 6_600);
+    });
+    const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.matches("[data-board-column] li") ? cardPx(this) : 0;
+      },
+    });
+    opened += 1;
+    const unmeasured = rows.map((row) => ({ ...row, title: `${row.title} on board ${opened}` }));
+    const board = renderBoard({}, undefined, unmeasured);
+    restores.push(() => {
+      board.cleanup();
+      rect.mockRestore();
+      if (offsetHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      else Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
+      setScrollY(0);
+    });
+    await waitFor(() => expect(cardOf("CORE-1")).not.toBeNull());
+    return { board, todo: await screen.findByRole("list", { name: "Todo cards" }) };
+  };
+
+  beforeEach(() => {
+    todoLeft = 304;
+  });
+  const takeBoardDown = () => {
+    for (const restore of restores.splice(0)) restore();
+  };
+  afterEach(takeBoardDown);
+
+  test("a column mounts the cards on the screen and a few beyond them, and other cards once the page scrolls", async () => {
+    await openWindowedBoard();
+    for (const [status, first] of [
+      ["triage", 1],
+      ["todo", 51],
+    ] as const) {
+      const mounted = cardsOf(status);
+      expect(mounted.length).toBeLessThan(20);
+      expect(mounted).toEqual(mounted.map((_, index) => `CORE-${first + index}`));
+    }
+    scrollPageTo(4_000);
+    expect(cardOf("CORE-1")).toBeNull();
+    expect(cardOf("CORE-31")).not.toBeNull();
+    expect(cardsOf("triage").length).toBeLessThan(26);
+  });
+
+  test("a Board left and drawn again at the same scroll mounts the cards that it showed", async () => {
+    const { board } = await openWindowedBoard(() => 300);
+    scrollPageTo(4_000);
+    const shown = cardsOf("triage");
+    expect(shown).not.toContain("CORE-1");
+    board.leave();
+    expect(cardsOf("triage")).toEqual([]);
+    board.setShowEdges(false);
+    await waitFor(() => expect(cardsOf("triage")).toEqual(shown));
+    takeBoardDown();
+  });
+
+  test("a card that changes its height while it is outside the window is measured again before the reader comes back to it", async () => {
+    const { board } = await openWindowedBoard((row) =>
+      row.textContent.includes("Longer") ? 500 : 300
+    );
+    scrollPageTo(4_000);
+    const spaceAbove = () =>
+      document.querySelector<HTMLElement>('[data-board-column="triage"] li')?.style.marginTop;
+    const before = Number.parseFloat(spaceAbove() ?? "");
+    await act(async () => {
+      board.queryClient.setQueryData<BoardPages>(
+        boardPageQuery("CORE", {}, { status: "triage" }).queryKey,
+        (pages) =>
+          pages && {
+            ...pages,
+            pages: pages.pages.map((page) => ({
+              ...page,
+              items: (page.items ?? []).map((card) =>
+                card.key === "CORE-1" ? { ...card, title: "Longer" } : { ...card }
+              ),
+            })),
+          }
+      );
+      await afterFrameAndTasks();
+    });
+    expect(cardOf("CORE-1")).toBeNull();
+    expect(spaceAbove()).toBe(`${before + 200}px`);
+    takeBoardDown();
+  });
+
+  test("a column far off the screen mounts no card and keeps its height, and mounts its window once it comes near", async () => {
+    todoLeft = 5_000;
+    const { todo: list } = await openWindowedBoard();
+    expect(cardsOf("todo")).toEqual([]);
+    expect(Number.parseFloat(list.style.paddingTop)).toBeGreaterThan(50 * 100);
+    todoLeft = 1_200;
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    await waitFor(() => expect(cardsOf("todo")).toContain("CORE-51"));
+  });
+
+  test("a focused card stays mounted with the focus while it is far off the screen, and j goes on from it to a card outside the window", async () => {
+    const user = userEvent.setup();
+    await openWindowedBoard();
+    act(() => cardOf("CORE-1")?.focus());
+    scrollPageTo(4_000);
+    expect(cardOf("CORE-1")).toHaveFocus();
+    expect(cardOf("CORE-2")).toBeNull();
+    await user.keyboard("j");
+    expect(cardOf("CORE-2")).toHaveFocus();
+    await user.keyboard("j");
+    expect(cardOf("CORE-3")).toHaveFocus();
+    await user.keyboard("k");
+    expect(cardOf("CORE-2")).toHaveFocus();
+    expect(cardOf("CORE-1"), "a card without the focus stays outside the window").toBeNull();
+    takeBoardDown();
+  });
+
+  test("a dragged card stays mounted while the page scrolls it far off the screen", async () => {
+    jest.useFakeTimers();
+    try {
+      await openWindowedBoard();
+      const card = cardOf("CORE-1") as HTMLElement;
+      await act(async () => {
+        fireEvent.mouseDown(card, { button: 0, clientX: 10, clientY: 10 });
+      });
+      await act(async () => {
+        fireEvent.mouseMove(document, { clientX: 10, clientY: 40 });
+      });
+      expect(card.className).toContain("opacity-50");
+      expect(card).not.toHaveFocus();
+      scrollPageTo(4_000);
+      expect(cardOf("CORE-1") === card).toBe(true);
+      expect(cardOf("CORE-2")).toBeNull();
+      await act(async () => {
+        fireEvent.keyDown(document, { code: "Escape", key: "Escape" });
+      });
+      expect(cardOf("CORE-1"), "a card that is put down stays outside the window").toBeNull();
+      await pastDndKitClickGuard();
+    } finally {
+      realClock();
+    }
+  });
+});
+
+for (const apart of ["columns", "lanes"] as const) {
+  test(`two cards that move one after the other are drawn in both ${apart} while the read of the one they left is out`, async () => {
+    const lanes = apart === "lanes";
+    const from: BoardCellAddress = lanes ? { lane: 0, status: "triage" } : { status: "triage" };
+    const to: BoardCellAddress = lanes ? { lane: 3, status: "triage" } : { status: "todo" };
+    const left = [
+      issue({ key: "CORE-1", priority: 0, rank: "a", title: "First to move" }),
+      issue({ key: "CORE-2", priority: 0, rank: "b", title: "Second to move" }),
+    ];
+    const moved = left.map(
+      (card): IssueSummary =>
+        lanes ? { ...card, priority: 3, resolved_priority: 3 } : { ...card, status: "todo" }
+    );
+    const { cleanup, listIssues, queryClient } = renderBoard(
+      {},
+      undefined,
+      left,
+      "/projects/CORE",
+      lanes
+    );
+    const late = Promise.withResolvers<void>();
+    const reads: Promise<void>[] = [];
+    const read = (cell: BoardCellAddress) =>
+      queryClient.refetchQueries({ queryKey: boardPageQuery("CORE", {}, cell).queryKey });
+    const cardsOf = ({ lane, status }: BoardCellAddress) =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          `[data-board-column="${status}"]${lane === undefined ? "" : `[data-board-lane="${lane}"]`} [data-board-card]`
+        ),
+      ].map((card) => card.dataset.boardCard);
+    try {
+      await waitFor(() => expect(cardsOf(from)).toEqual(["CORE-1", "CORE-2"]));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      answerRequests(
+        http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+          const params = new URL(request.url).searchParams;
+          if (
+            params.get("status") === from.status &&
+            (from.lane === undefined || params.get("priority") === String(from.lane))
+          ) {
+            await late.promise;
+          }
+        })
+      );
+      act(() => {
+        reads.push(read(from));
+      });
+
+      listIssues.mockImplementation(async () => [...moved.slice(0, 1), ...left.slice(1)]);
+      await act(() => read(to));
+      expect([cardsOf(from), cardsOf(to)]).toEqual([["CORE-1", "CORE-2"], ["CORE-1"]]);
+
+      listIssues.mockImplementation(async () => moved);
+      await act(() => read(to));
+      expect([cardsOf(from), cardsOf(to)]).toEqual([
+        ["CORE-1", "CORE-2"],
+        ["CORE-1", "CORE-2"],
+      ]);
+
+      await act(async () => {
+        late.resolve();
+        await Promise.all(reads);
+      });
+      expect([cardsOf(from), cardsOf(to)]).toEqual([[], ["CORE-1", "CORE-2"]]);
+    } finally {
+      late.resolve();
+      cleanup();
+    }
+  });
+}
+
+async function todoColumnOf(rows: BoardFixtureIssue[], filters: BoardFilters = {}) {
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const entry = filters.claim === undefined ? "/projects/CORE" : "/projects/CORE?unclaimed=1";
+  const board = renderBoard({}, undefined, rows, entry, undefined, undefined, queryClient);
+  const laterPages: [offset: string | null, purpose: string | null][] = [];
+  answerRequests(
+    http.get("/api/v2/projects/:key/issues", ({ request }) => {
+      const offset = new URL(request.url).searchParams.get("offset");
+      if (offset !== "0") laterPages.push([offset, request.headers.get("Dispatch-Web-Read")]);
+    })
+  );
+  const drawn = (card: string) =>
+    waitFor(() => {
+      expect(document.querySelector(`[data-board-card="${card}"]`)).not.toBeNull();
+    });
+  await drawn("CORE-50");
+  const scroll = stubWindowScroll();
+  return {
+    drawn,
+    end() {
+      board.cleanup();
+      queryClient.clear();
+      scroll.restore();
+    },
+    laterPages,
+    refresh: () =>
+      act(() =>
+        readingAs(backgroundRead(), () =>
+          queryClient.refetchQueries({
+            queryKey: boardPageQuery("CORE", filters, { status: "todo" }).queryKey,
+          })
+        )
+      ),
+    showEnd() {
+      showColumnEnd(document.querySelector('[data-board-column="todo"]') as HTMLElement);
+      act(() => scroll.moveTo(window.scrollY + 1));
+    },
+  };
+}
+
+const todoCards = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      rank: String(index).padStart(4, "0"),
+      status: "todo",
+      title: `Row ${index + 1}`,
+    })
+  );
+
+test("the page that a background refresh adds under the drawn end of a column is read in the background, and the page of a scroll to the end is the person's", async () => {
+  const cards = todoCards(101);
+  const rows = cards.slice(0, 50);
+  const column = await todoColumnOf(rows);
+  try {
+    column.showEnd();
+    rows.push(...cards.slice(50, 100));
+    await column.refresh();
+    await column.drawn("CORE-100");
+    expect(column.laterPages.splice(0)).toEqual([["50", "background"]]);
+
+    rows.push(...cards.slice(100));
+    await column.refresh();
+    await afterFrameAndTasks();
+    expect(column.laterPages.splice(0)).toEqual([["50", "background"]]);
+    column.showEnd();
+    await column.drawn("CORE-101");
+    expect(column.laterPages).toEqual([["100", "interactive"]]);
+  } finally {
+    column.end();
+  }
+});
+
+test("the page that a background refresh adds to an Unclaimed column whose claims can no longer be checked is read in the background", async () => {
+  const registry = spyOn(api, "listAgents").mockReturnValue(new Promise(() => undefined));
+  const rows = todoCards(60).map(
+    (card, index): BoardFixtureIssue =>
+      index < 50
+        ? card
+        : {
+            ...card,
+            claim: { actor: { id: "holding-session", kind: "session" }, at: eventTime },
+            holder_state: "live",
+          }
+  );
+  const column = await todoColumnOf(rows, { claim: "takeable" });
+  try {
+    column.showEnd();
+    answerRequests(
+      http.get("/api/v2/projects/:key/issues", ({ request }) => {
+        if (new URL(request.url).searchParams.get("claim") !== "takeable") return;
+        return Response.json({ code: "ENVOY_UNAVAILABLE", error: "no roster" }, { status: 503 });
+      })
+    );
+    await column.refresh();
+    await column.drawn("CORE-60");
+    expect(column.laterPages).toEqual([["50", "background"]]);
+  } finally {
+    column.end();
+    registry.mockRestore();
+  }
+});
+
+test("a column off the screen reads no page, though its last card is mounted", async () => {
+  const column = pagedTodoColumn();
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.matches('[data-board-column="todo"], [data-board-column="todo"] li')
+      ? new DOMRect(1_200, 0, 288, 96)
+      : new DOMRect(0, 0, 1_000, 100);
+  });
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    await within(board).findByRole("article", { name: "CORE-50 Row 50" });
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await afterFrameAndTasks();
+    expect(column.nextReads()).toBe(0);
+  } finally {
+    rect.mockRestore();
+    column.end();
+  }
+});
+
+for (const returnByChoice of [false, true]) {
+  const outcome = returnByChoice
+    ? "stays where the reader comes back to after leaving"
+    : "goes to that page's first card once it lands, and sends no second read";
+  test(`j on the last loaded card while the next page is out ${outcome}`, async () => {
+    const user = userEvent.setup();
+    const column = pagedTodoColumn();
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const last = await within(board).findByRole("article", { name: "CORE-50 Row 50" });
+      showColumnEnd(within(board).getByRole("region", { name: "Todo" }));
+      await waitFor(() => expect(column.nextReads()).toBe(1));
+      act(() => last.focus());
+      await user.keyboard("j");
+      expect(last).toHaveFocus();
+      if (returnByChoice) {
+        await user.keyboard("k");
+        expect(last).not.toHaveFocus();
+        act(() => last.focus());
+      }
+      await act(async () => column.nextPage.resolve());
+      const firstNew = await within(board).findByRole("article", { name: "CORE-51 Row 51" });
+      await waitFor(() => expect(returnByChoice ? last : firstNew).toHaveFocus());
+      expect(column.nextReads()).toBe(1);
+    } finally {
+      column.end();
+    }
+  });
+}

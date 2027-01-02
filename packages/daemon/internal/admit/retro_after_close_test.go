@@ -66,8 +66,8 @@ func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
 func seedWokenArchitect(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', '', 1, 0, 0, 0, 0)`,
+		serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', 1, 0, 0, 0, 0)`,
 		string(roleToken(t, root, claim.RoleArchitect)), root); err != nil {
 		t.Fatalf("seed the woken architect of %s: %v", root, err)
 	}
@@ -86,7 +86,7 @@ func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark i
 	t.Helper()
 	var suspends int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and id > $2 and kind = $3
-		and payload->>'op' = 'suspend' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
+		and payload->>'op' = 'end_session' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
 		t.Fatalf("count the suspends of %s's architect: %v", key, err)
 	}
 	return suspends
@@ -140,7 +140,6 @@ var retroAfterCloseDoors = []struct {
 	cause  record.RetroEndCause
 }{
 	{name: "never merged", before: func(t *testing.T, pool *pgxpool.Pool, key string) { confirmNeverMerged(t, pool, key) }, cause: record.RetroEndTodo},
-	{name: "merged", before: mnwSnapshot, cause: record.RetroEndNextChange},
 }
 
 func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
@@ -164,7 +163,7 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			before := len(stepWrites(t, pool, root))
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
-				Title: root, Rank: "A", HandedOver: true}, engine)
+				StatusChanged: true, Title: root, Rank: "A", HandedOver: true}, engine)
 			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
 				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
 			}
@@ -234,7 +233,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 			now = now.Add(10 * time.Minute)
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo",
-				Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
+				StatusChanged: true, Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
 			if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
 				t.Fatalf("%s after a person's todo = tree %s, generation %d; want it a root of its own at generation 2", child, got.Tree, got.Generation)
 			}

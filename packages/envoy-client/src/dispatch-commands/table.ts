@@ -30,6 +30,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { checkCommand, requirementCommand } from "./conversation-nodes";
 import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
@@ -49,29 +50,18 @@ import {
   issueCommand,
   issuesCommand,
   issueUpdateCommand,
+  issueUpdateDryRun,
   relatedCommand,
   searchCommand,
 } from "./issues";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
+import { milestoneCommand } from "./milestone";
 import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import { architectureSyncCommand, projectCommand, projectsCommand } from "./projects";
 import { readCommand } from "./read";
-import {
-  constraintCommand,
-  constraintsCommand,
-  findingCommand,
-  lensCommand,
-  lensesCommand,
-  pointerCommand,
-  premortemConvertCommand,
-  proposedCommand,
-  riskCommand,
-  settleCommand,
-  stateCommand,
-} from "./reasoning";
 import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
@@ -133,7 +123,7 @@ function readingOnSession(
 
 export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issue: acting(issueCommand),
-  dispatch_issue_update: acting(issueUpdateCommand),
+  dispatch_issue_update: { ...acting(issueUpdateCommand), dryRun: issueUpdateDryRun },
   dispatch_issue_blocker_add: acting(issueBlockerAddCommand),
   dispatch_issue_blocker_remove: acting(issueBlockerRemoveCommand),
   dispatch_claim: acting(claimCommand),
@@ -182,6 +172,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_deploys: acting(deploysCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
+  dispatch_milestone: acting(milestoneCommand),
   dispatch_artifact: {
     ...acting(artifactCommand),
     dryRun: artifactDryRun,
@@ -202,17 +193,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_limits: onSession(limitsCommand),
   dispatch_api: { ...onSession(apiCommand), hostless: "any session" },
   dispatch_inbox: readingOnSession(inboxCommand),
-  dispatch_lens: acting(lensCommand),
-  dispatch_finding: acting(findingCommand),
-  dispatch_risk: acting(riskCommand),
-  dispatch_constraint: acting(constraintCommand),
-  dispatch_constraints: acting(constraintsCommand),
-  dispatch_pointer: acting(pointerCommand),
-  dispatch_lenses: onSession(lensesCommand),
-  dispatch_state: acting(stateCommand),
-  dispatch_settle: acting(settleCommand),
-  dispatch_proposed: acting(proposedCommand),
-  dispatch_premortem_convert: acting(premortemConvertCommand),
+  dispatch_requirement: acting(requirementCommand),
+  dispatch_check: acting(checkCommand),
 };
 
 export const hostlessTools: readonly string[] = Object.entries(dispatchCommands).flatMap(

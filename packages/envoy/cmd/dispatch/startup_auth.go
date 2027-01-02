@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,30 +58,33 @@ func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.Ver
 	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
-	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcDiscoveryRetry(boot), options...)...)
+	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcOptions(boot), options...)...)
 }
 
-func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
-	return []oidc.LazyOption{
+func oidcOptions(boot bootConfig) []oidc.LazyOption {
+	return append([]oidc.LazyOption{
 		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
 		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
-	}
+	}, oidcGiveUp(boot)...)
 }
 
 func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string) (*ciphertoken.Verifier, error) {
 	if boot.AgentSecretsURL == "" {
 		return nil, nil
 	}
+	arm := brokerTokenGiveUpArm(boot)
 	return ciphertoken.New(ciphertoken.Options{
 		BrokerURL:         boot.AgentSecretsURL,
 		Account:           ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:           proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
-		Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:            dpopreplay.NewArmedDPoPProofs(database.Pool, arm),
+		WaitArm:           arm,
 		Address:           auth.ForwardedAddress,
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,
 		ServesDelegation:  true,
+		ServesDeploys:     true,
 	})
 }
 

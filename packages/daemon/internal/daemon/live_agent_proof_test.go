@@ -52,7 +52,7 @@ type liveAgentProof struct {
 	omp    string
 }
 
-func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
+func (r *liveAgentProof) listedClaim(token claim.Token) (api.OperatorClaim, int, bool) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
 	if status != http.StatusOK {
@@ -64,39 +64,68 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 	}
 	for _, held := range list.Claims {
 		if held.Token == token {
-			return held
+			return held, len(list.Claims), true
 		}
 	}
-	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
-	return api.OperatorClaim{}
+	return api.OperatorClaim{}, len(list.Claims), false
+}
+
+func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
+	r.t.Helper()
+	held, shown, found := r.listedClaim(token)
+	if !found {
+		r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, shown)
+	}
+	return held
 }
 
 func (r *liveAgentProof) awaitReady(token claim.Token) {
 	r.t.Helper()
 	var held api.OperatorClaim
-	r.await(string(token)+"'s pane to register and report ready", paneReady, func() bool {
-		held = r.claim(token)
-		if held.State == string(supervise.StateFailed) {
+	var shown, unlisted int
+	var listed bool
+	var appeared time.Duration
+	started := time.Now()
+	ready := testwait.Holds(paneReady, 50*time.Millisecond, func() bool {
+		observed, count, found := r.listedClaim(token)
+		shown = count
+		if !found {
+			if listed {
+				r.t.Fatalf("claim %s left the operator's inventory (%d shown) before its pane reported ready; it was %s",
+					token, shown, held.State)
+			}
+			unlisted++
+			return false
+		}
+		held = observed
+		if !listed {
+			listed, appeared = true, time.Since(started)
+		}
+		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed before its pane reported ready; its workers' output is under %s",
 				token, r.rt.paneLogs)
 		}
-		return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
+		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	})
+	if !ready && !listed {
+		r.t.Fatalf("timed out after %s: the operator's inventory never listed claim %s (%d shown at the last read)",
+			paneReady, token, shown)
+	}
+	if !ready {
+		r.t.Fatalf("timed out after %s waiting for %s's pane to register and report ready; it is %s", paneReady, token, held.State)
+	}
+	if unlisted > 0 {
+		r.note("%s was not in the operator's inventory for its first %d reads, and was listed %s after the wait began",
+			token, unlisted, appeared.Round(time.Millisecond))
+	}
 	r.note("%s is %s in session %s, plugin contract %d, process %s",
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 }
 
 func (r *liveAgentProof) await(what string, within time.Duration, want func() bool) {
 	r.t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		if want() {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("timed out after %s waiting for %s", within, what)
-		}
-		time.Sleep(50 * time.Millisecond)
+	if !testwait.Holds(within, 50*time.Millisecond, want) {
+		r.t.Fatalf("timed out after %s waiting for %s", within, what)
 	}
 }
 
@@ -162,6 +191,142 @@ func proofPluginsDir() string {
 	return ""
 }
 
+//nolint:paralleltest // Proof root selection uses the process environment and working directory.
+func TestProofCheckoutRootLayouts(t *testing.T) {
+	for _, layout := range []struct {
+		name     string
+		metadata map[string]string
+	}{
+		{
+			name: "workspace",
+			metadata: map[string]string{
+				"go.work":                "go 1.27.3\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n)\n",
+				"packages/daemon/go.mod": "module github.com/sjawhar/legion/daemon\n\ngo 1.27.3\n",
+				"packages/envoy/go.mod":  "module github.com/sjawhar/envoy\n\ngo 1.27.3\n",
+			},
+		},
+		{
+			name: "root module",
+			metadata: map[string]string{
+				"go.mod": "module github.com/cybermonklabs/legion\n\ngo 1.27.3\n",
+			},
+		},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{
+				"packages/daemon/cmd/legion/main.go":  "package main\n\nfunc main() {}\n",
+				"packages/envoy/cmd/dispatch/main.go": "package main\n\nfunc main() {}\n",
+			}
+			for path, body := range layout.metadata {
+				files[path] = body
+			}
+			for relative, body := range files {
+				path := filepath.Join(root, filepath.FromSlash(relative))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeProofFile(t, path, body)
+			}
+			working := t.TempDir()
+			t.Chdir(working)
+			t.Setenv(proofCheckoutEnv, root)
+
+			got := proofCheckoutRoot(t)
+			if got != root {
+				t.Fatalf("proof checkout source root = %s, want %s", got, root)
+			}
+			body, err := os.ReadFile(filepath.Join(got, "packages", "daemon", "cmd", "legion", "main.go"))
+			if err != nil || string(body) != "package main\n\nfunc main() {}\n" {
+				t.Errorf("proof command source = %q, %v", body, err)
+			}
+			if cwd, err := os.Getwd(); err != nil || cwd != working {
+				t.Errorf("working directory = %s, %v; want %s", cwd, err, working)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // The refusal child selects its checkout through the process environment.
+func TestProofCheckoutRootRejectsUnrelatedModule(t *testing.T) {
+	const childEnv = "LEGION_TEST_PROOF_ROOT_REFUSAL"
+	if root := os.Getenv(childEnv); root != "" {
+		t.Setenv(proofCheckoutEnv, root)
+		proofCheckoutRoot(t)
+		return
+	}
+	root := t.TempDir()
+	writeProofFile(t, filepath.Join(root, "go.mod"), "module example.com/unrelated\n\ngo 1.27.3\n")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, "-test.run=^TestProofCheckoutRootRejectsUnrelatedModule$", "-test.count=1")
+	child.Env = append(os.Environ(), childEnv+"="+root, "LEGION_TEST_PG_DSN=")
+	out, err := child.CombinedOutput()
+	if err == nil {
+		t.Fatalf("unrelated module was accepted:\n%s", out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 {
+		t.Fatalf("root refusal process failed without a test refusal: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- FAIL: TestProofCheckoutRootRejectsUnrelatedModule") {
+		t.Fatalf("root refusal did not reach the selected test:\n%s", out)
+	}
+}
+
+//nolint:paralleltest // The child that waits selects its claim listings through the process environment.
+func TestAwaitReadyNamesTheLastListedStateOfAClaimThatLeaves(t *testing.T) {
+	const childEnv = "LEGION_TEST_AWAIT_READY_LEAVES"
+	const token = claim.Token("claim-that-leaves")
+	if os.Getenv(childEnv) == "1" {
+		other := api.OperatorClaim{Token: "claim-that-stays", State: string(api.ClaimRunning)}
+		listings := [][]api.OperatorClaim{
+			{{Token: token, State: string(api.ClaimQueued)}},
+			{{Token: token, State: string(api.ClaimStarting)}, other},
+			{other},
+		}
+		var mu sync.Mutex
+		reads := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method != http.MethodGet || req.URL.Path != "/legion/v1/operator/claims" {
+				http.Error(w, "not the operator's claim listing", http.StatusNotFound)
+				return
+			}
+			mu.Lock()
+			listing := listings[min(reads, len(listings)-1)]
+			reads++
+			mu.Unlock()
+			if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listing}); err != nil {
+				t.Errorf("write the claim listing: %v", err)
+			}
+		}))
+		t.Cleanup(server.Close)
+		r := &liveAgentProof{liveProof: liveProof{t: t, d: &daemon{t: t, client: server.Client(), base: server.URL}}}
+		r.awaitReady(token)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, "-test.run=^TestAwaitReadyNamesTheLastListedStateOfAClaimThatLeaves$", "-test.count=1")
+	child.Env = append(os.Environ(), childEnv+"=1", "LEGION_TEST_PG_DSN=")
+	out, err := child.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the wait accepted a claim that left the inventory:\n%s", out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 {
+		t.Fatalf("the waiting process failed without a test failure: %v\n%s", err, out)
+	}
+	want := fmt.Sprintf("claim %s left the operator's inventory (1 shown) before its pane reported ready; it was %s", token, api.ClaimStarting)
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("the wait's failure does not name the claim's last listed state; want %q in:\n%s", want, out)
+	}
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -177,7 +342,12 @@ func proofCheckoutRoot(t *testing.T) string {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
-		t.Fatalf("%s is not the checkout root: %v", root, err)
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+			t.Fatalf("%s holds neither go.work nor a root go.mod: %v", root, err)
+		}
+		if info, err := os.Stat(filepath.Join(root, "packages", "daemon", "cmd", "legion")); err != nil || !info.IsDir() {
+			t.Fatalf("%s is not the checkout root: its go.mod has no packages/daemon/cmd/legion directory beside it", root)
+		}
 	}
 	return root
 }
@@ -215,17 +385,36 @@ func buildProofLegion(t *testing.T, root, work string) string {
 
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
-	packProofPlugins(t, root, work, home, profile, omp)
+	installProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
+}
+
+func installProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
+	t.Helper()
+	installProofPluginsWithTeardown(t, root, plugins, work, home, profile, omp, takeDownOmpHome)
+}
+
+func installProofPluginsWithTeardown(t *testing.T, root, plugins, work, home, profile, omp string, teardown func(*testing.T, string)) {
+	t.Helper()
+	t.Cleanup(func() { teardown(t, home) })
+	packProofPluginsFrom(t, root, plugins, work, home, profile, omp)
 }
 
 func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
+	t.Helper()
+	packProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
+}
+
+func makeProofHome(t *testing.T, home, omp string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
 	testbin.OMPHome(t, omp, home)
-	plugins := proofPluginsDir()
+}
+
+func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
+	t.Helper()
+	makeProofHome(t, home, omp)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {

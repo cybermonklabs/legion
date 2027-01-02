@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  The related-item check and the near-copy check read a project's word counts as the owner of the tables, under a rule that each route that runs them declares. So they keep their answers once requests may no longer read the search tables. The read takes only the words of the caller's text in a project that the caller reads, and the answers do not change.
+time: 2027-01-01T14:57:27Z
+custom:
+  Issue: INFRA-8556

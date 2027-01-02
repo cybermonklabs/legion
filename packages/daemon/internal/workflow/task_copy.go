@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -54,30 +53,12 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
+	task, _ := s.plan.TaskOf(id)
 	if restart == nil {
-		task, _ := s.plan.TaskOf(id)
 		restart = &task.WaitedStart
 	}
-	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh})
-}
-
-func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
-	if !fact.ReadAttestations {
-		return intake.Result{}, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Generation != fact.Generation {
-		return intake.Result{}, err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return intake.Result{}, err
-	}
-	joined, ok := stored.TaskOf(fact.Task)
-	if !ok {
-		return intake.Result{}, nil
-	}
-	return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)
+	begun, role, marks := *restart, s.walk.endingRole(s.walk.placePhase()), startMarks{freshSession: restart.StartFresh}
+	return e.startWaited(ctx, tx, s, role, begun, marks)
 }
 
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {

@@ -1,0 +1,25 @@
+# nats-loss-sign-in-needs-dispatch: the check of a token asks Dispatch about the token's projects, so no good token opens anything while Dispatch is away.
+# package: ./internal/cipher/oauth/
+# must fail: TestASignInWithAGoodTokenNeedsNoDispatch
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -16,6 +16,7 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/identity"
+ 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+ 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
++	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+ )
+ 
+ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+@@ -120,6 +121,11 @@
+ 	read(unread)
+ 	if err != nil || !answer.Active {
+ 		return answer, time.Time{}, err
++	}
++	if p.exchange.Projects != nil && len(answer.Projects) > 0 {
++		if err := projectaccess.Visible(ctx, p.exchange.Projects, answer.Person, answer.Projects); err != nil {
++			return oauthwire.Introspection{}, time.Time{}, err
++		}
+ 	}
+ 	if asks != hubSignIn && namesPersonAndSession(answer) {
+ 		held, err := p.store.LiveSessionHolder(ctx, answer.Session)

@@ -12,31 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestPodReplacementPreparationSurvivesDeletionOfItsNoticeRecord(t *testing.T) {
-	t.Parallel()
-	worker := claim.RoleImplementer
-	rig := newPodUpdateRig(t, readyWorker(worker))
-	rig.drifts(podUpdateDrift)
-	rig.tick()
-	rig.awaitRound(worker, podUpdateRound)
-	rig.deliveredInATurn(worker, "outbox:42", "push work 2")
-	rig.clockAt(podUpdateBound)
-	rig.awaitReplacement(1, "at the bound")
-	rig.awaitClaim(worker, "the successful replacement to finish its round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	standing, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
-	if err != nil || len(standing) != 0 {
-		t.Fatalf("successful replacement left notice records %+v, %v; want none", standing, err)
-	}
-	next := rig.restart()
-	next.rt.ScriptSuspendedOver(podUpdatePod)
-	next.s.reconcilePodReplacementHolds(next.ctx, next.snapshot())
-	next.dyingTurnEnds(worker, "outbox:42")
-	if p := next.claimOf(worker).Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() {
-		t.Fatalf("restart after notice deletion lost the task: %+v", p)
-	}
-	next.wantRelaunchedWith(worker, "push work 2")
-}
-
 var errPreparationAck = errors.New("the preparation write's acknowledgement was lost")
 
 type preparationAckStore struct {
@@ -145,11 +120,7 @@ func TestPodReplacementRefusalsNameTheClaim(t *testing.T) {
 		current := rig.claimOf(claim.RoleTester)
 		release := rig.holdInDecision(claim.RoleTester)
 		defer release()
-		clock, err := rig.s.clockWithHoldsNow(rig.ctx, current.Issue, []supervise.Claim{current})
-		if err != nil {
-			t.Fatalf("read the round's clock: %v", err)
-		}
-		err = issuePodKept([]supervise.Claim{current}, podUpdateRound, clock)
+		err := rig.s.issuePodKept([]supervise.Claim{current}, podUpdateRound, roundClock{now: podUpdateStart})
 		want := string(current.Role) + " " + string(current.Token)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal = %v, want claim %s", err, want)

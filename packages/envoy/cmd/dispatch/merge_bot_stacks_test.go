@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -22,7 +22,7 @@ func TestMergeBotStacksSetting(t *testing.T) {
 		if err != nil || !maps.Equal(boot.MergeBotStacks, want) {
 			t.Fatalf("boot stacks = %v, %v; want %v", boot.MergeBotStacks, err, want)
 		}
-		if bot := newMergeBot(boot, nil, nil, api.Deps{}, nil, mergeBotWriter{}); !maps.Equal(bot.Stacks, want) {
+		if bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, mergeBotWriter{}, nil); !maps.Equal(bot.Stacks, want) {
 			t.Fatalf("the bot's stacks = %v; want %v", bot.Stacks, want)
 		}
 	})

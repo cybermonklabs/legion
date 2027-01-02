@@ -118,13 +118,19 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 }
 
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
+	return watchedMintCall(mint, client, request, what, who, want, limit, resendLost, answered, nil)
+}
+
+func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool,
+	answered func([]byte, error), observe func(*http.Response, []byte, bool)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
+	unanswered := false
 	for attempt := 1; ; attempt++ {
-		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
+		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil, observe)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -135,8 +141,9 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		}
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
+		unanswered = unanswered || served && (transport.status == 0 || transport.status == want)
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
-			return body, &attemptsError{err: err, attempts: attempt}
+			return body, &attemptsError{err: err, attempts: attempt, unanswered: unanswered}
 		}
 	}
 }
@@ -150,7 +157,7 @@ func (arm WaitArm) within(ctx context.Context, bound time.Duration) (context.Con
 	return arm(ctx, bound)
 }
 
-func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64, arm WaitArm) ([]byte, http.Header, error) {
+func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64, arm WaitArm, observe func(*http.Response, []byte, bool)) ([]byte, http.Header, error) {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if arm != nil {
@@ -179,6 +186,9 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if observe != nil {
+		observe(response, body, err == nil && int64(len(body)) <= limit)
+	}
 	if err != nil {
 		return body, response.Header, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
 	}
@@ -264,6 +274,9 @@ func beforeConnection(err error) bool {
 	return false
 }
 
+// TransportFailure is the class of err, a failed request or read under ctx, such as "could not be
+// reached" or "did not answer in time". err can carry a host, a signed query or a token; the class
+// carries none of them.
 func TransportFailure(ctx context.Context, err error) string {
 	var dns *net.DNSError
 	var op *net.OpError

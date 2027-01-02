@@ -1,0 +1,2 @@
+v2 problem v2 RUM_INTAKE_REFUSED *, v1 none	200	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_intake_refused","title":"RUM Intake Refused","status":200,"detail":"m","code":"RUM_INTAKE_REFUSED","error":"m"}
+v2 v2 RUM_INTAKE_REFUSED *, v1 none	200	application/json	{}	{"code":"RUM_INTAKE_REFUSED","error":"m"}

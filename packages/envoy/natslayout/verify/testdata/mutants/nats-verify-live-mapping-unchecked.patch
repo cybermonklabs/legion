@@ -1,0 +1,17 @@
+# nats-verify-live-mapping-unchecked: the live crossing reads only the subject a stream import takes, so a stream that an account maps or prefixes onto a live name passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup_live_mapped_from_serving
+# must fail: TestTheVerifierRefuses/catchup_live_prefixed_from_serving
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/first-hold/another-subject-mapped-onto-a-live-name
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/another-subject-mapped-onto-a-live-name
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -946,7 +946,7 @@
+ 				continue
+ 			}
+ 			switch {
+-			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
++			case !natsgrant.SubjectsOverlap(i.Subject, live):
+ 			case slices.Contains(readers, a.Name) && i.From == holder && i.Subject == crossing && local == crossing:
+ 				crossings[a.Name]++
+ 			default:

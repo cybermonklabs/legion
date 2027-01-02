@@ -1,11 +1,11 @@
-import { primarySpec } from "../../api/issue-cache";
 import type {
   CheckBlock,
   CheckResult,
   DisplayTree,
   IssueCoverage,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
+import { primarySpec } from "../../api/issue-cache";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
 import type { CheckState, StatementState } from "./page-words";
@@ -51,18 +51,28 @@ export function coverageStatements(
   };
 }
 
+function couldNotRead({ ci_unread, pass_stands }: CheckStateReads): boolean {
+  return (
+    pass_stands?.answer === "unknown" &&
+    pass_stands.reason !== "pass_and_fail" &&
+    (ci_unread === true || pass_stands.reason === "read_failed")
+  );
+}
+
 function checkState(check: CheckStateReads, standing: readonly CheckResult[]): CheckState {
   if (!(check.results ?? []).some(countsForSomething)) return "no-result";
   if (check.pass_stands === undefined) return "unreadable";
   if (check.pass_stands.answer === "yes") return "passed";
   if (check.pass_stands.answer === "unknown") return "unmarked";
   const newest = standing[0];
-  if (newest === undefined) return "retracted";
+  if (newest === undefined) {
+    return (check.results ?? []).some(standsAsEvidence) ? "no-result" : "retracted";
+  }
   if (newest.check_words_moved === true) return "older";
   return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
-export type CheckStateReads = Pick<CheckBlock, "results" | "when"> & {
+export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "results" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
   readonly subject?: CheckBlock["subject"];
 };
@@ -73,17 +83,44 @@ export interface CheckStanding {
 }
 
 export function checkStanding(check: CheckStateReads): CheckStanding {
+  if (couldNotRead(check)) return { state: "unreadable" };
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }
   const standing = newestFirst(standingResults(check));
-  const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
+  const here = decidingResult(check, standing.filter(standsAtBasis));
   if (here !== undefined) {
     return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }
   const state = checkState(check, standing);
   const stands = state === "passed" ? undefined : standing[0];
   return { state, ...(stands === undefined ? {} : { stands }) };
+}
+
+function newestAtEachCommit(newestFirstResults: readonly CheckResult[]): readonly CheckResult[] {
+  const newest = new Map<string, CheckResult>();
+  for (const result of newestFirstResults) {
+    if (!newest.has(result.commit_sha)) newest.set(result.commit_sha, result);
+  }
+  return [...newest.values()];
+}
+
+function decidingResult(
+  check: CheckStateReads,
+  newestFirstResults: readonly CheckResult[]
+): CheckResult | undefined {
+  if (check.pass_stands === undefined) return undefined;
+  const newest = newestFirstResults[0];
+  if (check.when !== "before_merge") return newest;
+  const atHeads = newestAtEachCommit(newestFirstResults);
+  const failed = atHeads.find(
+    (result) => result.verdict !== "pass" && result.commit_stands?.basis?.merged !== true
+  );
+  const passed =
+    check.pass_stands.answer === "yes"
+      ? atHeads.find((result) => result.verdict === "pass")
+      : undefined;
+  return failed ?? passed ?? newest;
 }
 
 function readsTheLiveDeploy(check: CheckStateReads): boolean {
@@ -120,7 +157,18 @@ export function standsAsEvidence(result: CheckResult): boolean {
 }
 
 export function standingResults(check: CheckStateReads): readonly CheckResult[] {
-  return (check.results ?? []).filter(standsAsEvidence);
+  const answer = check.pass_stands;
+  return (check.results ?? []).filter((result) => {
+    if (!standsAsEvidence(result)) return false;
+    if (check.when !== "after_merge" || answer === undefined) return true;
+    if (answer.results?.length && !answer.results.includes(result.id)) return false;
+    if (answer.reason === "no_result") {
+      return !speaksForTheCheckNow(result) || result.commit_stands?.answer === "other_commit";
+    }
+    if (!standsAtBasis(result)) return true;
+    if (answer.answer === "unknown" && answer.reason !== "pass_and_fail") return false;
+    return true;
+  });
 }
 
 export function newestFirst(results: readonly CheckResult[]): readonly CheckResult[] {

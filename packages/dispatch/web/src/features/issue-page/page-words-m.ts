@@ -1,8 +1,10 @@
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import type { PartWords } from "./page-words-parts";
 
 export default {
   add: {
     EMPTY_STATE_LINES: {
+      no_activity: "No activity yet.",
       no_collaborators: "No one has worked this issue yet.",
     },
     STATE_LINES: {
@@ -16,7 +18,6 @@ export default {
       steps_unreadable: "Could not load the steps.",
       loading_collaborators: "Loading collaborators…",
       collaborators_unreadable: "Couldn't load who worked this issue.",
-      unsubscribe_failed: "Could not unsubscribe this agent.",
       ask_thread_unreadable: "Could not load this question's edits and who it reaches.",
     },
     CONTROL_LABELS: {
@@ -66,8 +67,7 @@ export default {
         stopped: "stopped",
       },
       step_not_started: "not started",
-      show_more: "Show more",
-      show_more_left: "left",
+      ...SHOW_MORE_WORDS,
       open_history: "Open the issue's history in Details",
       open_collaborators: "Open the issue's collaborators in Details",
       node_kind: "Kind",
@@ -83,7 +83,6 @@ export default {
         schemaVersion: "Format version",
       },
       unnamed_recipient: "an agent",
-      unsubscribed_from: "unsubscribed from",
       handoff_for_step: "for",
     },
   },

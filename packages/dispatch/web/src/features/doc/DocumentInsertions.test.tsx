@@ -2,12 +2,13 @@ import { expect, jest, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { pendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import type { FileInsertion, PendingPicture, RetryPlace } from "@legion/proof-editor";
+import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
 import { TextSelection, Y } from "@legion/proof-editor/testing";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { StrictMode } from "react";
+import { Activity, type ComponentType, Fragment, type ReactNode, StrictMode } from "react";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
@@ -15,14 +16,17 @@ import { answerRequests } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import type { ArtifactOwner } from "../../api/client";
+import { pageFailedText } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { renderWith, UPLOADED } from "../artifacts/artifact-upload-fixture";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import {
   FIRST_BACKOFF_MS,
   SendExpiredError,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { createEditor, type EditorHandle } from "./editor";
 import { compiledBlockSchema } from "./schema";
@@ -91,7 +95,10 @@ function uploadRoute() {
   }
   answerRequests(
     http.post("/api/v1/issues/CORE-1/artifacts", ({ request }) => record(request)),
-    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request))
+    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request)),
+    http.get("/api/v2/request-keys/:key/received", () =>
+      HttpResponse.json({ length: 0, received: 0 })
+    )
   );
   return {
     attempts,
@@ -108,19 +115,60 @@ async function respond(attempt: Attempt, response: Response) {
   });
 }
 
-function renderInsertions(editor: EditorHandle, owner: ArtifactOwner = ISSUE) {
-  const tree = (handle: EditorHandle | undefined, enabled: boolean, key: string) => (
+async function stopUpload(attempt: Attempt, queryClient: QueryClient) {
+  answerRequests(
+    http.get(`/api/v2/request-keys/${attempt.key}/received`, () =>
+      HttpResponse.json(
+        {
+          code: "KEY_NOT_RECEIVING",
+          detail: "not receiving",
+          error: "not receiving",
+          status: 404,
+          title: "Not Found",
+          type: "about:blank",
+        },
+        { headers: { "Content-Type": "application/problem+json" }, status: 404 }
+      )
+    )
+  );
+  await stopTheLateWrite(queryClient);
+}
+
+function renderInsertions(
+  editor: EditorHandle,
+  owner: ArtifactOwner = ISSUE,
+  Frame: ComponentType<{ children: ReactNode }> = Fragment
+) {
+  const session = createEditingSession("artifact-1");
+  const tree = (
+    handle: EditorHandle | undefined,
+    enabled: boolean,
+    key: string,
+    hidden = false
+  ) => (
     <StrictMode>
-      <DocumentInsertions key={key} editor={handle} enabled={enabled} owner={owner} />
+      <Frame>
+        <Activity mode={hidden ? "hidden" : "visible"}>
+          <DocumentInsertions
+            key={key}
+            editor={handle}
+            enabled={enabled}
+            menus
+            owner={owner}
+            session={{ current: session }}
+          />
+        </Activity>
+      </Frame>
     </StrictMode>
   );
   const view = renderWith(tree(editor, true, "first"));
   return {
     ...view,
-    show(handle: EditorHandle | undefined, enabled = true, key = "first") {
+    session,
+    show(handle: EditorHandle | undefined, enabled = true, key = "first", hidden?: boolean) {
       view.rerender(
         <QueryClientProvider client={view.queryClient}>
-          {tree(handle, enabled, key)}
+          {tree(handle, enabled, key, hidden)}
         </QueryClientProvider>
       );
     },
@@ -155,15 +203,27 @@ async function fakeEditor() {
   };
 }
 
-async function start(owner: ArtifactOwner = ISSUE) {
+async function start(owner: ArtifactOwner = ISSUE, Frame?: ComponentType<{ children: ReactNode }>) {
   const route = uploadRoute();
   const fake = await fakeEditor();
-  const view = renderInsertions(fake.handle, owner);
+  const view = renderInsertions(fake.handle, owner, Frame);
   const file = png();
   const picture = pending(file);
   fake.receive([{ file, picture }]);
   const attempt = await route.at(0);
   return { ...fake, attempt, picture, route, view, address: picture.address };
+}
+
+function openSession(session: EditingSession): () => boolean {
+  let closed = false;
+  session.open({
+    destroy() {
+      closed = true;
+    },
+    saved: async () => ({ unsaved: [] }),
+    unsavedRows: () => [],
+  });
+  return () => closed;
 }
 
 const retryButton = () => screen.queryByRole("button", { name: "Retry" });
@@ -314,6 +374,7 @@ test.each([
       const picture = pending(file);
       fake.receive([{ file, picture }]);
       const first = await route.at(0);
+      expect(first.key).toBeString();
       if (expired) {
         jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
         await respond(first, refusal("try again", 503));
@@ -324,7 +385,7 @@ test.each([
         );
         await tick(FIRST_BACKOFF_MS);
       } else {
-        await stopTheLateWrite(view.queryClient);
+        await stopUpload(first, view.queryClient);
       }
       expect(screen.getByRole("alert")).toHaveTextContent(
         stoppedWriteNote("the upload", "stored", { method: "POST", stopped })
@@ -333,7 +394,6 @@ test.each([
       const sent = route.attempts.length;
       await userOnFakeClock().click(screen.getByRole("button", { name: "Retry" }));
       const again = await route.at(sent);
-      expect(first.key).toBeString();
       if (expired) expect(again.key).not.toBe(first.key);
       else expect(again.key).toBe(first.key);
       expect(again).toMatchObject({ bytes: first.bytes, name: first.name });
@@ -347,6 +407,50 @@ test.each([
   } finally {
     for (const attempt of route.attempts) attempt.answer(refusal("try again", 503));
     fake.dispose();
+    realClock();
+  }
+});
+
+test("P8d: on the new issue page the upload's line and its refusal have the page's colours", async () => {
+  const { attempt, dispose, editor, view } = await start(ISSUE, NoTooltips);
+  try {
+    editor.removePictureResult = PLACE;
+    expect(uploading()).toHaveClass(pageMutedText);
+    await respond(attempt, refusal());
+    await showReason();
+    expect(screen.getByRole("alert")).toHaveClass(pageFailedText);
+    expect(retryButton()).toHaveAttribute("data-palette", "page");
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
+
+test("P8d: on the new issue page the line of a lost answer has the page's colour", async () => {
+  const { attempt, dispose, view } = await start(ISSUE, NoTooltips);
+  try {
+    await respond(attempt, refusal("already made", 409, "KEY_COMMITTED"));
+    await view.settled();
+    expect(screen.getByTestId("landed-without-answer")).toHaveClass(pageMutedText);
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
+
+test("P8c: a reader who leaves after a stopped upload leaves no pending node", async () => {
+  jest.useFakeTimers();
+  const { address, attempt, dispose, editor, view } = await start();
+  try {
+    await stopUpload(attempt, view.queryClient);
+    expect(retryButton()).toBeInTheDocument();
+    expect(editor.removedPictures).toEqual([]);
+    view.unmount();
+    expect(editor.removedPictures).toEqual([address]);
+  } finally {
+    view.unmount();
+    attempt.answer(refusal("try again", 503));
+    dispose();
     realClock();
   }
 });
@@ -502,13 +606,81 @@ test("P20: an answer between editor handles writes nothing", async () => {
   }
 });
 
-test.each(["leaves", "switches"] as const)("P21: reader %s before landing", async (event) => {
+test.each([
+  ["stored", () => artifactAnswer(), true],
+  ["refused", () => refusal(), false],
+] as const)(
+  "P21: an upload %s after the reader left settles the node, then closes the session",
+  async (_name, answer, landed) => {
+    const { address, attempt, dispose, editor, view } = await start();
+    const closed = openSession(view.session);
+    try {
+      view.unmount();
+      view.session.close();
+      expect(closed()).toBe(false);
+      await respond(attempt, answer());
+      await onRealTurns(closed, "the session to close");
+      expect(editor.resolvedPictures).toEqual(landed ? [[address, stored()]] : []);
+      expect(editor.removedPictures).toEqual(landed ? [] : [address]);
+    } finally {
+      view.unmount();
+      dispose();
+    }
+  }
+);
+
+test("P21: a reader who leaves before the landed upload is drawn leaves no session held", async () => {
+  const { attempt, dispose, handle, view } = await start();
+  const closed = openSession(view.session);
+  const landed = Promise.withResolvers<void>();
+  handle.resolvePendingPicture = () => {
+    landed.resolve();
+    return true;
+  };
+  try {
+    await act(async () => {
+      attempt.answer(artifactAnswer());
+      await landed.promise;
+      expect(uploading()).toBeInTheDocument();
+      view.unmount();
+      view.session.close();
+    });
+    expect(closed()).toBe(true);
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
+
+test("P21: a page that React hid and drew again offers Retry, and holds the session once as the reader leaves", async () => {
+  const { attempt, dispose, editor, handle, route, view } = await start();
+  const closed = openSession(view.session);
+  try {
+    editor.removePictureResult = PLACE;
+    editor.insertPictureResult = true;
+    view.show(handle, true, "first", true);
+    view.show(handle);
+    await respond(attempt, refusal());
+    await showReason();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const retried = await route.at(1);
+    view.unmount();
+    view.session.close();
+    expect(closed()).toBe(false);
+    await respond(retried, artifactAnswer());
+    await onRealTurns(closed, "the session to close");
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
+
+test("P21: a reader switches documents before landing", async () => {
   const { attempt, dispose, editor, handle, route, view } = await start();
   const next = await fakeEditor();
   try {
     await handle.destroy();
-    if (event === "leaves") view.unmount();
-    else view.show(next.handle, true, "another document of CORE-1");
+    view.show(next.handle, true, "another document of CORE-1");
     await respond(attempt, artifactAnswer());
     await view.settled();
     expect(editor.insertHost).toBeNull();

@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
@@ -148,7 +149,9 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/me/asks/waiting-count") countReads += 1;
+    if (url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts") {
+      countReads += 1;
+    }
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
@@ -165,7 +168,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS);
     await sleep(100);
-    expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
+    expect(countReads, "Inbox count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;
 
@@ -251,7 +254,7 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
   try {
     await page.clock.install();
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
     const pinned = page
       .getByRole("navigation", { name: "Navigation" })
       .getByRole("link", { name: new RegExp(`${issue.key}.*Pinned ask`) });
@@ -298,10 +301,7 @@ test("live: new events on the open issue appear in Conversation and mark it read
   const page = await alice.newPage();
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/conversation`);
-  await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expectView(page, "Conversation");
 
   await createMessage(issue.key, { body: "Live message from bob" }, bob);
 

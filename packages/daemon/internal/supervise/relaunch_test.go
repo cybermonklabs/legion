@@ -112,12 +112,12 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 	h.reportActivity("subagent")
 	at, cut := h.clock.Now(), h.generation()
 
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateRetired)
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+	h.wantState(StateQueued)
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the stopped claim holds %+v, want the task its turn confirmed retired", p)
 	}
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	h.must(RequestDeliver{Claim: h.token, Task: next, Generation: 5})
 	h.relaunched()
 
@@ -205,7 +205,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 	c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
 		Background: true, Kinds: []string{"subagent"}, Reported: true}
 	h := newHarnessOf(t, c)
-	h.must(RequestForgetSession{Claim: testToken, Session: "ses-old", By: SuspendedByOperator})
+	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 	h.wantEndedTold(true, "", "at the forget")
 	h.reach(StateReady)
 	h.wantPrompts(0)
@@ -334,7 +334,7 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 			h.wantState(StateLaunching)
 			h.registerFresh()
@@ -384,7 +384,7 @@ func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	h := newBareHarness(t)
 	holds := true
 	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -612,14 +612,6 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
-		{name: "a held suspension's deadline stops that turn", cause: endSuspended(SuspendedByOperator),
-			end: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-				}
-				h.advance(testStop)
-				h.wantState(StateSuspended)
-			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -690,19 +682,6 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 			},
 			idle:   func(t *testing.T, h *harness) { h.observe(runtime.Gone) },
 			resend: func(t *testing.T, h *harness) { h.relaunched() }},
-		{name: "a held suspension's deadline stops the turn", cause: endSuspended(SuspendedByOperator), takesBackFirst: true,
-			cut: func(t *testing.T, h *harness) {
-				if err := h.m.Handle(h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-				}
-				h.clock.Advance(testStop)
-			},
-			idle: func(t *testing.T, h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
-			resend: func(t *testing.T, h *harness) {
-				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
-				h.relaunched()
-			}},
 		{name: "a stale address replaces the turn's process", cause: endRepointed, takesBackFirst: true,
 			cut: func(t *testing.T, h *harness) {
 				stale := runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now()}
@@ -826,6 +805,7 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 			t.Fatalf("the relaunched claim holds %+v with %v outstanding, want the relaunch's delivery and no prompt of it waiting", relaunch, h.outstanding())
 		}
 
+		sentBefore := len(h.prompts())
 		h.must(RequestDeliver{Claim: testToken, Task: "review it", ID: "outbox:7", Row: 7, Generation: 5})
 
 		if p := h.pending(); p.ID != "outbox:7" || p.Task != "review it" {
@@ -834,8 +814,15 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 		if _, held := h.store.delivery(testToken); !held {
 			t.Fatal("the store holds no delivery, want the newer task")
 		}
+		if sent := h.prompts(); len(sent) != sentBefore {
+			t.Fatalf("the claim was sent %+v while the turn the busy answer named ran, want nothing more", sent[sentBefore:])
+		}
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
-		sent := h.prompts()[len(h.prompts())-1]
+		prompts := h.prompts()
+		if len(prompts) != sentBefore+1 {
+			t.Fatalf("the claim was sent %+v once the turn ended, want the newer task alone", prompts[sentBefore:])
+		}
+		sent := prompts[sentBefore]
 		if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + "review it"; sent.DeliveryID != "outbox:7" || sent.Message != want {
 			t.Fatalf("the newer task was sent as %+v, want %q under outbox:7", sent, want)
 		}
@@ -864,4 +851,73 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 			t.Fatalf("the newer task was sent as %+v once the relaunch's turn was over, want it as queued: that turn told the record", sent)
 		}
 	})
+}
+
+func TestAnOperatorTaskTakesThePlaceOfARelaunchSentenceDeliveryATurnTookWhoseResultIsStillToCome(t *testing.T) {
+	t.Parallel()
+	const task = "review it"
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.observe(runtime.Gone)
+	h.relaunched()
+	relaunch := h.pending()
+	if !relaunchTask(relaunch.ID) || !slices.Contains(h.outstanding(), relaunch.ID) {
+		t.Fatalf("the relaunched claim holds %+v with %v outstanding, want the relaunch's delivery acknowledged", relaunch, h.outstanding())
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	if p := h.pending(); h.state() != StateIdle || p.ID != relaunch.ID || p.ConfirmedAt.IsZero() || !slices.Contains(h.outstanding(), relaunch.ID) {
+		t.Fatalf("after the turn that took the relaunch's delivery ended without its result the claim is %s holding %+v with %v outstanding, want it idle with that delivery confirmed and its result still to come",
+			h.state(), p, h.outstanding())
+	}
+	h.wantEndedTold(true, relaunch.ID, "once the turn took the relaunch's delivery")
+	before := len(h.prompts())
+
+	h.must(RequestDeliver{Claim: testToken, Task: task, Reason: "operator task"})
+
+	taken := h.records.of("supervise: the pending task was taken by a turn, so the newer task takes its place")
+	if len(taken) != 1 {
+		t.Fatalf("the operator's task logged %d lines that the taken delivery gives way to it, want one; log:\n%s", len(taken), h.logs.String())
+	}
+	if id, ok := taken[0].attr("taken"); !ok || id.String() != relaunch.ID {
+		t.Fatalf("the line names the taken delivery %v, want %s", id, relaunch.ID)
+	}
+	p := h.pending()
+	if p.ID == relaunch.ID || p.Relaunch() || p.Task != task || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the claim holds %+v after the operator's task, want that task in the place of the relaunch's delivery", p)
+	}
+	if stored, held := h.store.delivery(testToken); !held || stored.ID != p.ID {
+		t.Fatalf("the store holds the delivery %+v (held %v), want the operator's task %s in the place of the retired relaunch delivery", stored, held, p.ID)
+	}
+	h.wantEndedTold(false, "", "once the operator's task took the place of the relaunch's delivery")
+	prompts := h.prompts()
+	if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + task; len(prompts) != before+1 ||
+		prompts[before].DeliveryID != p.ID || prompts[before].Message != want {
+		t.Fatalf("the claim was sent %+v after the operator's task, want %q alone under %s", prompts[before:], want, p.ID)
+	}
+
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: relaunch.ID, AgentInvoked: true, Status: "completed"})
+	if c := h.claim(); c.Pending == nil || c.Pending.ID != p.ID || !c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("after the late result of the relaunch's delivery the claim holds %+v, want the operator's task still waiting for its turn", c.Pending)
+	}
+	h.wantEndedTold(false, "", "after the late result of the relaunch's delivery")
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.wantEndedTold(true, p.ID, "once a turn took the operator's task")
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: p.ID, AgentInvoked: true, Status: "completed"})
+	if c := h.claim(); c.Pending != nil {
+		t.Fatalf("after the operator task's turn and result the claim holds %+v, want nothing pending", c.Pending)
+	}
+	h.wantEndedTold(true, p.ID, "once the operator task's turn settled")
+	told, after := 0, h.prompts()
+	for _, prompt := range after {
+		if prompt.DeliveryID == relaunch.ID {
+			told++
+		}
+	}
+	if told != 1 || len(after) != before+1 {
+		t.Fatalf("the claim was sent the relaunch's own delivery %d times and %+v after it, want it once and then the operator's task alone", told, after[before:])
+	}
 }

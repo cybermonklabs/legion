@@ -74,6 +74,9 @@ func generationOf(raw json.RawMessage) (int64, error) {
 //   - a file with no profiles list, or a null one: a file of no profiles says so, {"profiles": []};
 //   - a profile's proxy key that is neither a kind's name nor an object (proxyField);
 //   - a generation that is not an integer literal from 0 through 9223372036854775807 (generationOf).
+//
+// It also records, for each profile, the name of each member the file writes for it, whatever its
+// value (writtenMembers), since a login alias is refused for a policy field it writes as null.
 func decodeProfiles(data []byte) (*profilesFile, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
 	var file *profilesFile
@@ -108,21 +111,82 @@ func decodeProfiles(data []byte) (*profilesFile, error) {
 	if file.Profiles == nil {
 		return nil, errors.New(`"profiles" is missing or null: the file is one JSON object {"profiles": [...]}, and a file of no profiles is {"profiles": []}`)
 	}
+	if err := writtenMembers(data, *file.Profiles); err != nil {
+		return nil, err
+	}
 	if file.generation, err = generationOf(file.Generation); err != nil {
 		return nil, err
 	}
 	return file, nil
 }
 
-// proxyField is a profile's proxy key as the file writes it, which takes one of two forms: a
-// kind's name as a string (the profile is served behind that kind until its source carries a
-// proxy tag), or an object, a proxy block. ParseProfiles serves a block of kind dpop alone, a
-// capability the broker mints and holds, and refuses every other block, which the kinds replaced;
-// DecodeProfiles keeps them all, for `profiles check --against` reading a file written before the
-// kinds. A JSON null is no proxy key at all, as it was when the key took a block alone. Every form
-// is transitional: the string goes once every source a profile names carries its own proxy tag,
-// the dpop block once the minted capabilities are a kind of the file, and the old blocks once no
-// file before the kinds is left for `--against` to read; then the key and this type go.
+// checkSingleProfilesMember keeps the typed profiles and their written members aligned.
+// Legacy JSON merging can retain fields from an earlier list in reused slice elements.
+func checkSingleProfilesMember(data []byte) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	seen := false
+	for dec.PeekKind() != '}' {
+		name, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(name.String(), "profiles") {
+			if seen {
+				return errors.New(`"profiles" is written more than once`)
+			}
+			seen = true
+		}
+		if err := dec.SkipValue(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writtenMembers records members even when their value is null, which matters for login aliases.
+// It reads tokens because a map would hide a repeated proxy key.
+func writtenMembers(data []byte, profiles []profileEntry) error {
+	var file struct {
+		Profiles []jsontext.Value `json:"profiles"`
+	}
+	if err := jsonv2.Unmarshal(data, &file, json.DefaultOptionsV1()); err != nil {
+		return fmt.Errorf("not one JSON object: %w", err)
+	}
+	if len(file.Profiles) != len(profiles) {
+		return fmt.Errorf("the profiles list read as %d profiles, and then as %d", len(profiles), len(file.Profiles))
+	}
+	for i, raw := range file.Profiles {
+		dec := jsontext.NewDecoder(bytes.NewReader(raw), json.DefaultOptionsV1())
+		if dec.PeekKind() != '{' {
+			continue
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return err
+		}
+		proxyWritten := false
+		for dec.PeekKind() != '}' {
+			token, err := dec.ReadToken()
+			if err != nil {
+				return err
+			}
+			name := token.String()
+			if strings.EqualFold(name, "proxy") {
+				profiles[i].repeatedProxy = proxyWritten
+				proxyWritten = true
+			}
+			profiles[i].written = append(profiles[i].written, name)
+			if _, err := dec.ReadValue(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// proxyField holds a declared kind's name or a proxy block. A null leaves the proxy unset.
 type proxyField struct {
 	kind  string
 	block *proxyEntry
@@ -139,7 +203,7 @@ func (e *formError) Error() string { return e.why }
 // number, a list, a boolean and an empty string are refused, each named, since none of them names a
 // kind or a block.
 func (f *proxyField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	const takes = ": it takes the name of one of the file's kinds, as a string, or a proxy block of kind dpop"
+	const takes = `: it takes the name of one of the file's kinds, as a string, or a proxy block of kind dpop, "", aws or azure`
 	switch kind := dec.PeekKind(); kind {
 	case '"':
 		var name string

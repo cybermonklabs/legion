@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,23 +17,27 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
+	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
 // Run runs c in each of its trials (Case.Trials), each in a subtest of its own on servers of its
-// own, and fails a subtest whose outcome is not its trial's expectation: by default no harm from
-// Envoy's code and the faulted read and harm from each planted control; harm of Envoy's code as
-// asks.Declared declares it; and each control's outcome as Case.Expect states it. The transient
-// fault's subtest of Envoy's code also fails unless the check took the fault or the second writer
-// wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
-// case its expectations refuse (Case.expectations). It skips t where no report is named
-// (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
-// set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
-// the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
-// test holds one (census).
+// own, and fails a subtest whose outcome is not its trial's expectation (problems): by default no
+// harm from Envoy's code and the faulted read; harm of Envoy's code as asks.Declared declares it,
+// on every build but build (1), where none applies; each control's outcome as Case.Expect states
+// it; Envoy's fault landed on its second writer's call, or that writer made none; and the release
+// the servers announce, the head's on the first build. Once every trial has run in this process,
+// as in a run of the whole case by hand, it fails t where the case's planted controls together do
+// not show the harm the case names (controlsProblems). It fails t at once where c is a case its
+// expectations refuse (Case.expectations), and where the head's files cannot be read (headFiles).
+// It skips t where no report is named (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each
+// skip fails t. With LASTSEQFAULT_SLICES set, it runs no trial: it fails t where the slices it
+// names do not hold each trial of c once, or the kinds c's planted controls state do not hold the
+// harm c names for them (window.Census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -42,82 +45,82 @@ func Run(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	if given, ok := os.LookupEnv(slicesEnv); ok {
-		targets := strings.Fields(given)
-		if list := os.Getenv(outsideEnv); list != "" {
-			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
-			if err != nil {
-				t.Fatal(err)
-			}
-			targets = append(targets, strings.Fields(string(outside))...)
+		for _, p := range window.Census(censusCase(t.Name(), c, expect), strings.Fields(given)) {
+			t.Error(p)
 		}
-		census(t, c, targets)
 		return
 	}
 	if reportPath() == "" {
 		skip(t, "%s names no report, and no Bazel test outputs directory is set: the trials run only where their outcomes are recorded", reportEnv)
 	}
+	files, err := headFiles()
+	if err != nil {
+		t.Fatalf("read the head's files, whose release the first build's servers must announce: %v", err)
+	}
+	records, hub := asks.Asks, natsversion.CurrentHubRule()
+	var outs []Outcome
 	for _, run := range c.Trials() {
 		t.Run(run.name(), func(t *testing.T) {
-			want := expect[run]
-			out := runOnce(t, c, run)
-			out.Expected, out.Ask, out.Answer = expected(run, want), want.Ask, asks.Asks[want.Ask].Answer
+			out := runOnce(t, c, run, files)
+			want := onBuild(run, expect[run], out.Build)
+			fixed := fixedBuild(out, hub, records)
+			out.Expected, out.ControlExpects = expected(run, want, fixed), controlExpects(run, want, fixed)
+			out.Ask, out.Answer = want.Ask, records[want.Ask].Answer
 			report(t, out)
-			judge(t, run, want, out)
+			for _, p := range problems(run, expect[run], out, records, hub) {
+				t.Error(p.text)
+			}
+			outs = append(outs, out)
 		})
 	}
+	if len(outs) == len(c.Trials()) {
+		for _, p := range controlsProblems(c, outs, records, hub) {
+			t.Error(p.text)
+		}
+	}
 }
 
-const (
-	slicesEnv  = "LASTSEQFAULT_SLICES"
-	outsideEnv = "LASTSEQFAULT_OUTSIDE"
-)
+func headFiles() (window.Head, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return window.Head{}, err
+	}
+	for dir := wd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			return window.ReadHead(dir, window.LinkedConstGo)
+		}
+		if filepath.Dir(dir) == dir {
+			return window.Head{}, fmt.Errorf("no directory at or above %s holds go.work", wd)
+		}
+	}
+}
 
-func census(t *testing.T, c Case, targets []string) {
-	t.Helper()
-	held := map[string]bool{}
+const slicesEnv = "LASTSEQFAULT_SLICES"
+
+func censusCase(test string, c Case, expect map[Trial]Expectation) window.CensusCase {
+	cc := window.CensusCase{Test: test, ControlsShow: c.ControlsShow}
 	for _, run := range c.Trials() {
-		trial := t.Name() + "/" + run.name()
-		var holders []string
-		for _, target := range targets {
-			if trial == target || strings.HasPrefix(trial, target+"/") {
-				holders = append(holders, target)
-				held[target] = true
-			}
-		}
-		switch len(holders) {
-		case 0:
-			t.Errorf("no fault target runs %s", trial)
-		case 1:
-		default:
-			t.Errorf("%d fault targets run %s, and one must: %s", len(holders), trial, strings.Join(holders, ", "))
-		}
+		control := run.Variant == PlantedSuccess || run.Variant == PlantedNoGate
+		cc.Trials = append(cc.Trials, window.CensusTrial{Path: run.name(), Control: control, States: expect[run].Harms})
 	}
-	for _, target := range targets {
-		if strings.HasPrefix(target, t.Name()+"/") && !held[target] {
-			t.Errorf("the fault target of %s holds no trial of %s", target, t.Name())
-		}
-	}
-}
-
-// judge fails t where the run's outcome is not its expectation.
-func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
-	t.Helper()
-	for _, p := range problems(run, want, out, asks.Asks, natsversion.CurrentHubRule()) {
-		t.Error(p.text)
-	}
+	return cc
 }
 
 // expected is run's expectation in words.
-func expected(run Trial, want Expectation) string {
+func expected(run Trial, want Expectation, fixed string) string {
 	switch {
 	case len(want.Varies) > 0:
 		return "no harm, or harm of a kind among " + strings.Join(sortedHarms(want.Varies), ", ") + ", once the fault landed"
-	case run.Variant == Envoy || run.Variant == FaultedRead || len(want.Harms) > 0:
+	case run.Variant == Envoy || run.Variant == FaultedRead:
 		return harmText(sortedHarms(want.Harms))
+	case want.None != "" && want.EveryBuild:
+		return "control outcome: none, on every build: " + want.None
+	case fixed != "":
+		return "control outcome: harm or none, since the run's nats-server is " + fixed
 	case want.None != "":
 		return "control outcome: none: " + want.None
 	}
-	return "harm"
+	return harmText(sortedHarms(want.Harms))
 }
 
 // name is the trial's subtest name: fault, placement where it has one, and variant.
@@ -172,15 +175,11 @@ func start(t *testing.T) *Rig {
 	if os.Geteuid() == 0 {
 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
 	}
-	if natsserver.VERSION != "2.15.4" {
-		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
-	}
-	cluster := testnats.StartCluster(t, 3)
-	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
+	return &Rig{Cluster: testnats.StartCluster(t, 3), Hooks: testnats.Hook(t)}
 }
 
 // runOnce runs c once under run on servers of its own and answers what it recorded.
-func runOnce(t *testing.T, c Case, run Trial) Outcome {
+func runOnce(t *testing.T, c Case, run Trial, files window.Head) Outcome {
 	t.Helper()
 	rig := start(t)
 	c.Provision(t, rig)
@@ -191,16 +190,40 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	mark := rig.Hooks.Mark()
 	var failure *testnats.Failure
 
-	write := func(who *entrant) {
-		wctx, cancel := context.WithTimeout(ctx, writeWait)
-		defer cancel()
-		who.answer = who.Write(wctx)
+	begin := func(who *entrant) (context.Context, context.CancelFunc) {
+		wait := writeWait
+		if who == second && run.Fault == EveryCopy {
+			wait = everyCopyWriteWait
+		}
+		who.start = time.Now()
+		wctx, cancel := context.WithTimeout(ctx, wait)
+		who.deadline, _ = wctx.Deadline()
+		who.sendDeadline = who.deadline
+		if who.SendDeadline != nil {
+			if inner := who.SendDeadline(who.start, who.deadline); inner.Before(who.deadline) {
+				who.sendDeadline = inner
+			}
+		}
+		return wctx, cancel
+	}
+	finish := func(who *entrant, wctx context.Context) {
+		var once sync.Once
+		answered := func() { once.Do(func() { who.answeredAt = time.Now() }) }
+		who.answer = who.Write(wctx, answered)
+		answered()
 		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
 	}
-	out := c.outcome(run, reportHead(t))
+	write := func(who *entrant) {
+		wctx, cancel := begin(who)
+		defer cancel()
+		finish(who, wctx)
+	}
+	out := c.outcome(t.Name(), run, os.Getenv(headEnv), files)
+	out.SourceDigest = natsserver.MeasureSourceDigest()
+	out.FirstContender, out.SecondContender = first.Name, second.Name
 	var readings []string
 	read := func(point string) {
 		if c.Read == nil {
@@ -211,11 +234,12 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 	breakFor := func() {
-		rig.requireLeader(t, c.Stream)
+		last := rig.Cluster.LeaderLastSeq(t, c.Stream, leaderMember)
 		switch run.Fault {
 		case LeaderCopy:
 			rig.breakBlock(t, c, leaderMember)
 		case EveryCopy:
+			rig.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(rig.Cluster.Servers), last)
 			for i := range rig.Cluster.Servers {
 				rig.breakBlock(t, c, i)
 			}
@@ -238,6 +262,20 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	// publish is the first publish of its connection after it (Rig.order), and acked their count
 	// once the first record's write was acknowledged.
 	var started, acked int
+	declined := func(where string) {
+		if second.ranOut() {
+			t.Fatalf("the second writer's send gave up before its write %s, so its answer shows neither a write nor a choice not to write: %s", where, answerText(second))
+		}
+		if !second.MayDecline {
+			t.Fatalf("the second writer answered before its write %s, and its write always publishes, so the answer is not the write's: %s", where, answerText(second))
+		}
+		// In an AfterLanding case a writer that reads first can find the first record and
+		// write nothing: that answer is the trial's outcome. Before the landing it must write.
+		if c.Shape == BeforeLanding {
+			t.Fatalf("the second writer answered before its write %s, so it wrote nothing to race: %s", where, answerText(second))
+		}
+		wroteNothing = true
+	}
 	// The faulted read is armed on every member, so it meets the second writer's read whichever
 	// member serves it, and taken back once that writer reaches its write or answers, so the read
 	// it fails is that writer's own and never a later reader's.
@@ -250,28 +288,58 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
 		testnats.SetOnReached(hold, func() { close(reached) })
+		wctx, cancel := begin(second)
 		go func() {
 			defer close(done)
-			write(second)
+			defer cancel()
+			finish(second, wctx)
 		}()
 		select {
 		case <-reached:
+			return
 		case <-done:
-			// In an AfterLanding case a writer that reads first can find the first record and
-			// write nothing: that answer is the trial's outcome. Before the landing it must write.
-			hold.Disarm()
-			if c.Shape == BeforeLanding {
-				t.Fatalf("the second writer answered before its write reached the seam, so it wrote nothing to race: %s", answerText(second))
-			}
-			wroteNothing = true
 		case <-ctx.Done():
 			t.Fatalf("the second writer's write never reached the seam: %v", ctx.Err())
 		}
+		if hold.Disarm() {
+			return
+		}
+		declined("reached the seam")
 	}
 	land := func() {
 		write(first)
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
+		rig.Cluster.AwaitMemberApplied(t, c.Stream, leaderMember)
+	}
+	release := func() {
+		if wroteNothing {
+			return
+		}
+		released := rig.Hooks.Mark()
+		releasedAt := time.Now()
+		hold.Release()
+		if releaseDone := time.Now(); !releaseDone.Add(releaseMargin).Before(second.sendDeadline) {
+			t.Fatalf("the second writer's send gives up %s after the write's start, and its held write was released %s after it, %s or less before, so the write's own answer could miss the give-up and the answer be Envoy's read-back of the record",
+				second.sendDeadline.Sub(second.start).Round(time.Millisecond), releaseDone.Sub(second.start).Round(time.Millisecond), releaseMargin)
+		}
+		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
+		rig.requireFaultedCheck(t, run, check)
+		testwait.Receive(t, "the second writer's answer", done)
+		if second.answeredAt.Before(releasedAt) {
+			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
+		}
+		rig.requireOwnAnswer(t, c, first, second, check)
+	}
+	unheld := func() {
+		published := rig.Hooks.Events(testnats.ClientPublish, testnats.After(started), testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
+		if len(published) == 0 {
+			declined("published")
+			return
+		}
+		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(started), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
+		rig.requireFaultedCheck(t, run, check)
+		rig.requireOwnAnswer(t, c, first, second, check)
 	}
 	switch {
 	case run.Placement == BeforeReads:
@@ -280,18 +348,18 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		started = rig.Hooks.Mark()
 		write(second)
 		close(done)
+		unheld()
 	case c.Shape == AfterLanding:
 		land()
 		startSecond()
 		breakFor()
-		hold.Release()
+		release()
 	default:
 		startSecond()
 		land()
 		breakFor()
-		hold.Release()
+		release()
 	}
-	testwait.Receive(t, "the second writer's answer", done)
 	if wroteNothing && failure != nil {
 		failure.Disarm()
 	}
@@ -299,7 +367,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 
 	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
 	out.WroteNothing = wroteNothing
-	out.FaultedCalls, out.FaultedTheCheck, out.FaultedTheRead = rig.faultedCalls(c, mark, failure)
+	out.FaultedCalls, out.FaultedTheCheck, out.FaultedTheRead = rig.faultedCalls(c, mark, started, second.Name, failure)
 	out.Outage = rig.outage(first, second)
 	rig.clear(t, c)
 	out.Stored = rig.stored(t, c, first.Contender, second.Contender)
@@ -323,9 +391,12 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	return out
 }
 
-// writeWait bounds each contender's write: a write the leader takes and cannot store draws no
-// answer, and nats.go's own wait for an acknowledgement is 5 s.
-const writeWait = 15 * time.Second
+const releaseMargin = 100 * time.Millisecond
+
+const (
+	writeWait          = 15 * time.Second
+	everyCopyWriteWait = bus.RequestTimeout + time.Second
+)
 
 // errTransient is the error the transient fault puts in place of the load of the block.
 var errTransient = errors.New("lastseqfault: the block could not be loaded this once")
@@ -335,9 +406,17 @@ var errTransient = errors.New("lastseqfault: the block could not be loaded this 
 // error as success.
 type entrant struct {
 	*Contender
-	answered bool
-	answer   error
-	planted  bool
+	answered     bool
+	answeredAt   time.Time
+	start        time.Time
+	deadline     time.Time
+	sendDeadline time.Time
+	answer       error
+	planted      bool
+}
+
+func (e *entrant) ranOut() bool {
+	return errors.Is(e.answer, context.DeadlineExceeded) || !e.answeredAt.Before(e.sendDeadline)
 }
 
 // requireLanded fails t unless the first writer's write landed: every run's harm is measured
@@ -353,7 +432,7 @@ func requireLanded(t *testing.T, first *entrant) {
 func answerText(who *entrant) string {
 	switch {
 	case !who.answered:
-		return "no answer"
+		return noAnswer
 	case who.planted:
 		return "success (planted; it was: " + who.answer.Error() + ")"
 	case who.answer != nil:
@@ -388,23 +467,24 @@ func (r *Rig) breakBlock(t *testing.T, c Case, i int) {
 // blockMode is the mode nats-server writes a block's file with (defaultFilePerms).
 const blockMode = 0o600
 
-// faultedCalls are the failed loads of c's subject's block since mark, and whether failure, where
-// one was armed, was taken by the leader's expected-last-subject-sequence check, or by the read of
-// a message get by subject (takenBy).
-func (r *Rig) faultedCalls(c Case, mark int, failure *testnats.Failure) (calls []string, check, read bool) {
+func (r *Rig) faultedCalls(c Case, mark, started int, second string, failure *testnats.Failure) (calls []FaultedCall, check, read bool) {
 	for _, point := range []testnats.Point{testnats.LastSeqCheck, testnats.LastSeqRead} {
-		for _, e := range r.Hooks.Events(point, testnats.After(mark), testnats.Subject(c.Subject)) {
+		for _, e := range r.Hooks.Events(point, testnats.After(mark), testnats.Stream(c.Stream)) {
 			if e.Err == "" {
 				continue
 			}
-			calls = append(calls, fmt.Sprintf("%s on %s (block %d): %s", e.Point, r.serverOf(e.Store), e.Seq, e.Err))
+			client := e.Client
+			if client == "" && e.Point == testnats.LastSeqCheck && e.Subject == c.Subject && e.N > started {
+				client = second
+			}
+			calls = append(calls, FaultedCall{Point: string(e.Point), Server: r.serverOf(e.Store), Block: e.Seq, Subject: e.Subject, Client: client, Error: e.Err})
 		}
 	}
 	if failure == nil {
 		return calls, false, false
 	}
 	e, taken := failure.Taken()
-	check, read = takenBy(taken, e.Point == testnats.LastSeqCheck, e.Point == testnats.LastSeqRead, r.serverOf(e.Store) == r.Cluster.Name(leaderMember))
+	check, read = takenBy(taken, e.Point == testnats.LastSeqCheck, e.Point == testnats.LastSeqRead, r.serverOf(e.Store) == r.Cluster.Name(leaderMember), e.Client == second)
 	return calls, check, read
 }
 
@@ -419,16 +499,32 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 	return observedOrder(events[0].N, events[0].Subject, acked)
 }
 
-// requireLeader fails t unless member 0 still leads stream, as MoveStreamLeader left it: the
-// fault that lands on the leader lands on member 0.
-func (r *Rig) requireLeader(t *testing.T, stream string) {
+func (r *Rig) requireFaultedCheck(t *testing.T, run Trial, check testnats.Event) {
 	t.Helper()
-	info, err := r.Cluster.MemberJetStream(t, firstMember).StreamInfo(stream)
-	if err != nil {
-		t.Fatalf("read %s's leader: %v", stream, err)
+	if run.Variant == FaultedRead {
+		return
 	}
-	if want := r.Cluster.Name(leaderMember); info.Cluster == nil || info.Cluster.Leader != want {
-		t.Fatalf("%s's leader moved off %s before the fault landed: %+v", stream, want, info.Cluster)
+	on := r.serverOf(check.Store)
+	if run.Fault != EveryCopy && on != r.Cluster.Name(leaderMember) {
+		t.Fatalf("the second writer's last-sequence check ran on %s, and the %s fault is on %s alone: %+v", on, run.Fault, r.Cluster.Name(leaderMember), check)
+	}
+	if check.Err == "" {
+		t.Fatalf("the second writer's last-sequence check on %s loaded the block, so it never met the %s fault: %+v", on, run.Fault, check)
+	}
+}
+
+func (r *Rig) requireOwnAnswer(t *testing.T, c Case, first, second *entrant, check testnats.Event) {
+	t.Helper()
+	gaveUp := second.sendDeadline.Sub(second.start).Round(time.Millisecond)
+	if !check.At.Before(second.sendDeadline) {
+		t.Fatalf("the second writer's send gives up %s after the write's start, and its write's last-sequence check ran %s after it, so the fault cannot be shown to have met the write while the send waited: %s",
+			gaveUp, check.At.Sub(second.start).Round(time.Millisecond), answerText(second))
+	}
+	if second.ranOut() && second.answer == nil {
+		if owners := r.leaderRecordOwners(t, c, first.Contender, second.Contender); !slices.Equal(owners, []string{second.Name}) {
+			t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy gives from a read-back of the record; the stream leader's current record of %s is owned by %s, not by that writer alone, so the read-back does not show that writer's own write landed",
+				gaveUp, c.Subject, ownersText(owners))
+		}
 	}
 }
 
@@ -459,9 +555,6 @@ func (r *Rig) outage(contenders ...*entrant) []string {
 	return seen
 }
 
-// clear ends a lasting fault: it makes each broken block readable again, starts again each member
-// that turned JetStream off, and waits for every member to be ready, for c's stream to hold three
-// current copies, and for every member's own store to hold the stream's last write.
 func (r *Rig) clear(t *testing.T, c Case) {
 	t.Helper()
 	r.mu.Lock()
@@ -479,8 +572,34 @@ func (r *Rig) clear(t *testing.T, c Case) {
 		}
 	}
 	r.Cluster.AwaitReady(t)
-	info := testnats.AwaitSettledStream(t, r.Cluster.JetStream(t), c.Stream)
-	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), info.State.LastSeq)
+	last := r.Cluster.AwaitAgreedStreamLeader(t, c.Stream)
+	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), last)
+}
+
+func (r *Rig) leaderRecordOwners(t *testing.T, c Case, contenders ...*Contender) []string {
+	t.Helper()
+	msg, err := r.Cluster.JetStream(t).GetLastMsg(c.Stream, c.Subject)
+	if err != nil {
+		t.Fatalf("read the stream leader's current record of %s: %v", c.Subject, err)
+	}
+	return ownersOf(msg.Data, contenders...)
+}
+
+func ownersOf(data []byte, contenders ...*Contender) []string {
+	var owners []string
+	for _, who := range contenders {
+		if who.Owns(data) {
+			owners = append(owners, who.Name)
+		}
+	}
+	return owners
+}
+
+func ownersText(owners []string) string {
+	if len(owners) == 0 {
+		return "neither"
+	}
+	return strings.Join(owners, "+")
 }
 
 // stored is the copies of c's subject each member's own store holds, each "<seq>:<owners>", the
@@ -500,17 +619,7 @@ func (r *Rig) stored(t *testing.T, c Case, contenders ...*Contender) map[string]
 		}
 		copies := []string{}
 		for _, m := range msgs {
-			var owners []string
-			for _, who := range contenders {
-				if who.Owns(m.Data) {
-					owners = append(owners, who.Name)
-				}
-			}
-			owner := "neither"
-			if len(owners) > 0 {
-				owner = strings.Join(owners, "+")
-			}
-			copies = append(copies, fmt.Sprintf("%d:%s", m.Seq, owner))
+			copies = append(copies, fmt.Sprintf("%d:%s", m.Seq, ownersText(ownersOf(m.Data, contenders...))))
 		}
 		held[srv.Name()] = copies
 	}
@@ -562,9 +671,6 @@ func interpret(out Outcome) string {
 	return strings.Join(harms, "; ") + "; outage: " + strings.Join(out.Outage, "; ")
 }
 
-// The environment that names the report's file and the commit the run is at. Under Bazel, where
-// neither is set, the report goes to the test's outputs directory and the commit is the
-// checkout's HEAD.
 const (
 	reportEnv = "LASTSEQFAULT_REPORT"
 	headEnv   = "LASTSEQFAULT_HEAD"
@@ -582,36 +688,9 @@ func reportPath() string {
 	return ""
 }
 
-var (
-	headOnce sync.Once
-	head     string
-	headErr  error
-)
-
-// reportHead is the commit the run is at: LASTSEQFAULT_HEAD, else, under Bazel, the checkout's
-// HEAD.
-func reportHead(t *testing.T) string {
-	t.Helper()
-	headOnce.Do(func() {
-		head = os.Getenv(headEnv)
-		if head != "" || os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR") == "" {
-			return
-		}
-		var out []byte
-		out, headErr = exec.Command("git", "rev-parse", "HEAD").Output()
-		head = strings.TrimSpace(string(out))
-	})
-	if headErr != nil {
-		t.Fatalf("read the checkout's HEAD for the report: %v", headErr)
-	}
-	return head
-}
-
 // reportMu serializes the appends of one process's runs to the report.
 var reportMu sync.Mutex
 
-// report logs out and appends it as one JSON line to the report's file (reportPath), which then
-// also needs the commit the run is at (reportHead).
 func report(t *testing.T, out Outcome) {
 	t.Helper()
 	line, err := json.Marshal(out)
@@ -623,7 +702,7 @@ func report(t *testing.T, out Outcome) {
 	if path == "" {
 		return
 	}
-	if out.Head == "" {
+	if out.Head == "" && os.Getenv("TEST_SRCDIR") == "" {
 		t.Fatalf("the report %s needs the commit the run is at: set %s", path, headEnv)
 	}
 	reportMu.Lock()

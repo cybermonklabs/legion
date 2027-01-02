@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -20,9 +20,9 @@ import (
 func TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItWhole(t *testing.T) {
 	t.Parallel()
 	const planted = "planted-reconcile-token"
-	failure := errors.New("dispatch: 502 BAD_GATEWAY from https://dispatch.example/api/v1/artifacts/" + reconcileDoc + "?token=" + planted +
+	failure := errors.New("dispatch: 502 BAD_GATEWAY from https://dispatch.example/api/v2/artifacts/" + reconcileDoc + "?token=" + planted +
 		" after \x00 a reset \xff, " + strings.Repeat("the upstream answer goes on. ", 100) + "these are the last words")
-	const cleaned = "dispatch: 502 BAD_GATEWAY from https://dispatch.example/api/v1/artifacts/" + reconcileDoc + " after \uFFFD a reset \uFFFD, "
+	const cleaned = "dispatch: 502 BAD_GATEWAY from https://dispatch.example/api/v2/artifacts/" + reconcileDoc + " after \uFFFD a reset \uFFFD, "
 	question := record.DesignHistoryQuestion{ArtifactID: reconcileDoc, To: 5}
 	for _, tc := range []struct {
 		name   string
@@ -34,7 +34,9 @@ func TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItW
 		{
 			name: "a pair's change set", told: 4, what: "it",
 			fail: func(d *changeSetDispatch) {
-				d.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) { return dispatch.ArtifactChanges{}, failure }
+				d.answer = func(record.VersionPair) (documents.ArtifactChanges, error) {
+					return documents.ArtifactChanges{}, failure
+				}
 			},
 			reason: func(r *newsReconcileRig) (string, bool) {
 				changes, held := r.recorded(reconcilePair)
@@ -56,7 +58,7 @@ func TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItW
 			r.runner.log = slog.New(slog.NewJSONHandler(logs, redact.HandlerOptions(nil)))
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, tc.told)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 			tc.fail(r.client)
 
 			if err := r.reconcile(designChangesAttempts - 1); err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -93,8 +94,12 @@ type relaySocketRigConfig struct {
 	checkContext              func() (context.Context, context.CancelFunc)
 	upgradeWait               time.Duration
 	brokerHTTP                *http.Client
+	movedAfterAdmission       time.Duration
 	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
+	account                   ciphertoken.Account
+	ownerOptions              []bus.ConnectOption
+	ownerClock                clock.Clock
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -103,6 +108,14 @@ func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
 
 func withSocketNATSProxy() relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.proxied = true }
+}
+
+func withOwnerClient(options ...bus.ConnectOption) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerOptions = options }
+}
+
+func withOwnerClock(c clock.Clock) relaySocketRigOption {
+	return func(config *relaySocketRigConfig) { config.ownerClock = c }
 }
 
 func withCheckEvery(every time.Duration) relaySocketRigOption {
@@ -173,6 +186,10 @@ func withBrokerHTTP(client *http.Client) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.brokerHTTP = client }
 }
 
+func withClockMovedAfterAdmission(d time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.movedAfterAdmission = d }
+}
+
 func withExpiryTimer(newTimer func(time.Duration) clock.Timer) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.newExpiryTimer = newTimer }
 }
@@ -187,14 +204,15 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	if err != nil {
 		t.Fatalf("the owner's edge grant: %v", err)
 	}
-	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	owner := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, grant, config.ownerOptions...)
+	owner.relays.clock = config.ownerClock
 	if config.ownerReceiptWait > 0 {
 		owner.relays.receiptWait = config.ownerReceiptWait
 	}
 	if config.ownerAckWait > 0 {
 		owner.relays.delivery.consumers.SetAckWait(config.ownerAckWait)
 	}
-	owner.relays.setOwned(true)
+	owner.relays.setOwned(endlessTerm())
 
 	url := owner.url
 	var proxy *testnats.Proxy
@@ -227,7 +245,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	})
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
-		Account:   listenerBrokerAccount("listener-account-token"),
+		Account:   cmp.Or[ciphertoken.Account](config.account, listenerBrokerAccount("listener-account-token")),
 		Origins:   []string{listenerBrokerOrigin},
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
@@ -288,7 +306,14 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	sockets.now = clock.now
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
-	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	var admitted http.Handler = routes
+	if config.movedAfterAdmission > 0 {
+		admitted = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clock.advance(config.movedAfterAdmission)
+			routes.ServeHTTP(w, r)
+		})
+	}
+	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, admitted))
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}

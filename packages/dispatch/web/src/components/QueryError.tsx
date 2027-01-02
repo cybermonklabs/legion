@@ -1,17 +1,27 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, type Ref, useState } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
-import { pressOfWrite, pressWriteOut, type WritePress } from "./focus-place";
-import { heldPress } from "./held-press";
+import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
+import { pageFailedText } from "../theme/classes";
+import { dangerText, pageQuietText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { useReadPress } from "./held-press";
+import { PagePalette, usePageWords } from "./tooltips";
 
 export interface QueryErrorProps {
   alert?: boolean;
+  callerMovesFocus?: boolean;
+  children?: ReactNode;
+  compact?: boolean;
   error?: unknown;
+  failure?: number | undefined;
   message: string;
-  onRetry?: () => void;
+  onRetry?: (() => unknown) | undefined;
+  refused?: string | undefined;
   retryLabel?: string;
+  retryName?: string;
+  retryRef?: Ref<HTMLButtonElement> | undefined;
   retrying?: boolean;
+  tone?: string;
 }
 
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
@@ -24,33 +34,66 @@ export function AgentListRefilling({ className }: { className?: string }): React
 
 export function QueryError({
   alert = true,
+  callerMovesFocus = false,
+  children,
+  compact = false,
   error,
+  failure,
   message,
   onRetry,
+  refused,
   retryLabel = "Retry",
+  retryName,
+  retryRef,
   retrying = false,
+  tone,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
-  const retryPress = useRef<WritePress>(null);
-  useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
+  const helps = canReadAgain(error);
+  const [helped, setHelped] = useState(helps);
+  if (!retrying && helped !== helps) setHelped(helps);
+  const offersRetry = onRetry !== undefined && helped;
+  const readPress = useReadPress(retrying, () => onRetry?.());
+  const words = usePageWords();
+  const onPage = words !== null;
+  const role = refilling || !alert ? undefined : "alert";
+  const quiet = onPage ? pageQuietText : textSecondaryOnSurface;
+  const ink = refilling ? quiet : (tone ?? (onPage ? pageFailedText : dangerText));
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
-      role={refilling || !alert ? undefined : "alert"}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${onPage ? "" : ink}`}
+      role={onPage ? undefined : role}
     >
-      {}
-      {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
-      {onRetry === undefined ? null : (
-        <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...heldPress(retrying, () => {
-            retryPress.current = pressOfWrite();
-            onRetry();
-          })}
-          type="button"
+      {refilling ? (
+        <AgentListRefilling className={onPage ? ink : undefined} />
+      ) : (
+        <p
+          className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""} ${onPage ? ink : ""}`}
+          key={failure}
+          role={onPage ? role : undefined}
         >
-          {retryLabel}
-        </button>
+          {message}
+        </p>
+      )}
+      {!offersRetry && children == null ? null : (
+        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
+          {offersRetry ? (
+            <PagePalette>
+              <Button
+                {...words?.pageChrome}
+                aria-label={retryName}
+                onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
+                pending={retrying}
+                ref={retryRef}
+                refused={refused}
+                variant="link"
+              >
+                {retryLabel}
+              </Button>
+            </PagePalette>
+          ) : null}
+          {children}
+        </span>
       )}
     </div>
   );

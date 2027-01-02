@@ -1,6 +1,45 @@
 ---
 title: Envoy
 parent: legion
-depends_on: {contracts: build, broker-client: build, claude-envoy-bridge: build, clock: build, daemon: runtime, daemon-api: runtime, daemon-identity: runtime, daemon-workflow: runtime, design: build, dispatch-agent-conversations: build, dispatch-api: runtime, dispatch-app: build, dispatch-auth: runtime, dispatch-broadcast: build, dispatch-delivery: build, dispatch-graph: build, dispatch-lib: build, dispatch-model: runtime, dispatch-platform: build, dispatch-pmdoc: build, dispatch-store: runtime, dispatch-telemetry: build, dispatch-web: build, envoy-ci-evidence: build, envoy-client: build, envoy-infra: build, envoy-listener: build, pgmigrate: build, pi-envoy: build, pi-legion: build, pi-shared: build, proof-editor: build, release-engineering: build, weborigin: build}
+depends_on:
+  broker-client: build
+  claude-envoy-bridge: runtime
+  clock: build
+  contracts: build
+  daemon: build
+  daemon-api: runtime
+  daemon-identity: runtime
+  design: runtime
+  dispatch-api: runtime
+  dispatch-app: runtime
+  dispatch-auth: runtime
+  dispatch-broadcast: build
+  dispatch-delivery: build
+  dispatch-events: runtime
+  dispatch-github: build
+  dispatch-graph: build
+  dispatch-lib: build
+  dispatch-loadtest: runtime
+  dispatch-model: runtime
+  dispatch-platform: build
+  dispatch-store: runtime
+  dispatch-telemetry: build
+  dispatch-web: runtime
+  envoy-ci-evidence: build
+  envoy-client: runtime
+  envoy-eventline: build
+  envoy-fanout: build
+  envoy-infra: runtime
+  envoy-intake: build
+  envoy-listener: build
+  envoy-read-service: build
+  envoy-role-service: build
+  pgmigrate: build
+  pi-envoy: runtime
+  pi-legion: runtime
+  proof-editor: runtime
+  release-engineering: runtime
+  test-fixtures: build
+  weborigin: build
 paths: [packages/envoy]
 ---

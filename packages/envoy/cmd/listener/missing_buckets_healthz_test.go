@@ -23,10 +23,11 @@ import (
 )
 
 func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
-	t.Parallel()
 	client := setupTestNATS(t)
-	const consumer = "listener-healthz-missing-bucket"
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-missing-bucket", "pod-a",
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	subscribeRoleLane(t, client)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
@@ -47,7 +48,7 @@ func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	}
 	missing := &missingBuckets{}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, missing), consumer: consumer})
+	state.Store(&listenerDeps{client: client, roleLane: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, missing), receiver: rig.receiver})
 	handler := healthzHandler(&state, missing, nil, nil)
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
@@ -65,7 +66,7 @@ func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 		t.Fatalf("/healthz with the session bucket missing and every other check passing = %d %v, want 200 degraded naming %s", code, body, bus.SessionBucket)
 	}
 
-	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+	if err := client.JS().DeleteConsumer(bus.Stream, rig.consumer); err != nil {
 		t.Fatalf("delete the durable consumer: %v", err)
 	}
 	if code, body := get(); code != http.StatusServiceUnavailable || !strings.Contains(body["error"].(string), "durable consumer") {
@@ -79,12 +80,21 @@ func (pingStreamGone) WatchErr() error { return nil }
 func (pingStreamGone) Ping() error     { return natsgo.ErrStreamNotFound }
 
 func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
-	t.Parallel()
 	client := setupTestNATS(t)
-	const consumer = "listener-healthz-names-the-missing-bucket"
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err := bustest.Provision(client.Conn, 1); err != nil {
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-names-the-missing-bucket", "pod-a",
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	subscribeRoleLane(t, client)
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatalf("wait for the session copy: %v", err)
 	}
 	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 		t.Fatalf("delete the role bucket: %v", err)
@@ -94,7 +104,7 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	}
 	missing := &missingBuckets{}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, consumer: consumer, caches: []listenerCache{
+	state.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, sessions: sessions, caches: []listenerCache{
 		{name: "interest", cache: pingStreamGone{}, buckets: []string{bus.InterestBucket, bus.RoleClaimBucket}, missing: missing},
 	}})
 	recorder := httptest.NewRecorder()
@@ -120,12 +130,21 @@ func (c watchEnded) WatchErr() error { return c.err }
 func (c watchEnded) Ping() error     { return c.err }
 
 func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T) {
-	t.Parallel()
 	client := setupTestNATS(t)
-	const consumer = "listener-healthz-watcher-ended"
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err := bustest.Provision(client.Conn, 1); err != nil {
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-watcher-ended", "pod-a",
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	subscribeRoleLane(t, client)
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatalf("wait for the session copy: %v", err)
 	}
 	if err := client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
@@ -134,7 +153,7 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 	answer := func(bucket string) (int, string, []string) {
 		missing := &missingBuckets{}
 		var state atomic.Pointer[listenerDeps]
-		state.Store(&listenerDeps{client: client, consumer: consumer, caches: []listenerCache{
+		state.Store(&listenerDeps{client: client, roleLane: client, receiver: rig.receiver, sessions: sessions, caches: []listenerCache{
 			{name: "session", cache: watchEnded{err: ended}, buckets: []string{bucket}, missing: missing},
 		}})
 		recorder := httptest.NewRecorder()

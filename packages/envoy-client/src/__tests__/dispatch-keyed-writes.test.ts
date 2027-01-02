@@ -17,8 +17,16 @@ import {
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
-import { routeAnswer } from "../../test/route-answers";
+import {
+  answersOf,
+  milestonePatchBody,
+  readsKey,
+  routeAnswer,
+  routeOf,
+} from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
+import { WRITE_ROUTES } from "../dispatch-commands/api";
+import { askOnceWithin, DRY_RUN_DEADLINE_MS } from "../dispatch-commands/context";
 import {
   AirlockTunnelRefusedError,
   DISPATCH_ANSWER_LOST,
@@ -34,6 +42,7 @@ import {
   DispatchWriteUnsettledError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
+import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
 const reset = () =>
   Object.assign(new TypeError("The socket connection was closed"), { code: "ECONNRESET" });
@@ -93,7 +102,7 @@ type Answer =
   | ((signal: AbortSignal | null | undefined) => Response | Promise<Response>)
   | Error;
 
-const RECEIVED_PATH = /^\/api\/v1\/request-keys\/([^/]+)\/received$/;
+const RECEIVED_PATH = /^\/api\/v2\/request-keys\/([^/]+)\/received$/;
 
 interface Asked {
   readonly key: string;
@@ -177,7 +186,7 @@ const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comm
   issue_key: "DSP-1",
   body: "Shipped.",
 });
-const uploaded = routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+const uploaded = routeAnswer("POST /api/v2/issues/{key}/artifacts", {
   artifact: { id: "artifact-1" },
 });
 
@@ -204,16 +213,21 @@ afterEach(() => {
 describe("DispatchClient's unkeyed read-only POST", () => {
   const input = { returned: ["DSP-1"], starting: [] };
 
-  async function rankFailure(answer: Answer, signal?: AbortSignal): Promise<Error> {
-    const { fetchImpl, sent } = scripted([answer]);
+  async function rankFailure(
+    answer: Answer,
+    signal?: AbortSignal,
+    ...repeated: Answer[]
+  ): Promise<Error> {
+    const answers = [answer, ...repeated];
+    const { fetchImpl, sent } = scripted(answers);
     const { retry, pauses } = pacing();
     const error = await failure(client(fetchImpl, retry, signal).deliveryRank("DSP", input));
 
-    expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual([
-      "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank",
-    ]);
-    expect(sent.map((request) => request.body)).toEqual([JSON.stringify(input)]);
-    expect(sent[0]?.headers).not.toHaveProperty("Idempotency-Key");
+    expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual(
+      answers.map(() => "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank")
+    );
+    expect(sent.map((request) => request.body)).toEqual(answers.map(() => JSON.stringify(input)));
+    for (const request of sent) expect(request.headers).not.toHaveProperty("Idempotency-Key");
     expect(pauses).toEqual([]);
     expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error.message).not.toMatch(/write|committed|check whether|taken effect/i);
@@ -239,8 +253,8 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     });
   });
 
-  test("a transport reset stays the read's unreachable error", async () => {
-    const error = await rankFailure(reset());
+  test("a transport reset of both requests stays the read's unreachable error", async () => {
+    const error = await rankFailure(reset(), undefined, reset());
     expect(error).toBeInstanceOf(DispatchUnreachableError);
   });
 
@@ -277,19 +291,21 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     expect(error).toBe(reason);
   });
 
-  test.each([200, 408, 503])("an interrupted %d body stays a read failure", async (status) => {
+  test.each([200, 408, 503])("two interrupted %d bodies stay a read failure", async (status) => {
+    const interrupted = (reason: Error) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode('{"project":"DSP",'));
+          },
+          pull(stream) {
+            stream.error(reason);
+          },
+        }),
+        { status, headers: { "Content-Type": "application/json" } }
+      );
     const reason = reset();
-    const body = new ReadableStream<Uint8Array>({
-      start(stream) {
-        stream.enqueue(new TextEncoder().encode('{"project":"DSP",'));
-      },
-      pull(stream) {
-        stream.error(reason);
-      },
-    });
-    const error = await rankFailure(
-      new Response(body, { status, headers: { "Content-Type": "application/json" } })
-    );
+    const error = await rankFailure(interrupted(reset()), undefined, interrupted(reason));
     expect(error).toBe(reason);
   });
 
@@ -312,19 +328,28 @@ describe("DispatchClient's unkeyed read-only POST", () => {
 });
 
 describe("DispatchClient's writes", () => {
-  test("send one Idempotency-Key per write call and none on a read, PUT or DELETE", async () => {
+  test("send one Idempotency-Key per write call and none on a read or a PUT or DELETE to /api/v1", async () => {
+    const patchIssue = "PATCH /api/v2/issues/{key}";
+    const [milestoneAnswer] = answersOf(patchIssue, "IssueMilestoneAnswer");
+    if (milestoneAnswer === undefined)
+      throw new Error(`${patchIssue} declares no milestone answer`);
+    expect(readsKey(patchIssue)).toBe(true);
+    const milestoneId = "first-eval";
+    const milestoneFields = { name: "First evaluation" };
     const { fetchImpl, sent } = scripted([
       json(posted),
       json(posted),
-      json(routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", status: "testing" })),
+      json(routeAnswer(patchIssue, { key: "DSP-1", status: "testing" })),
+      json(milestonePatchBody(milestoneAnswer, "least", "DSP-1", milestoneId, milestoneFields)),
+      json(milestonePatchBody(milestoneAnswer, "least", "DSP-1", milestoneId, null)),
       json(
-        routeAnswer("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", {
-          project: "DSP",
-          repo: "acme/infra",
+        routeAnswer("POST /api/v2/projects/{key}/architecture-syncs", {
+          items: [],
+          total: 0,
         })
       ),
       json(
-        routeAnswer("POST /api/v1/issues/{key}/handoffs/{phase}", {
+        routeAnswer("POST /api/v2/issues/{key}/handoffs", {
           issue_key: "DSP-1",
           phase: "implement",
         })
@@ -336,16 +361,20 @@ describe("DispatchClient's writes", () => {
     await dispatch.comment("DSP-1", comment);
     await dispatch.comment("DSP-1", comment);
     await dispatch.updateIssue("DSP-1", { status: "testing", actor });
-    await dispatch.syncArchitectureSource("DSP", "acme/infra");
+    await dispatch.putMilestone("DSP-1", milestoneId, { ...milestoneFields, actor });
+    await dispatch.removeMilestone("DSP-1", milestoneId, { actor });
+    await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
-    await dispatch.getIssue("DSP-1");
-    await dispatch.followAsk("ask-1", "session-1", actor);
-    await dispatch.unfollowAsk("ask-1", "session-1", actor);
+    await dispatch.getIssue("DSP-1", []);
+    await dispatch.followCommentThread("comment-1", "session-1", actor);
+    await dispatch.unfollowCommentThread("comment-1", "session-1", actor);
 
     const keys = sent.map((request): string | undefined => request.headers["Idempotency-Key"]);
     expect(sent.map((request) => request.method)).toEqual([
       "POST",
       "POST",
+      "PATCH",
+      "PATCH",
       "PATCH",
       "POST",
       "POST",
@@ -353,17 +382,133 @@ describe("DispatchClient's writes", () => {
       "PUT",
       "DELETE",
     ]);
-    for (const key of keys.slice(0, 5)) expect(key).toMatch(IDEMPOTENCY_KEY_PATTERN);
-    expect(new Set(keys.slice(0, 5)).size).toBe(5);
-    expect(keys.slice(5)).toEqual([undefined, undefined, undefined]);
+    const sentMilestones = sent.slice(3, 5).map(({ url, body }) => ({
+      url,
+      body: JSON.parse(String(body)),
+    }));
+    expect(sentMilestones).toEqual(
+      [milestoneFields, null].map((fields) => ({
+        url: "http://dispatch.test/api/v2/issues/DSP-1",
+        body: { actor, milestones: { [milestoneId]: fields } },
+      }))
+    );
+    for (const key of keys.slice(0, 7)) expect(key).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(new Set(keys.slice(0, 7)).size).toBe(7);
+    expect(keys.slice(7)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("send a key of its call with each PUT and DELETE to /api/v2 whose route reads one, and none with another", async () => {
+    const calls: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
+      ...CALLS,
+      sendRoute: (dispatch) =>
+        Promise.allSettled(
+          WRITE_ROUTES.map(({ method, pattern }) =>
+            dispatch.sendRoute(method, pattern.replaceAll(/\{[^}]+\}/g, "a"), "{}")
+          )
+        ),
+    };
+    expect(clientMethodNames().sort()).toEqual(Object.keys(calls).sort());
+    const changes: { by: string; key: string | null; route: string | undefined }[] = [];
+    for (const [by, call] of Object.entries(calls)) {
+      const recording = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        const { method = "GET" } = init ?? {};
+        if ((method === "PUT" || method === "DELETE") && pathname.startsWith("/api/v2/")) {
+          const key = new Headers(init?.headers).get("Idempotency-Key");
+          changes.push({ by, key, route: routeOf(method, pathname) });
+        }
+        return json({});
+      }) as typeof fetch;
+      await call(client(recording, pacing().retry)).catch(() => undefined);
+    }
+
+    expect(
+      changes.filter(
+        ({ key, route }) => (key !== null) !== (route === undefined || readsKey(route))
+      )
+    ).toEqual([]);
+    expect(changes.filter(({ route }) => route === undefined)).toEqual([]);
+    const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
+    expect(new Set(keys).size).toBe(keys.length);
+    expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
+      "acceptCommentDelivery",
+      "answerAsk",
+      "claimIssue",
+      "deleteArtifact",
+      "deleteMessage",
+      "followAsk",
+      "releaseIssueClaim",
+      "reportUnsubscribeRequest",
+      "reportWorkflowRun",
+      "resolveAsk",
+      "retractResult",
+      "sendRoute",
+      "unfollowAsk",
+      "writePersonWait",
+    ]);
+    expect(changes.filter(({ key }) => key === null)).toEqual(
+      [
+        "PUT /api/v2/projects/{key}/legion/daemon",
+        "DELETE /api/v2/projects/{key}/legion/daemon",
+      ].map((route) => ({ by: "sendRoute", key: null, route }))
+    );
+  });
+
+  test("ask again for a person's wait under its key when the first answer is lost", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const wait = {
+      ask_id: "00000000-0000-4000-8000-000000000002",
+      ask_revision: 8,
+      deadline: "2026-12-31T12:00:00Z",
+    };
+    const stored = { ...wait, declared: { event_id: 4 }, id };
+    const { fetchImpl, sent } = scripted([reset(), json(stored), json(stored)]);
+    const dispatch = client(fetchImpl, pacing().retry);
+
+    expect(await dispatch.writePersonWait("DSP-1", id, wait)).toEqual(stored as never);
+    await dispatch.writePersonWait("DSP-1", id, wait);
+
+    const [first, repeat, next] = sent.map(({ headers }) => headers["Idempotency-Key"]);
+    expect(first).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(repeat).toBe(first as string);
+    expect(next).not.toBe(first as string);
+  });
+
+  test("ask again for the report of an unsubscribe under its key when the first answer is lost, and take a 204", async () => {
+    const { fetchImpl, sent } = scripted([reset(), new Response(null, { status: 204 })], {
+      judged: beforeTheLayer,
+    });
+
+    await client(fetchImpl, pacing().retry).reportUnsubscribeRequest("session-1", "dispatch-7");
+
+    const [first, repeat] = sent.map(({ headers }) => headers["Idempotency-Key"]);
+    expect(first).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(repeat).toBe(first as string);
+  });
+
+  test("a stopped caller ends a person's wait", async () => {
+    const stop = new AbortController();
+    const { fetchImpl, sent } = scripted([
+      () => {
+        stop.abort(new Error("the session restarts"));
+        return Promise.reject(reset());
+      },
+    ]);
+    const input = { answer_event_id: 12, disposition: "received" as const };
+
+    await expect(
+      client(fetchImpl, pacing().retry).writePersonWait("DSP-1", "wait-1", input, stop.signal)
+    ).rejects.toThrow();
+
+    expect(sent).toHaveLength(1);
   });
 
   test("send a caller's own key on every attempt of its write, and mint one only where it gives none", async () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
-      json(routeAnswer("POST /api/v1/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
-      json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 })),
+      json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
+      json(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
     const dispatch = client(fetchImpl, pacing().retry);
@@ -1019,20 +1164,20 @@ describe("DispatchClient's writes", () => {
     for (const [call, url, answer, result] of [
       [
         (dispatch: DispatchClient) => dispatch.markdownRoundTrip("# Notes\n", false),
-        "http://dispatch.test/api/v1/markdown/round-trip",
+        "http://dispatch.test/api/v2/markdown-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],
       [
         (dispatch: DispatchClient) =>
           dispatch.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
-        "http://dispatch.test/api/v1/markdown/file-round-trip",
+        "http://dispatch.test/api/v2/markdown-file-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],
       [
         (dispatch: DispatchClient) => dispatch.related("DSP", { title: "Retry webhooks" }),
-        "http://dispatch.test/api/v1/projects/DSP/related",
+        "http://dispatch.test/api/v2/projects/DSP/related-searches?include=other_projects",
         checked,
         checked,
       ],
@@ -1041,11 +1186,10 @@ describe("DispatchClient's writes", () => {
           dispatch.dryRunResult("DSP-1", {
             actor,
             check: "k1",
-            role: "implementer",
             verdict: "pass",
             commit: "1111111111111111111111111111111111111111",
           }),
-        "http://dispatch.test/api/v1/issues/DSP-1/results/dry-run",
+        "http://dispatch.test/api/v2/issues/DSP-1/results/dry-run",
         dryRun,
         dryRun,
       ],
@@ -1209,8 +1353,14 @@ describe("DispatchClient's writes", () => {
 
   test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
     const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
-      failure(client(fetchImpl, pacing().retry, signal).followAsk("ask-1", "session-1", actor));
-    const put = "PUT http://dispatch.test/api/v1/asks/ask-1/followers/session-1";
+      failure(
+        client(fetchImpl, pacing().retry, signal).followCommentThread(
+          "comment-1",
+          "session-1",
+          actor
+        )
+      );
+    const put = "PUT http://dispatch.test/api/v1/comments/comment-1/followers/session-1";
 
     const dropped = scripted([new TypeError("fetch failed")]);
     const transport = await follow(dropped.fetchImpl);
@@ -1274,9 +1424,8 @@ describe("DispatchClient's writes", () => {
     ]);
     expect((await follow(cancelled.fetchImpl, controller.signal)).name).toBe("AbortError");
 
-    const read = await failure(
-      client(scripted([new TypeError("fetch failed")]).fetchImpl, pacing().retry).getAsk("ask-1")
-    );
+    const unread = scripted([new TypeError("fetch failed"), new TypeError("fetch failed")]);
+    const read = await failure(client(unread.fetchImpl, pacing().retry).getAsk("ask-1"));
     expect(read).toBeInstanceOf(DispatchUnreachableError);
   });
 
@@ -1942,7 +2091,7 @@ describe("DispatchClient's writes", () => {
       }).comment("DSP-1", comment)
     ).resolves.toEqual(posted);
 
-    expect(sent.map((request) => request.headers.Authorization)).toEqual([
+    expect(sent.map((request) => request.headers["Authorization"])).toEqual([
       "DPoP person-a-token",
       "DPoP person-b-token",
     ]);
@@ -1965,7 +2114,7 @@ describe("DispatchClient's writes", () => {
       }).comment("DSP-1", comment)
     ).resolves.toEqual(posted);
 
-    expect(sent.map((request) => request.headers.Authorization)).toEqual([
+    expect(sent.map((request) => request.headers["Authorization"])).toEqual([
       "DPoP person-a-token",
       "DPoP person-b-token",
       "DPoP person-b-token",
@@ -2122,11 +2271,154 @@ describe("DispatchClient's writes", () => {
   });
 });
 
+describe("DispatchClient's writes to an issue another write holds", () => {
+  const nothingStored = "another write holds this issue, and nothing of this one was stored";
+  const BUSY = "EDIT_QUEUE_FULL";
+  const START_BOUND_MS = 48_000;
+
+  function heldIssue(options: {
+    readonly heldMs: number;
+    readonly waitMs: number;
+    readonly codes?: readonly string[];
+    readonly readMs?: number;
+  }) {
+    const { heldMs, waitMs, codes = [], readMs = 0 } = options;
+    const { retry, pauses, advance, clock } = pacing();
+    const startedAt: number[] = [];
+    const keys: (string | null)[] = [];
+    const stored: (string | null)[] = [];
+    const answer = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      if ((init?.method ?? "GET") === "GET") {
+        advance(readMs);
+        return json({ key: "DSP-1" });
+      }
+      const key = new Headers(init?.headers).get("Idempotency-Key");
+      const attempt = startedAt.push(clock()) - 1;
+      keys.push(key);
+      const freeAfterMs = Math.max(0, heldMs - clock());
+      if (freeAfterMs <= waitMs) {
+        advance(freeAfterMs);
+        stored.push(key);
+        return json(String(input).endsWith("/artifacts") ? uploaded : posted, 201);
+      }
+      advance(waitMs);
+      const code = codes[Math.min(attempt, codes.length - 1)] ?? BUSY;
+      return refusal(code === BUSY ? 429 : 503, code, nothingStored, {
+        "Retry-After": String((attempt % 3) + 1),
+      });
+    };
+    const dispatch = client(keyedLayer(answer) as typeof fetch, retry);
+    return { dispatch, pauses, clock, startedAt, keys, stored };
+  }
+
+  function expectRefused(error: Error): void {
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({ code: BUSY, status: 429, message: nothingStored });
+    expect(writeOutcomeUnknown(error)).toBe(false);
+  }
+
+  test("a write that waits 10 s an attempt is stored once when a hold of 45 s ends", async () => {
+    const { dispatch, clock, startedAt, keys, stored } = heldIssue({
+      heldMs: 45_000,
+      waitMs: 10_000,
+    });
+
+    await expect(dispatch.comment("DSP-1", comment)).resolves.toEqual(posted);
+
+    expect(startedAt).toEqual([0, 11_000, 23_000, 37_000]);
+    expect(clock()).toBe(45_000);
+    expect(keys[0]).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(new Set(keys).size).toBe(1);
+    expect(stored).toEqual([keys[0] as string]);
+  });
+
+  test.each([
+    { answered: "after 10 s", waitMs: 10_000, readMs: 0, starts: [0, 11, 23, 37] },
+    { answered: "at once", waitMs: 0, readMs: 0, starts: [0, 1, 3, 7, 15, 23, 31, 39, 47] },
+    { answered: "after 10 s", waitMs: 10_000, readMs: 20_000, starts: [20, 31, 43] },
+    { answered: "at once", waitMs: 0, readMs: 20_000, starts: [20, 21, 23, 27, 35, 43] },
+  ])(
+    "a hold that never ends, refused $answered, after $readMs ms of an earlier request, ends as a refusal",
+    async ({ waitMs, readMs, starts }) => {
+      const { dispatch, clock, startedAt, keys, stored } = heldIssue({
+        heldMs: Number.POSITIVE_INFINITY,
+        waitMs,
+        readMs,
+      });
+      if (readMs > 0) await dispatch.getIssue("DSP-1", []);
+
+      const error = await failure(dispatch.comment("DSP-1", comment));
+
+      expect(startedAt).toEqual(starts.map((seconds) => seconds * 1_000));
+      expect(startedAt.at(-1)).toBeLessThanOrEqual(START_BOUND_MS);
+      expect(clock()).toBeLessThan(DISPATCH_TOOL_DEADLINE_MS);
+      expect(new Set(keys).size).toBe(1);
+      expect(stored).toEqual([]);
+      expectRefused(error);
+    }
+  );
+
+  test("an upload of a megabyte is sent past its fifth attempt too", async () => {
+    const { dispatch, startedAt, keys, stored } = heldIssue({ heldMs: 45_000, waitMs: 0 });
+
+    await expect(
+      dispatch.artifact("DSP-1", {
+        name: "build.tar",
+        file: new Blob([new Uint8Array(1 << 20)]),
+        actor,
+      })
+    ).resolves.toMatchObject(uploaded);
+
+    expect(startedAt).toEqual([0, 1, 3, 7, 15, 23, 31, 39, 47].map((seconds) => seconds * 1_000));
+    expect(new Set(keys).size).toBe(1);
+    expect(stored).toHaveLength(1);
+  });
+
+  test.each([
+    { first: "DATABASE_BUSY", waitMs: 0, pauses: [1_000, 2_000, 4_000, 8_000] },
+    { first: BUSY, waitMs: 0, pauses: [1_000, 2_000, 4_000, 8_000] },
+    { first: "DATABASE_BUSY", waitMs: 10_000, pauses: [1_000, 2_000] },
+    { first: BUSY, waitMs: 10_000, pauses: [1_000, 2_000] },
+  ])(
+    "DATABASE_BUSY after a first $first, each answered in $waitMs ms, keeps the listed pauses and the 30 s bound",
+    async ({ first, waitMs, pauses: listed }) => {
+      const { dispatch, pauses, startedAt } = heldIssue({
+        heldMs: Number.POSITIVE_INFINITY,
+        waitMs,
+        codes: [first, "DATABASE_BUSY"],
+      });
+
+      const error = await failure(dispatch.comment("DSP-1", comment));
+
+      expect(pauses).toEqual([...listed]);
+      expect(startedAt.at(-1)).toBeLessThanOrEqual(30_000);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ last: { code: "DATABASE_BUSY", status: 503 } });
+    }
+  );
+
+  test("a dry run's one ask is not repeated", async () => {
+    const { fetchImpl, sent } = scripted([refusal(429, BUSY, nothingStored)]);
+
+    const error = await failure(
+      new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        askOnceWithin(DRY_RUN_DEADLINE_MS)
+      ).comment("DSP-1", comment)
+    );
+
+    expect(sent).toHaveLength(1);
+    expectRefused(error);
+  });
+});
+
 describe("a DispatchClient write as one call", () => {
   const result = { commit: "0".repeat(40), check: "p-1", verdict: "pass" } as const;
   const noRoute = () =>
-    refusal(404, "NOT_FOUND", "no route for POST /api/v1/projects/ACME/results", {
-      hint: "GET /api/v1 lists every route",
+    refusal(404, "NO_ROUTE", "no route for POST /api/v2/projects/ACME/spec-check-results", {
+      hint: "GET /api/v2 lists every route",
     });
   const keysOf = (sent: readonly Sent[]) =>
     new Set(sent.map((request) => request.headers["Idempotency-Key"]));
@@ -2499,7 +2791,8 @@ function heldSilenceCuts(): HeldCuts {
 function bufferedDispatch(options: {
   readonly readMs: number;
   readonly stopAt?: number;
-  readonly ask: "report" | "404" | "fail" | "hang";
+  readonly ask: "report" | "duplicate" | "404" | "fail" | "hang";
+  readonly receiptContentType?: string | null;
 }) {
   interface Attempt {
     readonly key: string | undefined;
@@ -2527,13 +2820,24 @@ function bufferedDispatch(options: {
       const key = decodeURIComponent(ask[1] ?? "");
       const newest = attempts.filter((attempt) => attempt.key === key).at(-1);
       const reading =
-        options.ask === "report" && newest?.answeredAt === undefined ? newest : undefined;
+        (options.ask === "report" || options.ask === "duplicate") &&
+        newest?.answeredAt === undefined
+          ? newest
+          : undefined;
       const received = reading === undefined ? undefined : read(reading);
       asked.push({ key, headers, at: performance.now(), signal: init?.signal, received });
       if (options.ask === "fail") throw new TypeError("fetch failed");
       if (options.ask === "hang") return hang(init?.signal);
       if (reading === undefined) return refusal(404, "KEY_NOT_RECEIVING", "not receiving");
-      return json({ received, length: reading.length });
+      const body =
+        options.ask === "duplicate"
+          ? `{"received":0,"received":${received},"length":${reading.length}}`
+          : JSON.stringify({ received, length: reading.length });
+      const contentType =
+        options.receiptContentType === undefined ? "application/json" : options.receiptContentType;
+      return new Response(new TextEncoder().encode(body), {
+        headers: contentType === null ? {} : { "Content-Type": contentType },
+      });
     }
     const length = (await new Response(init?.body).arrayBuffer()).byteLength;
     const started = performance.now();
@@ -2595,23 +2899,30 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
     return outcome?.value;
   };
 
-  test("an upload whose bytes wait in the connection's buffers lands in one attempt while Dispatch reports more of it read", async () => {
-    const dispatch = bufferedDispatch({ readMs: 5_250, ask: "report" });
+  test.each([
+    ["application/json", "application/json"],
+    ["no Content-Type", null],
+    ["text/plain", "text/plain"],
+  ] as const)(
+    "an upload whose bytes wait in the connection's buffers lands in one attempt with increasing %s receipts",
+    async (_label, receiptContentType) => {
+      const dispatch = bufferedDispatch({ readMs: 5_250, ask: "report", receiptContentType });
 
-    expect(await send(dispatch.fetchImpl)).toEqual(uploaded);
+      expect(await send(dispatch.fetchImpl)).toEqual(uploaded);
 
-    expect(dispatch.attempts).toHaveLength(1);
-    const [attempt] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
-    expect(attempt.cutAt).toBeUndefined();
-    expect(attempt.answeredAt).toBeGreaterThanOrEqual(attempt.lastByteAt);
-    expect(dispatch.asked.length).toBeGreaterThan(1);
-    for (const ask of dispatch.asked) {
-      expect(ask.key).toBe(attempt.key as string);
-      expect(ask.headers.Authorization).toBe("Bearer secret");
-      expect(ask.signal?.aborted).toBe(true);
-      expect(ask.at).toBeLessThanOrEqual(attempt.answeredAt as number);
+      expect(dispatch.attempts).toHaveLength(1);
+      const [attempt] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
+      expect(attempt.cutAt).toBeUndefined();
+      expect(attempt.answeredAt).toBeGreaterThanOrEqual(attempt.lastByteAt);
+      expect(dispatch.asked.length).toBeGreaterThan(1);
+      for (const ask of dispatch.asked) {
+        expect(ask.key).toBe(attempt.key as string);
+        expect(ask.headers["Authorization"]).toBe("Bearer secret");
+        expect(ask.signal?.aborted).toBe(true);
+        expect(ask.at).toBeLessThanOrEqual(attempt.answeredAt as number);
+      }
     }
-  });
+  );
 
   test("an upload whose bytes stop reaching Dispatch is cut off a bound after the ask before its last increase and sent again under its key", async () => {
     const dispatch = bufferedDispatch({ readMs: 5_250, stopAt: 1 << 20, ask: "report" });
@@ -2637,16 +2948,24 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
     expect(new Set(dispatch.attempts.map((attempt) => attempt.key)).size).toBe(1);
   });
 
-  for (const [ask, how] of [
+  for (const [ask, how, receiptContentType] of [
     ["404", "answered 404"],
+    ["duplicate", "answered with a repeated count in application/json", "application/json"],
+    ["duplicate", "answered with a repeated count and no Content-Type", null],
+    ["duplicate", "answered with a repeated count in text/plain", "text/plain"],
     ["fail", "failed in transport"],
     ["hang", "never answered"],
   ] as const) {
     test(`an upload whose ask is ${how} is cut off with no count from Dispatch`, async () => {
-      const dispatch = bufferedDispatch({ readMs: 60_000, ask });
+      const dispatch = bufferedDispatch({
+        readMs: ask === "duplicate" ? 5_250 : 60_000,
+        ask,
+        receiptContentType,
+      });
 
       const error = await send(dispatch.fetchImpl);
 
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       expect((error as Error).message).toContain(`made no progress for ${silenceMs / 1_000} s`);
       const [first] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
       expect((first.cutAt as number) - first.started).toBeGreaterThanOrEqual(silenceMs);
@@ -2758,4 +3077,44 @@ describe("DispatchClient's uploads on a real connection", () => {
     expect(first.key).toMatch(IDEMPOTENCY_KEY_PATTERN);
     expect(landed.key).toBe(first.key as string);
   });
+});
+
+describe("DispatchClient's upload silence on a clock whose reading has a fraction", () => {
+  const silenceMs = 20_000;
+  test.each([25344.94959094047, 25206.478327955305])(
+    "an upload's progress at clock reading %p, which plus the bound is no exact sum, re-arms the whole bound",
+    async (reading) => {
+      const stop = new AbortController();
+      const silence = heldSilenceCuts();
+      const took = Promise.withResolvers<void>();
+      const fetchImpl = (async (_input: RequestInfo | URL, init: RequestInit) => {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (let chunk = 0; chunk < 4; chunk++) await reader.read();
+        took.resolve();
+        return hang(init.signal);
+      }) as typeof fetch;
+      const sending = client(
+        fetchImpl,
+        { ...DISPATCH_WRITE_RETRY, silenceMs, armSilence: silence.armSilence, now: () => reading },
+        stop.signal
+      )
+        .artifact("DSP-1", { name: "build.tar", file: new Blob([new Uint8Array(2 << 20)]), actor })
+        .then(
+          () => undefined,
+          () => undefined
+        );
+      try {
+        await settled("the stand-in to read the upload's first chunks", took.promise);
+
+        const standing = silence.cuts.filter((cut) => !cut.disarmed);
+        expect({
+          standing: standing.map((cut) => cut.ms),
+          renewed: standing[0] !== silence.cuts[0],
+        }).toEqual({ standing: [silenceMs], renewed: true });
+      } finally {
+        stop.abort();
+        await settled("the upload to end once stopped", sending);
+      }
+    }
+  );
 });

@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -193,7 +195,7 @@ func mustOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, now
 
 func enqueueOutbox(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(context.Background(), tx, row) }); err != nil {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(ctx, tx, row) }); err != nil {
 		t.Fatalf("enqueue outbox row: %v", err)
 	}
 }
@@ -253,12 +255,6 @@ func (d *blockingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) 
 	}
 	return dispatch.Issue{}, fail
 }
-func (d *blockingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
-}
-func (d *blockingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
 func (d *blockingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("blockingDispatch takes no hand-over")
 }
@@ -281,31 +277,16 @@ func (d *blockingDispatch) ProjectEvent(_ context.Context, project string, id in
 func (d *blockingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *blockingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *blockingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *blockingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *blockingDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *blockingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
 func (d *blockingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
-func (d *blockingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *blockingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *blockingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *blockingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
 func (d *blockingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -322,8 +303,8 @@ func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("retro", "in_progress", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("todo", "retro", ""), now))
 	board := &boardDispatch{status: "in_progress", failures: 1}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
@@ -336,8 +317,8 @@ func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T
 			t.Fatalf("run: %v", err)
 		}
 	}
-	if board.status != "needs_review" || outboxRows(t, pool) != 0 {
-		t.Fatalf("board = %q with %d rows left, want needs_review and none", board.status, outboxRows(t, pool))
+	if board.status != "todo" || outboxRows(t, pool) != 0 {
+		t.Fatalf("board = %q with %d rows left, want todo and none", board.status, outboxRows(t, pool))
 	}
 }
 
@@ -346,10 +327,10 @@ func TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites(t *te
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("retro", "in_progress", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("todo", "retro", ""), now))
 	board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{
-		"testing": {Status: 422, Code: "INVALID_STATUS", Message: "testing is not a status of this issue"},
+		"retro": {Status: 422, Code: "INVALID_STATUS", Message: "retro is not a status of this issue"},
 	}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
@@ -399,8 +380,8 @@ func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *tes
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			now := time.Now().UTC()
-			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-			board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{"testing": tc.refusal}}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("retro", "in_progress", ""), now))
+			board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{"retro": tc.refusal}}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 			if err := runner.RunOnce(context.Background()); err != nil {
@@ -411,14 +392,14 @@ func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *tes
 				t.Fatalf("outbox holds %d rows, want the write still pending", rows)
 			}
 
-			delete(board.refuse, "testing")
+			delete(board.refuse, "retro")
 			now = now.Add(time.Minute)
 			runner.now = func() time.Time { return now }
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run after the refusal stops: %v", err)
 			}
-			if board.status != "testing" || outboxRows(t, pool) != 0 {
-				t.Fatalf("board = %q with %d rows left, want testing and none", board.status, outboxRows(t, pool))
+			if board.status != "retro" || outboxRows(t, pool) != 0 {
+				t.Fatalf("board = %q with %d rows left, want retro and none", board.status, outboxRows(t, pool))
 			}
 		})
 	}
@@ -452,12 +433,6 @@ func (d *refusingDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, stat
 	d.status = status
 	return dispatch.Issue{}, nil
 }
-func (d *refusingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
-}
-func (d *refusingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
 func (d *refusingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("refusingDispatch takes no hand-over")
 }
@@ -480,31 +455,16 @@ func (d *refusingDispatch) ProjectEvent(_ context.Context, project string, id in
 func (d *refusingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *refusingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *refusingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *refusingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *refusingDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *refusingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
 func (d *refusingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
-func (d *refusingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *refusingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *refusingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *refusingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
 func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -539,12 +499,6 @@ func (d *boardDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status 
 	d.status = status
 	return dispatch.Issue{}, nil
 }
-func (d *boardDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
-}
-func (d *boardDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
 func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("boardDispatch takes no hand-over")
 }
@@ -570,29 +524,14 @@ func (d *boardDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *boardDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *boardDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *boardDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *boardDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *boardDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *boardDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
 func (d *boardDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
-func (d *boardDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *boardDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *boardDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *boardDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
 func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
@@ -644,8 +583,8 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 			if len(tc.statuses) > 0 && client.at != reread.LastSeq {
 				t.Fatalf("the retry wrote at sequence %d, want the re-read's %d", client.at, reread.LastSeq)
 			}
-			if wakes := triageWakes(t, pool, tc.key); wakes != 0 {
-				t.Fatalf("triage wakes queued for the controller = %d, want none: the retry applies nothing of its read", wakes)
+			if notices := controllerNoticesOf(t, pool, tc.key); notices != 0 {
+				t.Fatalf("controller notices queued = %d, want none: the retry applies nothing of its read", notices)
 			}
 			if lines := loggedLines(t, logs.String(), dropped); len(lines) != tc.logged {
 				t.Fatalf("logged %q %d times, want %d: %s", dropped, len(lines), tc.logged, logs.String())
@@ -654,57 +593,61 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
-func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	for _, tc := range []struct {
-		name  string
-		key   string
-		wrote string
-	}{
-		{name: "a session closed its own issue", key: "LEGION-761", wrote: "done"},
-		{name: "a session parked its own issue to backlog", key: "LEGION-762", wrote: "backlog"},
-		{name: "a session parked its own issue to icebox", key: "LEGION-763", wrote: "icebox"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			putOutboxIssue(t, pool, records, record.Issue{
-				Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: phase.Implementing,
-				Generation: 1, Status: "in_progress",
-			})
-			shown := dispatch.Issue{Key: tc.key, Status: tc.wrote, Title: tc.key, Rank: "A", Labels: []string{dispatch.LegionLabel},
-				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}
-			reread := shown
-			reread.LastSeq = shown.LastSeq + 1
-			client := &refusedOnceDispatch{outboxDispatch: outboxDispatch{issue: shown}, reread: reread}
-			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
-				log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", tc.wrote, shown.LastSeq), time.Now()))
+type approvalStatusDispatch struct {
+	outboxDispatch
+	writeKey string
+}
 
-			if err := runner.execute(context.Background(), row); err != nil {
-				t.Fatalf("execute the re-assert: %v", err)
-			}
-			if _, err := pool.Exec(context.Background(), "delete from outbox where id = $1", row.ID); err != nil {
-				t.Fatalf("finish the re-assert row %d: %v", row.ID, err)
-			}
-
-			if client.refusals != 1 {
-				t.Fatalf("Dispatch refused %d writes, want the one interleaved change this test is about", client.refusals)
-			}
-			if !slices.Equal(client.statuses, []string{"in_progress"}) {
-				t.Fatalf("status writes = %v, want the daemon's own status written after the refusal", client.statuses)
-			}
-			if client.at != reread.LastSeq {
-				t.Fatalf("the retry wrote at sequence %d, want the re-read's %d", client.at, reread.LastSeq)
-			}
-			if rows := outboxRowsOf(t, pool, tc.key); rows != 0 {
-				t.Fatalf("%d rows left for %s, want none: a linger would have queued its own", rows, tc.key)
-			}
-		})
+func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	if key == "" {
+		return dispatch.Issue{}, errors.New("the approval write has no request key")
 	}
+	d.writeKey = key
+	_, err := d.SetStatusAt(ctx, issue, status)
+	return d.issue, err
+}
+
+// approvalBoard is the Dispatch the approval test reads: the root at backlog after its person's stop,
+// that person's approval of reviewed at sequence 3 and, when moved, a later status round trip.
+func approvalBoard(key, spec, reviewed, person string, moved bool) *approvalStatusDispatch {
+	approval := issueEvent(key, 3, "artifact.approved", dispatch.Actor{Kind: "user", ID: person},
+		map[string]any{"artifact_id": reviewed, "version": 1, "kind": "person"})
+	board := &approvalStatusDispatch{outboxDispatch: outboxDispatch{
+		issue: dispatch.Issue{Key: key, Title: key, Status: "backlog", Rank: "A",
+			HandedOver: true, Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3},
+		events: []json.RawMessage{approval}, statusApplied: true,
+	}}
+	if moved {
+		board.issue.LastSeq = 5
+		for i, status := range []string{"icebox", "backlog"} {
+			board.events = append(board.events, issueEvent(key, int64(4+i), "issue.updated", dispatch.Actor{Kind: "user", ID: person},
+				map[string]any{"key": key, "status": status, "changed": []string{"status"}}))
+		}
+	}
+	return board
+}
+
+func queuedHandover(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, key, spec, person string) record.StatusWrite {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: spec, LatestVersion: 2, ApprovedVersion: new(1)})
+	}); err != nil {
+		t.Fatalf("put the design gate of %s: %v", key, err)
+	}
+	applyFact(t, pool, "dispatch", "approved", intake.DispatchArtifact{Key: key, ArtifactID: spec, Kind: intake.DispatchArtifactApproved, Version: 2,
+		Mark: record.EventMark{Seq: 3, At: time.Now()}, Actor: dispatch.Actor{Kind: "user", ID: person},
+		Issue: &dispatch.Issue{Key: key, Project: "LEGION", Title: key, Status: "backlog", Rank: "A", HandedOver: true,
+			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3}}, engine)
+	var payload []byte
+	if err := pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		key, string(record.OutboxKindDispatchStatus), string(record.PersonHandoverStatusRow)).Scan(&payload); err != nil {
+		t.Fatalf("premise: the approval of %s's primary spec while its stop holds queued no person's handover: %v", key, err)
+	}
+	var write record.StatusWrite
+	if err := json.Unmarshal(payload, &write); err != nil {
+		t.Fatalf("decode the queued handover of %s: %v", key, err)
+	}
+	return write
 }
 
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {
@@ -715,12 +658,13 @@ func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {
 	payloads := map[record.StatusRowKind]record.StatusWrite{
 		record.OrdinaryStatusRow:       record.OrdinaryStatusWrite("testing", "in_progress", ""),
 		record.PersonHandoverStatusRow: record.PersonHandoverStatusWrite("todo", "triage"),
-		record.ReassertStatusRow:       record.ReassertStatusWrite("in_progress", "done", 4),
 		record.HandOverStatusRow:       record.HandOverStatusWrite("todo", "in_progress", "LEGION-207", 1),
-		record.CloseStatusRow:          record.CloseStatusWrite("done", "in_progress", "merged", 0),
 	}
 	retryCannotArise := map[record.StatusRowKind]bool{record.HandOverStatusRow: true}
 	for _, kind := range record.StatusRowKinds {
+		if kind == record.CloseStatusRow {
+			continue
+		}
 		payload, named := payloads[kind]
 		if !named {
 			payload = record.StatusWrite{Kind: kind, Status: "testing", ObservedStatus: "in_progress"}
@@ -856,23 +800,13 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 	}{
 		{name: "a person's handover", issue: "LEGION-208", want: record.PersonHandoverStatusRow, wanted: true,
 			payload: `{"status":"todo","observedStatus":"triage","personHandover":true}`},
-		{name: "a re-assert", issue: "LEGION-209", want: record.ReassertStatusRow, wanted: true,
-			payload: `{"status":"in_progress","observedStatus":"done","reassert":true}`},
 		{name: "a hand-over", issue: "LEGION-210", want: record.HandOverStatusRow, cannotArise: true,
 			payload: `{"status":"todo","observedStatus":"in_progress","handOver":true,"handOverTree":"LEGION-200","handOverLinger":3}`},
 		{name: "an unmarked write", issue: "LEGION-211", want: record.OrdinaryStatusRow, wanted: true,
 			payload: `{"status":"testing","observedStatus":"in_progress"}`},
-		{name: "an unmarked re-assert, as the release before this one queued one", issue: "LEGION-212",
-			want: record.ReassertStatusRow, wanted: true,
-			payload: `{"status":"retro","observedStatus":"done"}`},
 		{name: "a person's handover of a parked root, which the re-assert arm would also match", issue: "LEGION-215",
 			want: record.PersonHandoverStatusRow, wanted: true,
 			payload: `{"status":"todo","observedStatus":"backlog","personHandover":true}`},
-		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: record.CloseStatusRow, wanted: true,
-			payload: `{"status":"done","observedStatus":"in_progress","reason":"merged"}`},
-		{name: "a write that matches the re-assert arm and the close arm", issue: "LEGION-216",
-			want: record.ReassertStatusRow, wanted: true,
-			payload: `{"status":"done","observedStatus":"done"}`},
 	}
 	for _, row := range rows {
 		if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -952,18 +886,70 @@ func (d *refusedOnceDispatch) SetStatusAt(ctx context.Context, issue dispatch.Is
 	return d.outboxDispatch.SetStatusAt(ctx, issue, status)
 }
 
-func (d *refusedOnceDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
+func controllerNoticesOf(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var notices int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2`,
+		string(record.OutboxKindControllerNotice), issue).Scan(&notices); err != nil {
+		t.Fatalf("count the controller notices queued for %s: %v", issue, err)
+	}
+	return notices
 }
 
-func triageWakes(t *testing.T, pool *store.Pool, issue string) int {
-	t.Helper()
-	var wakes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
-		string(record.OutboxKindControllerNotice), issue, string(record.TriageNotice)).Scan(&wakes); err != nil {
-		t.Fatalf("count the triage wakes queued for %s: %v", issue, err)
+// An earlier release queued notices of kinds this one no longer sends. The lane settles each without
+// sending it, so a row left by that release neither waits on a retry nor fails.
+func TestAQueuedNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T) {
+	t.Parallel()
+	const settled = "outbox: a queued notice of a kind this daemon no longer sends is settled unsent"
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	clock := microClock()
+	var logs syncBuffer
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{}, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	type notice struct {
+		lane          record.OutboxKind
+		kind, payload string
 	}
-	return wakes
+	leftover := []notice{
+		{record.OutboxKindNotice, "pr-merged", `{"kind":"pr-merged","role":"architect","reason":"pull request #42 merged at c0de"}`},
+		{record.OutboxKindNotice, "checks-red", `{"kind":"checks-red","role":"architect","phase":"testing","reason":"the head conflicts with main"}`},
+		{record.OutboxKindNotice, "held", `{"kind":"held","role":"architect","reason":"escalated","escalation":"the bucket is missing"}`},
+		{record.OutboxKindControllerNotice, "held", `{"kind":"held","role":"planner","phase":"planning"}`},
+	}
+	for _, kind := range []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller", "tree-stalled"} {
+		leftover = append(leftover, notice{record.OutboxKindControllerNotice, kind, `{"kind":"` + kind + `"}`})
+	}
+	var kinds []string
+	for _, row := range leftover {
+		kinds = append(kinds, row.kind)
+		if _, err := pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION', $2::jsonb, 0, $3, '')`, string(row.lane), row.payload, clock.Now().Add(-time.Minute)); err != nil {
+			t.Fatalf("queue the %s %s an earlier release wrote: %v", row.kind, row.lane, err)
+		}
+	}
+	runLanes(t, runner, clock)
+	runner.wake("LEGION", record.OutboxKindNotice)
+	runner.wake("LEGION", record.OutboxKindControllerNotice)
+	testwait.Eventually(t, "every notice of a retired kind settled", func() bool {
+		var left int
+		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = 'LEGION'`).Scan(&left); err != nil {
+			t.Fatalf("count the notices still queued: %v", err)
+		}
+		return left == 0
+	})
+	lines := loggedLines(t, logs.String(), settled)
+	var logged []string
+	for _, line := range lines {
+		kind, _ := line["notice_kind"].(string)
+		logged = append(logged, kind)
+	}
+	slices.Sort(logged)
+	slices.Sort(kinds)
+	if !slices.Equal(logged, kinds) {
+		t.Fatalf("logged %q for the kinds %v, want one line for each of %v: %s", settled, logged, kinds, logs.String())
+	}
 }
 
 func TestOutboxRunSurvivesAFailedClaimAndAFailedFinish(t *testing.T) {
@@ -1074,7 +1060,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create root claim: %v", err)
 	}
@@ -1084,8 +1070,8 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 		t.Fatalf("stop the root at its tree's close: %v", err)
 	}
 
-	if got := machine.Claim().State; got != supervise.StateRetired {
-		t.Fatalf("root claim state after the tree's close = %s, want retired", got)
+	if got := machine.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("root claim state after the tree's close = %s, want queued", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
 		t.Fatalf("releases = %+v, want the root released once", releases)
@@ -1107,7 +1093,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create root claim: %v", err)
 	}
@@ -1117,8 +1103,8 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its linger expires") {
 		t.Fatalf("operator close = %v, want the workflow-tree refusal", operatorClose)
 	}
-	if got := machine.Claim().State; got == supervise.StateRetired {
-		t.Fatal("a refused operator close retired the root claim")
+	if got := machine.Claim().State; got != supervise.StateQueued || len(runtime.CallsOf("Release")) != 0 {
+		t.Fatalf("a refused operator close left the root claim %s after %d releases, want it queued as it stood and never released", got, len(runtime.CallsOf("Release")))
 	}
 
 	runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -1127,8 +1113,8 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}, time.Now())); err != nil {
 		t.Fatalf("the workflow's tree close: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired {
-		t.Fatalf("root claim state after the workflow's tree close = %s, want retired", got)
+	if got := machine.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("root claim state after the workflow's tree close = %s, want queued", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
 		t.Fatalf("releases = %+v, want the root released once", releases)
@@ -1150,7 +1136,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
 	}
@@ -1228,7 +1214,7 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create implementer claim: %v", err)
 	}

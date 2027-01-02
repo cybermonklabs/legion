@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The `withdraw_defect` guide says that the `DEFECT_NOT_FOUND` refusal names the ID of each open
+  defect, so an architect can withdraw a reason that Legion recorded. It also says that an
+  architect can withdraw a reason that records an unmerged task commit when Dispatch shows each
+  pull request of that commit closed without a merge.
+time: 2026-12-31T15:13:39Z
+custom:
+    Issue: SAMI-1

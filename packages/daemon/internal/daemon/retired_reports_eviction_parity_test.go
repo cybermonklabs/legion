@@ -12,20 +12,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const retiredReportBootToken = "retired-report-boot-token"
+const overReportBootToken = "over-report-boot-token"
 
-type retiredReportAnswer struct {
-	status      int
-	body        string
-	githubReads int
+type overReportAnswer struct {
+	status int
+	body   string
 }
 
-func retiredReportOutcome(t *testing.T, keep bool, route string, body any) retiredReportAnswer {
+func overReportOutcome(t *testing.T, keep bool, route string, body any) overReportAnswer {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -34,25 +34,19 @@ func retiredReportOutcome(t *testing.T, keep bool, route string, body any) retir
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Testing))
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl", Generation: 1,
-		BootTokenHash: supervise.HashBootToken(retiredReportBootToken)}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
-	var answer retiredReportAnswer
+	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl", Generation: 1,
+		BootTokenHash: supervise.HashBootToken(overReportBootToken)})
+	loadOverMachine(t, sup, token)
+	requireOverMachines(t, sup, keep)
+	var answer overReportAnswer
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger(),
 		Served: func(ghrepo.Repository) bool { return true },
-		RepositoryVisibility: func(context.Context, ghrepo.Repository) (string, time.Time, error) {
-			answer.githubReads++
-			return "public", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), nil
-		},
 	})
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -64,7 +58,7 @@ func retiredReportOutcome(t *testing.T, keep bool, route string, body any) retir
 	return answer
 }
 
-func TestEveryRetiredReportMatchesBeforeAndAfterEviction(t *testing.T) {
+func TestEveryOverClaimsReportMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	const wrongSecret = "not-the-secret"
@@ -73,19 +67,15 @@ func TestEveryRetiredReportMatchesBeforeAndAfterEviction(t *testing.T) {
 		body        any
 	}{
 		{"turn outcome, boot token, launch generation", "/legion/v1/claims/turn-outcome",
-			claim.TurnOutcomeRequest{BootCaller: claim.BootCaller{BootToken: retiredReportBootToken}, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}},
+			claim.TurnOutcomeRequest{BootCaller: claim.BootCaller{BootToken: overReportBootToken}, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}},
 		{"turn outcome, boot token, other generation", "/legion/v1/claims/turn-outcome",
-			claim.TurnOutcomeRequest{BootCaller: claim.BootCaller{BootToken: retiredReportBootToken}, Generation: 2, Sequence: 1, Outcome: claim.TurnClean}},
+			claim.TurnOutcomeRequest{BootCaller: claim.BootCaller{BootToken: overReportBootToken}, Generation: 2, Sequence: 1, Outcome: claim.TurnClean}},
 		{"turn outcome, secret", "/legion/v1/claims/turn-outcome",
 			claim.TurnOutcomeRequest{AgentCaller: claim.AgentCaller{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret}, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}},
-		{"repository visibility, launch generation", "/legion/v1/repositories/visibility",
-			api.RepositoryVisibilityRequest{BootToken: retiredReportBootToken, Generation: 1, Repository: "acme/widgets"}},
-		{"repository visibility, other generation", "/legion/v1/repositories/visibility",
-			api.RepositoryVisibilityRequest{BootToken: retiredReportBootToken, Generation: 2, Repository: "acme/widgets"}},
 		{"register, recorded session", "/legion/v1/claims/register",
-			claim.RegisterRequest{BootToken: retiredReportBootToken, SessionID: "ses-fixed", OmpSessionFile: "/sessions/fixed.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion()}},
+			claim.RegisterRequest{BootToken: overReportBootToken, SessionID: "ses-fixed", OmpSessionFile: "/sessions/fixed.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion()}},
 		{"register, other session", "/legion/v1/claims/register",
-			claim.RegisterRequest{BootToken: retiredReportBootToken, SessionID: "ses-other", OmpSessionFile: "/sessions/other.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion()}},
+			claim.RegisterRequest{BootToken: overReportBootToken, SessionID: "ses-other", OmpSessionFile: "/sessions/other.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion()}},
 		{"ready", "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, Generation: 1}},
 		{"ready for update", "/legion/v1/claims/ready-for-update",
 			claim.ReadyForUpdateRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, Generation: 1, Round: "r1"}},
@@ -99,33 +89,17 @@ func TestEveryRetiredReportMatchesBeforeAndAfterEviction(t *testing.T) {
 		{"wait", "/legion/v1/claims/wait",
 			api.WaitRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, WaitingOn: "ci", WakeAt: "2026-12-18T00:00:00Z"}},
 		{"wait news", "/legion/v1/claims/wait-news", api.WaitNewsRequest{ClaimToken: token, SessionID: "ses-fixed", Secret: wrongSecret, WaitID: "w1"}},
-		{"release records", "/legion/v1/claims/release-records",
-			api.ReleaseRecordsRequest{ClaimToken: token, Secret: wrongSecret, Since: "2026-12-01T00:00:00Z"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			held := retiredReportOutcome(t, true, tc.route, tc.body)
-			evicted := retiredReportOutcome(t, false, tc.route, tc.body)
+			held := overReportOutcome(t, true, tc.route, tc.body)
+			evicted := overReportOutcome(t, false, tc.route, tc.body)
 			if held != evicted {
-				t.Fatalf("held and evicted differ:\nheld:    %d %s (GitHub reads %d)\nevicted: %d %s (GitHub reads %d)",
-					held.status, held.body, held.githubReads, evicted.status, evicted.body, evicted.githubReads)
+				t.Fatalf("held and evicted differ:\nheld:    %d %s\nevicted: %d %s", held.status, held.body, evicted.status, evicted.body)
 			}
 			if held.status == http.StatusBadRequest || held.status >= http.StatusInternalServerError {
 				t.Fatalf("the request did not reach the claim: %d %s", held.status, held.body)
 			}
 		})
-	}
-}
-
-func TestARetiredClaimsVisibilityReadIsRefusedHeldOrEvicted(t *testing.T) {
-	t.Parallel()
-	request := api.RepositoryVisibilityRequest{BootToken: retiredReportBootToken, Generation: 1, Repository: "acme/widgets"}
-	for _, keep := range []bool{true, false} {
-		got := retiredReportOutcome(t, keep, "/legion/v1/repositories/visibility", request)
-		if got.status != http.StatusConflict || !strings.Contains(got.body, claim.RetiredClaimCode) ||
-			!strings.Contains(got.body, "the read was refused") || got.githubReads != 0 {
-			t.Errorf("keep=%t: visibility = %d %s (GitHub reads %d), want 409 %s naming the refused read and no read",
-				keep, got.status, got.body, got.githubReads, claim.RetiredClaimCode)
-		}
 	}
 }

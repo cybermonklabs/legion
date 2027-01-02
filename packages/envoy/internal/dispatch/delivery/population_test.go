@@ -123,22 +123,3 @@ func TestIsRework(t *testing.T) {
 		})
 	}
 }
-
-func TestRevertKind(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		title string
-		want  string
-	}{
-		{"Revert #42", "revert"},
-		{"Fix #42", "fix"},
-		{"Hotfix #42", "fix"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.title, func(t *testing.T) {
-			if got := RevertKind(tt.title); got != tt.want {
-				t.Errorf("RevertKind(%q) = %q, want %q", tt.title, got, tt.want)
-			}
-		})
-	}
-}

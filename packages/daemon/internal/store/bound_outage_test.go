@@ -148,7 +148,7 @@ func idleBackends(t *testing.T, pool *Pool, n int) []int {
 	ctx := context.Background()
 	backends := make([]int, 0, n)
 	for range n {
-		conn, unmark, err := pool.pg.Acquire(ctx)
+		conn, unmark, err := pool.pg.AcquireUngated(ctx)
 		if err != nil {
 			t.Fatalf("open a connection of the pool: %v", err)
 		}

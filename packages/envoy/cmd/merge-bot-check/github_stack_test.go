@@ -34,7 +34,9 @@ func standLogin(auth string) string {
 	return map[string]string{"Bearer " + standToken: standBot, "Bearer " + standReviewToken: standBot, "Bearer " + standAuthorToken: standAuthor}[auth]
 }
 
-var stackReplayFlags = []string{"--layers", "2"}
+// stackReplayFlags judge the recorded fixtures, which hold no target, under the settings of the
+// run that recorded them: legion's.
+var stackReplayFlags = append([]string{"--layers", "2"}, standTarget.flags()...)
 
 func checkStackReplay(t *testing.T, path string, flags []string, code int, names ...string) {
 	t.Helper()
@@ -117,6 +119,87 @@ func TestGithubStackFromFile(t *testing.T) {
 	}
 }
 
+func TestGithubStackConfiguredReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		edit       func(map[string]any)
+		flags      []string
+		code       int
+		diagnostic string
+	}{
+		{name: "configured identity", code: 0, diagnostic: "example-bot[bot]"},
+		{name: "requested other App", flags: []string{"--merge-bot-app-id", "987655"}, code: 3, diagnostic: "--merge-bot-app-id 987655 does not match the record's 987654"},
+		{name: "requested other check", flags: []string{"--merge-bot-check", "other-check"}, code: 3, diagnostic: "--merge-bot-check other-check does not match the record's stack gate"},
+		{name: "requested other branch", flags: []string{"--main-ref", "main"}, code: 3, diagnostic: "--main-ref main does not match the record's trunk"},
+		{name: "explicitly empty main ref", flags: []string{"--main-ref="}, code: 2, diagnostic: "--main-ref"},
+		{name: "explicitly empty bot check", flags: []string{"--merge-bot-check="}, code: 2, diagnostic: "--merge-bot-check"},
+		{name: "explicitly zero bot App ID", flags: []string{"--merge-bot-app-id=0"}, code: 2, diagnostic: "--merge-bot-app-id"},
+		{name: "same production repository in uppercase", flags: []string{"--production-repo", "EXAMPLE-ORG/PRODUCTION"}, code: 0, diagnostic: "PASS: github-stack"},
+		{name: "explicitly empty production repository", flags: []string{"--production-repo="}, code: 2, diagnostic: "--production-repo"},
+		{name: "requested other production repository", flags: []string{"--production-repo", "example-org/other"}, code: 3, diagnostic: `UNKNOWN: --production-repo="example-org/other" differs from recorded "example-org/production"`},
+		{name: "the record's repository is the production repository", edit: func(r map[string]any) {
+			r["repo"] = "example-org/production"
+		}, code: 1, diagnostic: "the record is of example-org/production, not a scratch repository"},
+		{name: "a target with no production repository", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "production_repo")
+		}, code: 3, diagnostic: "--production-repo must name the operator's production repository"},
+		{name: "a target with no production repository, named by its flag", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "production_repo")
+		}, flags: []string{"--production-repo", "example-org/production"}, code: 0, diagnostic: "example-bot[bot]"},
+		{name: "rules from the main branch", edit: func(r map[string]any) {
+			stackSet(r, "main", "group", "stack", 0, "stack", "base", "ref")
+		}, code: 3, diagnostic: "stack 46 on trunk"},
+		{name: "rules require another App", edit: func(r map[string]any) {
+			stackSet(r, 987655, "main_rules", 1, "parameters", "required_status_checks", 0, "integration_id")
+		}, code: 3, diagnostic: "App 987655"},
+		{name: "post under another name", edit: func(r map[string]any) {
+			stackSet(r, "other-check", "group", "posts", 0, "check", "name")
+		}, code: 1, diagnostic: "stack gate success from App 987654"},
+		{name: "partial merge history", edit: func(r map[string]any) {
+			stackDrop(r, 1, "group", "merge_commits")
+		}, code: 3, diagnostic: "merge commit is unread"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "github-stack", "pass.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			renamed := strings.NewReplacer(
+				"cybermonklabs/merge-queue-spike", "example-org/stack-sandbox",
+				"legion-implementer", "example-bot",
+				`"merge-bot"`, `"stack gate"`,
+				`\"merge-bot\"`, `\"stack gate\"`,
+				"5341240", "987654",
+				`"ref": "main"`, `"ref": "trunk"`,
+			).Replace(string(raw))
+			var record map[string]any
+			if err := json.Unmarshal([]byte(renamed), &record); err != nil {
+				t.Fatal(err)
+			}
+			record["target"] = map[string]any{"app_id": 987654, "check_name": "stack gate", "main_ref": "trunk", "production_repo": "example-org/production"}
+			if tc.edit != nil {
+				tc.edit(record)
+			}
+			b, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "alternate-stack.json")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.code == 2 {
+				var stdout, stderr bytes.Buffer
+				code := run(t.Context(), append([]string{"github-stack", "--from-file", path}, tc.flags...), &stdout, &stderr)
+				checkReplayUsage(t, tc.diagnostic, code, stdout.String()+stderr.String())
+				return
+			}
+			checkStackReplay(t, path, append([]string{"--layers", "2"}, tc.flags...), tc.code, tc.diagnostic)
+		})
+	}
+}
+
 func stackValue(v any, path ...any) any {
 	for _, step := range path {
 		switch key := step.(type) {
@@ -181,10 +264,29 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, []any{}, "main_rules", 1, "parameters", "required_status_checks")
 		}, nil, 3, []string{"do not require merge-bot"}},
 		{"rules unread", func(r map[string]any) { stackSet(r, nil, "main_rules") }, nil, 3, []string{"no rules for main"}},
-		{"rules that also require pr-title, which the run waits for", func(r map[string]any) {
+		{"rules that also require pr-title, which the profile cutover does not hold", func(r map[string]any) {
 			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
 			stackSet(r, append(checks, map[string]any{"context": "pr-title", "integration_id": 15368}), "main_rules", 1, "parameters", "required_status_checks")
-		}, nil, 0, nil},
+		}, nil, 3, []string{"main's rules require pr-title from App 15368", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		{"rules that also require ci from any App", func(r map[string]any) {
+			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
+			stackSet(r, append(checks, map[string]any{"context": "ci"}), "main_rules", 1, "parameters", "required_status_checks")
+		}, nil, 3, []string{"main's rules require ci from any App", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		{"rules that also require ci from a second ruleset", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "required_status_checks", "ruleset_id": 31000003, "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": []any{map[string]any{"context": "ci", "integration_id": 15368}}}}), "main_rules")
+			stackSet(r, append(stackValue(r, "ruleset_bypass").([]any), map[string]any{"ruleset_id": 31000003, "current_user_can_bypass": "never"}), "ruleset_bypass")
+		}, nil, 3, []string{"main's rules require ci from App 15368 (ruleset 31000003)"}},
+		{"classic protection that requires ci", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200, "required_status_checks": map[string]any{"contexts": []any{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection requires status checks ci", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		{"classic protection the token cannot read", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 403, "message": "Resource not accessible by integration"}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection is unreadable: HTTP 403"}},
+		{"no classic protection recorded", func(r map[string]any) { stackSet(r, nil, "main_protection") }, nil, 3, []string{"the record holds no classic branch protection for main"}},
+		{"a required workflow", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "workflows", "ruleset_id": 28951581}), "main_rules")
+		}, nil, 3, []string{"main's rules hold a workflows rule (ruleset 28951581)"}},
+		{"replayed with --profile cutover", func(map[string]any) {}, append([]string{"--profile", "cutover"}, stackReplayFlags...), 0, []string{"main took the plain pull request #43 first"}},
 		{"the bot's token can always bypass the rules' ruleset", func(r map[string]any) {
 			stackSet(r, "always", "ruleset_bypass", 0, "current_user_can_bypass")
 		}, nil, 3, []string{`current_user_can_bypass "always" on ruleset 28951581`}},
@@ -208,7 +310,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a ruleset that applies none of the route's rules to main needs no bypass read", func(r map[string]any) {
 			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "deletion", "ruleset_id": 31000002}), "main_rules")
 		}, nil, 0, nil},
-		{"replayed with --layers 3", func(map[string]any) {}, []string{"--layers", "3"}, 1, []string{"record does not match --layers"}},
+		{"replayed with --layers 3", func(map[string]any) {}, []string{"--layers", "3"}, 3, []string{"--layers 3 differs from the recorded 2"}},
 		{"a record that names no repository", func(r map[string]any) { stackSet(r, "", "repo") }, nil, 3, []string{"names no repository"}},
 		{"the App's login unread", func(r map[string]any) { stackSet(r, nil, "app") }, nil, 3, []string{"the App's login is unread"}},
 		{"checks from another App", func(r map[string]any) { stackSet(r, 15368, "app", "id") }, nil, 3, []string{"App 15368, not App 5341240"}},
@@ -500,6 +602,24 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, []any{}, "negatives")
 			stackDrop(r, 1, "group", "posts")
 		}, nil, 1, []string{"lower-unposted: the group's merge call came with no merge-bot on layer #44's head 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec"}},
+		{"no-merge-method planted", func(r map[string]any) {
+			stackSet(r, "no-merge-method", "fault")
+			stackSet(r, []any{}, "negatives")
+			stackSet(r, "", "group", "merge_async", "merge_method")
+		}, nil, 1, []string{`the group's merge-async asked merge_method ""`}},
+		{"moved-layer planted", func(r map[string]any) {
+			stackSet(r, "moved-layer", "fault")
+			stackSet(r, []any{}, "negatives")
+			stackSet(r, "moved-head-of-45", "group", "moved_head")
+			stackSet(r, map[string]any{"at": "2026-12-18T03:51:01.900Z", "sha": "moved-head-of-45"}, "group", "moved_head_read")
+			stackSetAll(r, map[string]any{"result": "failed", "result_message": headModified, "result_sha": ""}, "group", "merge_async")
+		}, nil, 1, []string{"the group's merge request reads failed (" + headModified}},
+		{"wrong-staging planted", func(r map[string]any) {
+			stackSet(r, "wrong-staging", "fault")
+			stackSet(r, []any{}, "negatives")
+			stackSet(r, "merge-bot-stack-0123456789abcdef/group/staging-only.txt", "group", "staging_only")
+			stackSet(r, "1111111111111111111111111111111111111111", "group", "staging", "tree")
+		}, nil, 1, []string{"not the staging tree 1111111111111111111111111111111111111111"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -558,6 +678,8 @@ func TestGithubStackRefusesBadFlags(t *testing.T) {
 		{[]string{"--repo", "acme/spike", "--layers", "31"}, "--layers must be from 2 through 30"},
 		{[]string{"--repo", "acme/spike", "--no-merge-method", "--wrong-staging"}, "plants one fault at most"},
 		{[]string{"--from-file", "testdata/github-stack/pass.json", "--layers", "2", "--moved-layer"}, "a fault applies to a live run, not to --from-file"},
+		{[]string{"--repo", "acme/spike", "--profile", "legion"}, `github-stack has one profile, cutover, not "legion"`},
+		{[]string{"--from-file", "testdata/github-stack/pass.json", "--layers", "2", "--profile", "queue"}, `github-stack has one profile, cutover, not "queue"`},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			t.Parallel()

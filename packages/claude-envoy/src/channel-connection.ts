@@ -17,7 +17,9 @@ import {
   keepNatsCredential,
   type NatsCredential,
 } from "@legion/envoy-client/nats-credential"
-import { type ConnectionOptions, connect, type NatsConnection } from "nats"
+import { logNatsOutages } from "@legion/envoy-client/nats-outage"
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { ChannelConnection } from "./channel-topics"
 import type { SessionIdentity } from "./session-identity"
 
@@ -99,12 +101,13 @@ export type ChannelInboundSettings = ChannelNatsSettings | ChannelRelaySettings
 
 export async function dialChannelNats(
   inbound: ChannelNatsSettings,
+  session: () => string,
   name: string,
   warn: (text: string, dialError?: unknown) => void,
   dial: (options: ConnectionOptions) => Promise<NatsConnection> = connect,
   signal?: AbortSignal,
   plan: NatsDialPlan = CHANNEL_DIAL_PLAN,
-  waits: Pick<NatsDialHooks, "delay" | "random"> = {},
+  waits: Pick<NatsDialHooks, "clock" | "delay" | "random"> = {},
 ): Promise<ChannelNats> {
   const stopped = Promise.withResolvers<"stopping">()
   const onAbort = (): void => stopped.resolve("stopping")
@@ -158,10 +161,19 @@ export async function dialChannelNats(
       }
       throw new LoggableError(failed(error))
     }
-    if (broker === undefined) return { connection, stop: () => {} }
+    const stopOutages = logNatsOutages(connection, {
+      session,
+      log: warn,
+      ...(waits.clock === undefined ? {} : { clock: waits.clock }),
+    })
+    if (broker === undefined) return { connection, stop: stopOutages }
+    const stopKeeper = keepNatsCredential(connection, broker, warn, warn)
     return {
       connection,
-      stop: keepNatsCredential(connection, broker, warn),
+      stop: () => {
+        stopOutages()
+        stopKeeper()
+      },
       followSession: () => followNatsCredential(connection, broker),
     }
   } finally {
@@ -188,7 +200,10 @@ export async function dialChannelInbound(
   stopping?: () => boolean,
 ): Promise<ChannelInbound> {
   if ("natsUrls" in inbound) {
-    return { ...(await dialChannelNats(inbound, name, warn, dial, signal)), liveView: true }
+    return {
+      ...(await dialChannelNats(inbound, session, name, warn, dial, signal)),
+      liveView: true,
+    }
   }
   const relay = await connectListenerRelay(
     {

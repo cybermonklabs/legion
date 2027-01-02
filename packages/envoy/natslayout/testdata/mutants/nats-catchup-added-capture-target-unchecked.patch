@@ -1,0 +1,14 @@
+# nats-catchup-added-capture-target-unchecked: subjects may be added to a bucket's fixed capture.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/subjects-of-a-bucket
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -83,7 +83,7 @@
+ 	targets := catchupTargets()
+ 	captures := declaredCaptures(in)
+ 	for _, stream := range slices.Sorted(maps.Keys(in.CatchupStreamSubjects)) {
+-		if _, ok := targets[stream]; !ok || strings.HasPrefix(stream, kvStream) {
++		if _, ok := targets[stream]; !ok {
+ 			return fmt.Errorf("natslayout: catch-up's input gives subjects of %q, which is none of catch-up's streams", stream)
+ 		}
+ 		for _, subject := range in.CatchupStreamSubjects[stream] {

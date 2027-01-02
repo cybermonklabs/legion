@@ -69,14 +69,6 @@ func (w *digestWriter) hexSum() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func textDigest(tag string, texts ...string) (string, error) {
-	w := newDigestWriter(tag)
-	for _, text := range texts {
-		w.text(text)
-	}
-	return w.hexSum()
-}
-
 func plainDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
@@ -109,7 +101,8 @@ func SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint64) (Public
 }
 
 func StatedSender(body []byte) string {
-	raw, present := statedEnvelopeFields(body)["sender"]
+	fields, _ := ReadEnvelope(body)
+	raw, present := fields["sender"]
 	if !present {
 		return ""
 	}
@@ -156,6 +149,10 @@ func isDigestHex(value string) bool {
 
 func isRandomID(value string) bool {
 	return isLowerHex(value, randomIDHexLength)
+}
+
+func isChecksum(value string) bool {
+	return isLowerHex(value, checksumHexLength)
 }
 
 func isLowerHex(value string, length int) bool {

@@ -14,6 +14,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -23,6 +24,9 @@ const (
 	DisplayLatest DisplayMode = iota
 	DisplayVersion
 	DisplayBody
+	// DisplayAnswer reads the answer of a short card, whose page draws each single line break in a
+	// paragraph as a break where every other mode reads a space.
+	DisplayAnswer
 )
 
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
@@ -41,7 +45,7 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	return displayDocument(nulAsReplacement(LineFeeds(unmarked)), mode, visit)
+	return displayDocument(nulAsReplacement(lineending.ToLF(unmarked)), mode, visit)
 }
 
 type displayVisitor interface {
@@ -118,6 +122,9 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (as
 	if refusal := count.refusal(body, 1); refusal != nil {
 		return nil, nil, refusal
 	}
+	if !budget.spendDisplayLinks(root) {
+		return nil, nil, ErrTooManyElements
+	}
 	return root, context, nil
 }
 
@@ -129,6 +136,9 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 		return nil, err
 	}
 	drawDisplayBlocks(root, body, mode)
+	if mode == DisplayAnswer {
+		keepLineBreaks(root)
+	}
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
 	}
@@ -303,6 +313,22 @@ func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 	}
 }
 
+var keptLineBreakAttr = []byte("keptLineBreak")
+
+func keepLineBreaks(root ast.Node) {
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if line, ok := node.(*ast.Text); ok && entering && (line.SoftLineBreak() || line.HardLineBreak()) {
+			line.SetAttribute(keptLineBreakAttr, true)
+		}
+		return ast.WalkContinue, nil
+	})
+}
+
+func keepsLineBreak(line *ast.Text) bool {
+	_, kept := line.Attribute(keptLineBreakAttr)
+	return kept
+}
+
 func entersDisplayBlocks(node ast.Node) bool {
 	switch node.Kind() {
 	case ast.KindBlockquote, ast.KindList, ast.KindListItem, kindTypedDirective, extensionast.KindFootnote:
@@ -355,7 +381,7 @@ func displayClosingFence(directive *typedDirective, source []byte) string {
 	for stop < len(source) && source[stop] != '\n' && source[stop] != '\r' {
 		stop++
 	}
-	colons := fenceColons(string(source[directive.closer:stop]))
+	colons := text.ClosingColons(string(source[directive.closer:stop]))
 	if colons == 0 {
 		return ""
 	}
@@ -521,7 +547,7 @@ func displayRefusals(root ast.Node, source []byte) error {
 }
 
 func parseDisplayDirectiveOpen(line string) (string, BlockValues, bool) {
-	colons := colonRun(line)
+	colons := text.ColonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
@@ -540,7 +566,7 @@ func parseDisplayDirectiveOpen(line string) (string, BlockValues, bool) {
 		if !closed {
 			return "", nil, false
 		}
-		parsed, err := parseDirectiveAttributes(inner, nil, 0)
+		parsed, err := text.ParseDirectiveAttributes(inner, nil, 0)
 		if err != nil {
 			return "", nil, false
 		}

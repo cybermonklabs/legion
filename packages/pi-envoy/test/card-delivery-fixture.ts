@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Envelope,
@@ -16,6 +16,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
@@ -30,8 +31,10 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, createInbox, headers, type NatsConnection, StringCodec } from "nats";
+import { createInbox, errors, headers, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
+import { LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import { readCardLines } from "./card-entries";
 
 export function createCardDeliveryFixture() {
@@ -42,7 +45,20 @@ export function createCardDeliveryFixture() {
     cleanup,
     startSession: startSession.bind(undefined, setup, cleanup),
     async cleanupRow() {
-      for (const step of cleanup.splice(0).reverse()) await step();
+      const failures: unknown[] = [];
+      for (const step of cleanup.splice(0).reverse()) {
+        try {
+          await step();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) {
+        throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+          cause: failures[0],
+        });
+      }
     },
   };
 }
@@ -128,6 +144,62 @@ function dispatchMessageEnvelope(
   });
 }
 
+function directPostEnvelope(
+  sid: string,
+  postID: string,
+  body: string,
+  label: string,
+  mode: "aside" | "steer"
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const target = `session:${sid}`;
+  const createdAt = "2026-10-26T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: `post-${label}`,
+    event_id: `dispatch-post-${label}`,
+    issued_at: Date.now(),
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: null,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id: postID,
+          issue_key: null,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: sid,
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: sid }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: 1, mode, comment_id: postID, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: `notifications.agent.${sid}`,
+    trace_id: `post-${label}`,
+  });
+}
+
 export interface Turn {
   readonly request: Request;
   readonly index: number;
@@ -195,10 +267,13 @@ export default function heldCommand(pi) {
 `;
 }
 
+function relativeSpecifier(file: string, target: string): string {
+  const relative = path.relative(path.dirname(file), target);
+  return JSON.stringify(relative.startsWith("../") ? relative : `./${relative}`);
+}
+
 function untypedHostExtension(entry: string, file: string): string {
-  const relative = path.relative(path.dirname(file), entry);
-  const specifier = relative.startsWith("../") ? relative : `./${relative}`;
-  return `import plugin from ${JSON.stringify(specifier)};
+  return `import plugin from ${relativeSpecifier(file, entry)};
 
 export default function untypedHost(pi) {
   const host = new Proxy(pi, {
@@ -212,6 +287,38 @@ export default function untypedHost(pi) {
     },
   });
   return plugin(host);
+}
+`;
+}
+
+export function subagentNoticeFile(root: string, state: "idle" | "working", session: string) {
+  return path.join(root, `notice-${state}-${encodeURIComponent(session)}`);
+}
+
+function subagentNoticeExtension(root: string, file: string): string {
+  const inbox = path.join(import.meta.dir, "../src/subagent-inbox.ts");
+  return `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { showSubagentNotice } from ${relativeSpecifier(file, inbox)};
+export default function (pi) {
+  const shown = new Map();
+  pi.on("session_start", (_event, ctx) => {
+    const session = encodeURIComponent(ctx.sessionManager.getSessionId());
+    ctx.setInterval(() => {
+      const state = ctx.isIdle() ? "idle" : "working";
+      const asked = ${JSON.stringify(path.join(root, "notice-"))} + state + "-" + session;
+      if (shown.has(asked) || !existsSync(asked)) return;
+      shown.set(asked, readFileSync(asked, "utf8"));
+      showSubagentNotice(pi, ctx, shown.get(asked));
+      writeFileSync(asked + "-sent", "");
+    }, 50);
+  });
+  pi.on("message_end", (event) => {
+    if (event.message.role !== "custom") return;
+    for (const [asked, notice] of shown) {
+      if (event.message.content === notice) writeFileSync(asked + "-written", "");
+    }
+  });
 }
 `;
 }
@@ -233,8 +340,13 @@ export interface CardSession {
   send(
     label: string,
     message?: PersonMessage,
-    options?: { readonly mode?: "aside" | "steer"; readonly storedAt?: string }
+    options?: {
+      readonly isGivenAgain?: boolean;
+      readonly mode?: "aside" | "steer";
+      readonly storedAt?: string;
+    }
   ): Promise<string>;
+  post(label: string, message?: PersonMessage): Promise<string>;
   issueMessage(
     label: string,
     message: PersonMessage,
@@ -253,12 +365,13 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
-  restart(): Promise<void>;
+  restart(signal?: NodeJS.Signals): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
   startupEnded(): string | undefined;
   setupHeld(): Promise<void>;
   releaseSetup(): void;
+  heartbeats(count: number): Promise<void>;
 }
 
 async function until<T>(
@@ -288,6 +401,11 @@ async function startSession(
     readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
+    readonly showsSubagentNotices?: boolean;
+    readonly heartbeatMs?: number;
+    readonly skill?: { readonly name: string; readonly words: string };
+    readonly env?: Readonly<Record<string, string>>;
+    readonly extensions?: readonly string[];
   } = {}
 ): Promise<CardSession> {
   const {
@@ -362,6 +480,30 @@ async function startSession(
         attempt: Number(accept[2]),
       });
     }
+    const take = url.pathname.match(/^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/);
+    if (take !== null && request.method === "PUT") {
+      const postID = take[1] as string;
+      const stored = sends.get(postID);
+      return Response.json({
+        comment_id: postID,
+        body: stored?.body ?? "",
+        delivery: stored?.mode ?? "steer",
+        accepted_as: "user_turn",
+        attempt: Number(take[2]),
+      });
+    }
+    const read = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)$/);
+    if (read !== null && request.method === "GET") {
+      const messageID = read[1] as string;
+      return Response.json({
+        message: {
+          id: messageID,
+          body: sends.get(messageID)?.body ?? "",
+          deliveries: [{ attempt: 1, session_id: sid, state: "sent", reply_id: null }],
+        },
+        replies: [],
+      });
+    }
     if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
@@ -430,6 +572,15 @@ async function startSession(
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config);
+  if (options.skill !== undefined) {
+    const { name, words } = options.skill;
+    const skill = path.join(home, ".omp", "agent", "skills", name);
+    await mkdir(skill, { recursive: true });
+    await writeFile(
+      path.join(skill, "SKILL.md"),
+      `---\nname: ${name}\ndescription: The skill of a case\n---\n\n${words}\n`
+    );
+  }
 
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
@@ -497,6 +648,12 @@ export default function (pi) {
       );
       loaded.push(probe);
     }
+    if (options.showsSubagentNotices) {
+      const teller = path.join(root, "subagent-notice.ts");
+      await writeFile(teller, subagentNoticeExtension(root, teller));
+      loaded.push(teller);
+    }
+    loaded.push(...(options.extensions ?? []));
     return loaded;
   };
 
@@ -514,12 +671,17 @@ export default function (pi) {
         home,
         workspace,
         sessions,
+        skills: options.skill !== undefined,
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: nats,
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
+          ...(options.heartbeatMs === undefined
+            ? {}
+            : { ENVOY_HEARTBEAT_MS: String(options.heartbeatMs) }),
+          ...options.env,
         },
         args,
         onFrame: (frame) => {
@@ -555,28 +717,50 @@ export default function (pi) {
   await start([]);
   let sid = await registered(0);
 
-  const connection: NatsConnection = await connect({ servers: nats });
+  const connection: NatsConnection = await natsConnection(connect, nats, "the card deliveries");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const stored = (): string => `notifications.agent.${sid}`;
+
+  const listener: Pick<NatsConnection, "request"> = {
+    request(subject, payload, options) {
+      const reply = createInbox();
+      const answers = connection.subscribe(reply);
+      const sent = options?.headers ?? headers();
+      void (async () => {
+        let delivered = 1;
+        for await (const answer of answers) {
+          if (answer.string() !== "nak") continue;
+          await Bun.sleep(Math.min(LISTENER_LONGEST_WAIT_MS, 1_000 * 2 ** (delivered - 1)));
+          if (connection.isClosed()) return;
+          delivered += 1;
+          sent.set(RelayHeader.delivered, String(delivered));
+          connection.publish(subject, payload, { headers: sent, reply });
+        }
+      })();
+      const timeout = options?.timeout ?? 1_000;
+      return connection.request(subject, payload, { timeout, headers: sent, noMux: true, reply });
+    },
+  };
 
   let streamSeq = 0;
   const relayFrame = async (
     what: string,
     envelope: string,
     storedAt?: string,
-    subject = stored()
+    subject = stored(),
+    over: Pick<NatsConnection, "request"> = connection
   ): Promise<void> => {
     streamSeq += 1;
     const within = Math.floor(timeLeft());
     try {
       await sendRelayFrame({
-        connection,
+        connection: over,
         newHeaders: headers,
         sessionID: sid,
         subject,
-        payload: codec.encode(envelope),
+        payload: encoder.encode(envelope),
         seq: streamSeq,
         ...(storedAt === undefined ? {} : { storedAt }),
         withinMs: within,
@@ -643,26 +827,47 @@ export default function (pi) {
         `the session ${recipient} to take agent message ${envelope.event_id}`,
         JSON.stringify(envelope),
         undefined,
-        envelope.topic
+        envelope.topic,
+        listener
       );
     },
     async expectNoNativeRelay(id) {
-      await expect(connection.request(deliverSubject(id), codec.encode(""))).rejects.toMatchObject({
-        code: "503",
-      });
+      const refusal = await connection.request(deliverSubject(id), "").then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal instanceof errors.RequestError && refusal.isNoResponders()).toBe(true);
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
-      const { mode = "steer", storedAt } = sendOptions;
+      const { isGivenAgain = false, mode = "steer", storedAt } = sendOptions;
       sends.set(message.id, { body: message.body, mode });
       await relayFrame(
         `the session to take Send ${label}`,
         dispatchMessageEnvelope(sid, message.id, message.body, label, mode),
-        storedAt
+        storedAt,
+        stored(),
+        isGivenAgain ? listener : connection
       );
       await until(
         `Dispatch's accept of Send ${label}`,
         () =>
           requests.some((request) => request.path.includes(`/messages/${message.id}/deliveries/`))
+            ? true
+            : undefined,
+        closed
+      );
+      return message.body;
+    },
+    async post(label, message = personMessage("POST", label)) {
+      sends.set(message.id, { body: message.body, mode: "steer" });
+      await relayFrame(
+        `the session to take post ${label}`,
+        directPostEnvelope(sid, message.id, `FRAME-${label}`, label, "steer")
+      );
+      await until(
+        `Dispatch's take of post ${label}`,
+        () =>
+          requests.some((request) => request.path.includes(`/comments/${message.id}/deliveries/`))
             ? true
             : undefined,
         closed
@@ -721,11 +926,11 @@ export default function (pi) {
       const answers = connection.subscribe(inbox);
       const words: string[] = [];
       void (async () => {
-        for await (const word of answers) words.push(codec.decode(word.data));
+        for await (const word of answers) words.push(word.string());
       })();
       connection.publish(
         deliverSubject(sid),
-        codec.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
+        encoder.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
         { headers: frame, reply: inbox }
       );
       await until(
@@ -784,9 +989,10 @@ export default function (pi) {
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as JournalEntry);
     },
-    async restart() {
+    async restart(signal) {
       const ending = live;
       live = undefined;
+      if (ending !== undefined && signal !== undefined) process.kill(ending.pid, signal);
       await ending?.end();
       const seen = registrations().length;
       await start(["--resume", await resumeId(sessions)]);
@@ -803,6 +1009,14 @@ export default function (pi) {
       );
     },
     releaseSetup,
+    async heartbeats(count) {
+      const due = registrations().length + count;
+      await until(
+        `${count} more heartbeats`,
+        () => (registrations().length >= due ? true : undefined),
+        closed
+      );
+    },
   };
   return session;
 }

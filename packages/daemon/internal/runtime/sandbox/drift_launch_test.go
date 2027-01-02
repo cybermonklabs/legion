@@ -110,7 +110,7 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) > 0 {
@@ -203,7 +203,7 @@ func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
@@ -296,15 +296,14 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 			},
 			check: func(t *testing.T, _ map[string]string, argv []string, pod *corev1.Pod) {
 				t.Helper()
-				if !slices.Contains(argv, "--agent-secrets-key-dir") {
-					return
+				worker := containerNamed(t, pod.Spec, workerContainer)
+				if slices.ContainsFunc(worker.VolumeMounts, func(m corev1.VolumeMount) bool { return m.MountPath == AgentSecretsTokenDir }) {
+					t.Fatal("the kept pod mounts a broker token; this case must start in an unenrolled pod")
 				}
-				held := func(name string) bool {
-					return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
-				}
-				if !held(agentSecretsTokenVolume) || !held(roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester)) {
-					t.Errorf("the start names the shim's agent-secrets flags %q, which stat their paths, while the pod it runs in carries neither %s nor %s",
-						argv[slices.Index(argv, "--agent-secrets-key-dir"):slices.Index(argv, "--agent-secrets-bin")+2], agentSecretsTokenVolume, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester))
+				for _, flag := range []string{"--agent-secrets-key-dir", "--pod-token-file", "--agent-secrets-bin"} {
+					if slices.Contains(argv, flag) {
+						t.Errorf("the resumed role in an unenrolled pod got %s: %q", flag, argv)
+					}
 				}
 			},
 		},
@@ -333,7 +332,7 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
