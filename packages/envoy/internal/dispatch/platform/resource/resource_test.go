@@ -2,6 +2,7 @@ package resource_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,11 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func init() {
-	humaconfig.SetErrors(func(_ huma.Context, status int, message string, _ ...error) huma.StatusError {
-		return routing.NewProblem(status, "REFUSED", message, nil, nil)
-	})
-}
+func init() { humaconfig.SetErrors(routing.ErrorOf) }
 
 type shelf struct {
 	Name string `json:"name"`
@@ -65,7 +62,7 @@ type (
 )
 
 // TestAKindIsServedUnderItsPolicies serves a made-up kind under each policy of it. Each handler gets the
-// page, the filter, the id and the body that the request gave, and a page past the bound is refused.
+// page, the filter, the id and the body that the request gave, and Huma refuses a page past its bound.
 func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 	set := routing.NewSet("shelves", routing.Policy{})
 	kind := resource.Kind{Policy: routing.Policy{Resource: "shelves", IDs: &routing.IDRoute{Reason: "a shelf's id is its name"}}}
@@ -82,7 +79,7 @@ func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 		Huma: huma.Operation{Method: http.MethodDelete, Path: "/shelves/{id}", DefaultStatus: http.StatusNoContent}, Policy: kind.WriteOne(),
 	})
 
-	mux := http.NewServeMux()
+	mux, refused := http.NewServeMux(), ""
 	layer := routing.Layer{
 		Needs: func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
 		Chain: func(routing.OperationFacts) func(http.Handler) http.Handler {
@@ -93,7 +90,15 @@ func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			return &routing.Request{PathValue: r.PathValue, Headers: r.Header, Raw: raw, Version: 2}
+			return &routing.Request{PathValue: r.PathValue, Headers: r.Header, Raw: raw, Version: 2, Problem: func(_ context.Context, _ string, err error) *routing.Problem {
+				refusal, held := errors.AsType[*apicode.Refused](err)
+				if !held {
+					t.Errorf("the request is answered %v, want a refusal with a code", err)
+					return routing.NewProblem(http.StatusInternalServerError, "", "", nil, nil)
+				}
+				refused = refusal.Code.Name()
+				return routing.NewProblem(refusal.Code.Status(), refused, refusal.Message, nil, nil)
+			}}
 		},
 	}
 	deleted := ""
@@ -142,34 +147,35 @@ func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v2/shelves?limit=201", nil))
-	if recorder.Code < 400 || recorder.Code > 499 {
-		t.Errorf("a page of 201 answers %d, want a refusal: a list holds at most 200", recorder.Code)
+	if want := apicode.InvalidInput.Name(); recorder.Code != http.StatusBadRequest || refused != want {
+		t.Errorf("a page of 201 answers %d %s, want 400 %s: a list holds at most 200", recorder.Code, refused, want)
 	}
 }
 
 // TestEachPolicyOfAKindKeepsWhatTheKindStates: the refusals that a kind shares reach each operation, its
-// key and its ids reach the operations that take them, and its writes stay off the request pool.
+// key and its ids reach the operations that take them, and its list alone reads over every project and on
+// the request pool.
 func TestEachPolicyOfAKindKeepsWhatTheKindStates(t *testing.T) {
 	down := apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
 	missing := apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound}
 	own := apicode.Refusal{Condition: apicode.RankInvalid, Code: apicode.RankInput}
 	ids := &routing.IDRoute{Reason: "a shelf's id is its name"}
-	kind := resource.Kind{Policy: routing.Policy{Key: "{shelf}", IDs: ids, OnRequestPool: true, Refusals: []apicode.Refusal{down}}, Missing: missing}
+	kind := resource.Kind{Policy: routing.Policy{Key: "{shelf}", IDs: ids, CrossProject: true, OnRequestPool: true, Refusals: []apicode.Refusal{down}}, Missing: missing}
 	for _, test := range []struct {
 		name     string
 		policy   routing.Policy
 		refusals []apicode.Refusal
 		ids      *routing.IDRoute
-		pooled   bool
+		list     bool
 	}{
 		{"the list", kind.List(own), []apicode.Refusal{down, own}, nil, true},
 		{"the create", kind.Create(own), []apicode.Refusal{down, own}, nil, false},
 		{"the write of one", kind.WriteOne(own), []apicode.Refusal{down, missing, own}, ids, false},
 	} {
 		got := test.policy
-		if !reflect.DeepEqual(got.Refusals, test.refusals) || got.Key != "{shelf}" || got.IDs != test.ids || got.OnRequestPool != test.pooled {
-			t.Errorf("%s has the refusals %v, the key %s, the ids %v and the request pool %t, want %v, {shelf}, %v and %t",
-				test.name, got.Refusals, got.Key, got.IDs, got.OnRequestPool, test.refusals, test.ids, test.pooled)
+		if !reflect.DeepEqual(got.Refusals, test.refusals) || got.Key != "{shelf}" || got.IDs != test.ids || got.OnRequestPool != test.list || got.CrossProject != test.list {
+			t.Errorf("%s has the refusals %v, the key %s, the ids %v, the request pool %t and every project %t, want %v, {shelf}, %v, %t and %t",
+				test.name, got.Refusals, got.Key, got.IDs, got.OnRequestPool, got.CrossProject, test.refusals, test.ids, test.list, test.list)
 		}
 	}
 }

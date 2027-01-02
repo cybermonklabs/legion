@@ -16,9 +16,9 @@ import (
 // has the id.
 //
 // An operation states Policy's refusals before its own, and the key {id} where Policy names no other. A
-// list takes no Scope of Policy, a write no Read, and a list and a create no IDs. A write leaves out
-// OnRequestPool too, because a route that takes an Idempotency-Key runs as the tables' owner until the
-// tables of the kept answers are closed to requests.
+// list takes no Scope of Policy, which is what a write belongs to, a write no Read and no CrossProject,
+// and a list and a create no IDs. A write leaves out OnRequestPool too, because a route that takes an
+// Idempotency-Key runs as the tables' owner until the tables of the kept answers are closed to requests.
 type Kind struct {
 	Policy  routing.Policy
 	Missing apicode.Refusal
@@ -40,8 +40,15 @@ type ActorInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-// OffsetRefusals are those of an OffsetPage, for the policy of its list.
+// OffsetRefusals are those of an OffsetPage, which Huma reads and checks by its tags.
 var OffsetRefusals = []apicode.Refusal{
+	{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+	{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
+}
+
+// DecodedOffsetRefusals are those of an OffsetPage at an address that the server served before its
+// operation, whose requests the server's decoder goes on reading (app.Module's Served).
+var DecodedOffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
 	{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
 }
@@ -50,7 +57,7 @@ var OffsetRefusals = []apicode.Refusal{
 // Unless the kind says how it is read, the list writes nothing and answers no past time.
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {
 	policy := kind.collection(refusals)
-	policy.Scope, policy.CrossProject = "", true
+	policy.Scope = ""
 	policy.Read = cmp.Or(policy.Read, routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory})
 	policy.List = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 	return policy
@@ -68,7 +75,7 @@ func (kind Kind) WriteOne(refusals ...apicode.Refusal) routing.Policy {
 
 func (kind Kind) write(refusals []apicode.Refusal) routing.Policy {
 	policy := kind.collection(refusals)
-	policy.Read, policy.OnRequestPool = routing.Read{}, false
+	policy.Read, policy.CrossProject, policy.OnRequestPool = routing.Read{}, false, false
 	return policy
 }
 
