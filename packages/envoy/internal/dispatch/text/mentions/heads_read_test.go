@@ -76,7 +76,7 @@ func TestHeadsAsksForAllCutsTogetherAndKeepsTheirHeads(t *testing.T) {
 	}
 	for _, want := range []Window{{Text: cuts[2].Text}, {Text: cuts[3].Text}, {Text: cuts[4].Text, Piece: true}} {
 		if !containsWindow(rounds[0], want) {
-			t.Errorf("the first round asks for %q, want %+v among them", rounds[0], want)
+			t.Errorf("the first round asks for %+v, want %+v among them", rounds[0], want)
 		}
 	}
 	asked := len(rounds)
