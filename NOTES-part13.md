@@ -47,14 +47,15 @@ Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. St
 - `envoy-login migrate` opens as a pull request of its own once part 5 is on `main`. Its body text is `alone/migrate-body.md` (marks `@HEAD@` and `@MAIN@`). The fragment and the lines in `operate.md` are in `d995799e431193d3302121195c4aa3ca029d6727` already.
 - Plan version 23 is in force. Its part 13 A differs from version 17 only in who builds B.
 - Order of what is left of 13 A: the part that needs part 6 alone (the setting, `ENVOY_LOGIN_DATABASE_ID` may be missing, look 2, the guide's row, the fragment), then the part that needs 7 B (look 1 for a service only, the two refused settings, no note of the copying).
+
 ## Runs of 2 January
 
 The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when the pod is gone. Start each new one with `LEGION_REMOTE_TEST_SRC_BUNDLE=off`, after the push.
 
-- part 2, `3a54e28e38bb`, all labels: `20270102T092930Z-3a54e28e38bb-247f`, running at 09:30Z.
+- part 2, `3a54e28e38bb`, every label green: `20270102T092930Z-3a54e28e38bb-247f`. On `main` it becomes one commit, the diff from `fc4f3dbca9d4` to it, once #22086 and #22453 are both there.
 - part 2, `e569947f2a1a`: `20270102T085657Z-e569947f2a1a-ae72`, green but for the `cipherd` shards, which did not compile.
 - part 2, red without the change: `20270102T082637Z-9206449c1891-ea73`, the two rows with `ACCOUNT_NOT_LISTED`.
-- 13 A, `0e2206562f7e`, all labels: launched at 09:30Z. `gs://theorem-build-io/out/legion/` has it under `20270102T09...Z-0e2206562f7e-....`.
-- 13 A on the join before its correction: `20270102T090220Z-d2d6f3ba81b8-ee21`, with the two faults of the base alone.
+- 13 A, `0e2206562f7e`, every label green: `20270102T093234Z-0e2206562f7e-70f6`.
 - 13 A, red without the setting: `20270102T083225Z-c55df60f779b-9def`.
-- 13 A, the second faulty variant `0eaba07ec441` (branch `legion/INFRA-9351.wip-alone-nocipher-red2`): not run yet.
+- 13 A, the second faulty variant, made anew on `0e2206562f7e` as `18ed1309a296` (branch `legion/INFRA-9351.wip-alone-nocipher-red2`): launched at 09:45Z.
+- 13 A, `go_vet_linux` and `go_vet_darwin`: after that one.
