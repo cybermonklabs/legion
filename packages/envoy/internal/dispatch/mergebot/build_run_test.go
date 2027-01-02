@@ -53,7 +53,7 @@ func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UU
 	return true, nil
 }
 
-func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, works []string, _ []int, _ string) (map[string]int, bool, error) {
+func (s *buildStagings) ObserveCancels(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, works []string, _ []int, _ string, _ bool) (map[string]int, bool, error) {
 	if s.cancels == nil {
 		s.cancels = map[string]int{}
 	}

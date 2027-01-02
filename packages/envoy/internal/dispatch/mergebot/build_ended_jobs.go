@@ -14,7 +14,17 @@ func (t *BuildTester) deleteRefusedCreate(ctx context.Context, s Staging, push i
 	reason := "the journal refused the record of the Job's create: its push's run ended"
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobLost, Job: key, Name: name, UID: uid, Reason: reason, At: now}); err != nil {
 		errs := []error{fmt.Errorf("record Job %s of a push whose run ended: %w", name, err)}
-		if err := t.Manager.DeleteJob(ctx, name, uid); err != nil {
+		if err := t.Manager.DeleteJob(ctx, name, uid); errors.Is(err, ErrBuildPreconditionFailed) {
+			refusal := BuildEvent{Kind: BuildRefusal, Job: key, Name: name, At: now,
+				Reason: fmt.Sprintf("the manager refused the delete's precondition on UID %s of the create's answer: another Job of this name replaced Dispatch's", uid)}
+			if job, found, readErr := t.Manager.GetJob(ctx, name); readErr == nil && found {
+				refusal.Labels, refusal.UID = job.Labels, job.UID
+			}
+			if err := t.append(ctx, s, push, refusal); err != nil {
+				errs = append(errs, fmt.Errorf("record the refused delete of Job %s: %w", name, err))
+			}
+			return errors.Join(errs...)
+		} else if err != nil {
 			return errors.Join(append(errs, fmt.Errorf("delete Job %s of a push whose run ended by the UID of its create's answer: %w", name, err))...)
 		}
 		if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobDeleted, Job: key, Name: name, UID: uid, At: now}); err != nil {
@@ -31,13 +41,13 @@ func (t *BuildTester) deleteRefusedCreate(ctx context.Context, s Staging, push i
 // EndedJobDeletesPerStep is the most Jobs of ended build runs that one staging step of a repository
 // checks and deletes or refuses; the rest wait for its next step, which begins with the first Job in
 // the journal's order after the last one that this step checked, and after the newest with the
-// oldest, so a Job whose check keeps failing holds back no other, and a Job listed later waits for
-// the older ones alone.
+// oldest, so a Job whose check keeps failing holds back no other, and a Job listed at a place that
+// the steps already passed waits until they come round to it again.
 const EndedJobDeletesPerStep = 16
 
 // EndedJobsStepBudget is the time after which a staging step of a repository checks no further Job of
 // an ended build run, so that a slow manager holds back the steps of the repositories after it by no
-// more than this and the calls of one Job.
+// more than this, the calls of one Job, and the journal's list and close queries.
 const EndedJobsStepBudget = 10 * time.Second
 
 func (t *BuildTester) deleteEndedJobs(ctx context.Context, repo string) error {

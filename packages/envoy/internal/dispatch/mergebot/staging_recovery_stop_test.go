@@ -138,9 +138,9 @@ type cancelsCounted struct {
 	calls int
 }
 
-func (s *cancelsCounted) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *cancelsCounted) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	s.calls++
-	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, unlisted)
 }
 
 // A confirmed timeout stored with a cancelled run's end is a result: a listing that no longer shows
@@ -171,14 +171,14 @@ type timeoutStoredFirst struct {
 	stored bool
 }
 
-func (s *timeoutStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *timeoutStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	if !s.stored {
 		s.stored = true
 		if ok, err := s.StagingStore.RecordStagingTimeout(ctx, repo, id, n, run, []string{"slow test"}); err != nil || !ok {
 			return nil, false, fmt.Errorf("the other pod's timeout was not stored: %t, %v", ok, err)
 		}
 	}
-	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, unlisted)
 }
 
 // A confirmed timeout that another pod stored is a result for a pod that read the push before that
@@ -225,7 +225,7 @@ func (s *lostWorkStoredFirst) storeFirst(ctx context.Context, repo string, id uu
 		return nil
 	}
 	s.stored = true
-	if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, []string{"start"}, nil, mergebot.PushOutsideCancel); err != nil || !ok {
+	if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, []string{"start"}, nil, mergebot.PushOutsideCancel, false); err != nil || !ok {
 		return fmt.Errorf("the other pod's lost work was not stored: %t, %v", ok, err)
 	}
 	return nil
@@ -307,7 +307,7 @@ func TestMergeBotStagingResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
 		t.Fatalf("the first push's run was not bound: %+v", s)
 	}
-	if _, ok, err := r.s.ObserveCancels(t.Context(), stagingRepo, s.ID, 1, 100, []string{"workflow (cancelled)"}, []int{}, mergebot.PushOutsideCancel); err != nil || !ok {
+	if _, ok, err := r.s.ObserveCancels(t.Context(), stagingRepo, s.ID, 1, 100, []string{"workflow (cancelled)"}, []int{}, mergebot.PushOutsideCancel, false); err != nil || !ok {
 		t.Fatalf("this release's recovery = %t, %v", ok, err)
 	}
 	if _, err := r.p.Exec(t.Context(), earlierBuildLostWork, stagingRepo, s.ID, 1, 100, []string{"start"}); err != nil {
@@ -442,14 +442,14 @@ type recoveryStoredFirst struct {
 	stored bool
 }
 
-func (s *recoveryStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *recoveryStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	if !s.stored {
 		s.stored = true
-		if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, s.works, nil, s.reason); err != nil || !ok {
+		if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, s.works, nil, s.reason, false); err != nil || !ok {
 			return nil, false, fmt.Errorf("the other pod's recovery was not stored: %t, %v", ok, err)
 		}
 	}
-	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, unlisted)
 }
 
 // One push has one recovery: here another pod stored its run's failed tests to run again and

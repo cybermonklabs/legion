@@ -713,7 +713,9 @@ timeout and can store lost work beside it: the bot then goes on with that lost w
 The first lost work stored for a push is its recovery, with
 the next push's reason and the pull requests that a third such end names: a stop before the next
 push is finished from it at the next step, and a pod that read the push earlier stores no second
-recovery, binds no run to the push and does not end the staging from the run it read.
+recovery, binds no run to the push and does not end the staging from the run it read. A staging
+with its verdict, as a passing staging that lands, stores no lost work: a pod that read the push
+before the verdict leaves the staging to its landing.
 A run that runs again because its failed targets name a cancelled job, while the jobs read shows no
 job cancelled, is lost work under the name `cancelled job (failed targets)`.
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
@@ -865,15 +867,17 @@ such a run that completed is deleted too. The step deletes after its other work,
 such Jobs
 ([EndedJobDeletesPerStep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/build_ended_jobs.go)),
 and checks no further one 10 seconds after it began, once it checked one (`EndedJobsStepBudget`), so
-a slow manager holds back the steps of the repositories after it by no more than that and the calls
-of one Job. The Jobs left, and a delete that failed, which it logs, wait for its next step, so a
-cleanup that keeps failing holds no push back. The next step begins after the last Job that the
-step before checked, in the journal's order, and after the newest with the oldest, so a Job whose
-check keeps failing holds back no other. A main build keeps its Jobs, and so does a run whose first
-result is a pass or a failure. A result written after the cleanup listed the run's Jobs, as the
-read of a bot that another bot's end of the staging came before, does not keep them: the staging
-ended without it. The first step after a roll to this release reads, once, the journal of the build
-stagings that ended before it, and closes those with nothing left.
+a slow manager holds back the steps of the repositories after it by no more than that, the calls
+of one Job, and the journal's list and close queries. The Jobs left, and a delete that failed, which
+it logs, wait for its next step, so a cleanup that keeps failing holds no push back. The next step
+begins after the last Job that the step before checked, in the journal's order, and after the
+newest with the oldest, so a Job whose check keeps failing holds back no other; a Job listed at a
+place that the steps already passed waits until they come round to it again. A main build keeps
+its Jobs, and so does a run whose first result is a pass or a failure. A result written after the
+cleanup listed the run's Jobs, as the read of a bot that another bot's end of the staging came
+before, does not keep them: the staging ended without it. The first steps after a roll to this
+release read the journal of the build stagings that ended before it, and close each once nothing in
+it is left to delete.
 
 For a create that got no answer (`job_create_unknown`), or whose record the bot did not write, the
 journal holds no UID from the create's answer, so the bot cannot tell which Job, if any, the create
@@ -887,7 +891,10 @@ Where the create's answer reaches the bot later, the journal refuses its record,
 journals the Job's name and UID as lost and deletes it as above. Where the journal refuses the
 record of an answered create because its run ended and then fails to record that name and UID too,
 the bot deletes the Job at once by the name and UID of the answer, with the UID as the delete's
-precondition, as the answer shows the Job is Dispatch's and no later step could bind it. A Job that no step deletes stops at
+precondition, as the answer shows the Job is Dispatch's and no later step could bind it, and
+journals the delete, which ends the listing of the create's intent; where the manager refuses that
+precondition, as another Job of the name replaced Dispatch's, the bot journals a refusal that names
+that Job. A Job that no step deletes stops at
 its own deadline (`activeDeadlineSeconds`) once it runs, and a suspended one can still run later, as
 Kubernetes counts the deadline only while the Job runs.
 

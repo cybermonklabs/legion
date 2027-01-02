@@ -185,7 +185,7 @@ func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUI
 				}
 			}
 		}
-		_, ok, err := observeCancels(ctx, tx, repo, id, n, run, []string{work}, []int{}, reason)
+		_, ok, err := observeCancels(ctx, tx, repo, id, n, run, []string{work}, []int{}, reason, false)
 		return ok, err
 	})
 }

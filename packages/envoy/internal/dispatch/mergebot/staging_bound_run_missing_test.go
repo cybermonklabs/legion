@@ -28,7 +28,9 @@ func (u *unansweredBoundRun) EventRun(context.Context, string, string, string, i
 // BuildReadStampEvery, as a good read can come up to a minute after the last stamp) after its last
 // evidence: the later of the last good read any bot stamped (StagingPush.BuildReadAt) and its stored
 // completion. In that window the staging waits, also 6 hours 31 minutes after the send, past the
-// send's test limit, and no work is lost. The controls: 32 minutes after the last good read, or
+// send's test limit, and no work is lost. A completion stored 30 minutes 30 seconds ago with no
+// verdict ends the staging stalled, as any completed run with no verdict for StagingStallAfter does,
+// and the run is not lost as the work "start". The controls: 32 minutes after the last good read, or
 // after the stored completion, the run is lost as the work "start" past StagingRunGrace, as before,
 // and the push runs again as an outside cancel's.
 func TestStagingBoundRunGitHubDoesNotAnswerWaitsWithin30MinutesOfItsLastEvidence(t *testing.T) {
@@ -36,7 +38,7 @@ func TestStagingBoundRunGitHubDoesNotAnswerWaitsWithin30MinutesOfItsLastEvidence
 	for _, row := range []struct {
 		name, sent, read, completed string
 		answer                      []mergebot.StagingRun
-		cancel                      bool
+		cancel, stalled             bool
 	}{
 		{name: "a_good_read_10_minutes_ago", sent: "20 minutes", read: "10 minutes"},
 		{name: "a_good_read_10_minutes_ago_past_the_sends_test_limit", sent: "6 hours 31 minutes", read: "10 minutes"},
@@ -44,7 +46,7 @@ func TestStagingBoundRunGitHubDoesNotAnswerWaitsWithin30MinutesOfItsLastEvidence
 			answer: []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1}, Branch: "scratch/another-ref"}}},
 		{name: "a_completion_stored_10_minutes_ago", sent: "50 minutes", read: "40 minutes", completed: "10 minutes"},
 		{name: "a_good_read_30_minutes_30_seconds_ago", sent: "40 minutes", read: "30 minutes 30 seconds"},
-		{name: "a_completion_stored_30_minutes_30_seconds_ago", sent: "50 minutes", read: "40 minutes", completed: "30 minutes 30 seconds"},
+		{name: "a_completion_stored_30_minutes_30_seconds_ago", sent: "50 minutes", read: "40 minutes", completed: "30 minutes 30 seconds", stalled: true},
 		{name: "control_a_good_read_32_minutes_ago", sent: "40 minutes", read: "32 minutes", cancel: true},
 		{name: "control_a_completion_stored_32_minutes_ago", sent: "50 minutes", read: "40 minutes", completed: "32 minutes", cancel: true},
 	} {
@@ -82,6 +84,14 @@ func TestStagingBoundRunGitHubDoesNotAnswerWaitsWithin30MinutesOfItsLastEvidence
 				if got.Verdict != "" || len(got.Pushes) != 2 || !slices.Equal(got.Pushes[0].Cancelled, []string{"start"}) ||
 					got.Pushes[1].Reason != mergebot.PushOutsideCancel || !maps.Equal(got.Cancels, map[string]int{"start": 1}) {
 					t.Fatalf("a bound run that GitHub did not answer, %s, was not lost as the work start with its push run again: cancels %v, pushes %+v, verdict %q; logs %s",
+						strings.ReplaceAll(row.name, "_", " "), got.Cancels, got.Pushes, got.Verdict, r.logs.String())
+				}
+				return
+			}
+			if row.stalled {
+				if got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 || len(got.Pushes[0].Cancelled) != 0 || len(got.Cancels) != 0 ||
+					!strings.Contains(r.logs.String(), "GitHub answered no staging run 100") {
+					t.Fatalf("a bound run that GitHub did not answer, %s, was lost or did not end stalled: cancels %v, pushes %+v, verdict %q; logs %s",
 						strings.ReplaceAll(row.name, "_", " "), got.Cancels, got.Pushes, got.Verdict, r.logs.String())
 				}
 				return

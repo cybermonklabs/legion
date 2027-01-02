@@ -16,7 +16,7 @@ const buildJobToDelete = `((c.kind='job_created' or c.kind='job_lost' and c.payl
      and not exists (select from merge_bot_build_journal d where d.repo=c.repo and d.job=c.job and d.id>c.id
      and d.kind in ('job_deleted','refusal') and d.payload->>'Name'=c.payload->>'Name')
   or c.kind='job_intent' and not exists (select from merge_bot_build_journal b where b.repo=c.repo and b.job=c.job and b.id>c.id
-     and (b.kind in ('job_created','refusal') or b.kind='job_lost' and b.payload ? 'UID')))
+     and (b.kind in ('job_created','refusal','job_deleted') or b.kind='job_lost' and b.payload ? 'UID')))
  and (exists (select from merge_bot_staging_pushes p where (p.repo,p.staging)=(c.repo,c.staging) and p.n>c.push)
   or exists (select from merge_bot_staging_cancels x where (x.repo,x.staging,x.n)=(c.repo,c.staging,c.push))
   or exists (select from merge_bot_stagings g join merge_bot_staging_pushes p on (p.repo,p.staging)=(g.repo,g.id)
@@ -36,9 +36,11 @@ const buildJobsToDeleteWhere = `c where c.repo=$1 and ` + buildCleanupOpenStagin
 // Dispatch's create (job_created) or a lost Job with its name and UID (job_lost), it lists that event
 // until the journal holds a delete or a refused delete of that name. For an intent whose create the
 // journal binds to no UID, as a create that got no answer, it lists the intent, whose run token names
-// the Job, until the journal binds a UID to it or refuses it. It reads the journal of the build
-// stagings whose cleanup is open alone, those that MarkBuildJobsCleaned has not marked, so its cost
-// follows the stagings in flight and not every build that the repository ran.
+// the Job, until the journal binds a UID to it, refuses it, or holds the delete of its Job by the
+// create's answer, as after a refused create whose name and UID the journal could not record. It
+// reads the journal of the build stagings whose cleanup is open alone, those that
+// MarkBuildJobsCleaned has not marked, so its cost follows the stagings in flight and not every build
+// that the repository ran.
 func (s *Store) BuildJobsToDelete(ctx context.Context, repo string) ([]mergebot.BuildEvent, error) {
 	return s.buildEvents(ctx, buildJobsToDeleteWhere, repo)
 }

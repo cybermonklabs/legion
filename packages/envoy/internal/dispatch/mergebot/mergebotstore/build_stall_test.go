@@ -458,7 +458,7 @@ func TestABuildReadStampLeavesAPushAfterItsTestEnded(t *testing.T) {
 			}
 			switch tc {
 			case "lost":
-				if _, ok, err := s.ObserveCancels(ctx, g.Repo, g.ID, 1, 0, []string{mergebot.BuildServiceWork}, []int{}, mergebot.PushRunsAgain); !ok || err != nil {
+				if _, ok, err := s.ObserveCancels(ctx, g.Repo, g.ID, 1, 0, []string{mergebot.BuildServiceWork}, []int{}, mergebot.PushRunsAgain, false); !ok || err != nil {
 					t.Fatalf("ObserveCancels = %v, %v", ok, err)
 				}
 			case "replaced":
