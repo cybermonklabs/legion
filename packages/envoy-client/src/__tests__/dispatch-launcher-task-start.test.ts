@@ -216,6 +216,28 @@ describe("dispatch task start: 200 through real command", () => {
     expect(stderr.join("")).not.toContain(secret);
   });
 
+  test("task.json has the role that Dispatch says", async () => {
+    for (const role of ["acceptance", undefined]) {
+      const dir = tempDir();
+      const { socketPath } = socket(dir);
+      const { io } = collectIo();
+      io.fetchImpl = async () =>
+        new Response(JSON.stringify({ ...VALID_200_BODY, role }), { status: 200 });
+
+      await runTaskStartCommand(
+        ["task", "start"],
+        {
+          [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+          DISPATCH_URL: "http://localhost:9999",
+          DISPATCH_TOKEN: "tok",
+        },
+        io
+      );
+
+      expect(JSON.parse(readFileSync(join(dir, "task.json"), "utf8")).role).toBe(role);
+    }
+  });
+
   test("sends GET with reported query for pending same-session reports", async () => {
     const dir = tempDir();
     const { socketPath } = socket(dir);

@@ -24,6 +24,10 @@ const waitingKey = "legion-task-waiting/"
 // The ID of a question begins with this.
 const questionKey = "task-open/"
 
+const startQuestion = "/start"
+
+const acceptanceRole = "acceptance"
+
 var errUnread = errors.New("a saved request cannot be read now")
 
 func waitingLaunch(m acphub.Message) (journal.Launch, bool) {
@@ -47,7 +51,11 @@ func (r *runner) waitsFor(launch journal.Launch) {
 	if r.over(launch) {
 		return
 	}
-	r.waiting = append(slices.DeleteFunc(r.waiting, func(known journal.Launch) bool { return known.Attempt == launch.Attempt }), launch)
+	if at := slices.IndexFunc(r.waiting, func(known journal.Launch) bool { return known.Attempt == launch.Attempt }); at >= 0 {
+		launch.Role = cmp.Or(launch.Role, r.waiting[at].Role)
+		r.waiting = slices.Delete(r.waiting, at, at+1)
+	}
+	r.waiting = append(r.waiting, launch)
 	r.newest[launch.Attempt] = launch.Number
 }
 
@@ -68,7 +76,7 @@ func (r *runner) taskState() (launcherwire.TaskState, error) {
 func taskLaunch(state launcherwire.TaskState) (launch journal.Launch, started bool) {
 	switch task := state.(type) {
 	case launcherwire.TaskStarted:
-		return journal.Launch{Issue: task.Issue, Task: task.TaskKey, Attempt: task.Attempt, Number: task.Launch, BindingID: task.BindingID}, true
+		return journal.Launch{Issue: task.Issue, Task: task.TaskKey, Role: task.Role, Attempt: task.Attempt, Number: task.Launch, BindingID: task.BindingID}, true
 	case launcherwire.TaskFailed:
 		return journal.Launch{Issue: task.Issue, Task: task.TaskKey, Attempt: task.Attempt, Number: task.Launch, BindingID: task.BindingID}, false
 	}
@@ -109,19 +117,27 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
 	if started && slices.ContainsFunc(saved, waits) {
 		return nil, waiting, nil
 	}
-	open, text, done := r.left, startPrompt, said(r.left) || r.over(r.left)
+	open, text, starts, done := r.left, startPrompt, true, said(r.left) || r.over(r.left)
 	if done {
 		open = journal.Launch{}
 	}
+	next := slices.IndexFunc(waiting, r.asksAbout)
 	switch {
 	case started && !said(task) && !r.over(task):
-		open, text = task, silentPrompt(task, r.running)
-	case len(waiting) > 0:
-		open = waiting[0]
+		open, text, starts = task, silentPrompt(task, r.running, r.hearsSilence()), false
+	case next >= 0:
+		open = waiting[next]
 	case started, state == nil && (!r.anew || done), state != nil && task.Attempt != "":
 		return nil, waiting, nil
 	}
-	question = &item{id: r.questionID(t, open, requests), blocks: []acp.ContentBlock{acp.TextBlock(text)}}
+	if !r.asksAbout(open) {
+		return nil, waiting, nil
+	}
+	id := r.questionID(t, open, requests)
+	if starts && r.architect() && r.unasked(id) {
+		id += startQuestion
+	}
+	question = &item{id: id, blocks: []acp.ContentBlock{acp.TextBlock(text)}}
 	if r.unasked(question.id) {
 		ending.Question, ending.About = question.id, open
 		return question, waiting, nil
@@ -130,6 +146,19 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
 		ending.Silent = &open
 	}
 	return nil, slices.DeleteFunc(waiting, func(launch journal.Launch) bool { return same(launch, open) }), nil
+}
+
+func (r *runner) architect() bool { return r.settings.Agent.Role == string(claim.RoleArchitect) }
+
+func (r *runner) asksAbout(launch journal.Launch) bool {
+	return !r.architect() || launch.Role == acceptanceRole || launch.Role == string(claim.RoleRetro)
+}
+
+func (r *runner) hearsSilence() string {
+	if r.architect() {
+		return "the project's controller"
+	}
+	return "your architect"
 }
 
 func (r *runner) unasked(question string) bool {
@@ -195,12 +224,12 @@ func waitFor(launch journal.Launch, request savedRequest) bool {
 	return request.wait() && request.of(launch) && !request.refused
 }
 
-// endsItself says that a worker ended this turn of itself, and that nothing else starts its next one.
+// endsItself says that an agent of an issue ended this turn of itself, and that nothing else starts its next one.
 func (r *runner) endsItself(t *turn, ending journal.Ending, requests []savedRequest) bool {
 	open, _ := r.journal.OpenTurn()
 	_, owes := r.journal.Owed()
 	switch {
-	case r.settings.Agent.Issue == "", r.settings.Agent.Role == string(claim.RoleArchitect):
+	case r.settings.Agent.Issue == "":
 		return false
 	case ending.Reason != launcherwire.EndReasonCompleted, t.reason == acp.StopReasonRefusal, t.stopped, !t.asked:
 		// A turn that asked the model nothing, such as a command that the program answers itself, is no work of the agent.

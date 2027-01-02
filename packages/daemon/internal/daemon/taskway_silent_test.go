@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -219,5 +221,75 @@ func TestTheLauncherKeepsTheEndOfASilentTurnUntilTheArchitectHasHeard(t *testing
 				t.Fatalf("the end that came again was answered %v with %d notices, want one and no error", err, told)
 			}
 		})
+	}
+}
+
+func controllerWordsTo(t *testing.T, st *store.Store, issue string) []record.ControllerNotice {
+	t.Helper()
+	rows, err := st.Pool().Query(t.Context(), `select payload from outbox where issue = $1 and kind = $2 order by id`, issue, string(record.OutboxKindControllerNotice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices, err := pgx.CollectRows(rows, pgx.RowTo[record.ControllerNotice])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return notices
+}
+
+func TestTheControllerHearsOnceForEachLaunchThatAnArchitectLeavesOpenWithoutAWord(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, startTaskIssue, claim.RoleArchitect)
+	first := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	second := first
+	second.Launch, second.BindingID = first.Launch+1, "binding-second"
+	st := taskCustodyTestStore(t)
+	for _, step := range []struct {
+		silent *claim.TaskLaunch
+		turn   string
+		hears  int
+	}{{nil, "turn-1", 0}, {&first.TaskLaunch, "turn-2", 1}, {&first.TaskLaunch, "turn-2", 1}, {&first.TaskLaunch, "turn-3", 1}, {&second.TaskLaunch, "turn-4", 2}, {&first.TaskLaunch, "turn-5", 2}} {
+		runs := silentRuns(token, first, second)
+		runs.refusals.tell, runs.refusals.tellController = noticeKeeper(st), controllerNoticeKeeper(st)
+		ended := silentEnd(step.silent)
+		ended.End.Turn = step.turn
+		if err := runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(controllerWordsTo(t, st, startTaskIssue)); got != step.hears {
+			t.Fatalf("after %s about %+v the controller has %d notices, want %d", step.turn, step.silent, got, step.hears)
+		}
+	}
+	if notices := noticesOfKind(t, st.Pool(), startTaskIssue, "message-refused"); len(notices) != 0 {
+		t.Errorf("the silent architect hears %+v of itself, want nothing", notices)
+	}
+	notice := controllerWordsTo(t, st, startTaskIssue)[0]
+	for _, words := range []string{"The architect of " + startTaskIssue, "its own task " + first.Task, "attempt " + first.Attempt + ", launch 1", "Legion asked it once",
+		"`dispatch api --path /api/v2/issues/" + startTaskIssue + "/workflow`", "do nothing. Else start the architect",
+		record.ControllerOrder("new-conversation", token)} {
+		if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, words) {
+			t.Errorf("the controller hears %+v, want it about the architect with %q", notice, words)
+		}
+	}
+}
+
+func TestTheLauncherKeepsTheEndOfASilentTurnUntilTheControllerCanHear(t *testing.T) {
+	t.Parallel()
+	token, told := mustClaimToken(t, startTaskIssue, claim.RoleArchitect), 0
+	row := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	runs := silentRuns(token, row)
+	away := errors.New("the store did not answer")
+	for name, tell := range map[string]func(context.Context, string, string, string) error{
+		"the daemon is not complete yet": nil,
+		"the notice is not saved":        func(context.Context, string, string, string) error { return away },
+	} {
+		runs.refusals.tellController = tell
+		if err := runs.TurnEnded(t.Context(), token, "pod-8", silentEnd(&row.TaskLaunch)); err == nil || tell != nil && !errors.Is(err, away) {
+			t.Errorf("%s: the daemon answered %v, want the error, so that the launcher sends the end again", name, err)
+		}
+	}
+	runs.refusals.tellController = func(context.Context, string, string, string) error { told++; return nil }
+	if err := runs.TurnEnded(t.Context(), token, "pod-8", silentEnd(&row.TaskLaunch)); err != nil || told != 1 {
+		t.Errorf("the end that came again was answered %v with %d notices, want one and no error", err, told)
 	}
 }

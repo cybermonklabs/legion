@@ -251,7 +251,7 @@ const startPrompt = "A task of yours waits, and you have not started it. Run `di
 
 const openPrompt = "Your last turn ended and left a task of yours open. Then the program that runs you was started again."
 
-func silentPrompt(task journal.Launch, jobs []journal.Held) string {
+func silentPrompt(task journal.Launch, jobs []journal.Held, hears string) string {
 	text := fmt.Sprintf("Your turn ended, and your task `%s` of %s is still open: there is no report of it, and no wait that you declared is open.\n\n"+
 		"If work is left, go on with it. If it is done, or if you cannot do it, send your report with `dispatch report`. "+
 		"If you wait for something, say for what and until when with `dispatch declare-wait`. "+
@@ -263,5 +263,5 @@ func silentPrompt(task journal.Launch, jobs []journal.Held) string {
 		}
 		text += "\n\nIf you wait for one of them, declare that too, as a wait for a job of your own, with a time at which you look at it again."
 	}
-	return text + "\n\nWhen you end this turn without a report or a wait, your architect hears of it."
+	return text + fmt.Sprintf("\n\nWhen you end this turn without a report or a wait, %s hears of it.", hears)
 }

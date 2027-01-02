@@ -826,7 +826,7 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(48);
+    expect(fixtureData.lines.length).toBe(49);
     expect(fixtureData.refused.length).toBe(25);
   });
 

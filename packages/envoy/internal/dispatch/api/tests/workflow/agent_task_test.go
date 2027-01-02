@@ -22,7 +22,7 @@ func requireAgentTask(t *testing.T, what string, response *httptest.ResponseReco
 	t.Helper()
 	got := apitest.DecodeBody[report.AgentTask](t, apitest.WantStatus(t, what, response, http.StatusOK))
 	if got.Issue != want.Issue.Key || got.Attempt != want.Attempt || got.Launch != 1 || got.BindingID != want.Binding ||
-		got.TeamRun != want.Team || got.TaskKey != want.TaskKey(t, task) || got.Text != text || got.ReadAt.IsZero() {
+		got.TeamRun != want.Team || got.TaskKey != want.TaskKey(t, task) || got.Role == "" || got.Text != text || got.ReadAt.IsZero() {
 		t.Fatalf("%s: got %+v, want the launch %s:1 of task %s on %s with its text", what, got, want.Attempt, task, want.Issue.Key)
 	}
 	return got
@@ -38,6 +38,9 @@ func TestAWorkerReadsItsTaskBySession(t *testing.T) {
 
 	opened := rig.AgentTask(t, rig.Bound.Token, rig.Bound)
 	first := requireAgentTask(t, "the first read", opened, rig, "work", taskTextWork)
+	if first.Role != "implementer" {
+		t.Fatalf("the answer has the role %q, want the one of the task in the plan, implementer", first.Role)
+	}
 	again := rig.AgentTask(t, rig.Bound.Token, rig.Bound)
 	if again.Body.String() != opened.Body.String() {
 		t.Fatalf("the second read answered %s, want the first answer's bytes %s", again.Body.String(), opened.Body.String())

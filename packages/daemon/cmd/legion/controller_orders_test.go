@@ -21,10 +21,13 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type cliOrders struct{ done bool }
@@ -412,8 +415,88 @@ func TestAnAgentThatIsNotTheControllerHasNoLoginForItsOrders(t *testing.T) {
 	}
 }
 
-func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
-	t.Parallel()
+// The notice, the controller's text and the program have to agree, or a failed architect of a root stays failed.
+func TestTheNoticeOfAFailedRootArchitectHasTheOrderThatStartsItAgain(t *testing.T) {
+	text := controllersText(t)
+	for name, tc := range map[string]struct {
+		tooLong bool
+		order   string
+		says    string
+	}{
+		"a conversation that is too long": {tooLong: true, order: "new-conversation", says: "started the agent in a new conversation\n"},
+		"another error":                   {order: "retry", says: "asked for a start of the agent; its state is starting\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := newControllersDaemon(t, true)
+			m, _ := d.claimSupervisor.Machine(architectClaim)
+			before := m.Claim()
+			if err := m.Handle(t.Context(), supervise.NewTriesSpent{Claim: architectClaim, Generation: before.Generation, Turn: "turn-7",
+				Detail: "400 the model takes no such message", CannotClear: true, TooLong: tc.tooLong}); err != nil {
+				t.Fatalf("fail the architect: %v", err)
+			}
+			failed := m.Claim()
+			if failed.State != supervise.StateFailed || failed.Session != before.Session {
+				t.Fatalf("the architect is %s in the session %q, want it failed in %q", failed.State, failed.Session, before.Session)
+			}
+			launches := len(d.runtime.CallsOf("Spawn")) + len(d.runtime.CallsOf("Resume"))
+
+			notice := workflow.FailedRootArchitect(intake.ClaimFailedOf(failed, supervise.Limits{}), architectClaim)
+			named := regexp.MustCompile("`legion controller ([^`]+)`").FindAllStringSubmatch(notice, -1)
+			if len(named) != 1 || !strings.Contains(notice, "400 the model takes no such message") {
+				t.Fatalf("the notice is %q, want the error and one order", notice)
+			}
+			order := strings.Fields(named[0][1])
+			if order[0] != tc.order {
+				t.Errorf("the notice has the order %q, want %s", order, tc.order)
+			}
+			code, out, errb := runController(t, order...)
+
+			if code != 0 || out != tc.says {
+				t.Errorf("legion controller %q = %d, stdout %q, stderr %q; want 0 and %q", order, code, out, errb, tc.says)
+			}
+			if got := len(d.runtime.CallsOf("Spawn")) + len(d.runtime.CallsOf("Resume")); got != launches+1 {
+				t.Errorf("the order made %d launches, want one", got-launches)
+			}
+			if after := m.Claim(); after.State == supervise.StateFailed || (after.Session == before.Session) == tc.tooLong {
+				t.Errorf("the architect is %s in the session %q after the order, and it was in %q; want it started, in a new session: %t",
+					after.State, after.Session, before.Session, tc.tooLong)
+			}
+			if !strings.Contains(text, "`legion controller "+tc.order+"`") || !strings.Contains(text, "a failed root architect whose notice gives you the command") {
+				t.Errorf("the controller's text does not name `legion controller %s`, or does not let it act on the notice", tc.order)
+			}
+		})
+	}
+}
+
+func TestTheNoticeOfASilentArchitectHasTheOrderThatStartsItInANewConversation(t *testing.T) {
+	d, _ := newControllersDaemon(t, true)
+	m, _ := d.claimSupervisor.Machine(architectClaim)
+	before, launches := m.Claim(), len(d.runtime.CallsOf("Spawn"))+len(d.runtime.CallsOf("Resume"))
+
+	notice := workflow.SilentArchitect(before.Issue, legionclaim.TaskLaunch{Issue: before.Issue, Task: "default/accept", Attempt: "attempt-1", Launch: 1}, architectClaim)
+	named := regexp.MustCompile("`legion controller ([^`]+)`").FindAllStringSubmatch(notice, -1)
+	if len(named) != 1 {
+		t.Fatalf("the notice is %q, want one order", notice)
+	}
+	order := strings.Fields(named[0][1])
+	code, out, errb := runController(t, order...)
+
+	if code != 0 || out != "started the agent in a new conversation\n" {
+		t.Errorf("legion controller %q = %d, stdout %q, stderr %q; want 0 and a new conversation", order, code, out, errb)
+	}
+	if got := len(d.runtime.CallsOf("Spawn")) + len(d.runtime.CallsOf("Resume")); got != launches+1 {
+		t.Errorf("the order made %d launches, want one", got-launches)
+	}
+	if after := m.Claim(); after.Session == before.Session {
+		t.Errorf("the architect is %s in the session %q after the order, want a new one", after.State, after.Session)
+	}
+	if text := controllersText(t); !strings.Contains(text, "`legion controller "+order[0]+"`") || !strings.Contains(text, "a silent architect whose notice gives you the command") {
+		t.Errorf("the controller's text does not name `legion controller %s`, or does not let it act on the notice", order[0])
+	}
+}
+
+func controllersText(t *testing.T) string {
+	t.Helper()
 	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +509,12 @@ func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := regexp.MustCompile("(?:`legion|\"\\$\\(which legion\\)\") controller ([a-z-]+)").FindAllStringSubmatch(string(text), -1)
+	return string(text)
+}
+
+func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
+	t.Parallel()
+	named := regexp.MustCompile("(?:`legion|\"\\$\\(which legion\\)\") controller ([a-z-]+)").FindAllStringSubmatch(controllersText(t), -1)
 	if len(named) < 6 {
 		t.Fatalf("the text names %q, want the read of the state, four orders and the shell of a repository", named)
 	}

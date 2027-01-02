@@ -21,6 +21,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "role": {
+      "description": "The role of the task in the plan, such as implementer or acceptance.",
+      "type": "string"
+    },
     "task_key": {
       "type": "string"
     },
@@ -35,6 +39,7 @@
   "required": [
     "issue",
     "task_key",
+    "role",
     "attempt",
     "launch",
     "binding_id",

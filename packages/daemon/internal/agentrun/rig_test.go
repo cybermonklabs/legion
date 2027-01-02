@@ -313,7 +313,7 @@ func (r *rig) identity() launcherwire.AgentIdentity {
 // startTask writes what `dispatch task start` writes when it gives the agent a task.
 func (r *rig) startTask(launch journal.Launch) {
 	r.t.Helper()
-	r.taskState(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Attempt: launch.Attempt, Launch: launch.Number,
+	r.taskState(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Role: launch.Role, Attempt: launch.Attempt, Launch: launch.Number,
 		BindingID: launch.BindingID, TeamRun: "t1", Session: "s1", At: time.Now().UTC().Truncate(time.Millisecond)})
 }
 

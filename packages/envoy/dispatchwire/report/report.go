@@ -147,6 +147,7 @@ type SavedTaskText struct {
 type AgentTask struct {
 	Issue     string    `json:"issue"`
 	TaskKey   string    `json:"task_key"`
+	Role      string    `json:"role" description:"The role of the task in the plan, such as implementer or acceptance."`
 	Attempt   string    `json:"attempt" description:"The run of the task, a UUID. It is the run in the path of the report."`
 	Launch    uint64    `json:"launch" minimum:"1" description:"The number of this start of the worker in the attempt."`
 	BindingID string    `json:"binding_id"`

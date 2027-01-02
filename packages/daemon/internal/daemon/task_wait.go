@@ -144,6 +144,22 @@ func (w *workflowRuntime) declaredWaitStands(ctx context.Context, launches []sto
 	return false, nil
 }
 
+func (w *workflowRuntime) taskRole(ctx context.Context, launch store.SavedTaskLaunch) (string, error) {
+	client, ok := w.dispatch.(dispatch.TaskWaitClient)
+	if !ok {
+		return "", nil
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+	if dispatch.Missing(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the role of task %s of %s: %w", launch.Task, launch.Issue, err)
+	}
+	attempt, _ := taskAttemptOf(snapshot, launch.Attempt)
+	return attempt.Definition.Role, nil
+}
+
 func (w *workflowRuntime) ownsStandingAdmissionWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil || team == "" {

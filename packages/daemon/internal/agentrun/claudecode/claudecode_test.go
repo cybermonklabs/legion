@@ -605,7 +605,7 @@ func TestEndingOfATurn(t *testing.T) {
 			messages: []string{`{"type":"result","subtype":"success","is_error":true,"stop_reason":"refusal","result":"This request was refused.","total_cost_usd":0.5}`},
 			response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, CostUSD: 0.5, Error: journal.TurnError{
-				Code: "model_refused", Message: "This request was refused.", Retryable: &no,
+				Code: "model_refused", Message: "This request was refused.", Retryable: &yes,
 			}},
 		},
 		"an end of Claude Code that the adapter calls an end of the turn": {

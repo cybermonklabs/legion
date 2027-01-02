@@ -37,8 +37,8 @@ func (m *manager) controllerOrder(ctx context.Context, writer *shimwire.Writer, 
 			answer = shimwire.LauncherCompactAnswer{ID: order.ID, Compacted: &compaction.Done, Reason: compaction.Reason}
 		}
 	case shimwire.LauncherTaskWaits:
-		launch := journal.Launch{Issue: order.Launch.Issue, Task: order.Launch.Task, Attempt: order.Launch.Attempt,
-			Number: order.Launch.Launch, BindingID: order.Launch.BindingID}
+		launch := journal.Launch{Issue: order.Launch.Issue, Task: order.Launch.Task, Role: order.Launch.Role,
+			Attempt: order.Launch.Attempt, Number: order.Launch.Launch, BindingID: order.Launch.BindingID}
 		if refusal := orderRefusal(m.ordersOf(order.Generation).TaskWaits(order.Session, launch)); refusal != nil {
 			answer = shimwire.LauncherTaskWaitsAnswer{ID: order.ID, Error: refusal}
 		} else {

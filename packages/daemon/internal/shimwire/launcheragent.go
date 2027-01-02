@@ -191,9 +191,12 @@ type LauncherUnsaved struct {
 	Error string    `json:"error"`
 }
 
+// LauncherTaskLaunch is a launch of a task. Role is the role of the task in its plan. It is empty unless a
+// LauncherTaskWaits of an architect has it.
 type LauncherTaskLaunch struct {
 	claim.TaskLaunch
 	BindingID string `json:"bindingId"`
+	Role      string `json:"role,omitempty"`
 }
 
 // LauncherTurnEnded tells the end of a turn. Generation and Session are the ones in which the turn ran.
@@ -212,8 +215,7 @@ type LauncherTurnEnded struct {
 // agent did not start the task that waits for it. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that the launcher does not try again by itself after a failed turn that saved nothing: the turn
-// used up the new tries after a model error, or its error is one that no new try clears, such as a bad request
-// or a refusal of the content by the model.
+// used up the new tries after a model error, or its error is one that no new try clears, such as a bad request.
 // Compaction says that the turn was a compaction of the
 // conversation, in which the agent did no work. Unasked says that the turn was no work of the agent because the program asked
 // the model nothing in it. The end of a turn that a person stopped never says so. A launcher from before this field leaves it
@@ -322,7 +324,8 @@ type LauncherCompactAnswer struct {
 // LauncherTaskWaits says that Envoy took the daemon's notice that Launch waits for the agent of Session. The
 // agent's own Envoy plugin can deliver that notice, so the launcher does not always see it. It treats the
 // launch as one that it heard of itself: a turn that the agent ends by itself without a start of that launch
-// gets one question about it, and the next such turn names it as silent.
+// gets one question about it, and the next such turn names it as silent. Launch of an architect has the Role of its
+// task, because the launcher asks an architect only about an acceptance or a retro.
 type LauncherTaskWaits struct {
 	ID         string             `json:"id"`
 	Generation uint64             `json:"generation"`

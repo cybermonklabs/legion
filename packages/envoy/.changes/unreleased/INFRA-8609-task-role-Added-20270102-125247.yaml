@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch's answer with an agent's task, `GET /api/internal/agents/{session_id}/task`, has `role`, the role of the task in the plan.
+time: 2027-01-02T12:52:47Z
+custom:
+    Issue: INFRA-8609

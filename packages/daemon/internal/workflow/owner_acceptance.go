@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -173,11 +175,12 @@ const (
 	ownerLeft ownerRestart = iota
 	ownerStopped
 	ownerElsewhere
+	ownerCannotClear
 	ownerRestarted
 	ownerStartQueued
 )
 
-func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
+func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, cause supervise.FailureCause) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
@@ -205,6 +208,9 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if architectStartQueued(run, phase.Accepting) {
 		return ownerStartQueued, nil
 	}
+	if cause == supervise.CauseProviderError {
+		return ownerCannotClear, nil
+	}
 	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
 		return ownerLeft, err
@@ -222,6 +228,9 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 	case ownerRestarted:
 	case ownerStartQueued:
 		start = "a start of it is queued already"
+	case ownerCannotClear:
+		return fmt.Sprintf("%s's own architect failed at its acceptance, which only it is told, at an error that no new try clears. "+
+			"The daemon does not start it again, and its notices come to you until it runs again.", issue.Key)
 	default:
 		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
 	}
@@ -239,6 +248,52 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 		return ""
 	}
 	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to park %[1]s.", issue.Key, start)
+}
+
+func (e *Engine) tellOfFailedRoot(ctx context.Context, tx pgx.Tx, root record.Issue, restart ownerRestart, fact intake.ClaimFailed) error {
+	if restart != ownerElsewhere && restart != ownerCannotClear {
+		return nil
+	}
+	architect, err := record.OwnerClaim(root)
+	if err != nil {
+		return err
+	}
+	run, err := e.store.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
+	if err != nil || architectStartQueued(run, root.Phase) {
+		return err
+	}
+	return record.TellController(ctx, tx, e.store, record.ControllerWord{Issue: root.Key, Key: root.Key, At: e.now(), Since: &fact.LastReady,
+		Role: claim.RoleArchitect, Text: FailedRootArchitect(fact, architect)}, e.now())
+}
+
+// FailedRootArchitect is the notice to the project's controller that the claim of a root issue's architect failed
+// and that the daemon does not start it again.
+func FailedRootArchitect(fact intake.ClaimFailed, architect claim.Token) string {
+	return fmt.Sprintf("The architect of %s failed, and the daemon does not start it again. No other architect hears of it. The error: %s\n\n"+
+		"%s You need no order for it. Then tell the people of the issue. "+
+		"The daemon sends no second notice for this issue until its architect was ready again.",
+		fact.Issue, cmp.Or(fact.Reason, "none"), orderOfFailedArchitect(fact, architect))
+}
+
+// SilentArchitect is the notice to the project's controller that the architect of an issue leaves the launch of its own
+// acceptance or retro open and says nothing about it, although the launcher asked it.
+func SilentArchitect(issue string, launch claim.TaskLaunch, architect claim.Token) string {
+	return fmt.Sprintf("The architect of %s leaves its own task %s open and says nothing about it (%s, attempt %s, launch %d): there is no report, "+
+		"and no wait that it declared is open. Legion asked it once, and it ended that turn without an answer too. "+
+		"The architect still runs, but Legion does not ask it again, and no other architect hears of this. The issue does not go on before the task has a report.\n\n"+
+		"First run `dispatch api --path /api/v2/issues/%s/workflow`. If this attempt has a `report` by now, or `people.waits` has a wait of it that is `current`, do nothing. "+
+		"Else start the architect in a new conversation with %s. It gets the task again there, and the old conversation stays saved. "+
+		"You need no order for it. Then tell the people of the issue. The daemon sends no second notice for this launch.",
+		issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, launch.Issue, record.ControllerOrder("new-conversation", architect))
+}
+
+func orderOfFailedArchitect(fact intake.ClaimFailed, architect claim.Token) string {
+	if fact.TooLong {
+		return "Its conversation is longer than the model takes, so a start in that conversation fails again. Start it in a new conversation with " +
+			record.ControllerOrder("new-conversation", architect) + ". The old conversation stays saved."
+	}
+	return "Find the cause and end it. When the cause is gone, start the architect again in its conversation with " +
+		record.ControllerOrder("retry", architect) + "."
 }
 
 func stoppedAtAcceptance(s TaskScope) bool {
@@ -298,7 +353,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 			continue
 		}
-		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {
+		if restart, err := e.restartFailedOwner(ctx, tx, issue, run.Claim.FailureCause); err != nil || restart != ownerRestarted {
 			if err != nil {
 				return err
 			}

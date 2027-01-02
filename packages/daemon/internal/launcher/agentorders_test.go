@@ -119,9 +119,9 @@ func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {
 	const cancel, compact = `{"type":"launcher_cancel_turn","id":"o-1","generation":%d,"session":"ses-1","turn":"turn-1"}`,
 		`{"type":"launcher_compact","id":"o-1","generation":%d,"session":"ses-1","instructions":"Keep the task."}`
 	const cancelled, compacted = `{"type":"launcher_cancel_turn_answer","id":"o-1",%s}`, `{"type":"launcher_compact_answer","id":"o-1",%s}`
-	const waits, heard = `{"type":"launcher_task_waits","id":"o-1","generation":%d,"session":"ses-1","launch":{"issue":"LEG-7","task":"LEG-7/plan-md#check@1","attempt":"a2","launch":1,"bindingId":"b-2"}}`,
+	const waits, heard = `{"type":"launcher_task_waits","id":"o-1","generation":%d,"session":"ses-1","launch":{"issue":"LEG-7","task":"LEG-7/plan-md#check@1","attempt":"a2","launch":1,"bindingId":"b-2","role":"acceptance"}}`,
 		`{"type":"launcher_task_waits_answer","id":"o-1",%s}`
-	const toldWaits = "task-waits ses-1 {Issue:LEG-7 Task:LEG-7/plan-md#check@1 Attempt:a2 Number:1 BindingID:b-2}"
+	const toldWaits = "task-waits ses-1 {Issue:LEG-7 Task:LEG-7/plan-md#check@1 Role:acceptance Attempt:a2 Number:1 BindingID:b-2}"
 	refused := func(code string) string { return `"error":{"code":"` + code + `","message":` }
 	for name, tc := range map[string]struct {
 		line       string
@@ -143,6 +143,8 @@ func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {
 		"a compaction that did not start":       {line: compact, generation: 7, agent: toldOrders{err: errors.New("the disk is full")}, told: "compact ses-1 Keep the task.", answer: compacted, says: `"compacted":false,"reason":"the disk is full"`},
 		"a compaction for an older generation":  {line: compact, generation: 6, answer: compacted, says: refused("stale")},
 		"a task that waits":                     {line: waits, generation: 7, told: toldWaits, answer: heard, says: `"heard":true`},
+		"a task that waits, from a daemon that does not say its role": {line: strings.Replace(waits, `,"role":"acceptance"`, "", 1), generation: 7,
+			told: strings.Replace(toldWaits, "Role:acceptance", "Role:", 1), answer: heard, says: `"heard":true`},
 		"a task that waits for another session": {line: waits, generation: 7, agent: toldOrders{err: agentrun.ErrStale}, told: toldWaits, answer: heard, says: refused("stale")},
 		"a task that waits, of an older run":    {line: waits, generation: 6, answer: heard, says: refused("stale")},
 	} {
