@@ -20,6 +20,8 @@ import (
 // prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
 
+const movedClass = `(c.node_kind is null and c.moved)`
+
 // projection is one kind of the store held against what projects it.
 //
 // rows is a select of (row_label, node_kind, node_address, digest): one row per projection row,
@@ -61,8 +63,7 @@ type projection struct {
 	// names is a select of one text column, the kind's row side, which the census reads once for
 	// the run (readNames) and which rows and pastBound read as $1, rather than reading it again in
 	// every statement that reads the rows: a row side that reads the event log scans it, and no
-	// index narrows that scan. Two kinds with one names read it once between them, as a role and
-	// its page do. It is empty for a kind whose rows read their own table.
+	// index narrows that scan. It is empty for a kind whose rows read their own table.
 	names string
 	// authored says names reads as $1, $2 and $3 the kinds, ids and times of storedAuthors
 	// (censusAuthors), which the census reads once for the run (readStoredAuthors), as it reads
@@ -86,6 +87,10 @@ type projection struct {
 	// own, which the handoff's list for the root names as the test of the three old arms. Empty
 	// for a kind whose row names no node only by a defect.
 	unmarked string
+	// moved counts the rows of the kind's table that are in the class of moved rows (movedClass),
+	// which its row side leaves out: a full `select count(*)`, reported as a class of its own and
+	// no difference. Empty for a kind whose table holds no comment.
+	moved string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
@@ -134,6 +139,10 @@ type KindReport struct {
 	// own, and Unmarked is how many there are, none of them a difference (projection.unmarked).
 	CountsUnmarked bool
 	Unmarked       int64
+	// CountsMoved says the kind holds its table's rows of the class of moved rows apart, and Moved
+	// is how many there are, none of them a difference (projection.moved).
+	CountsMoved bool
+	Moved       int64
 	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
 	// (projection.emptyAgrees).
 	EmptyAgrees bool
@@ -499,31 +508,25 @@ func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 
 func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 	var kinds []KindReport
-	// A kind's names are read before the first kind that binds them and kept for every kind after
-	// it that binds the same ones, as the page kind binds the role kind's. The stored authors are
-	// read before the first kind whose names read them and kept for every kind after it.
-	read := map[string][]string{}
+	// The stored authors are read before the first kind whose names read them and kept for every
+	// kind after it.
 	var authors *storedWriters
 	for _, held := range projections {
 		var args []any
 		if held.names != "" {
-			names, done := read[held.names]
-			if !done {
-				var bound []any
-				if held.authored {
-					if authors == nil {
-						var err error
-						if authors, err = readStoredAuthors(ctx, tx); err != nil {
-							return nil, err
-						}
+			var bound []any
+			if held.authored {
+				if authors == nil {
+					var err error
+					if authors, err = readStoredAuthors(ctx, tx); err != nil {
+						return nil, err
 					}
-					bound = []any{authors.kinds, authors.ids, authors.ats}
 				}
-				var err error
-				if names, err = readNames(ctx, tx, held.name, held.names, bound); err != nil {
-					return nil, err
-				}
-				read[held.names] = names
+				bound = []any{authors.kinds, authors.ids, authors.ats}
+			}
+			names, err := readNames(ctx, tx, held.name, held.names, bound)
+			if err != nil {
+				return nil, err
 			}
 			args = []any{names}
 		}
@@ -548,17 +551,18 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 // own, so each is planned and streamed exactly as before.
 func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, error) {
 	kind := KindReport{Kind: held.name, NodeKind: held.nodeKind, Table: held.table, Note: held.note,
-		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", EmptyAgrees: held.emptyAgrees,
-		MayBeEmpty: held.mayBeEmpty}
+		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", CountsMoved: held.moved != "",
+		EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty}
 	read := sidesOf(held)
-	// pastBound and unmarked are each a scalar `select count(*)`, so each is read directly rather
-	// than wrapped in a count of its own row; a kind without the class reads zero.
-	pastBound, unmarked := held.pastBound, held.unmarked
+	pastBound, unmarked, moved := held.pastBound, held.unmarked, held.moved
 	if pastBound == "" {
 		pastBound = "select 0"
 	}
 	if unmarked == "" {
 		unmarked = "select 0"
+	}
+	if moved == "" {
+		moved = "select 0"
 	}
 	if err := tx.QueryRow(ctx, `select
 		(select count(*) from (`+held.rows+`) rows_read),
@@ -566,8 +570,9 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 		(select count(*) from (`+read.rowsFound+`) rows_found),
 		(select count(*) from (`+read.nodesFound+`) nodes_found),
 		(`+pastBound+`),
-		(`+unmarked+`)`, args...,
-	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked); err != nil {
+		(`+unmarked+`),
+		(`+moved+`)`, args...,
+	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked, &kind.Moved); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
 	}
 	if kind.Rows == 0 && held.leftOut != "" {
@@ -777,6 +782,10 @@ func (r *StoreReport) Write(w io.Writer) {
 		if kind.CountsUnmarked {
 			fmt.Fprintf(w, "census: store kind=%s unmarked_rows=%s (rows a writer of the release before wrote, which name no node yet and graph_edges' old arms answer)\n",
 				kind.Kind, pgmigrate.Thousands(kind.Unmarked))
+		}
+		if kind.CountsMoved {
+			fmt.Fprintf(w, "census: store kind=%s moved_rows=%s (moved posts' rows, which name no node until release 1's comment pass states it; no difference)\n",
+				kind.Kind, pgmigrate.Thousands(kind.Moved))
 		}
 		switch {
 		case kind.EmptyAgrees && kind.Empty():

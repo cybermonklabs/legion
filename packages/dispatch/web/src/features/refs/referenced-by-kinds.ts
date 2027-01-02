@@ -40,6 +40,7 @@ export const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
   followed_by: true,
   has_kind: true,
   mentions: true,
+  needs: true,
   owned_by: true,
   part_of: true,
   prevented_by: true,

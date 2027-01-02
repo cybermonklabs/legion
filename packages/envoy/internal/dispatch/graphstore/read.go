@@ -234,8 +234,8 @@ func StandsUnder(ctx context.Context, q store.Queryer, kind, id, aboveKind, abov
 
 // TreeParentSQL is the query of the one node the conversation tree shows the node kind/id right
 // under, as (kind, id): for a comment that answers or replies to a comment, that comment; for a
-// comment that replies to an ask, the ask; for a message that replies to a message, that message;
-// for any other node, the node its newest current part_of names. kind and id are SQL expressions.
+// comment that replies to an ask, the ask; for any other node, the node its newest current part_of
+// names (PostKindSQL). kind and id are SQL expressions.
 func TreeParentSQL(kind, id string) string {
 	return `select above.kind, above.id from (
 		select '` + KindComment + `'::text as kind, coalesce(c.answers, c.reply_to)::text as id, false as placed, null::bigint as seq
@@ -245,10 +245,7 @@ func TreeParentSQL(kind, id string) string {
 		from comments c where c.id = ` + treePost(kind, id, KindComment) + `
 			and c.answers is null and c.reply_to is null and c.ask_id is not null
 		union all
-		select '` + KindMessage + `', m.in_reply_to::text, false, null
-		from messages m where m.id = ` + treePost(kind, id, KindMessage) + ` and m.in_reply_to is not null
-		union all
-		select placed.to_kind, placed.to_id, true, placed.seq from (
+		select ` + PostKindSQL("placed.to_kind") + `, placed.to_id, true, placed.seq from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 		) placed

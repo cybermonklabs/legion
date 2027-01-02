@@ -82,7 +82,7 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		if owner == "" || !active(owner) {
 			return fmt.Errorf("%w: closed child %s has no active ancestor architect", errNoticeWaits, issue.Key)
 		}
-		if err := r.waitForEarlierNotice(row, tree, owner, runs); err != nil {
+		if err := r.waitForEarlierNotice(ctx, row, tree, owner, runs); err != nil {
 			return err
 		}
 		key := record.AfterRefusals(queued.Notice.PublishKey(row), row.Refusals)
