@@ -73,8 +73,9 @@ func TestTheStandInsAnswerAsSet(t *testing.T) {
 	}
 	_, readErr := failing.Read(t.Context(), pieces)
 	_, writeErr := failing.Write(t.Context(), nil)
+	_, placesErr := failing.Places(t.Context(), pieces)
 	_, editErr := editor.Edit(t.Context(), nil)
-	for name, err := range map[string]error{"Read": readErr, "Write": writeErr, "Edit": editErr} {
+	for name, err := range map[string]error{"Read": readErr, "Write": writeErr, "Places": placesErr, "Edit": editErr} {
 		if !errors.Is(err, doctext.ErrLimit) {
 			t.Errorf("%s of the failing stand-in: %v, want %v", name, err, doctext.ErrLimit)
 		}

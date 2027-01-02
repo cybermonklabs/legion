@@ -2,11 +2,16 @@ package doctext
 
 import (
 	"context"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 type goCopy struct{}
+
+const pastFirstByte = "\n"
 
 // Go is the server's Go code.
 func Go() Codec { return goCopy{} }
@@ -21,6 +26,15 @@ func (goCopy) Read(ctx context.Context, pieces []Piece) ([]Reading, error) {
 
 func (goCopy) Write(ctx context.Context, runs []Run) ([]Writing, error) {
 	return answers(ctx, runs, writeRun)
+}
+
+func (goCopy) Places(ctx context.Context, pieces []Piece) ([]Places, error) {
+	for _, piece := range pieces {
+		if err := piece.Check(); err != nil {
+			return nil, err
+		}
+	}
+	return answers(ctx, pieces, placesIn)
 }
 
 func answers[Question, Answer any](ctx context.Context, questions []Question, answer func(Question) Answer) ([]Answer, error) {
@@ -50,6 +64,34 @@ func readPiece(piece Piece) Reading {
 		reading.Written = &written
 	}
 	return reading
+}
+
+func placesIn(piece Piece) Places {
+	body := piece.Markdown
+	if piece.Place == Inside {
+		body = pastFirstByte + body
+	}
+	places := Places{Code: text.CodeRanges(body), Links: mentions.LinkRanges(body)}
+	if strings.Contains(body, ":::") {
+		places.Questions = pmdoc.QuestionBlocks(body)
+		places.Answers = pmdoc.AnswerAttributeSpans(body)
+		places.Decision, _ = pmdoc.FindDecisionCard(body)
+	}
+	before := len(body) - len(piece.Markdown)
+	for index := range places.Code {
+		places.Code[index].Start -= before
+		places.Code[index].End -= before
+	}
+	for index := range places.Links {
+		places.Links[index].Open -= before
+		places.Links[index].Words -= before
+		places.Links[index].Close -= before
+	}
+	for index := range places.Answers {
+		places.Answers[index].Start -= before
+		places.Answers[index].End -= before
+	}
+	return places
 }
 
 func writeRun(run Run) Writing {
