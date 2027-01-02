@@ -91,10 +91,9 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 		token := session(t, id, true)
 
 		before := rig.logs.Len()
-		answer := hungUp(t, http.MethodPost, token, "/v1/interests/subscribe",
-			`{"session_id":"`+id+`","topics":["notifications.github.rig"],"delivery":{"consumer":true,"epoch":"rig"}}`)
+		answer := hungUp(t, http.MethodPost, token, publishRoute, `{"topic":"notifications.github.rig","message":"never stored"}`)
 		if answer.Code != http.StatusServiceUnavailable {
-			t.Fatalf("a subscribe whose caller hung up answered %d (%s), want the 503 of a check that could not run",
+			t.Fatalf("a publish whose caller hung up answered %d (%s), want the 503 of a check that could not run",
 				answer.Code, strings.TrimSpace(answer.Body.String()))
 		}
 		assertBrokerRejectionLog(t, rig.logs.String()[before:], brokerTokenCheckFailed, token, "")
