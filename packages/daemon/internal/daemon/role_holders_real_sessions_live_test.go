@@ -622,7 +622,7 @@ const rhrReadBound = 10 * time.Second
 const rhrMalformedAnswer = -1
 
 func (r *rhrRun) holders(issue string) (int, []rhrPair, string) {
-	return r.readHolders(context.Background(), "/api/v2/issues/"+issue+"/role-holder-session-set")
+	return r.readHolders(context.Background(), issueRunsPath(issue))
 }
 
 func (r *rhrRun) fold(ctx context.Context, issue string) (int, []rhrPair, string) {
@@ -673,6 +673,7 @@ func rhrGet(ctx context.Context, client *http.Client, url, bearer string) (int, 
 	if err != nil {
 		return 0, err.Error()
 	}
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	request.Header.Set("Authorization", "Bearer "+bearer)
 	response, err := client.Do(request)
 	if err != nil {
@@ -695,7 +696,7 @@ type rhrHolder struct {
 }
 
 func (r *rhrRun) wholeSet(ctx context.Context, issue string) (int, []rhrHolder) {
-	status, read, _ := r.readSet(ctx, "/api/v2/issues/"+issue+"/role-holder-session-set")
+	status, read, _ := r.readSet(ctx, issueRunsPath(issue))
 	return status, read
 }
 
@@ -1350,7 +1351,7 @@ func (r *rhrRun) try() {
 	_, got, body := r.holders(r.t1)
 	r.check(rhrNames(got, tester.Session) && rhrNames(got, implementer.Session),
 		"%s lists %v after its two claims readied, want the session of each: %s", r.t1, got, body)
-	r.note("curl-equivalent: GET %s/api/v2/issues/%s/role-holder-session-set -> %s", r.dispatch.base, r.t1, body)
+	r.note("curl-equivalent: GET %s%s -> %s", r.dispatch.base, issueRunsPath(r.t1), body)
 	_, _, folded := r.fold(context.Background(), r.t1)
 	r.note("   its fold: GET %s/api/v2/issues/%s/role-holder-set -> %s", r.dispatch.base, r.t1, folded)
 }

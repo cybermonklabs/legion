@@ -704,13 +704,13 @@ func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 
 func (r *stepRecordsRig) readSteps() (stepRecordsRead, error) { return r.readStepsOf(r.key) }
 
-func stepTasksPath(issue string) string {
-	return "/api/v2/issues/" + issue + "/step-tasks?limit=200"
+func issueRunsPath(issue string) string {
+	return "/api/v2/issues/" + issue + "/runs"
 }
 
 func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 	var read stepRecordsRead
-	if err := r.personRead(stepTasksPath(issue), &read); err != nil {
+	if err := r.personRead(issueRunsPath(issue), &read); err != nil {
 		return stepRecordsRead{}, err
 	}
 	return read, nil
@@ -866,10 +866,29 @@ type stepTaskRead struct {
 	Steps []stepRecordRead `json:"steps"`
 }
 
-type stepRecordsRead wholeList[stepTaskRead]
+type stepRecordsRead []stepTaskRead
 
 func (read *stepRecordsRead) UnmarshalJSON(answer []byte) error {
-	return (*wholeList[stepTaskRead])(read).UnmarshalJSON(answer)
+	var issue struct {
+		Tasks []stepTaskRead   `json:"tasks"`
+		Runs  []stepRecordRead `json:"runs"`
+	}
+	if err := json.Unmarshal(answer, &issue); err != nil {
+		return err
+	}
+	if issue.Tasks == nil || issue.Runs == nil {
+		return fmt.Errorf("the answer holds no tasks or no runs of an issue: %.300s", answer)
+	}
+	tasks := issue.Tasks
+	for _, run := range issue.Runs {
+		at := slices.IndexFunc(tasks, func(task stepTaskRead) bool { return task.Task == run.Task })
+		if at < 0 {
+			at, tasks = len(tasks), append(tasks, stepTaskRead{Task: run.Task})
+		}
+		tasks[at].Steps = append(tasks[at].Steps, run)
+	}
+	*read = tasks
+	return nil
 }
 
 type stepRecordRead struct {

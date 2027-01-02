@@ -19,7 +19,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1296,7 +1295,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
-	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/role-holder-session-set", nil, bearing(token))
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, issueRunsPath(issue), nil, bearing(token))
 	if status != http.StatusOK {
 		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
 	}

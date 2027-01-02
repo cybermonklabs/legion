@@ -252,7 +252,7 @@ func (p *provenSessionsRun) roleHolders(key string) ([]dispatch.RoleHolder, erro
 	var set struct {
 		Holders []dispatch.RoleHolder `json:"holders"`
 	}
-	err := p.personRead("/api/v2/issues/"+key+"/role-holder-session-set", &set)
+	err := p.personRead(issueRunsPath(key), &set)
 	return set.Holders, err
 }
 
