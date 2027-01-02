@@ -428,25 +428,37 @@ async function planOpenTask(copy: Copy): Promise<void> {
   });
   expect(planned.status, planned.body).toBe(200);
   const plan = JSON.parse(planned.body) as { id: string; version?: number | null };
+  const read = await send("GET", `/api/v2/issues/${copy.key}/workflow`);
+  expect(read.status, read.body).toBe(200);
+  const { tasks } = JSON.parse(read.body) as { tasks: { id: string; key: string }[] };
+  const task = tasks.find((t) => t.id === "work");
+  expect(task, `the workflow of ${copy.name} holds its planned task: ${read.body}`).toBeDefined();
   const attempt = sqlLiteral(randomUUID());
   const key = sqlLiteral(copy.key);
-  const slot = `(SELECT task_key FROM workflow_task_slots WHERE issue_key = ${key})`;
+  const slot = sqlLiteral(task?.key ?? "");
   const head = `FROM pull_request_heads WHERE issue_key = ${key} AND number = ${copy.pull}`;
-  await sql(`BEGIN;
-    INSERT INTO workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+  await sql(
+    `INSERT INTO workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
       VALUES (${key}, ${attempt}, ${slot}, 'work', gen_random_uuid(), ${sqlLiteral(copy.project)}, ${sqlLiteral(plan.id)},
-        ${plan.version ?? 0}, jsonb_build_object('id', 'work', 'role', 'implementer'));
-    INSERT INTO workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-      VALUES (${key}, ${attempt}, 1, ${attempt}::uuid::text, 'task', 0, 1, 'person-done-work', gen_random_uuid());
-    INSERT INTO workflow_run_reports
+        ${plan.version ?? 0}, jsonb_build_object('id', 'work', 'role', 'implementer'))`,
+    `INSERT INTO workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+      VALUES (${key}, ${attempt}, 1, ${attempt}::uuid::text, 'task', 0, 1, 'person-done-work', gen_random_uuid())`,
+    `INSERT INTO workflow_run_reports
       (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
       SELECT gen_random_uuid(), issue_key, ${attempt}, 1, 'Delivered the work.', 'pass', head_sha, '{}',
-        jsonb_build_object('repository', repo, 'number', number), pull_repository_id, pull_request_id ${head};
-    INSERT INTO workflow_task_pull_requests
+        jsonb_build_object('repository', repo, 'number', number), pull_repository_id, pull_request_id ${head}`,
+    `INSERT INTO workflow_task_pull_requests
       (repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
-      SELECT repo, number, issue_key, ${slot}, head_ref, pull_repository_id, pull_request_id ${head};
-    UPDATE workflow_task_slots SET attempt = ${attempt} WHERE issue_key = ${key};
-    COMMIT;`);
+      SELECT repo, number, issue_key, ${slot}, head_ref, pull_repository_id, pull_request_id ${head}`,
+    `UPDATE workflow_task_slots SET attempt = ${attempt} WHERE issue_key = ${key} AND task_key = ${slot}`
+  );
+  const seeded = await sql(
+    `SELECT count(*) FROM workflow_task_pull_requests WHERE issue_key = ${key}`,
+    `SELECT count(*) FROM workflow_task_slots WHERE issue_key = ${key} AND attempt = ${attempt}`
+  );
+  expect(seeded.replace(/\s+/g, " "), `the delivered task of ${copy.name} is stored`).toMatch(
+    /1\D+1/
+  );
 }
 
 async function runDaemon(
@@ -867,12 +879,20 @@ test("a person's dashboard Close stays refused for each missing earlier pass, bl
     }
 
     await test.step("an unresolved defect keeps the person's Close from closing", async () => {
-      const { blockers } = await closeState(alice, defect);
-      const open = blockers.find(
-        (blocker: { rule: string; keys: string[] }) => blocker.rule === "CLOSE_DEFECT_OPEN"
-      );
-      expect(open?.keys).toHaveLength(1);
-      await requireRefusedClick(page, defect, [open.keys[0]]);
+      await requireWaiting(defect);
+      const { blockers } = (await closeState(alice, defect)) as {
+        blockers: { rule: string; keys: string[] }[];
+      };
+      expect(
+        blockers.filter((blocker) => blocker.rule !== "CLOSE_DEFECT_OPEN"),
+        `besides the open defect, ${defect.name} waits only on the new deployment's production results`
+      ).toEqual([
+        expect.objectContaining({ rule: "CLOSE_CHECK_PENDING", keys: [...production].sort() }),
+      ]);
+      const open = blockers.filter((blocker) => blocker.rule === "CLOSE_DEFECT_OPEN");
+      expect(open, `the open defect of ${defect.name} is its one other blocker`).toHaveLength(1);
+      expect(open[0].keys).toHaveLength(1);
+      await requireRefusedClick(page, defect, [open[0].keys[0]]);
     });
 
     await test.step("the person's status request on the parent with an open child is refused", async () => {
@@ -884,6 +904,20 @@ test("a person's dashboard Close stays refused for each missing earlier pass, bl
       expect(answer.body, "the refusal names the open child").toContain(childKey);
       await requireStillOpen(child);
       expect((await getIssue(childKey)).status).not.toBe("done");
+      await requireWaiting(child);
+      const { blockers } = (await closeState(alice, child)) as {
+        blockers: { rule: string; keys: string[] }[];
+      };
+      expect(
+        blockers.filter((blocker) => !blocker.keys.includes(childKey)),
+        "besides its open child, the parent waits only on the new deployment's production results"
+      ).toEqual([
+        expect.objectContaining({ rule: "CLOSE_CHECK_PENDING", keys: [...production].sort() }),
+      ]);
+      expect(
+        blockers.filter((blocker) => blocker.keys.includes(childKey)),
+        "the open child is the parent's one other blocker"
+      ).toHaveLength(1);
     });
 
     await test.step("the mixed copy closes", async () => {
