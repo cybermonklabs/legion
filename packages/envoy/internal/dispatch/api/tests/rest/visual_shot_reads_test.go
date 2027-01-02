@@ -208,6 +208,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/whoami":                              "/api/v1/whoami",
+		"/api/v2/issues/{key}/coverage":               "/api/v2/issues/" + c.issue + "/coverage",
 	}
 	for _, moduleRows := range shotReadPathsByModule.All() {
 		apitest.AddRows(rows, "shotReadPaths", moduleRows(c))

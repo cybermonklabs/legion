@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { browserLocks, onBrowserLocks } from "../../__tests__/browser-locks";
 import { answerRequests } from "../../__tests__/network";
+import { issueCollaboratorsPage } from "../../__tests__/search-fixture";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -54,7 +55,9 @@ async function withIssue(
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json([])),
-    http.get("/api/v1/issues/:key/collaborators", () => Response.json([]))
+    http.get("/api/v2/issues/:key/collaborators", ({ params }) =>
+      Response.json(issueCollaboratorsPage(String(params.key)))
+    )
   );
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });

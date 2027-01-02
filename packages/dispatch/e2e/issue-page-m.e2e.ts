@@ -2908,7 +2908,7 @@ test("the panel lists the issue's Legion agents while the Envoy listener is unre
 
   try {
     const page = await alice.newPage();
-    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
+    const collaborators = answerTo(page, "GET", `/api/v2/issues/${issueKey}/collaborators`);
     await gotoIssue(page, `/issues/${issueKey}/collaborators`);
     const panel = marginShell(page).getByRole("region", {
       exact: true,
@@ -3495,7 +3495,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await expectNothingLater(page, settling, () => expect(marginShell(page)).toBeHidden());
       for (const path of [
         `/api/v1/issues/${seeded.key}/events`,
-        `/api/v1/issues/${seeded.key}/collaborators`,
+        `/api/v2/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
         "/api/v2/reference-rows",
         "/api/v2/reference-row-count",
@@ -3528,7 +3528,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await expect(facts, "the facts drew the row's first line").not.toContainText(
         "The first row's words."
       );
-      const collaboratorsRead = `/api/v1/issues/${seeded.key}/collaborators`;
+      const collaboratorsRead = `/api/v2/issues/${seeded.key}/collaborators`;
       await expect(
         marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
       ).toHaveAttribute("aria-expanded", "false");

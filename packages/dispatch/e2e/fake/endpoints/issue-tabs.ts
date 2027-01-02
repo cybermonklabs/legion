@@ -174,7 +174,7 @@ export function issueTabReads(
     path: "/api/v1/me/documents/{id}/read",
   };
 
-  const coverage: Endpoint = getEndpoint("/api/v1/issues/{key}/coverage", (world, ask) => {
+  const coverage: Endpoint = getEndpoint("/api/v2/issues/{key}/coverage", (world, ask) => {
     const spec = specOfIssue(world, named(coverage, ask).key);
     if (spec.text.includes(":::requirement")) {
       throw new UnmodelledRequest("the fake reads no requirement block of a spec");

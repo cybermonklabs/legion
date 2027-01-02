@@ -6,7 +6,6 @@ import type {
   Comment,
   DispatchWritingBox,
   InboxRow,
-  IssueCollaborators,
   IssueReferenceSummary,
   Message,
 } from "@legion/contracts";
@@ -63,6 +62,7 @@ import {
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
+import type { CollaboratorList } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import * as panelParts from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
@@ -790,9 +790,7 @@ test("a mention's link whose words are code reads as the words written in its pi
 
 test("a stopped role the issue records reads as its token in its pill, as on the stored comment", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
-  collaboratorsRead.mockResolvedValue(
-    issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
-  );
+  collaboratorsRead.mockResolvedValue(issueCollaborators(collaboratorsAnswer.rows));
   try {
     await expectPillsAsStored("[@Reviewer](dispatch://role/legion-p-core-1-reviewer)", [
       { href: "/agents?role=legion-p-core-1-reviewer", name: "@legion-p-core-1-reviewer" },
@@ -2115,8 +2113,9 @@ test("a mention survives its target going offline before Send", async () => {
   }
 });
 
-const collaboratorsAnswer: IssueCollaborators = {
-  agents: [
+const collaboratorsAnswer: CollaboratorList = {
+  legion_registry: "ok",
+  rows: [
     {
       kind: "session",
       last_at: null,
@@ -2162,15 +2161,11 @@ const collaboratorsAnswer: IssueCollaborators = {
     {
       kind: "session",
       last_at: "2026-10-26T03:00:00Z",
-      legion: null,
       reasons: ["posted"],
       session_id: "helper",
       title: "Helper",
     },
   ],
-  issue_key: "CORE-1",
-  legion_registry: "ok",
-  people: [],
 };
 
 const storedNames: Pick<AgentText["cached"], "sessionText"> = {
@@ -2201,7 +2196,7 @@ test("Enter in an ask option takes the picker's row, and adds an option once it 
 });
 
 test("stopped role options leave out held roles and name each role once", () => {
-  const answerAgents = collaboratorsAnswer.agents ?? [];
+  const answerAgents = collaboratorsAnswer.rows;
   const reviewerOnly = stoppedRoleOptions([planner], answerAgents, storedNames);
   expect(reviewerOnly.map((option) => [option.target, option.sessionId, option.detail])).toEqual([
     ["role:legion-p-core-1-reviewer", "new-reviewer", "reviewer · not running, not told"],
@@ -2225,9 +2220,7 @@ async function stoppedReviewerDetail(options: ComposerOptions, label: string): P
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
-  collaboratorsRead.mockResolvedValue(
-    issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
-  );
+  collaboratorsRead.mockResolvedValue(issueCollaborators(collaboratorsAnswer.rows));
   const { view } = renderComposer(options);
 
   try {

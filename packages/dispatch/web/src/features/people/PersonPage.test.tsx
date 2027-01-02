@@ -90,7 +90,8 @@ test("a role the line's issue records reads as that role, read by the issue its 
     total: 1,
   });
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [
+    legion_registry: "ok",
+    rows: [
       {
         kind: "session",
         last_at: null,
@@ -106,9 +107,6 @@ test("a role the line's issue records reads as that role, read by the issue its 
         title: "A reviewer",
       },
     ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
   } as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["agents"], []);

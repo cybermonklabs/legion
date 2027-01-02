@@ -260,7 +260,7 @@ test("a coverage read that fails is said once on the Spec view, and each require
   try {
     const page = await alice.newPage();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/coverage`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/coverage`,
       (route) =>
         route.fulfill({ json: { code: "INTERNAL", error: "coverage unavailable" }, status: 500 })
     );

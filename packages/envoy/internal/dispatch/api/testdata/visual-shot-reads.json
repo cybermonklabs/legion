@@ -46,6 +46,7 @@
     "/api/v2/broadcasts/{id}",
     "/api/v2/credential-grants",
     "/api/v2/issues/{key}",
+    "/api/v2/issues/{key}/coverage",
     "/api/v2/issues/{key}/subscribers",
     "/api/v2/me",
     "/api/v2/me/agent-tokens",

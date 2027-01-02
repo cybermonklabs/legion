@@ -1,4 +1,5 @@
-import type { IssueCollaboratorPerson, LegionRole } from "@legion/contracts";
+import type { CollaboratorReason, LegionRole } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { isLegionRole } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
@@ -24,9 +25,8 @@ import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./
 import { PROPERTY_LABELS } from "./property-labels";
 
 const ROLE_WORDS: Readonly<Record<LegionRole, string>> = CONTROL_LABELS.collaborator_roles;
-const REASON_WORDS: Readonly<
-  Record<NonNullable<IssueCollaboratorPerson["reasons"]>[number], string>
-> = CONTROL_LABELS.collaborator_reasons;
+const REASON_WORDS: Readonly<Record<CollaboratorReason, string>> =
+  CONTROL_LABELS.collaborator_reasons;
 
 function SectionHeading({ children }: { children: ReactNode }): ReactNode {
   return (
@@ -67,7 +67,7 @@ function Worked({
   reasons,
 }: {
   lastAt: string | null;
-  reasons: IssueCollaboratorPerson["reasons"];
+  reasons: CollaboratorV2["reasons"];
 }): ReactNode {
   const worked = reasons ?? [];
   return (
@@ -94,6 +94,7 @@ export function IssueCollaboratorList({
   const retry = useRetryHandOff(() => owner.current);
   const failure = standsFailed(query) ? (
     <DetailsErrorLine
+      error={query.error}
       failure={query.errorUpdateCount}
       message={ANSWER_LINES.collaborators_unreadable}
       onRetry={retryRead(query)}
@@ -110,14 +111,11 @@ export function IssueCollaboratorList({
       )
     );
   }
-  const collaborators = query.data;
-  const sections = collaboratorSections(collaborators);
-  const titles = new Map(
-    (collaborators.agents ?? []).map((agent) => [agent.session_id, agent.title ?? undefined])
-  );
-  const unavailable = collaborators.legion_registry === "unavailable";
-  const empty =
-    (collaborators.agents ?? []).length === 0 && (collaborators.people ?? []).length === 0;
+  const { legion_registry, rows } = query.data;
+  const sections = collaboratorSections(rows);
+  const titles = new Map(rows.map((row) => [row.session_id, row.title]));
+  const unavailable = legion_registry === "unavailable";
+  const empty = rows.length === 0;
   return (
     <section aria-label={PROPERTY_LABELS.collaborators} className="min-w-0 space-y-6">
       {unavailable ? (
@@ -149,10 +147,7 @@ export function IssueCollaboratorList({
                     {entries.map((agent) => (
                       <Row key={agent.session_id}>
                         <RowName>
-                          <AgentName
-                            sessionId={agent.session_id}
-                            storedTitle={agent.title ?? undefined}
-                          />
+                          <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
                         </RowName>
                         <RowDetail>
                           <span>
@@ -192,7 +187,7 @@ export function IssueCollaboratorList({
             {sections.others.slice(0, otherPages.drawn).map((agent) => (
               <Row key={agent.session_id}>
                 <RowName>
-                  <AgentName sessionId={agent.session_id} storedTitle={agent.title ?? undefined} />
+                  <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
                 </RowName>
                 <Worked lastAt={agent.last_at} reasons={agent.reasons} />
               </Row>

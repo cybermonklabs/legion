@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { IssueCollaboratorAgent, Message } from "@legion/contracts";
+import type { Message } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -7,7 +8,7 @@ import { http } from "msw";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { heldNotDisabled } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
-import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
+import { issueCollaboratorsPage, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -20,7 +21,7 @@ const PLANNER_SESSION = "session:planner-session";
 const REVIEWER_TOKEN = "legion-p-core-1-reviewer";
 const STOPPED_ROLE = `role:${REVIEWER_TOKEN}`;
 
-const REVIEWER: IssueCollaboratorAgent = {
+const REVIEWER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -61,15 +62,15 @@ function drawWithParties() {
   const sent = answerThreads();
   const collaborators = { reads: 0 };
   answerRequests(
-    http.get("/api/v1/issues/:key/collaborators", () => {
+    http.get("/api/v2/issues/:key/collaborators", () => {
       collaborators.reads += 1;
-      return Response.json(issueCollaborators({ agents: [REVIEWER], issue_key: KEY }));
+      return Response.json(issueCollaboratorsPage(KEY, [REVIEWER]));
     })
   );
   const reads: string[] = [];
   let recording = false;
   answerRequests(
-    http.get("/api/v1/*", ({ request }) => {
+    http.get("/api/*", ({ request }) => {
       if (recording) reads.push(new URL(request.url).pathname);
     })
   );
@@ -123,7 +124,7 @@ describe("New thread (R10, R11, R15)", () => {
       );
       expect(at.agents).toHaveBeenCalledTimes(1);
       expect(at.reads, "New thread read what the @ picker does not").toEqual([
-        `/api/v1/issues/${KEY}/collaborators`,
+        `/api/v2/issues/${KEY}/collaborators`,
       ]);
       expect(at.sent, "New thread read a page of the list again").toEqual(before);
     } finally {

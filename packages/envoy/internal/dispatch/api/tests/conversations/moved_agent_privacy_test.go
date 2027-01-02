@@ -150,7 +150,7 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 		answers := map[string][]string{}
 		for _, reader := range []string{bob, dave} {
 			body := apitest.WantStatus(t, reader+" reads the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue, nil, reader), http.StatusOK)
-			titled := strings.Contains(apitest.WantStatus(t, reader+" reads who works on the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/collaborators", nil, reader), http.StatusOK).Body.String(), "Quiet work")
+			titled := strings.Contains(apitest.WantStatus(t, reader+" reads who works on the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/collaborators", nil, reader), http.StatusOK).Body.String(), "Quiet work")
 			page := apitest.DecodeBody[struct {
 				RouteStatus *string `json:"route_status"`
 				HolderState *string `json:"holder_state"`

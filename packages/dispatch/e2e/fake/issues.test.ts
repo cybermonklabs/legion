@@ -1261,7 +1261,7 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
     expect(
       await call(running, "GET", `/api/v1/issues/${key}/results?results=standing&comparisons=none`)
     ).toEqual({ body: { checks: [], issue: key, verification_artifact_id: "" }, status: 200 });
-    expect(await call(running, "GET", `/api/v1/issues/${key}/coverage`)).toEqual({
+    expect(await call(running, "GET", `/api/v2/issues/${key}/coverage`)).toEqual({
       body: {
         gaps: ["the spec marks no requirements"],
         has_plan: false,
@@ -1315,8 +1315,8 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
     "/api/v1/issues/CORE-9/results?results=standing&comparisons=none",
     "/api/v1/issues/CORE-1/results",
     "/api/v1/projects/INFRA/architecture-sources",
-    "/api/v1/issues/CORE-2/coverage",
-    "/api/v1/issues/CORE-3/coverage",
+    "/api/v2/issues/CORE-2/coverage",
+    "/api/v2/issues/CORE-3/coverage",
     "/api/v1/issues/CORE-1/decisions",
     "/api/v1/issues/CORE-9/decisions?view=spec-marks",
   ]) {

@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { api } from "../api/client";
@@ -9,7 +9,7 @@ import { architectureTree, issueCollaborators, searchResponse } from "./search-f
 
 export const STOPPED_REVIEWER_TOKEN = "legion-p-core-1-reviewer";
 
-const STOPPED_REVIEWER: IssueCollaboratorAgent = {
+const STOPPED_REVIEWER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -29,9 +29,7 @@ export function answerStoppedRolePicker(): () => void {
   const spies = [
     registry.listAgents,
     registry.listAgentStates,
-    spyOn(api, "getIssueCollaborators").mockResolvedValue(
-      issueCollaborators({ agents: [STOPPED_REVIEWER] })
-    ),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators([STOPPED_REVIEWER])),
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "search").mockResolvedValue(searchResponse([])),

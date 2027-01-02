@@ -1,12 +1,15 @@
 import {
   DELIVERY_CAPABILITIES,
-  type IssueCollaborators,
   type LegionRole,
   type Message,
   roleToken,
   type TmuxPlace,
 } from "@legion/contracts";
-import type { BroadcastCreated, CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
+import type {
+  BroadcastCreated,
+  CreateBroadcastV2Input,
+  IssueCollaboratorsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type BrowserContext,
   expect,
@@ -360,22 +363,21 @@ export async function expectCollaboratorsWhileListenerDown(
 ): Promise<void> {
   const answer = await response;
   expect(answer.status()).toBe(200);
-  const body = (await answer.json()) as IssueCollaborators;
+  const body = (await answer.json()) as IssueCollaboratorsV2;
   const legionEntry = (role: LegionRole, replacedBy: string | null) => ({
     replaced_by: replacedBy,
     role,
     role_token: issueRoleToken(issueKey, role),
   });
-  expect(body).toMatchObject({
-    agents: [
-      { legion: legionEntry("implementer", null), session_id: oldImplementer },
-      { legion: legionEntry("tester", null), session_id: liveTester },
-      { legion: legionEntry("reviewer", null), session_id: newReviewer },
-      { legion: legionEntry("reviewer", newReviewer), session_id: oldReviewer },
-    ],
-    legion_registry: "ok",
-  });
-  const [, , newest, replaced] = body.agents ?? [];
+  expect(body.legion_registry).toBe("ok");
+  const agents = (body.items ?? []).filter(({ kind }) => kind === "session");
+  expect(agents).toMatchObject([
+    { legion: legionEntry("implementer", null), session_id: oldImplementer },
+    { legion: legionEntry("tester", null), session_id: liveTester },
+    { legion: legionEntry("reviewer", null), session_id: newReviewer },
+    { legion: legionEntry("reviewer", newReviewer), session_id: oldReviewer },
+  ]);
+  const [, , newest, replaced] = agents;
   expect(replaced?.legion?.replaced_at).toBe(newest?.legion?.started_at);
 
   const legion = region.getByRole("region", { name: "Legion agents" });

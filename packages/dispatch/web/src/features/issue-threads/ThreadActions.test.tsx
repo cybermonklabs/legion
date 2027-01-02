@@ -1082,12 +1082,7 @@ test("a suggestion whose text the pane cannot place in its document shows its re
 });
 
 function drawNewThread(onClose: () => void): void {
-  spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: ISSUE,
-    legion_registry: "ok",
-    people: [],
-  });
+  spyOn(api, "getIssueCollaborators").mockResolvedValue({ legion_registry: "ok", rows: [] });
   render(
     <QueryClientProvider client={seeded(ROOT, { closed_at: null })}>
       <MemoryRouter>

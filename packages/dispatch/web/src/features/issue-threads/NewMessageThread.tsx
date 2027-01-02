@@ -35,7 +35,7 @@ export function NewMessageThread({
   const parties = useMemo((): ReadonlyMap<string, Party> => {
     if (!settled) return new Map();
     const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+      ? stoppedRoleOptions(live.agents, collaborators.data?.rows ?? [], text)
       : [];
     const listed: readonly Party[] = [
       ...mentionOptions(live.agents, text).map((option) => ({

@@ -119,7 +119,6 @@ go_library(
         "route_api_v1_issues_{key}+patch.go",
         "route_api_v1_issues_{key}_claim+delete.go",
         "route_api_v1_issues_{key}_claim+post.go",
-        "route_api_v1_issues_{key}_collaborators+get.go",
         "route_api_v1_issues_{key}_constraints+get.go",
         "route_api_v1_issues_{key}_constraints+post.go",
         "route_api_v1_issues_{key}_decisions+get.go",
