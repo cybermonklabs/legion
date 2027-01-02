@@ -74,6 +74,28 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestTheSkillsAndTaskAgentsOfARoleInASharedHomeStandInADirectoryOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const own = "/state/agents/a-claim/legion"
+	program, err := ohmypi.Prepare(ohmypi.Settings{
+		Program:     []string{"/opt/omp/bin/omp", "acp"},
+		Environment: environment(t.TempDir(), "/tmp/a7/sessions-url"),
+		RoleText:    "/tmp/a7/role.md",
+		RoleFiles:   own,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, got := program.Skills(); host != "omp" || got != own+"/skills" {
+		t.Errorf("the skills of %s go to %s, want %s/skills", host, got, own)
+	}
+	want := []string{"/opt/omp/bin/omp", "acp", "--approval-mode", "yolo", "--append-system-prompt", "/tmp/a7/role.md",
+		"--extension", own, "--skill", own + "/skills"}
+	if got := program.Command().Argv; !slices.Equal(got, want) {
+		t.Errorf("the command is %q, want %q", got, want)
+	}
+}
+
 // header is the first row of each conversation of Oh My Pi.
 const header = `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}`
 

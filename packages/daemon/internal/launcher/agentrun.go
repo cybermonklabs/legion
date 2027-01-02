@@ -50,6 +50,7 @@ const (
 	agentSavedDir    = "agent/saved"
 	agentConfigDir   = "claude"
 	codexHomeDir     = "codex"
+	paneRoleFilesDir = "legion"
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
@@ -754,12 +755,17 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramOhMyPi:
+		var roleFiles string
+		if m.inPane() && order.SkillInstaller != "" {
+			roleFiles = filepath.Join(state, paneRoleFilesDir)
+		}
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
 			Environment: env,
 			Directory:   order.Directory,
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
+			RoleFiles:   roleFiles,
 			Model:       order.Model,
 			ToolServers: servers,
 			Sessions:    sessions,

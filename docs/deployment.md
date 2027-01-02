@@ -1686,6 +1686,11 @@ Oh My Pi must say that it keeps the launcher's message IDs. An older one does no
 Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does a role whose conversation began before you set `acp_roles`.
 Under tmux, without a session database, Oh My Pi keeps the conversation in its files in the home of the panes' user, and the role goes on with the one that it had in the worker shim.
 Under tmux, the agent and its launcher present the token of `dispatch_token_file` to Dispatch, so the daemon refuses `acp_roles` without that file.
+Under tmux, the daemon's machine needs `activate-role`, on `PATH` or named by `LEGION_ACTIVATE_ROLE_PATH`, and the skills of each role at `/opt/legion/role-files`.
+The worker image of the daemon's release has both: the program is `/opt/legion/bin/activate-role`.
+Without the program the daemon refuses to start, and without the skills the role does not start.
+The roles of one machine share the home of the panes' user, so each start links the skills of the role into `agents/<claim>/legion/skills` in the daemon's `state_dir`, and Oh My Pi loads the skills and the task agents in that `legion` directory beside those of the home.
+A skill of the role stands in for a skill of the same name in the home.
 When the daemon stops the role, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
 Where neither the database nor, under tmux, a file has the conversation, the role does not start, the next starts are refused, and the claim fails.
 The claim keeps the ID of the conversation, and its failure names it.
