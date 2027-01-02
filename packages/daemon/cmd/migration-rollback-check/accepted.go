@@ -67,15 +67,27 @@ var acceptedMigrations = []acceptedMigration{{
 	version:    20270102055553,
 	path:       daemon + "/internal/store/migrations/20270102055553_historical_task_scope.up.sql",
 	fileSHA256: "b406aa1a10a9884ea533c158ed3becaaeb99e53ac7de47d23e90308dac664a38",
-	previous:   []string{"7619cffb7ccfd258874ec5cdca616029a103a19e"},
+	previous:   []string{"7619cffb7ccfd258874ec5cdca616029a103a19e", "4387d391b34da667e8043167521bb1b10d9b7fab"},
 	findings: []string{
 		"CREATE FUNCTION sha256:80fd6394d254b65f714b5298229b1736c5bffcbb1cc56411663389ed50f07322",
 		"CREATE TRIGGER historical_task_scope_holds_generation ON public.task_agent_launches",
 	},
-	reason: "The installed legion-v59.4.0 daemon can reset a bound generation to zero after a tmux finder miss while that generation's detached writer keeps running. " +
+	reason: "The installed legion-v59.4.0 daemon can reset a bound generation to zero after a tmux finder miss while that generation's detached writer keeps running. Legion-v61.0.1 uses the same settlement statement. " +
 		"The trigger refuses that write only for a matching open historical scope with no locator, permit, exact refusal or recorded end. " +
 		"A different generation, a matching scope end or pre-start refusal, and the release's separate checkout mismatch update can proceed. " +
 		"The function reads only the daemon's application tables, changes no setting or data, and adds no defaults, constraints or new insert requirements.",
+}, {
+	version:    20270102060557,
+	path:       daemon + "/internal/store/migrations/20270102060557_execution_scope_fences.up.sql",
+	fileSHA256: "160458d454270c96113596fd975f24f3d9f9f14b96ef7a4406764d7bf61efde7",
+	previous:   []string{"4387d391b34da667e8043167521bb1b10d9b7fab"},
+	findings: []string{
+		"CREATE TRIGGER execution_scopes_tree_fence ON public.execution_scopes",
+		"CREATE TRIGGER execution_scopes_truncate_fence ON public.execution_scopes",
+	},
+	reason: "Legion-v61.0.1 never names execution_scopes, which the candidate creates. Its table census requires both triggers. " +
+		"The row trigger checks the stored tree and the truncate trigger checks exclusive access through the existing legion_tree_fence function. " +
+		"Neither trigger changes data, settings, defaults or constraints, and neither can intercept an earlier release's statement.",
 }}
 
 type recordMatch struct {

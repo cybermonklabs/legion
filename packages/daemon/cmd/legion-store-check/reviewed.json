@@ -547,7 +547,7 @@
     },
     {
       "name": "project_infrastructure_failures",
-      "sha256": "d03d05e50fa36046ac20d7d7b23f51b48ddf2cdf4a24b198df52978dd5781091",
+      "sha256": "471c5bb22606ed8b4006e0923dc510622ab92ab9f707d5b1f02383fcedc681f3",
       "effect": "adds"
     },
     {
@@ -558,6 +558,11 @@
     {
       "name": "historical_task_scope",
       "sha256": "acb79ccb97c300b3317a3c168da68853b216004d449e33ff8da73bfea5a49487",
+      "effect": "adds"
+    },
+    {
+      "name": "execution_scope_fences",
+      "sha256": "2414ef3915726cd58930f1eeec9b62f83a4e0c8995defbb55310136560ceda60",
       "effect": "adds"
     }
   ],
