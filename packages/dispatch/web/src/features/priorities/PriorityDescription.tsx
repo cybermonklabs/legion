@@ -31,8 +31,12 @@ import { EditorTableControls, useEditorTableFrames } from "../doc/editor-table-f
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
 import { useLinkOpener } from "../refs/link-open";
-import { finishBlock, MarkdownBody, markFirstTextBlock } from "../refs/MarkdownBody";
-import { loadedTablePart } from "../refs/markdown-engine";
+import {
+  blockSerializer,
+  finishBlock,
+  MarkdownBody,
+  markFirstTextBlock,
+} from "../refs/MarkdownBody";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { drawnTree, WHOLE_TEXT } from "../refs/task-comments";
@@ -71,10 +75,7 @@ function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
     tableKey
   ) => {
     const tree = drawnTree(parsed, taskComments);
-    const serializer =
-      tableKey === undefined
-        ? unmarked
-        : (loadedTablePart()?.serializerMarkingTables(unmarked, tree) ?? unmarked);
+    const serializer = blockSerializer(unmarked, tree, tableKey);
     let bodyFragment: DocumentFragment;
     if (titles === undefined) {
       bodyFragment = document.createDocumentFragment();

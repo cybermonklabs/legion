@@ -236,20 +236,23 @@ test("a post table names one scroll stop only after its observed layout overflow
     expect(sizes.observed()).toContain(scroller);
     expect(sizes.observed()).toContain(table);
 
+    const root = scroller.closest<HTMLElement>(".dispatch-markdown");
+    if (root === null) throw new Error("the post has no Markdown root");
+    const named = { kept: false, label: "Table, scrolls sideways", role: "region", tabIndex: "0" };
+
     const box = { client: 150, scroll: 210 };
     layOutScrollBox(scroller, box);
     sizes.resize(table);
-    expect(readScroller(scroller)).toEqual({
-      kept: false,
-      label: SCROLLER_LABELS.table,
-      role: "region",
-      tabIndex: "0",
-    });
+    expect(readScroller(scroller)).toEqual(named);
     expect(table.hasAttribute("tabindex")).toBe(false);
+    sizes.resize(root);
+    expect(readScroller(scroller), "a root resize while the table overflows").toEqual(named);
 
     box.scroll = box.client;
     sizes.resize(scroller);
     expect(readScroller(scroller)).toEqual(fitting);
+    sizes.resize(root);
+    expect(readScroller(scroller), "a root resize after the table fits").toEqual(fitting);
     view.unmount();
     expect(sizes.live()).toBe(0);
   } finally {

@@ -247,10 +247,14 @@ const READING_MOUNTS: Partial<
     "features/ask-body/AskCompletionCard.tsx AskAnswerHistory": body("ask-answer-history"),
   },
   "ask-card-question": {
-    "features/ask-body/AskBody.tsx AskBody #1": body(
+    "features/ask-body/AskBody.tsx original or draft question portal": body(
       "ask-card-question (original wording in a decision block)"
     ),
-    "features/ask-body/AskBody.tsx AskBody #2": body("ask-card-question"),
+    "features/ask-body/AskBody.tsx saved question portal": {
+      kind: "no table",
+      reason: "The saved Rewrite receipt holds only question paragraphs from the decision block",
+    },
+    "features/ask-body/AskBody.tsx card question": body("ask-card-question"),
   },
   "ask-edit-history": {
     "features/ask-body/AskCompletionCard.tsx AskEditHistory": body("ask-edit-history"),

@@ -92,7 +92,7 @@ const paintBlock: PaintMarkdown = (
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
 
-function blockSerializer(
+export function blockSerializer(
   serializer: MarkdownEngine["serializer"],
   drawn: ProseMirrorNode,
   tableKey: string | undefined
