@@ -2711,12 +2711,6 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool) error {
-	if m.deps.ImportedTaskPending != nil {
-		held, err := m.deps.ImportedTaskPending(ctx, m.claim)
-		if held || err != nil {
-			return err
-		}
-	}
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil {
