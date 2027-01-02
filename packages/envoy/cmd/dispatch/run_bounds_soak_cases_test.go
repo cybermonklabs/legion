@@ -37,6 +37,22 @@ const (
 var soakSchedule = []soakCase{soakWaits, soakApprove, soakWaits, soakStop, soakWaits, soakBound, soakWaits, soakLarge,
 	soakWaits, soakLease, soakWaits, soakPanic}
 
+const soakMeasuredWaits = 5
+
+var soakMeasured = func() []soakCase {
+	var round []soakCase
+	for _, kind := range soakSchedule {
+		if kind == soakWaits {
+			continue
+		}
+		round = append(round, kind)
+		for range soakMeasuredWaits {
+			round = append(round, soakWaits)
+		}
+	}
+	return round
+}()
+
 var soakEnds = map[soakCase]struct{ state, reason string }{
 	soakWaits: {"waiting", ""}, soakLarge: {"waiting", ""}, soakFollow: {"waiting", ""}, soakLease: {"waiting", ""},
 	soakApprove: {"done", ""}, soakStop: {"stopped", "STOPPED"}, soakBound: {"stopped", "CALL_BUDGET"}, soakPanic: {"failed", ""},
@@ -61,6 +77,7 @@ type soakDriver struct {
 	approvals map[string]createdIssue
 	large     createdIssue
 	runs      map[string]*soakRun
+	schedule  []soakCase
 	next      map[string]int
 	approving map[string]bool
 	follows   []soakRun
@@ -72,8 +89,8 @@ type soakDriver struct {
 
 func newSoakDriver(t *testing.T, s *runServer) *soakDriver {
 	t.Helper()
-	d := &soakDriver{s: s, approvals: map[string]createdIssue{}, runs: map[string]*soakRun{}, next: map[string]int{},
-		approving: map[string]bool{}, ended: map[soakCase]int{}, reasons: map[soakCase]map[string]int{}}
+	d := &soakDriver{s: s, approvals: map[string]createdIssue{}, runs: map[string]*soakRun{}, schedule: soakSchedule,
+		next: map[string]int{}, approving: map[string]bool{}, ended: map[soakCase]int{}, reasons: map[soakCase]map[string]int{}}
 	titles, specs := []string{"Harbour large target"}, []string{runBoundsMarker + "0 " + runBoundsProse(soakLargeSpec)}
 	for _, login := range runBoundsPeople {
 		titles, specs = append(titles, "Harbour approval target of "+login), append(specs, s.spec())
@@ -156,7 +173,7 @@ func (d *soakDriver) queue(login string) (soakCase, error) {
 		d.runs[id] = &soakRun{id: id, login: login, kind: soakFollow}
 		return soakFollow, nil
 	}
-	kind := soakSchedule[d.next[login]%len(soakSchedule)]
+	kind := d.schedule[d.next[login]%len(d.schedule)]
 	d.next[login]++
 	if kind == soakApprove && d.approving[login] {
 		kind = soakWaits
@@ -372,17 +389,30 @@ func (d *soakDriver) waiting() int {
 	return total
 }
 
-func (d *soakDriver) words() string {
+type soakTally struct {
+	ended   map[soakCase]int
+	reasons map[soakCase]map[string]int
+}
+
+func (d *soakDriver) tally() soakTally {
+	tally := soakTally{ended: maps.Clone(d.ended), reasons: map[soakCase]map[string]int{}}
+	for kind, reasons := range d.reasons {
+		tally.reasons[kind] = maps.Clone(reasons)
+	}
+	return tally
+}
+
+func (t soakTally) words(since soakTally) string {
 	var words []string
-	for _, kind := range slices.Sorted(maps.Keys(d.ended)) {
-		reasons := d.reasons[kind]
+	for _, kind := range slices.Sorted(maps.Keys(t.ended)) {
+		reasons := t.reasons[kind]
 		var named []string
 		for _, reason := range slices.Sorted(maps.Keys(reasons)) {
-			if reason != "" {
-				named = append(named, fmt.Sprintf("%s %d", reason, reasons[reason]))
+			if count := reasons[reason] - since.reasons[kind][reason]; reason != "" && count > 0 {
+				named = append(named, fmt.Sprintf("%s %d", reason, count))
 			}
 		}
-		words = append(words, fmt.Sprintf("%d %s %s%s", d.ended[kind], kind, soakEnds[kind].state, strings.Join(append([]string{""}, named...), " ")))
+		words = append(words, fmt.Sprintf("%d %s %s%s", t.ended[kind]-since.ended[kind], kind, soakEnds[kind].state, strings.Join(append([]string{""}, named...), " ")))
 	}
 	return strings.Join(words, "; ")
 }
