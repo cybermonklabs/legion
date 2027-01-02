@@ -30,6 +30,7 @@ export type DetailFields = AddressValues<typeof DETAIL_FIELDS>;
 export interface DetailScope {
   readonly cut: string;
   readonly from: string;
+  readonly pinned: boolean;
   readonly project: string;
   readonly to: string;
 }
@@ -59,7 +60,12 @@ export function useDetailScope(fallbackProject: string): DetailScope {
   const [readAt] = useState(() => Date.now());
   const { cut, from, project, to } = fields;
   return useMemo(
-    () => ({ cut, project: project || fallbackProject, ...detailWindow(from, to, readAt) }),
+    () => ({
+      cut,
+      pinned: cut !== "" || to !== "",
+      project: project || fallbackProject,
+      ...detailWindow(from, to, readAt),
+    }),
     [cut, fallbackProject, from, project, readAt, to]
   );
 }

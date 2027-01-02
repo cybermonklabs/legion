@@ -216,14 +216,17 @@ test("a bucket draws its work and its active time less its work as waiting, with
   const compactionOnly = {
     ...bucket,
     active_ms: 0,
+    compactions: 1,
     model_ms: 0,
     tool_ms: 0,
     waiting_ms: 0,
     work_ms: 0,
   };
   expect(subagentCounts([{ activity: [bucket] }, { activity: [compactionOnly] }], HOUR)).toEqual([
-    { count: 1, ms: HOUR, start: NOW - HOUR },
+    { count: 2, ms: HOUR, start: NOW - HOUR },
   ]);
+  const idle = { ...compactionOnly, compactions: 0 };
+  expect(subagentCounts([{ activity: [idle] }], HOUR)).toEqual([]);
 });
 
 test("subagents read 'at work this hour' only while their newest hour holds now, with a peak per hour", () => {
@@ -278,6 +281,18 @@ test("the chart ends at the newest step of an open agent, so the quiet time fold
   const newest = Math.max(...facts.map((one) => one.last ?? 0));
   expect(span.last).toBe(newest);
   expect(span.last).toBeLessThan(NOW);
+});
+
+test("a claim does not set where the chart starts; the first step does", () => {
+  const sessions = fixtureIssueSessions(WINDOW, NOW);
+  const started = NOW - 3 * HOUR;
+  const items = sessions.items.map((agent) => ({
+    ...agent,
+    claimed_at: new Date(NOW - 20 * HOUR).toISOString(),
+    started_at: new Date(started).toISOString(),
+  }));
+  const span = chartSpan(agentFacts(items, [], NOW), [], { ...sessions, items }, NOW);
+  expect(span.first).toBe(started);
 });
 
 test("a cost 'at least' is rounded down, to the cent under one dollar", () => {

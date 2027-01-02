@@ -246,7 +246,10 @@ export function EventLog({
   const older = rows.slice(limit);
   const last = older.at(-1);
   const oldest = last === undefined ? undefined : oldestOf(last);
-  const count = pluralWords(older.length, "older event");
+  const count = pluralWords(
+    older.reduce((total, row) => total + row.members.length, 0),
+    "older event"
+  );
   return (
     <div className="min-w-0 pb-2" ref={holder}>
       <LogDays open={open} rows={rows.slice(0, limit)} toggle={toggle} />

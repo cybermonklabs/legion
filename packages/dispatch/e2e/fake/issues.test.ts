@@ -1092,6 +1092,27 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
   expect((await report(running)).offContract).toEqual([]);
 });
 
+test("the events read and the issue read take as_of as Dispatch does, and the fake reads no past state", async () => {
+  const running = twoQuestions();
+  const before = new Date(Date.now() - 1_000).toISOString();
+  await patchIssue(running, "CORE-21", { status: "done" });
+  const at = (path: string, asOf: string) =>
+    call(
+      running,
+      "GET",
+      `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(asOf)}`
+    );
+  const events = "/api/v1/issues/CORE-21/events";
+  expect((await at(events, before)).body).toEqual([]);
+  expect(((await at(events, new Date().toISOString())).body as unknown[]).length).toBe(2);
+  expect((await at(events, "later")).status).toBe(400);
+  expect((await at(events, new Date(Date.now() + 60_000).toISOString())).status).toBe(400);
+  const issue = "/api/v1/issues/CORE-21?referenced_by_count=none";
+  expect((await at(issue, new Date().toISOString())).status).toBe(200);
+  expect((await at(issue, before)).status).toBe(501);
+  expect((await report(running)).offContract).toEqual([]);
+});
+
 test("keyed Close replays only for the same request and login, and another Close sees the closed issue", async () => {
   const { running } = shell();
   const close = (key = "close-once", login = "alice", status = "done") =>

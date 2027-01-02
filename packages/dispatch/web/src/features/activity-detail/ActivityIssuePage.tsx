@@ -224,9 +224,13 @@ const LIVE = new Set(["draft", "open"]);
 
 const KNOWN_STATES = new Set(["closed", "draft", "merged", "open"]);
 
-function pullHold(held: StuckPull | undefined, now: number): PullView["hold"] {
+const WAIT_WORDS: Readonly<Record<string, string>> = { changes_requested: "changes" };
+
+function pullHold(held: StuckPull | undefined, holdsRead: boolean, now: number): PullView["hold"] {
+  if (!holdsRead) return { text: "no record", tone: "muted" };
   if (held === undefined) return null;
   const wait = held.line.waits_on;
+  if (wait.kind === "none") return null;
   const since = wait.since === null ? null : Date.parse(wait.since);
   if (wait.kind === "check") {
     return {
@@ -237,7 +241,7 @@ function pullHold(held: StuckPull | undefined, now: number): PullView["hold"] {
   }
   const actor = held.line.next_actor.label;
   return {
-    text: `waits for ${wait.kind}${actor === null ? "" : ` ${actor}`}${since === null ? "" : ` · ${agoWords(now - since)}`}`,
+    text: `waits for ${WAIT_WORDS[wait.kind] ?? wait.kind}${actor === null ? "" : ` ${actor}`}${since === null ? "" : ` · ${agoWords(now - since)}`}`,
     title: wait.label,
     tone: "plain",
   };
@@ -298,7 +302,8 @@ function PullCard({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { now, ownPulls, pulls, pullsMixed, pullsWhole } = useIssueView(issueKey, scope);
+  const { now, ownPulls, pulls, pullsMixed, pullsWhole, stuck } = useIssueView(issueKey, scope);
+  const holdsRead = stuck.data !== undefined || stuck.isPending;
   const {
     fetchNextPage,
     hasNextPage,
@@ -318,7 +323,7 @@ function PullCard({
       const id = `${pull.repo}#${pull.number}`;
       const held = ownPulls.get(id);
       return {
-        hold: LIVE.has(pull.state) ? pullHold(held, now) : null,
+        hold: LIVE.has(pull.state) ? pullHold(held, holdsRead, now) : null,
         id,
         number: pull.number,
         repo: pull.repo,
@@ -510,7 +515,7 @@ function IssueBody({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { refused } = useIssueView(issueKey, scope);
+  const { issue, refused } = useIssueView(issueKey, scope);
   if (refused !== null) {
     return (
       <QueryError
@@ -521,6 +526,7 @@ function IssueBody({
       />
     );
   }
+  if (issue.data === undefined) return <IssueHead issueKey={issueKey} scope={scope} />;
   return (
     <>
       <IssueHead issueKey={issueKey} scope={scope} />

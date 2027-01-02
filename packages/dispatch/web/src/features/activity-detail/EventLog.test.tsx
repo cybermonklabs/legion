@@ -191,6 +191,20 @@ test("31 rows show the newest 30 and fold the oldest into one line with its time
   );
 });
 
+test("the fold counts the events in its folded groups, not the groups", () => {
+  const approvals = Array.from({ length: 3 }, (_, index) =>
+    entry(`a${index}`, new Date(NEWEST - (30 + index) * MINUTE).toISOString(), {
+      kind: "artifact.approved",
+      words: { text: `approved a document: doc-${index}.md`, tone: "plain" },
+    })
+  );
+  const { container } = render(
+    <EventLog empty={EMPTY} entries={[...minutesBack(30), ...approvals]} />
+  );
+  expect(shownRows(container)).toHaveLength(30);
+  expect(container.querySelector("details summary")?.textContent).toMatch(/^3 older events · /u);
+});
+
 test("a phone shows the newest 15 rows before the fold", () => {
   phoneWidth();
   const { container } = render(<EventLog empty={EMPTY} entries={minutesBack(31)} />);

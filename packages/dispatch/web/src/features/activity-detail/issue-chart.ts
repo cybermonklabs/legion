@@ -1,5 +1,5 @@
 import type { DispatchEvent } from "../../api/types";
-import type { ChartMark, ChartRow, CountBucket } from "../activity-strip/chart-model";
+import type { ChartMark, ChartRow, ChartState, CountBucket } from "../activity-strip/chart-model";
 import { figureWords, hoursFigure, pluralWords, whenWords } from "../activity-strip/design-words";
 import type { IssueSessions, SubagentSum } from "./activity-contract";
 import { activitySessionAddress, type DetailScope } from "./detail-address";
@@ -99,7 +99,7 @@ function subagentRow(
             .map(([name, count]) => `${name} ${count}`)
             .join(", "),
         },
-    size: other ? "big" : "kid",
+    size: "kid",
     state: subagentState(counts, now),
   };
 }
@@ -168,6 +168,19 @@ function eventAgentRows(input: IssueChartInput): ChartRow[] {
   ];
 }
 
+function spanlessState(input: IssueChartInput, one: AgentFacts): ChartState | null {
+  if (one.agent.time_by_part !== null || one.last !== null) return null;
+  const wrote = input.events.find(
+    (event) =>
+      event.actor.kind === "session" &&
+      event.actor.id === one.agent.session_id &&
+      input.words(event) !== null
+  );
+  if (wrote === undefined) return null;
+  const words = `no agent data · last wrote ${whenWords(Date.parse(wrote.created_at), input.now)}`;
+  return one.open ? { text: `open · ${words}`, tone: "still" } : { text: words, tone: "muted" };
+}
+
 export function issueChartRows(input: IssueChartInput): ChartRow[] {
   const { facts, now, scope, sessions } = input;
   const sums = facts.map((one) => one.agent.subagents);
@@ -199,7 +212,7 @@ export function issueChartRows(input: IssueChartInput): ChartRow[] {
           : { from: one.start, to: one.open ? null : (one.stop ?? one.last) },
       size: "normal",
       stages: one.results,
-      state: agentState(one, now),
+      state: spanlessState(input, one) ?? agentState(one, now),
       stop: one.stop === null ? null : { at: one.stop, failed: one.failed },
       work: workBuckets(agent.activity, sessions.bucket_ms),
     });

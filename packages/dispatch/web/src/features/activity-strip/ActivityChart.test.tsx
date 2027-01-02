@@ -205,7 +205,7 @@ test("subagent rows share the card's cap, so a row at the cap fills its lane", (
   expect(numberOf(big, "height")).toBe(34 - 1 - 7);
   expect(rowOf("few").querySelector("svg")?.getAttribute("height")).toBe("16");
   expect(rowOf("big").querySelector("svg")?.getAttribute("height")).toBe("34");
-  expect(few?.querySelector("title")?.textContent).toBe("30 Dec 02:00: 5 subagents at work");
+  expect(few?.querySelector("title")?.textContent).toBe("30 Dec 02:00: 5 subagents");
   expect(within(rowOf("few")).getByTitle("891 compactions").textContent).toBe("▼891");
 });
 
@@ -227,7 +227,7 @@ test("a mark row draws a tick per mark inside the window, merges tall, and the l
   );
   expect(legendWords()).toEqual([
     "at work, taller = more of the hour",
-    "subagents, taller = more at work",
+    "subagents, taller = more of them",
     "waiting",
     "open, not working",
     "▼ compaction",

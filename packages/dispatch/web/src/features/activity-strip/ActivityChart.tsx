@@ -68,7 +68,7 @@ type LegendKind =
 
 const LEGEND: readonly (readonly [LegendKind, string])[] = [
   ["work", "at work, taller = more of the hour"],
-  ["count", "subagents, taller = more at work"],
+  ["count", "subagents, taller = more of them"],
   ["wait", "waiting"],
   ["open", "open, not working"],
   ["comp", "compaction"],
@@ -274,7 +274,7 @@ function subagentLane(row: SubagentRow, axis: ChartAxis, height: number): Lane {
         x={newer}
         y={base - px}
       >
-        <title>{`${utcDayClock(bucket.start)}: ${pluralWords(bucket.count, "subagent")} at work`}</title>
+        <title>{`${utcDayClock(bucket.start)}: ${pluralWords(bucket.count, "subagent")}`}</title>
       </rect>
     );
   }

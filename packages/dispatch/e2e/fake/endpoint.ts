@@ -105,6 +105,24 @@ export function modelled(endpoint: Endpoint, ask: Ask): void {
   }
 }
 
+export function asOfCut(ask: Ask): number | Answer | undefined {
+  const values = ask.query.getAll("as_of");
+  if (values.length === 0) return undefined;
+  if (values.length > 1) {
+    return refusal(
+      "INVALID_AS_OF",
+      `as_of is in the request ${values.length} times: send one as_of`,
+      400
+    );
+  }
+  const cut = Date.parse(values[0] ?? "");
+  if (Number.isNaN(cut)) return refusal("INVALID_AS_OF", "as_of must be an RFC 3339 time", 400);
+  if (cut > Date.now()) {
+    return refusal("INVALID_AS_OF", "as_of is later than the present time", 400);
+  }
+  return cut;
+}
+
 export function singleQuery(ask: Ask, name: string): string | undefined {
   const values = ask.query.getAll(name);
   if (values.length > 1)

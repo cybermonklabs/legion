@@ -1,7 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useMemo } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
-import { issueEventsQuery } from "../../api/issue-events";
 import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
@@ -31,7 +30,12 @@ import {
   useDetailIssue,
   useDetailScope,
 } from "./detail-address";
-import { issueSessionsQuery, sessionActivityQuery } from "./detail-read";
+import {
+  eventsReachedBack,
+  issueSessionsQuery,
+  sessionActivityQuery,
+  sessionEventsQuery,
+} from "./detail-read";
 import { EventLog } from "./EventLog";
 import type { LogEntry, LogWords } from "./event-log-model";
 import { dispatchEventWords, markWords } from "./event-words";
@@ -171,7 +175,8 @@ function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
   const before = (claimed ?? facts.start ?? now) < windowStart;
   const end = facts.end;
   if (before) {
-    parts.push(`open since ${utcDay(claimed ?? facts.start ?? windowStart)}`);
+    const since = utcDay(claimed ?? facts.start ?? windowStart);
+    parts.push(end === null ? `open since ${since}` : `ran from ${since} to ${utcDayClock(end)}`);
   } else if (facts.start !== null) {
     const to =
       end === null ? "now" : utcDay(end) === utcDay(facts.start) ? utcClock(end) : utcDayClock(end);
@@ -186,7 +191,7 @@ function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
     const split = workSplit(time);
     parts.push(
       <>
-        {before ? `${utcDay(windowStart)} to now: ` : ""}
+        {before ? `${utcDay(windowStart)} to ${end === null ? "now" : utcDayClock(end)}: ` : ""}
         <b>{hoursFigure(split.work)} h</b> work, {hoursFigure(split.waiting)} h waiting
       </>
     );
@@ -461,17 +466,25 @@ function SessionBody({
   readonly scope: DetailScope;
 }): ReactNode {
   const resultKey = issueKey || detail.issues[0]?.key || "";
-  const issueEvents = useInfiniteQuery({
-    ...issueEventsQuery(resultKey),
-    enabled: resultKey !== "",
-  });
+  const issueEvents = useInfiniteQuery(sessionEventsQuery(resultKey, detail.observed_at));
+  const windowStart = Date.parse(detail.window.from);
+  const pages = issueEvents.data?.pages ?? [];
+  const reachedBack = eventsReachedBack(pages, issueEvents.hasNextPage, windowStart);
+  const { fetchNextPage, isFetching, isFetchNextPageError } = issueEvents;
+  useEffect(() => {
+    if (!reachedBack && !isFetching && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, isFetching, isFetchNextPageError, reachedBack]);
   const issueAgents = useQuery({
     ...issueSessionsQuery(resultKey, scope),
     enabled: resultKey !== "" && scope.project !== "",
   });
   const now = Date.parse(detail.observed_at);
   const events = useMemo(
-    () => eventsUntil(issueEvents.data?.pages.flat() ?? [], now),
+    () =>
+      eventsUntil(
+        [...(issueEvents.data?.pages.flat() ?? [])].sort((a, b) => b.seq - a.seq),
+        now
+      ),
     [issueEvents.data, now]
   );
   const byId = useMemo(() => new Map(events.map((event) => [event.id, event])), [events]);
@@ -484,8 +497,20 @@ function SessionBody({
   );
   const issue = detail.issues.find((one) => one.key === issueKey) ?? detail.issues[0];
   const rows = useMemo(() => sessionRows(detail, facts, wordsOf), [detail, facts, wordsOf]);
-  const windowStart = Date.parse(detail.window.from);
   const counts = countParts(detail, facts);
+  if (resultKey !== "" && (issueEvents.isError || isFetchNextPageError)) {
+    return (
+      <QueryError
+        error={issueEvents.error}
+        message="Could not load the issue's events."
+        onRetry={() => (isFetchNextPageError ? fetchNextPage() : issueEvents.refetch())}
+        retrying={issueEvents.isFetching}
+      />
+    );
+  }
+  if (resultKey !== "" && (issueEvents.isPending || !reachedBack)) {
+    return <LoadingLine>Loading the events…</LoadingLine>;
+  }
   return (
     <>
       <h1 className="m-0 mt-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xl font-semibold">

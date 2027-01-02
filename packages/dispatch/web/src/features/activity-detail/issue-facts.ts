@@ -236,7 +236,7 @@ export function subagentCounts(
   const counts = new Map<string, number>();
   for (const subagent of subagents) {
     for (const bucket of subagent.activity) {
-      if (bucket.active_ms <= 0) continue;
+      if (bucket.active_ms <= 0 && bucket.compactions <= 0) continue;
       counts.set(bucket.at, (counts.get(bucket.at) ?? 0) + 1);
     }
   }
@@ -352,7 +352,8 @@ export function chartSpan(
   const starts: number[] = [];
   const ends: number[] = [];
   for (const one of facts) {
-    if (one.start !== null) starts.push(one.start);
+    const started = timeOf(one.agent.started_at);
+    if (started !== null) starts.push(started);
     const end = running(one) ? (one.last ?? one.start) : (one.stop ?? one.last);
     if (end !== null) ends.push(end);
   }

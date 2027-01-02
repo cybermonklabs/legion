@@ -125,6 +125,16 @@ test("with no recent step, the issue waits for an agent and says when the last s
   expect(rule.kind === "stepless" ? rule.lastStep : 0).toBe(NOW - 300 * MINUTE);
 });
 
+test("the working line names the newest step of the agents and their subagents", () => {
+  const facts = agentFacts(fixtureIssueSessions(WINDOW, NOW).items, [], NOW);
+  const root = facts.find((one) => one.open && one.last !== null && NOW - one.last < 30 * MINUTE);
+  if (root?.last === undefined || root.last === null)
+    throw new Error("the fixture has an agent at work");
+  const newer = Math.min(NOW, root.last + MINUTE / 2);
+  const rule = waitsRule(input({ subagentsLastStep: newer }));
+  expect(rule.kind === "working" ? rule.last : null).toBe(newer);
+});
+
 test("subagents are at work only when one of them ended a step in the last 30 minutes", () => {
   expect(
     waitsRule(input({ agents: quietAgents(), subagentsLastStep: NOW - 20 * MINUTE })).kind
@@ -198,7 +208,11 @@ test("failed checks come from the stuck holds of pulls credited to the issue, ne
 test("with no agent data, agents that wrote in the last 30 minutes write on it; else none in these days", () => {
   const agent = { id: "s-1", kind: "session" as const, act: { agent: "architect" } };
   const writing = waitsRule(input({ agents: [], events: [comment(1, 5, agent)] }));
-  expect(writing).toEqual({ at: NOW - 5 * MINUTE, kind: "writing", writers: ["architect"] });
+  expect(writing).toMatchObject({
+    at: NOW - 5 * MINUTE,
+    kind: "writing",
+    writers: [{ label: "architect", session: "s-1" }],
+  });
   const none = waitsRule(input({ agents: [], events: [comment(1, 90, agent)] }));
   expect(none).toEqual({ kind: "none", lastEvent: NOW - 90 * MINUTE });
 });

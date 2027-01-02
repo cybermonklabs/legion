@@ -17,6 +17,7 @@ import {
   type Answer,
   type Ask,
   answers,
+  asOfCut,
   type Endpoint,
   getEndpoint,
   MAX_INTEGER_COLUMN,
@@ -31,6 +32,7 @@ import {
   heldIssue,
   type IssueState,
   issueCreatedAt,
+  issueEventsOf,
   scenarioIssue,
   signedIn,
   stateOf,
@@ -221,6 +223,18 @@ const issueRead: Endpoint = {
       );
     }
     const issue = heldIssue(world, named(issueRead, ask).key);
+    const cut = asOfCut(ask);
+    if (typeof cut === "object") return cut;
+    if (cut !== undefined) {
+      if (Date.parse(issueCreatedAt(world, issue.key)) > cut) {
+        return refusal("ISSUE_NOT_FOUND", `issue ${issue.key} not found`, 404);
+      }
+      if (issueEventsOf(world, issue.key).some(({ created_at }) => Date.parse(created_at) > cut)) {
+        throw new UnmodelledQuery(
+          "as_of before the issue's newest event: the fake holds only the present"
+        );
+      }
+    }
     const state = stateOf(world, issue);
     const spec = specOf(world, issue);
     const artifacts = listedSpec(spec, latest);
@@ -253,7 +267,7 @@ const issueRead: Endpoint = {
   },
   method: "GET",
   path: "/api/v1/issues/{key}",
-  queries: issueReadOptions.map(([name]) => name),
+  queries: [...issueReadOptions.map(([name]) => name), "as_of"],
 };
 
 const issueArtifacts: Endpoint = {

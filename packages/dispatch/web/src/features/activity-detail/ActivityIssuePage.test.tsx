@@ -431,6 +431,57 @@ test("an agent whose newest result failed reads Failed, in red, with the failed 
   }
 });
 
+test("the agent page reads the issue's events at its time back to its window, so an older failed result counts", async () => {
+  stubReads();
+  const tester = { id: TESTER?.id ?? "", kind: "session" as const };
+  const person = { id: "devon", kind: "user" as const };
+  const fillers = Array.from({ length: 200 }, (_, index) =>
+    event(2_000 - index, 1 + index, {
+      actor: person,
+      payload: { changed: ["title"], key: FIXTURE_ISSUE, title: FIXTURE_TITLE },
+      type: "issue.updated",
+    } as unknown as Pick<DispatchEvent, "actor" | "payload" | "type">)
+  );
+  const failed = event(12, 395, {
+    actor: tester,
+    payload: {
+      check_artifact_id: "verification",
+      check_block_id: "grading-suite",
+      check_issue: FIXTURE_ISSUE,
+      check_version: 1,
+      issue: FIXTURE_ISSUE,
+      result_id: "result-12",
+      role: "tester",
+      verdict: "fail",
+      when: "before_merge",
+    },
+    type: "result.recorded",
+  });
+  const read = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? fillers : [failed, ...issueEvents()]
+  );
+  stubs.push(read);
+  const view = renderAt(
+    `/activity/sessions/${TESTER?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${SCOPE}`
+  );
+  try {
+    const page = await screen.findByTestId("activity-session");
+    const end = await within(page).findByTestId("activity-session-end");
+    expect(end).toHaveTextContent(/^Failed · .* · checks failed: grading-suite$/u);
+    const observed = fixtureSessionDetail(TESTER?.id ?? "", WINDOW, NOW)?.observed_at;
+    expect(read).toHaveBeenCalledWith(
+      FIXTURE_ISSUE,
+      expect.objectContaining({ as_of: observed, order: "desc" })
+    );
+    expect(read).toHaveBeenCalledWith(
+      FIXTURE_ISSUE,
+      expect.objectContaining({ as_of: observed, before: 1_801 })
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an agent whose spans could not be read says no agent data, never a zero", async () => {
   stubReads();
   const detail = fixtureSessionDetail(ARCHITECT?.id ?? "", WINDOW, NOW);
@@ -454,6 +505,29 @@ test("an agent whose spans could not be read says no agent data, never a zero", 
     expect(within(page).getByText("no agent data: the store refused the read")).toBeInTheDocument();
     expect(within(page).queryByRole("region", { name: /^Where the time went/u })).toBeNull();
     expect(within(page).queryByRole("region", { name: "Longest tool calls" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an ended agent claimed before the window says when it ran, not open since or to now", async () => {
+  stubReads();
+  const detail = fixtureSessionDetail(TESTER?.id ?? "", WINDOW, NOW);
+  if (detail?.ended == null) throw new Error("the fixture's tester ended");
+  stubs.push(
+    spyOn(api, "get").mockResolvedValue({
+      ...detail,
+      claimed_at: new Date(NOW - 30 * 60 * 60_000).toISOString(),
+    } as never)
+  );
+  const view = renderAt(`/activity/sessions/${TESTER?.id}?project=INFRA&${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-session");
+    const counts = await within(page).findByTestId("activity-session-counts");
+    expect(counts).toHaveTextContent(
+      /^ran from 1 Jan to 2 Jan \d\d:\d\d · 1 Jan to 2 Jan \d\d:\d\d: /u
+    );
+    expect(counts).not.toHaveTextContent(/open since|to now/u);
   } finally {
     view.unmount();
   }
@@ -499,7 +573,84 @@ test("a tied agent whose spans could not be read leaves the issue page whole and
   }
 });
 
-test("a read refused for access shows only the refusal, not the issue's title or events", async () => {
+test("a tied agent with no spans and no step keeps its last write in view", async () => {
+  const get = stubReads();
+  const sessions = fixtureIssueSessions(WINDOW, NOW);
+  get.mockImplementation((async (path: string) => {
+    switch (path) {
+      case ISSUE_SESSIONS_ROUTE:
+        return {
+          ...sessions,
+          items: sessions.items.map((agent) => ({
+            ...agent,
+            activity: [],
+            last_step: null,
+            started_at: null,
+            subagents: null,
+            time_by_part: null,
+          })),
+        };
+      case "/api/v2/activity":
+        return fixtureStuckPage(WINDOW, NOW);
+      default:
+        return fixturePulls();
+    }
+  }) as unknown as typeof api.get);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    await waitFor(() =>
+      expect(page.querySelector(`[data-chart-row="${ARCHITECT?.id}"]`)).not.toBeNull()
+    );
+    const lane = page.querySelector(`[data-chart-row="${ARCHITECT?.id}"]`) as HTMLElement;
+    expect(lane).toHaveTextContent(/no agent data · last wrote /u);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a blocker the reader cannot read still holds the issue, by its key alone", async () => {
+  stubReads({ blocked_by: ["OTHER-7"] });
+  const issueRead = api.getIssue as unknown as Mock<typeof api.getIssue>;
+  const inner = issueRead.getMockImplementation();
+  issueRead.mockImplementation(async (key, query) => {
+    if (key === "OTHER-7") {
+      throw new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "issue not found" });
+    }
+    if (inner === undefined) throw new Error("the stub reads the issue");
+    return inner(key, query);
+  });
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() => expect(wait).toHaveAttribute("data-wait-rule", "blocker"));
+    expect(within(wait).getByRole("link", { name: "OTHER-7" })).toBeInTheDocument();
+    expect(wait).not.toHaveTextContent("Give the grading cluster a second node pool");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the issue read at the page's time refused for access shows only the refusal, not the issue's events", async () => {
+  stubReads();
+  const issueRead = spyOn(api, "getIssue").mockRejectedValue(
+    new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "issue not found" })
+  );
+  stubs.push(issueRead);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    expect(await within(page).findByText("Could not load the issue.")).toBeInTheDocument();
+    expect(within(page).queryByText(FIXTURE_TITLE)).toBeNull();
+    expect(within(page).queryByRole("region", { name: /^What happened/u })).toBeNull();
+    expect(page.querySelector("[data-event-id]")).toBeNull();
+    expect(issueRead).toHaveBeenCalledWith(FIXTURE_ISSUE, expect.objectContaining({ as_of: TO }));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a stuck list refused for a child the reader cannot see keeps the page and says no record for holds", async () => {
   const get = stubReads();
   get.mockImplementation((async (path: string) => {
     if (path === "/api/v2/activity") {
@@ -511,10 +662,10 @@ test("a read refused for access shows only the refusal, not the issue's title or
   const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
   try {
     const page = await screen.findByTestId("activity-issue");
-    expect(await within(page).findByText("Could not load the issue.")).toBeInTheDocument();
-    expect(within(page).queryByText(FIXTURE_TITLE)).toBeNull();
-    expect(within(page).queryByRole("region", { name: /^What happened/u })).toBeNull();
-    expect(page.querySelector("[data-event-id]")).toBeNull();
+    expect(await within(page).findByText(FIXTURE_TITLE)).toBeInTheDocument();
+    const pulls = await within(page).findByRole("region", { name: /^Pull requests/u });
+    expect(await within(pulls).findByText("no record")).toBeInTheDocument();
+    expect(within(page).queryByText("Could not load the issue.")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -534,6 +685,10 @@ test("a pinned page reads the stuck list up to its cut through the window's end,
       expect(query).toMatchObject({ from: FROM, to: cut });
       expect(query).not.toHaveProperty("cut");
     }
+    expect(api.getIssue).toHaveBeenCalledWith(
+      FIXTURE_ISSUE,
+      expect.objectContaining({ as_of: cut })
+    );
     expect(get).toHaveBeenCalledWith(
       ISSUE_SESSIONS_ROUTE,
       { key: FIXTURE_ISSUE },

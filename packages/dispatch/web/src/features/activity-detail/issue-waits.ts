@@ -10,8 +10,8 @@ type OpenAsk = NonNullable<IssueDetails["open_asks"]>[number];
 
 export interface Blocker {
   readonly key: string;
-  readonly status: string;
-  readonly title: string;
+  readonly status: string | null;
+  readonly title: string | null;
 }
 
 export interface FailedCheck {
@@ -51,7 +51,7 @@ export type WaitsRule =
       readonly lastStep: number;
       readonly wrote: { readonly at: number; readonly who: EventWho } | null;
     }
-  | { readonly at: number; readonly kind: "writing"; readonly writers: readonly string[] }
+  | { readonly at: number; readonly kind: "writing"; readonly writers: readonly EventWho[] }
   | { readonly kind: "none"; readonly lastEvent: number | null };
 
 export interface WaitsInput {
@@ -144,10 +144,13 @@ export function waitsRule(input: WaitsInput): WaitsRule {
     };
   }
   if (working.length > 0 || subagents) {
-    const lasts = working.map((one) => one.last ?? 0);
+    const lasts = [
+      ...working.map((one) => one.last ?? 0),
+      ...(subagents && input.subagentsLastStep !== null ? [input.subagentsLastStep] : []),
+    ];
     return {
       kind: "working",
-      last: lasts.length > 0 ? Math.max(...lasts) : (input.subagentsLastStep ?? now),
+      last: lasts.length > 0 ? Math.max(...lasts) : now,
       subagents,
       working,
     };
@@ -179,7 +182,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
           : { at: Date.parse(wroteEvent.created_at), who },
     };
   }
-  const writers: string[] = [];
+  const writers: EventWho[] = [];
   let wroteAt: number | null = null;
   for (const event of shown) {
     const at = Date.parse(event.created_at);
@@ -187,7 +190,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
     const who = agentWriter(event, names);
     if (who === null) continue;
     wroteAt ??= at;
-    if (!writers.includes(who.label)) writers.push(who.label);
+    if (!writers.some((held) => held.label === who.label)) writers.push(who);
   }
   if (writers.length > 0 && wroteAt !== null) {
     return { at: wroteAt, kind: "writing", writers: writers.slice(0, 4) };

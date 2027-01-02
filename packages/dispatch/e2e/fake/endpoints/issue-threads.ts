@@ -3,6 +3,7 @@ import {
   type Answer,
   type Ask,
   answers,
+  asOfCut,
   type Endpoint,
   MAX_INTEGER_COLUMN,
   named,
@@ -78,15 +79,20 @@ const issueEvents: Endpoint = {
     if (ask.query.has("after") && (hasBefore || order === "desc")) {
       return refusal("INVALID_QUERY", "after cannot be combined with before or order=desc", 400);
     }
+    const cut = asOfCut(ask);
+    if (typeof cut === "object") return cut;
     const kept = issueEventsOf(world, key ?? "").filter(
-      ({ seq }) => seq > after && (!hasBefore || seq < before)
+      ({ created_at, seq }) =>
+        seq > after &&
+        (!hasBefore || seq < before) &&
+        (cut === undefined || Date.parse(created_at) <= cut)
     );
     const ordered = order === "desc" || hasBefore ? kept.reverse() : kept;
     return answers(ordered.slice(0, limit) satisfies Result<"/api/v1/issues/{key}/events", "get">);
   },
   method: "GET",
   path: "/api/v1/issues/{key}/events",
-  queries: ["after", "before", "limit", "order"],
+  queries: ["after", "as_of", "before", "limit", "order"],
 };
 
 const issueMessages: Endpoint = {

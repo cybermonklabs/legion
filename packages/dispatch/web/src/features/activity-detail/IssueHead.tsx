@@ -4,7 +4,6 @@ import { Fragment, type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
 import { issueEventsQuery } from "../../api/issue-events";
-import { issueQuery } from "../../api/queries";
 import type { DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -26,7 +25,14 @@ import {
   type DetailScope,
   projectOfKey,
 } from "./detail-address";
-import { accessRefusal, issuePullsQuery, issueSessionsQuery, issueStuckQuery } from "./detail-read";
+import {
+  accessRefusal,
+  issueAtQuery,
+  issueMoment,
+  issuePullsQuery,
+  issueSessionsQuery,
+  issueStuckQuery,
+} from "./detail-read";
 import { dispatchEventWords } from "./event-words";
 import {
   type AgentFacts,
@@ -170,7 +176,8 @@ function RuleWords({
               {blocker.key}
             </Link>
           </b>{" "}
-          ({statusText(blocker.status).toLowerCase()}) {blocker.title}
+          {blocker.status === null ? "" : `(${statusText(blocker.status).toLowerCase()}) `}
+          {blocker.title ?? ""}
           {more.length > 0 ? ` +${more.length}` : ""}
         </>
       );
@@ -235,8 +242,24 @@ function RuleWords({
     case "writing":
       return (
         <>
-          <b>Agents write on it:</b> {rule.writers.join(", ")} · last{" "}
-          {agoWords(Math.max(60_000, now - rule.at))} ago · no agent data
+          <b>Agents write on it:</b>{" "}
+          {rule.writers.map((who, index) => (
+            <Fragment key={who.label}>
+              {index === 0 ? null : ", "}
+              {who.session === null ? (
+                who.label
+              ) : (
+                <Link
+                  className={WORK_LINK}
+                  title={who.title}
+                  to={activitySessionAddress(who.session, scope, issueKey)}
+                >
+                  {who.label}
+                </Link>
+              )}
+            </Fragment>
+          ))}{" "}
+          · last {agoWords(Math.max(60_000, now - rule.at))} ago · no agent data
         </>
       );
     case "none":
@@ -324,11 +347,11 @@ function countsWords({
 }
 
 export function useIssueView(issueKey: string, scope: DetailScope) {
-  const issue = useQuery(issueQuery(issueKey));
-  const parentKey = issue.data?.parent ?? null;
-  const parent = useQuery({ ...issueQuery(parentKey ?? undefined), enabled: parentKey !== null });
+  const moment = issueMoment(scope);
+  const issue = useQuery(issueAtQuery(issueKey, moment));
+  const parent = useQuery(issueAtQuery(issue.data?.parent ?? null, moment));
   const blockerReads = useQueries({
-    queries: (issue.data?.blocked_by ?? []).map((key) => issueQuery(key)),
+    queries: (issue.data?.blocked_by ?? []).map((key) => issueAtQuery(key, moment)),
   });
   const events = useInfiniteQuery(issueEventsQuery(issueKey));
   const sessions = useQuery(issueSessionsQuery(issueKey, scope));
@@ -342,10 +365,12 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
     [bounded, now, sessions.data]
   );
   const names = useMemo(() => agentNames(sessions.data?.items ?? []), [sessions.data]);
-  const blockers: Blocker[] = blockerReads
-    .map((read) => read.data)
-    .filter((held): held is IssueDetails => held !== undefined)
-    .map((held) => ({ key: held.key, status: held.status, title: held.title }));
+  const blockers: Blocker[] = (issue.data?.blocked_by ?? []).map((key, index) => {
+    const held = blockerReads[index]?.data;
+    return held === undefined
+      ? { key, status: null, title: null }
+      : { key, status: held.status, title: held.title };
+  });
   const sums = sessions.data === undefined ? [] : subagentSums(sessions.data);
   const subagentsLastStep = lastSubagentStep(sums);
   const rule =
@@ -365,7 +390,7 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   const pullsMixed = pullPages.some((page) => page.revision !== pullPages[0]?.revision);
   const pullsWhole = pulls.data !== undefined && !pulls.hasNextPage && !pullsMixed;
   const ownPulls = issuePulls(stuck.data?.items ?? [], issueKey);
-  const refused = [issue, events, stuck, sessions].find((read) => accessRefusal(read.error));
+  const refused = [issue, events].find((read) => accessRefusal(read.error));
   return {
     bounded,
     events,
