@@ -368,6 +368,9 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		return r.Pattern
 	}
 	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
+		if principal := verifiedPrincipal(r); principal != "" && auth.refusesWithoutFrontRole(w, r, principal) {
+			return
+		}
 		path := routeOf(r)
 		auth.requests.Inc([2]string{"credential", credential}, [2]string{"path", path})
 		if record := requestRecordOf(r); record != nil {
@@ -493,9 +496,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
 				account, expires, err := auth.admitsGoogle(r, raw)
 				if err == nil {
-					if auth.refusesWithoutFrontRole(w, r, account) {
-						return
-					}
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires)
 					admit(w, r.WithContext(ctx), credentialGoogle)
 					return
@@ -505,9 +505,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.verifier != nil:
 				subject, expires, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
-					if auth.refusesWithoutFrontRole(w, r, subject) {
-						return
-					}
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
 					admit(w, r.WithContext(ctx), credentialOIDC)
 					return
