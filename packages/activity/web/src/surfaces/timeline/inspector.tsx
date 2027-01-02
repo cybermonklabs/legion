@@ -219,7 +219,7 @@ function Events({
           value={filter}
           onChange={setFilter}
           parts={[
-            { value: "all", label: "All", short: "All", title: "All events" },
+            { value: "all", label: "All", short: "All" },
             {
               value: "comments",
               label: "Comments by people",
@@ -227,7 +227,7 @@ function Events({
               title: "Comments by people",
             },
             { value: "status", label: "Status changes", short: "Status", title: "Status changes" },
-            { value: "asks", label: "Asks", short: "Asks", title: "Asks" },
+            { value: "asks", label: "Asks", short: "Asks" },
           ]}
         />
         <p className="ins-note">Newest first.</p>

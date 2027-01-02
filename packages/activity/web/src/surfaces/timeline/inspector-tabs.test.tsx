@@ -342,6 +342,52 @@ test("the Events tab rereads a surviving marker after a same-generation visibili
   }
 });
 
+test("each events filter answers to the words it shows, and the filter it sends follows", async () => {
+  const filters: (string | null)[] = [];
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://activity.test/");
+        const filter = url.searchParams.get("filter");
+        filters.push(filter);
+        return Response.json({
+          receipt,
+          markers: { rows: filter === "asks" ? [] : [drawerMark], next: null },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    const page = renderInspector(drawerTarget, () => undefined);
+    fireEvent.click(page.getByRole("tab", { name: "Events" }));
+    const events = within(page.getByRole("tabpanel", { name: "Events" }));
+    await events.findByText(drawerMark.label);
+    // A person and the browser run both reach a filter by its words. A name that differs from
+    // them (a tooltip, say) leaves the chosen filter with no way back. In a narrow place the
+    // button shows a short form, and the short form is part of the name it answers to.
+    for (const [words, short] of [
+      ["All", "All"],
+      ["Comments by people", "People"],
+      ["Status changes", "Status"],
+      ["Asks", "Asks"],
+    ]) {
+      const part = events.getByRole("button", { name: words });
+      expect([words, short]).toContain(part.textContent);
+    }
+    fireEvent.click(events.getByRole("button", { name: "Comments by people" }));
+    await events.findByText(drawerMark.label);
+    fireEvent.click(events.getByRole("button", { name: "Asks" }));
+    await events.findByText("No events of this kind were recorded in this window.");
+    fireEvent.click(events.getByRole("button", { name: "All" }));
+    await events.findByText(drawerMark.label);
+    // The return to "All" is served from the cache of the first read, so it sends nothing.
+    expect(filters).toEqual(["all", "comments", "asks"]);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
 async function openInspectorPanel(page: BoundFunctions<typeof queries>, name: string) {
   const tab = page.getByRole("tab", { name });
   fireEvent.click(tab);
