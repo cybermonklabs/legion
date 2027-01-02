@@ -68,6 +68,12 @@ func untilEnded(output string) func(context.Context, string, io.Writer) error {
 	}
 }
 
+func untilLeft(output string) func(context.Context, string, io.Writer) error {
+	return func(ctx context.Context, line string, to io.Writer) error {
+		return fmt.Errorf("%w after %w", agentrun.ErrEndUnknown, untilEnded(output)(ctx, line, to))
+	}
+}
+
 func TestACommandRunsOnceInTheAgentsDirectoryAlsoDuringATurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -97,8 +103,11 @@ func TestACommandRunsOnceInTheAgentsDirectoryAlsoDuringATurn(t *testing.T) {
 		writer.ranShell(writer.asksShell("m-2", "git status"), answer)
 		watcher.wants(`m-2 runs "git status" by `+ana, `m-2 ran "git status" by `+ana+`: exit 0, "On branch main"`)
 		ran := r.host.ran("/bin/bash")
-		if len(ran) != 1 || ran[0].Argv[len(ran[0].Argv)-1] != "git status" || ran[0].Directory != r.settings.Directory {
-			t.Fatalf("the launcher ran %+v, want one git status in %s", ran, r.settings.Directory)
+		if len(ran) != 1 || ran[0].Argv[len(ran[0].Argv)-1] != "git status" || ran[0].Directory != r.settings.Directory || !ran[0].InHome {
+			t.Fatalf("the launcher ran %+v, want one git status in %s, in the home of the agent", ran, r.settings.Directory)
+		}
+		if installed := r.host.ran("--target"); len(installed) != 1 || installed[0].InHome {
+			t.Errorf("the launcher ran %+v, want one installer of skills, in a home of its own", installed)
 		}
 		both := append(slices.Clone(ran[0].Argv[:len(ran[0].Argv)-1]), "echo out; echo err >&2; exit 3")
 		said, err := exec.Command(both[0], both[1:]...).Output()
@@ -128,6 +137,7 @@ func TestHowACommandEnds(t *testing.T) {
 	}{
 		"with a code":             {prints("no\n", &agentrun.ExitError{Code: 3, Err: errors.New("exit 3")}), 0, false, `{"output":"no","exitCode":3,"ended":"exit"}`},
 		"at the limit":            {untilEnded("a\n"), 120 * time.Second, false, `{"output":"a","ended":"limit"}`},
+		"not at the limit":        {untilLeft("a\n"), 120 * time.Second, false, `{"output":"a","ended":"unknown"}`},
 		"with the agent":          {untilEnded("a\n"), time.Second, true, `{"output":"a","ended":"closing"}`},
 		"before it started":       {prints("", errors.New("no bash")), 0, false, `{"output":"","ended":"unknown"}`},
 		"after more than fits":    {prints(strings.Repeat("é", 9_000), nil), 0, false, `{"output":"` + strings.Repeat("é", 8_000) + `","exitCode":0,"ended":"exit"}`},

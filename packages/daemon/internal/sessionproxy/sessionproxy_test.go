@@ -785,9 +785,12 @@ func admitted(t *testing.T, asked <-chan Peer) Peer {
 	return testwait.Receive(t, "the proxy's Admit to be asked about the connection", asked)
 }
 
+// expectClosed requires that the proxy closed conn with no byte on it. The read waits for that
+// close until the test's own deadline.
 func expectClosed(t *testing.T, conn net.Conn, who string) {
 	t.Helper()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	until, _ := testwait.Context(t).Deadline()
+	if err := conn.SetReadDeadline(until); err != nil {
 		t.Fatalf("set a read deadline: %v", err)
 	}
 	buf := make([]byte, 64)

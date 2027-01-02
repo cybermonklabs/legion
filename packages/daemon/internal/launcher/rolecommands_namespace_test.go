@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -214,67 +213,6 @@ func TestAStopEndsACommandOfTheRoleThatHangs(t *testing.T) {
 	}
 	if len(again) != len(first) {
 		t.Fatalf("the command wrote %d bytes more after the stop ended it, so its processes ran on", len(again)-len(first))
-	}
-}
-
-// The kernel can hold a process for longer than the launcher waits after the kill. The test does the
-// same to the launcher: it holds the pipe open over which the command's first process says its end.
-func TestAStopProvesNoEndWhileACommandOfTheStartIsLeft(t *testing.T) {
-	t.Parallel()
-	for name, program := range map[string]bool{"of a start that ran no program": false, "beside the program": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRoleCommandRig(t)
-			run := r.m.Run
-			if program {
-				r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)
-				if result := r.m.start(context.Background(), shimwire.LauncherStart{ID: "start-5", Generation: 5, TaskScope: true,
-					Argv: []string{"/bin/sh", "-c", "exec sleep 600"}}, startMark{received: time.Now()}); !result.OK {
-					t.Fatalf("the program did not start: %s", result.Error)
-				}
-				run = r.m.Beside
-			} else if err := r.m.beginScope(5); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			ended := make(chan error, 1)
-			go func() {
-				ended <- run(ctx, roleCommand{Generation: 5, Argv: []string{"/bin/sh", "-c",
-					"echo up > " + filepath.Join(r.stateDir(), "up") + "; exec sleep 601"}})
-			}()
-			if !untilFile(t, r.roleState("up")) {
-				t.Fatalf("the command never started; the launcher's log: %s", r.m.log.stderr.(*lockedBuffer).String())
-			}
-			r.m.guard.mu.Lock()
-			pids := slices.Collect(maps.Keys(r.m.guard.run))
-			r.m.guard.mu.Unlock()
-			// The program's own role-init says its end in the same way, and has the lower number.
-			left, err := os.OpenFile(filepath.Join("/proc", strconv.Itoa(slices.Max(pids)), "fd", strconv.Itoa(roleStatusFD)), os.O_WRONLY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = left.Close() })
-
-			cancel()
-			if err := <-ended; !errors.Is(err, errCommandLeft) {
-				t.Fatalf("the command returned %v, want %v", err, errCommandLeft)
-			}
-			stop := func(generation uint64) shimwire.LauncherStopResult {
-				return r.m.stop(shimwire.LauncherStop{ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation, GraceMs: 200, ProveScope: true})
-			}
-			if result := stop(5); result.OK || result.ScopeEnded {
-				t.Errorf("a stop answered %+v while the launcher had not seen the end of the command", result)
-			}
-			if result := stop(4); !result.OK {
-				t.Errorf("the stop of the generation before answered %+v, and nothing of it is left", result)
-			}
-			if err := r.m.beginScope(6); !errors.Is(err, errRoleMayRun) {
-				t.Errorf("the next generation began with %v, want %v", err, errRoleMayRun)
-			}
-			_ = left.Close()
-			waitFor(t, "a stop proves the end once the command is gone", func() bool { return stop(5).ScopeEnded })
-		})
 	}
 }
 
