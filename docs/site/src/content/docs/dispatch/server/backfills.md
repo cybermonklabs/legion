@@ -242,12 +242,17 @@ The processes take turns, one file at a time, so more processes do not make it f
 `file_text_pieces_fill` holds its one row of settings:
 
 - `paused`: while true, no process begins a file.
+
 - `duty` (default `0.25`): the share of its time that the fill works, from 0.001 to 1.
   After a file that took one second it rests three seconds at the default.
+
 - `wal_bytes_per_second` (default `2097152`, 2 MiB): the write-ahead log rate that the fill keeps to, measured for the whole cluster with its other writers.
   After each file it rests for the longer of the two.
+
 - `replica_behind_bytes` (default `5368709120`, 5 GiB): while a physical replication slot is further behind than this, the fill writes no file and looks again every 10 seconds.
+
 - `waits_for`: what the fill waits for, a read replica or the results; empty while it goes on.
+
 - `next_at`: when the next file can begin.
 
 With `DISPATCH_FILE_SEARCH=all` the fill begins no file while the results still have files stored before to take in (`file_text_search_owed`), so the two never load the database together, and looks again every 10 seconds.

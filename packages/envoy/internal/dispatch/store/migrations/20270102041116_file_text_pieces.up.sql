@@ -16,9 +16,14 @@ set local lock_timeout = '3s';
 
 create table public.file_text_pieces (
     artifact_id uuid not null references public.file_text (artifact_id) on delete cascade,
+    -- artifact_versions.number is an integer, and the other three stay within one text, which is 1 MiB at most.
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
+    -- squawk-ignore prefer-bigint-over-int
     piece integer not null,
+    -- squawk-ignore prefer-bigint-over-int
     first_character integer not null,
+    -- squawk-ignore prefer-bigint-over-int
     characters integer not null,
     in_first_part boolean not null,
     words bigint[] not null,
@@ -40,6 +45,7 @@ create table public.file_text_pieces_owed (
     owed_at timestamptz not null,
     stored_before boolean not null default false,
     claimed_at timestamptz,
+    -- squawk-ignore prefer-bigint-over-int
     failures integer not null default 0
 );
 
