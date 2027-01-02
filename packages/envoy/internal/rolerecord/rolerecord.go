@@ -3,6 +3,7 @@
 package rolerecord
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -20,6 +21,7 @@ import (
 const (
 	daemonNotices = "notifications.envoy.kept.daemon."
 	publishedKey  = "publish."
+	metaKey       = "Envoy-Role-Record"
 )
 
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -48,6 +50,25 @@ func Text(body []byte) (item contracts.Envelope, err error) {
 		text = body
 	}
 	return item, json.Unmarshal(text, &item)
+}
+
+// Meta is what a stream of role mail keeps of record beside the text of its message.
+func Meta(record rolelease.CopyRecord) (map[string]string, error) {
+	text, err := rolelease.EncodeCopy(record)
+	return map[string]string{metaKey: base64.StdEncoding.EncodeToString(text)}, err
+}
+
+// OfMeta reads what Meta wrote. It is false for a message that neither the role service nor a mover stored.
+func OfMeta(meta map[string]string) (record rolelease.CopyRecord, ours bool, err error) {
+	header, ours := meta[metaKey]
+	if !ours {
+		return rolelease.CopyRecord{}, false, nil
+	}
+	text, err := base64.StdEncoding.DecodeString(header)
+	if err == nil {
+		record, err = rolelease.DecodeCopy(text)
+	}
+	return record, true, err
 }
 
 // Ended is a message of the role service whose end its sender is told of.
