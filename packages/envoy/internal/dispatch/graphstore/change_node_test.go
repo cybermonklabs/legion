@@ -209,7 +209,10 @@ func secondChangeReadsTheFirst(t *testing.T, database *store.Store, target NodeT
 		})
 	}()
 	testwait.Until(t, "the second change to wait for the first", func() (bool, bool) {
-		waits := copyOne[bool](t, database, `select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock')`)
+		var waits bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock')`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
 		return waits, waits
 	})
 	if len(judged) > 0 {
