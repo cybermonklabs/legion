@@ -987,12 +987,18 @@ job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 # fails: its container ends with exit 1 and its log gives the reason. Any other completes, create,
 # FAKE_SCRATCH_CLONES_LOST=N: Cloud SQL takes each of the first N clones and leaves its instance FAILED;
 # FAKE_SCRATCH_LOG_LOST: no log of a tool's Job can be read;
+# FAKE_SCRATCH_SET_TAKES=N: a set's operation is done after N seconds, so a tool that waits less gives it up;
 # clone, set and start printing the tool's instance line, its address FAKE_SCRATCH_ADDRESS or
 # 10.9.8.7 and its login Secret <NAME>-login.
 scratch_args() { awk '$1 == "args:" { sub(/^ *args: */, ""); print; exit }' "$FAKE_DIR/sq.$1.yaml" | jq -r '.[]'; }
+scratch_wait() { awk '$3 == "DISPATCH_SCRATCH_WAIT" { getline; gsub(/"/, "", $2); print $2; exit }' "$FAKE_DIR/sq.$1.yaml"; }
+scratch_gives_up() {
+  [ -n "${FAKE_SCRATCH_SET_TAKES:-}" ] && [ "$(scratch_args "$1" | head -n1)" = set ] && (($(scratch_wait "$1") < FAKE_SCRATCH_SET_TAKES))
+}
 scratch_failed() {
   [ -z "${FAKE_SCRATCH_TIER_FAIL:-}" ] || [ "$(scratch_args "$1" | paste -sd' ' | cut -d' ' -f1,3,4)" != "set --tier $FAKE_SCRATCH_TIER_FAIL" ] || return 0
   [ ! -e "$FAKE_DIR/sq.$1.lost.yaml" ] || return 0
+  ! scratch_gives_up "$1" || return 0
   [ -n "${FAKE_SCRATCH_SQL_FAIL:-}" ] && [ "$(scratch_args "$1" | head -n1)" = "$FAKE_SCRATCH_SQL_FAIL" ]
 }
 # cluster.sh catalog's Jobs (manifests/catalog.yaml), each kept by its name as
@@ -2963,6 +2969,10 @@ case $verb in
           printf "scratch tool: operation 0a1b on %s failed: {'code': 'INTERNAL'}\n}\n}\n]\n}\n}\n" "$inst"
           exit 0
         fi
+        if scratch_gives_up "$name"; then
+          printf 'dispatch-scratch-sql: operation 0a1b on %s is not done after %ss\n' "${sq[1]}" "$(scratch_wait "$name")"
+          exit 0
+        fi
         if scratch_failed "$name"; then
           printf 'scratch tool: %s %s: waiting for the operation\n' "${sq[0]}" "${sq[1]}"
           printf 'scratch tool: %s %s: Cloud SQL refused the operation: quota exceeded for the tier\n' "${sq[0]}" "${sq[1]}"
@@ -4530,7 +4540,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_INDEX_BUILT FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_INDEX_BUILT FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_SCRATCH_SET_TAKES FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_FILL_RULES FAKE_FILL_RULES_AFTER FAKE_COPY_CHECK FAKE_COPY_CHECK_FAIL FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_WORKERS_STUCK FAKE_DEADLOCK_STUCK FAKE_INSIGHTS FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -4922,11 +4932,13 @@ PY
   done
 }
 
+# manifest_deadlines FILE... prints each manifest's deadline. The instance tool's for a clone or a set can end with the
+# instance's life, so its seconds differ from call to call, and "own" stands for each that is under those tests' run-job Job's 172800.
 manifest_deadlines() {
   awk '$0 == "---" { n = 0; next }
     ++n == 1 { m = ($1 == "#" && $2 ~ /^[a-z-]+\.yaml:$/) ? substr($2, 1, length($2) - 1) : "" }
     m == "" && $0 == "  name: runner" { m = "runner.yaml" }
-    m != "" && $1 == "activeDeadlineSeconds:" { print m, $2; m = "" }' "$@" | sort -u
+    m != "" && $1 == "activeDeadlineSeconds:" { print m, (m == "scratch-sql.yaml" && $2 < 172800) ? "own" : $2; m = "" }' "$@" | sort -u
 }
 
 readonly typing_l1=10000000-0000-4000-8000-000000000001 typing_l2=10000000-0000-4000-8000-000000000002
@@ -12265,7 +12277,7 @@ grep -qF -- "$accept_flags" "$fake/runner-starts" || fail "prepare's multiply do
 migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
-scratch-sql.yaml 9900" ] ||
+scratch-sql.yaml own" ] ||
   fail "a prepare in a run-job Job did not give its runner, restore and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(scratch_verbs | grep '^set ')" = "set $inst --flag deadlock_timeout=10000 --flag max_worker_processes=32
@@ -14308,7 +14320,7 @@ LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_YIELD_AT_CURRENT=prewarm-restart run_c
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
-scratch-sql.yaml 9900" ] ||
+scratch-sql.yaml own" ] ||
   fail "a shape run in a run-job Job did not give its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 ((RC == 0)) || fail "shape whose prewarm step yielded exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
@@ -15223,7 +15235,7 @@ pass "a run whose graph wait reaches its deadline at --start-by starts no replay
 
 part_derive() {
 
-local part=hyper1 inst prep=${cloudsql_prefix}prep1-a1b2c3 run_dir bad flags da
+local part=hyper1 inst prep=${cloudsql_prefix}prep1-a1b2c3 run_dir bad flags da waited left
 inst=$(scratch_full "$part")
 da=$(delete_after 30)
 local derive_core=(--prepared "$prep" --instance-part "$part" --delete-after "$da" "${tool_args[@]}" --production-flags "$prod_flags" --public-projects "$public_projects")
@@ -15268,13 +15280,13 @@ public_projects_refused "derive" "" derive "${up_args[@]}" --dispatch-commit "$c
 no_create || fail "a refused derive created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused derive ran the tool: $(cat "$fake/scratch-sql-calls")"
 
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA,ZULU run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json" "${accept_args[@]}"
-((RC == 0)) || fail "derive exited $RC: $(cat "$tmp/out")"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_SET_TAKES=10800 FAKE_COPY_PROJECTS=ACME,BETA,ZULU run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json" "${accept_args[@]}"
+((RC == 0)) || fail "derive whose move to Hyperdisk takes three hours exited $RC: $(cat "$tmp/out")"
 grep -qF -- "$accept_flags" "$fake/reuse-checks" || fail "derive's check of the clone does not carry the list and the reason whole: $(cat "$fake/reuse-checks")"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
-scratch-sql.yaml 9900" ] ||
+scratch-sql.yaml own" ] ||
   fail "a derive in a run-job Job did not give its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(scratch_verbs)" = "clone $prep $part $da
@@ -15365,7 +15377,15 @@ FAKE_SCRATCH_CLONES_LOST=1 FAKE_SCRATCH_LOG_LOST=1 run_cluster derive "${up_args
 ((RC == 1)) && [ "$(scratch_verbs | cut -d' ' -f1,2 | paste -sd';')" = "clone $prep" ] ||
   fail "derive exited $RC and asked for another clone though it could not read whether the failed one left an instance: $(scratch_verbs)"
 
-pass "derive clones the prepared instance, sets its shape, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql; it clones a copy whose --prepare-record keeps the search index rule, refuses by name one whose build failed, whose search_items_search is not the head's definition or that left search_items_search_next or search_items_search_old, before the tool runs, and clones it given INFRA-7302's fix (--search-index-fix)"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-endless-move
+FAKE_SCRATCH_SET_TAKES=999999999 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+waited=$(sed -n "s/.*operation 0a1b on $inst is not done after \\([0-9]*\\)s.*/\\1/p" "$tmp/out" | head -n1)
+left=$(($(date -u -d "$da" +%s) - EPOCHSECONDS))
+((RC == 1)) && [ -n "$waited" ] && ((waited > 8 * 3600 && waited < left)) ||
+  fail "derive (exit $RC) did not give up a move that never ends after more than a slow day's hours and before its instance's end, $left s ahead: $(cat "$tmp/out")"
+
+pass "derive clones the prepared instance, sets its shape, waits for a move of three hours and gives up one that never ends before its instance does, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql; it clones a copy whose --prepare-record keeps the search index rule, refuses by name one whose build failed, whose search_items_search is not the head's definition or that left search_items_search_next or search_items_search_old, before the tool runs, and clones it given INFRA-7302's fix (--search-index-fix)"
 }
 
 calibrate_setup() {
@@ -15449,7 +15469,7 @@ LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_CALIBRATE_PROFILE=$nprofile run_cluste
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
-scratch-sql.yaml 9900" ] ||
+scratch-sql.yaml own" ] ||
   fail "a calibrate in a run-job Job did not give its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(scratch_verbs)" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 72 --flag track_io_timing=on --flag max_wal_size=16384

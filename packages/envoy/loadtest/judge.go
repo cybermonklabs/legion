@@ -2238,6 +2238,8 @@ func renderReportMarkdown(r report) string {
 		fmt.Fprintf(&b, "The copy is of the seed %s.\n\n", r.Seed)
 	}
 	fmt.Fprintf(&b, "Harness image %s, commit %s.%s\n\n", cmp.Or(r.Run.HarnessImageRef, "absent"), cmp.Or(r.Run.HarnessCommit, "absent"), r.Run.harnessIdentityNote())
+	fmt.Fprintf(&b, "Window %s to %s, %s long: a request counts by the time it was to be sent.\n\n",
+		r.Run.Window.From.UTC().Format(time.RFC3339Nano), r.Run.Window.To.UTC().Format(time.RFC3339Nano), r.Run.Window.To.Sub(r.Run.Window.From))
 	if s := r.Run.ListsS; s != nil {
 		fmt.Fprintf(&b, "The load began %.0f s after loadgen run started, once it had made its lists from the copy (meta.json lists_s).\n\n", *s)
 	}

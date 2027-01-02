@@ -111,6 +111,7 @@ type campaignConfig struct {
 	ToolKey             string            `json:"tool_key"`
 	ScratchSQLImage     string            `json:"scratch_sql_image,omitempty"`
 	Namespace           string            `json:"namespace"`
+	Context             string            `json:"context"`
 	SQLProxy            *campaignSQLProxy `json:"sql_proxy,omitempty"`
 	StorageCap          float64           `json:"storage_cap,omitempty"`
 	StorageCapSource    string            `json:"storage_cap_source,omitempty"`
@@ -809,6 +810,7 @@ type campaignCopy struct {
 	Recall      *campaignCopyRecall      `json:"recall,omitempty"`
 	OwnCheck    bool                     `json:"own_check,omitempty"`
 	SearchIndex *campaignSearchIndexHold `json:"search_index,omitempty"`
+	KeptFor     string                   `json:"kept_for,omitempty"`
 }
 
 type campaignSearchIndexHold struct {
@@ -1018,6 +1020,7 @@ type campaignJob struct {
 	PausedAt         *time.Time                `json:"paused_at,omitempty"`
 	Swap             *campaignSwap             `json:"swap,omitempty"`
 	Warmup           *campaignWarmup           `json:"warmup,omitempty"`
+	SlowStart        bool                      `json:"slow_start,omitempty"`
 	NoInstance       bool                      `json:"no_instance,omitempty"`
 	RecallClaimBytes int64                     `json:"recall_claim_bytes,omitempty"`
 	LogRun           string                    `json:"log_run,omitempty"`
@@ -1192,11 +1195,14 @@ type campaignCluster interface {
 	SwapAnswer(ctx context.Context, name, answer string) error
 	Warmup(ctx context.Context, name string) (campaignWarmupLook, error)
 	EndWarmup(ctx context.Context, name string) error
+	GivenFlags(ctx context.Context, configMap string) (*productionFlags, error)
+	FirstWord(ctx context.Context, configMap string) (*campaignFirstWord, error)
 }
 
 type campaignTools interface {
 	Loadgen(ctx context.Context, args []string) (int, error)
 	HarnessHelp(ctx context.Context, binary string) (string, error)
+	KubeContext(ctx context.Context) (string, error)
 	MergeBase(ctx context.Context, repo, commit string) (string, error)
 	ImageDigest(ctx context.Context, image, tag string) (string, error)
 	UnruledTables(ctx context.Context, dsnFile, repo, commit string) ([]string, error)
@@ -1235,6 +1241,18 @@ type campaign struct {
 	hoursRefused  map[string]string
 	googleLater   bool
 	handsOver     bool
+	wordAwaited   string
+	wordRefused   string
+}
+
+// reachCluster gives the campaign the client of its state's cluster. It is called again once a resume's flags
+// have changed that state.
+func (c *campaign) reachCluster(deps campaignDeps) {
+	if deps.kube != nil {
+		c.kube = deps.kube(c.st.Config)
+		return
+	}
+	c.kube = kubeCampaignCluster{cfg: c.st.Config, dir: c.dir}
 }
 
 func (c *campaign) path(parts ...string) string {
@@ -2814,7 +2832,7 @@ func (c *campaign) yield(ctx context.Context, jobs []*campaignJob) error {
 		if owed <= 0 {
 			return nil
 		}
-		if j.Role != campaignRoleShape || j.State != jobRunning || !(j.swapping() || (j.Yielded == "" && slices.Contains(j.Args, "--prewarm"))) {
+		if j.Role != campaignRoleShape || j.State != jobRunning || c.keepsItsSteps(j) || !(j.swapping() || (j.Yielded == "" && slices.Contains(j.Args, "--prewarm"))) {
 			continue
 		}
 		if err := c.ask(&j.YieldAsked); err != nil {
@@ -4503,10 +4521,15 @@ func (c *campaign) deleteInstance(ctx context.Context, j *campaignJob, name, wha
 	return del, c.create(ctx, del)
 }
 
-// releaseCopies deletes each copy that this campaign prepared at its end (copyDeleted), or once its dump
-// is over, unless -keep-copy names it.
+// releaseCopies deletes each copy at its end (copyDeleted), or once no run can be cloned from it, unless
+// -keep-copy names it. A process with no Google identity can list no instance, so it deletes the one that
+// the copy's own record names, until the time at which the sweeper does.
 func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 	var made []*campaignJob
+	rep, err := c.latestReport()
+	if err != nil {
+		return nil, err
+	}
 	for _, d := range c.st.Dumps {
 		for _, cp := range d.Copies {
 			j := c.job(cp.Job)
@@ -4517,11 +4540,23 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 			if last != nil && (last.State != jobFailed || tries == campaignDeleteTries) {
 				continue
 			}
+			// The end of a run's Job can make a report due, which the other runs under way would put off until the next verdict.
+			if c.st.ReportDue && c.runsEnded(d, cp) {
+				if err := c.reportDue(ctx); err != nil {
+					return nil, err
+				}
+				if rep, err = c.latestReport(); err != nil {
+					return nil, err
+				}
+			}
 			ends, err := c.copyDeleted(cp)
 			if err != nil {
 				return nil, err
 			}
-			if c.now().Before(ends) && !c.dumpOver(d) {
+			if c.now().Before(ends) && !c.dumpOver(d) && !c.served(d, cp, rep) {
+				if err := c.sayKeptForVoid(d, cp, rep); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			if held, err := c.cloning(ctx, cp.Instance); err != nil {
@@ -4531,12 +4566,24 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 			}) {
 				continue
 			}
-			_, listed, err := c.scratchInstances(ctx)
-			if err != nil {
-				c.say("dump %d: the copy %s is not deleted yet: listing the scratch instances: %v", d.Index, cp.Key, err)
-				return made, nil
+			gone := false
+			if c.googleLater {
+				swept, err := c.copySwept(cp)
+				if err != nil {
+					return nil, err
+				}
+				if gone = !c.now().Before(swept); gone {
+					c.say("dump %d: the copy %s's instance %s reached its delete time %s: the sweeper deletes it, and not this campaign", d.Index, cp.Key, cp.Instance, stampUTC(swept))
+				}
+			} else {
+				_, listed, err := c.scratchInstances(ctx)
+				if err != nil {
+					c.say("dump %d: the copy %s is not deleted yet: listing the scratch instances: %v", d.Index, cp.Key, err)
+					return made, nil
+				}
+				gone = !slices.Contains(listed, cp.Instance)
 			}
-			if !slices.Contains(listed, cp.Instance) {
+			if gone {
 				j.NoInstance = true
 				if err := c.save(); err != nil {
 					return nil, err
@@ -4553,10 +4600,47 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 	return made, nil
 }
 
-// copyStands is whether a copy that this campaign prepared was ready and no Job has deleted it.
+// runsEnded is whether each run made from a copy that was itself made from the prepared one has its verdict
+// and its Job's end. A run whose Job fails after its verdict is made again, so the copy stays until then. It
+// stays too while its recall check has no record, since a further run would host that check.
+func (c *campaign) runsEnded(d *campaignDump, cp *campaignCopy) bool {
+	return cp.Role == campaignRoleDerive && !c.pausesForCheck(d, cp, shapeKindFirst) && !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+		return j.Role == campaignRoleShape && j.Dump == d.Index && slices.Contains(cp.Shapes, j.Shape) && (!j.Decided || !j.Fetched)
+	})
+}
+
+// served is whether no run can be cloned any more from such a copy while its dump goes on, since none of its
+// shapes needs one. After a void run its shape does.
+func (c *campaign) served(d *campaignDump, cp *campaignCopy, rep *campaignReport) bool {
+	return rep != nil && c.runsEnded(d, cp) && !slices.ContainsFunc(cp.Shapes, func(shape string) bool { return !rep.needsNoRun(shape, c.st.Config.DryRun) })
+}
+
+func (c *campaign) sayKeptForVoid(d *campaignDump, cp *campaignCopy, rep *campaignReport) error {
+	if cp.Role != campaignRoleDerive || rep == nil {
+		return nil
+	}
+	void := ""
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleShape && j.Dump == d.Index && slices.Contains(cp.Shapes, j.Shape) && rep.void(j.Dir) {
+			void = j.Name
+		}
+	}
+	if void == "" || void == cp.KeptFor {
+		return nil
+	}
+	swept, err := c.copySwept(cp)
+	if err != nil {
+		return err
+	}
+	cp.KeptFor = void
+	c.say("dump %d: the copy %s stays on its instance %s, since its run %s is void: it is deleted once the run that follows has its verdict, or by the sweeper at %s", d.Index, cp.Key, cp.Instance, void, stampUTC(swept))
+	return c.save()
+}
+
+// copyStands is whether a copy was ready and no Job has deleted it.
 func (c *campaign) copyStands(cp *campaignCopy) bool {
 	j := c.job(cp.Job)
-	if cp.Role != campaignRolePrepare || cp.Instance == "" || j == nil || j.NoInstance {
+	if cp.Instance == "" || j == nil || j.NoInstance {
 		return false
 	}
 	last, _ := c.deletion(j)
@@ -5258,6 +5342,8 @@ func (c *campaign) instancesLeft(names []string) []campaignLeft {
 			why = fmt.Sprintf("it is dump %d's copy %s, which -keep-copy names for another issue's clones", j.Dump, j.Copy)
 		case j.Role == campaignRolePrepare:
 			why = fmt.Sprintf("it is dump %d's copy %s, from which a run can still be made; a -resume deletes it once it has stood %s", j.Dump, j.Copy, campaignCopyStands)
+		case j.Role == campaignRoleDerive:
+			why = fmt.Sprintf("it is dump %d's copy %s, from which a run can still be made; a -resume deletes it once none can", j.Dump, j.Copy)
 		}
 		left = append(left, campaignLeft{Kind: "Cloud SQL instance", Name: name, Why: why, DeleteAfter: argAfterFlag(j.Args, "--delete-after"),
 			Delete: "cluster.sh " + strings.Join(c.deleteInstanceArgs(name), " ")})
@@ -5381,6 +5467,9 @@ func (c *campaign) settle(ctx context.Context) error {
 			continue
 		}
 		if (j.Measured || j.State == jobSucceeded) && !j.Judged {
+			if c.googleLater {
+				return c.needsGoogle("the run %s (%s) has no verdict yet", j.Name, j.what())
+			}
 			if err := c.judge(ctx, j); err != nil {
 				return err
 			}
@@ -6442,8 +6531,10 @@ type campaignReport struct {
 		Stopped  string `json:"stopped"`
 		Held     bool   `json:"held"`
 		Eligible bool   `json:"eligible"`
+		Out      bool   `json:"out"`
 		Runs     []struct {
 			Dir       string `json:"dir"`
+			Pending   string `json:"pending"`
 			Counted   bool   `json:"counted"`
 			Void      bool   `json:"void"`
 			VoidClass string `json:"void_class"`
@@ -6451,6 +6542,36 @@ type campaignReport struct {
 			NextDump  bool   `json:"next_dump"`
 		} `json:"runs"`
 	} `json:"shapes"`
+}
+
+// needsNoRun is whether a shape is out of its case or holds every passing run that it needs, or in a dry
+// run has its one run.
+func (r *campaignReport) needsNoRun(shape string, dryRun bool) bool {
+	for _, s := range r.Shapes {
+		if s.Name != shape {
+			continue
+		}
+		if s.Out || s.Eligible {
+			return true
+		}
+		for _, run := range s.Runs {
+			if dryRun && run.Counted && !run.Void && !run.Late && run.Pending == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *campaignReport) void(dir string) bool {
+	for _, s := range r.Shapes {
+		for _, run := range s.Runs {
+			if run.Dir == dir && run.Void {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *campaignReport) heldShapes() []string {
@@ -6960,7 +7081,7 @@ func markPlanUnfit(path string, idx []int, cause string, recallWait bool) error 
 		switch cause {
 		case runLateOwnSteps:
 			runs[k]["copy_fits"] = json.RawMessage("false")
-		case runLateForLoadRuling, runLateForSearchIndexFix, runLateForWalkDepth:
+		case runLateForLoadRuling, runLateForSearchIndexFix, runLateForWalkDepth, runLateForHold:
 			runs[k]["late_cause"] = json.RawMessage(strconv.Quote(cause))
 		}
 		if recallWait {
@@ -8181,7 +8302,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 	return b, source, nil
 }
 
-var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-claim", "dump-manifest-sha256", "dump-prefix", "dump-snapshot", "accept-dump-reason", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
+var campaignResumeFlags = []string{"state", "resume", "namespace", "context", "campaign", "dump-bucket", "dump-claim", "dump-manifest-sha256", "dump-prefix", "dump-snapshot", "accept-dump-reason", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
 	"keep-copy", "window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
 	"load-ruling", "neighbour-releases", "search-index-fix", "walk-depth", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review",
@@ -8208,7 +8329,7 @@ func refuseRecallCheckFlags(given map[string]bool) error {
 }
 
 func campaignCommand(ctx context.Context, args []string, deps campaignDeps) error {
-	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-issue <key> <inputs...> | -state <dir> -resume [-namespace <namespace> -campaign <id>] [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
+	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-issue <key> <inputs...> | -state <dir> -resume [-namespace <namespace> -context <context> -campaign <id>] [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
 		`Runs the campaign of candidate Cloud SQL shapes at ten times from the issue pod, holding no Cloud SQL
 administration of its own: every copy, clone, instance step and replay is a Job in -namespace that
 cluster.sh run-job --create --own-names makes, named <campaign>-d<dump>-c<copy> or
@@ -8661,7 +8782,7 @@ search index build or an hour that stands for the other databases' load, named o
 minutes, its Jobs going on (resume once Cloud Monitoring answers for it), 6 with -google-later where
 the campaign goes on only with a reading at Google (resume where one can be made), 7 with -hand-over
 once it waits for the cluster alone (resume with -google-later), 1 on an error
-(resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace with
+(resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace and -context with
 -campaign, -hand-over or -google-later, the next dump's flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
 -degraded-ruling, -copy-ruling, -load-ruling, -neighbour-releases, -search-index-fix, -walk-depth, -recall-fix with its
 version's -recall-version-command, -recall-version-input, -recall-version-commit,
@@ -8673,7 +8794,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	stateDir := fs.String("state", "", "the campaign's state directory, which holds state.json, its inputs, its runs and its result (required)")
 	campaignID := fs.String("campaign", "", "with -resume and an empty or absent -state, the ID of the campaign whose records are restored into it from the claim <id>-records of -namespace")
 	handsOver := fs.Bool("hand-over", false, "end this process with exit 7 as soon as the campaign waits for the cluster alone, with production's database flags read, for a process with no Google identity to take up with -resume -google-later")
-	googleLater := fs.Bool("google-later", false, "with -resume, after a -hand-over at most 24 h old: read nothing at Google, record each reading left out with its times, count no run, and end with exit 6 where the campaign goes on only with such a reading")
+	googleLater := fs.Bool("google-later", false, "with -resume, after a -hand-over at most 24 h old: read nothing at Google, record each reading left out with its times, count no run, and end with exit 6 where the campaign goes on only with such a reading; production's flags are those of the hand-over, or newer ones in the ConfigMap <campaign>-production-flags")
 	resume := fs.Bool("resume", false, "take the campaign in -state up again: follow its Jobs, make those recorded but not made, read the files of those that ended")
 	tablePath := fs.String("table", "", "the shape table: each shape, each case's ladder of larger tiers (ladders: {shared: [...], alone: [...]}, each tier run as CASE-VCPUS) and the fleet (required)")
 	dumpBucket := fs.String("dump-bucket", "", "the bucket of the masked dump (required to start but with -seed-manifest; with -resume, a next dump's)")
@@ -8694,6 +8815,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	sqlProxy := campaignSQLProxyFlags(fs)
 	scratchSQLImage := fs.String("scratch-sql-image", "", "the tool's image by digest, in place of cluster.sh's pinned one (default: cluster.sh's)")
 	namespace := fs.String("namespace", "", "the namespace the Jobs and the campaign's records claim are in (required to start; with -resume, beside -campaign)")
+	kubeContext := fs.String("context", "", "the kubeconfig context of the cluster that holds -namespace: a start and each -resume are refused where kubectl's current context, which every call of the campaign and of cluster.sh acts in, is another (required to start; with -resume, beside -campaign, but not with -google-later in a Job, which has no kubeconfig)")
 	storageCap := fs.String("campaign-storage-cap", "", "the storage the runs' hub claims may hold together, in bytes or as a Kubernetes quantity such as 2052Gi, within the namespace's quota, while a wait posted elsewhere caps it; with -resume, a new cap, 0 to drop it (default: none, the quota alone)")
 	var roomReserve campaignAsk
 	fs.Func("room-reserve", "what each run leaves free of the namespace's ResourceQuota for its other tenants, as `LINE=AMOUNT[,LINE=AMOUNT...]`, LINE one of cpu, memory, ephemeral-storage, storage, persistentvolumeclaims, pods and services, for example cpu=21,memory=51Gi; with -resume, a new reserve in place of the campaign's (default: none)", func(v string) (err error) {
@@ -9003,7 +9125,7 @@ A common defect stays held until -first-passed.`)
 				return fmt.Errorf("-resume takes the campaign's inputs from its state, so -%s is refused: start a new campaign to change it", name)
 			}
 		}
-		if err := c.takeUpRecords(ctx, *namespace, *campaignID); err != nil {
+		if err := c.takeUpRecords(ctx, *namespace, *kubeContext, *campaignID); err != nil {
 			return fmt.Errorf("-resume: %w", err)
 		}
 		st := c.st
@@ -9020,6 +9142,10 @@ A common defect stays held until -first-passed.`)
 			return err
 		}
 		if *googleLater {
+			c.reachCluster(deps)
+			if err := c.takeGivenFlags(ctx); err != nil {
+				return err
+			}
 			if err := c.checkHandOver(); err != nil {
 				return c.endsForGoogle(err)
 			}
@@ -9346,7 +9472,7 @@ A common defect stays held until -first-passed.`)
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun, keepCopy: *keepCopy,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, LogView: *logView, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
-				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
+				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, Context: *kubeContext, ClusterSh: *clusterSh,
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
@@ -9370,11 +9496,7 @@ A common defect stays held until -first-passed.`)
 			return err
 		}
 	}
-	if deps.kube != nil {
-		c.kube = deps.kube(c.st.Config)
-	} else {
-		c.kube = kubeCampaignCluster{cfg: c.st.Config, dir: c.dir}
-	}
+	c.reachCluster(deps)
 	c.bindRecall(c.st.Jobs)
 	err = c.run(ctx)
 	if errors.Is(err, errCampaignGoogle) || errors.Is(err, errCampaignHandOver) {
@@ -9422,7 +9544,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		source = "dump-claim"
 	}
 	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
-		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
+		"namespace", "context", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
 		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "version-pass", "server-commit", "repo",
 		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source", "title-check-accept", "log-view", "issue"}
 	if in.seedManifest == "" {
@@ -9432,6 +9554,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if !given[name] {
 			return fmt.Errorf("-%s is required to start a campaign", name)
 		}
+	}
+	if err := c.inCluster(ctx, cfg.Context); err != nil {
+		return err
 	}
 	for _, p := range []struct{ flag, value string }{{"instance-prefix", cfg.InstancePrefix}, {"neighbour-prefix", cfg.NeighbourPrefix}} {
 		if p.value == "" {
@@ -10409,6 +10534,45 @@ func (k kubeCampaignCluster) kubectl(ctx context.Context, args ...string) (strin
 	}
 }
 
+// configMapFile reads the JSON file that a ConfigMap holds, and says whether the ConfigMap is there.
+func (k kubeCampaignCluster) configMapFile(ctx context.Context, configMap, file string, v any) (bool, error) {
+	out, err := k.kubectl(ctx, "get", "configmap", configMap, "--ignore-not-found", "-o", "json")
+	if err != nil || out == "" {
+		return false, err
+	}
+	var held struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &held); err != nil {
+		return false, fmt.Errorf("the ConfigMap %s: %w", configMap, err)
+	}
+	if err := json.Unmarshal([]byte(held.Data[file]), v); err != nil {
+		return false, fmt.Errorf("the ConfigMap %s's %s: %w", configMap, file, err)
+	}
+	return true, nil
+}
+
+// FirstWord reads the ConfigMap that holds the word on the first run, or nothing where there is none.
+func (k kubeCampaignCluster) FirstWord(ctx context.Context, configMap string) (*campaignFirstWord, error) {
+	var word campaignFirstWord
+	if held, err := k.configMapFile(ctx, configMap, campaignFirstWordFile, &word); err != nil || !held {
+		return nil, err
+	}
+	return &word, nil
+}
+
+// GivenFlags reads the ConfigMap that holds the file of loadgen production-flags, or nothing where there is none.
+func (k kubeCampaignCluster) GivenFlags(ctx context.Context, configMap string) (*productionFlags, error) {
+	var given productionFlags
+	if held, err := k.configMapFile(ctx, configMap, productionFlagsFile, &given); err != nil || !held {
+		return nil, err
+	}
+	if given.ReadAt.IsZero() || len(given.Flags) == 0 {
+		return nil, fmt.Errorf("the ConfigMap %s's %s holds no read_at or no flag", configMap, productionFlagsFile)
+	}
+	return &given, nil
+}
+
 func (k kubeCampaignCluster) Room(ctx context.Context, runs []string) (campaignRoom, error) {
 	var room campaignRoom
 	out, err := k.kubectl(ctx, "get", "resourcequota", "-o", "json")
@@ -10612,6 +10776,15 @@ func (podCampaignTools) Loadgen(_ context.Context, args []string) (int, error) {
 func (podCampaignTools) HarnessHelp(ctx context.Context, binary string) (string, error) {
 	out, err := exec.CommandContext(ctx, binary, "stub-embed", "-h").CombinedOutput()
 	return string(out), err
+}
+
+// KubeContext is the context that a kubectl call acts in when it names none, and empty where no kubeconfig names one.
+func (podCampaignTools) KubeContext(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "kubectl", "config", "view", "-o", "jsonpath={.current-context}").Output()
+	if err != nil {
+		return "", fmt.Errorf("reading kubectl's current context: %w", err)
+	}
+	return string(out), nil
 }
 
 func (podCampaignTools) MergeBase(ctx context.Context, repo, commit string) (string, error) {

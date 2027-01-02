@@ -281,6 +281,8 @@ type fakeCampaignCluster struct {
 	clock            *fakeCampaignClock
 	polls            int
 	outcomes         map[string][]string
+	givenFlags       func() (*productionFlags, error)
+	firstWord        func(*campaignState) (*campaignFirstWord, error)
 	attempts         map[string]int
 	jobs             map[string]*fakeCampaignJob
 	creates          []string
@@ -526,6 +528,27 @@ func (f *fakeCampaignCluster) swapping(j *fakeCampaignJob) bool {
 		return true
 	}
 	return false
+}
+
+func (f *fakeCampaignCluster) GivenFlags(_ context.Context, configMap string) (*productionFlags, error) {
+	if st, err := readCampaignState(f.state); err != nil || configMap != st.ID+"-production-flags" {
+		f.t.Errorf("the flags are read from the ConfigMap %s, want <campaign>-production-flags of the state (%v)", configMap, err)
+	}
+	if f.givenFlags == nil {
+		return nil, nil
+	}
+	return f.givenFlags()
+}
+
+func (f *fakeCampaignCluster) FirstWord(_ context.Context, configMap string) (*campaignFirstWord, error) {
+	st, err := readCampaignState(f.state)
+	if err != nil || configMap != st.ID+campaignFirstWordConfigMap {
+		f.t.Errorf("the word is read from the ConfigMap %s, want <campaign>%s of the state (%v)", configMap, campaignFirstWordConfigMap, err)
+	}
+	if f.firstWord == nil {
+		return nil, nil
+	}
+	return f.firstWord(st)
 }
 
 func (f *fakeCampaignCluster) SwapAsked(_ context.Context, name string) (bool, error) {
@@ -1145,6 +1168,7 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 
 type fakeCampaignTools struct {
 	cluster     *fakeCampaignCluster
+	context     string
 	help        string
 	unruled     []string
 	catalogs    int
@@ -1407,6 +1431,8 @@ func (f *fakeCampaignTools) RunRequests(_ context.Context, clusterSh string, arg
 
 func (f *fakeCampaignTools) HarnessHelp(context.Context, string) (string, error) { return f.help, nil }
 
+func (f *fakeCampaignTools) KubeContext(context.Context) (string, error) { return f.context, nil }
+
 func (f *fakeCampaignTools) MergeBase(_ context.Context, repo, commit string) (string, error) {
 	if repo == "" || commit == "" {
 		f.cluster.t.Errorf("git merge-base of %q in %q, not of the head's commit in -repo", commit, repo)
@@ -1514,6 +1540,7 @@ type fakeSeedFetch struct {
 const (
 	testBaseCommit      = "5b1f0c2a9d3e4f6a7b8c9d0e1f2a3b4c5d6e7f80"
 	testOlderMainCommit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+	testKubeContext     = "example-campaign-cluster"
 	testLogView         = "projects/example-project/locations/global/buckets/example-bucket/views/example-view"
 )
 
@@ -1922,7 +1949,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	tc.cluster = &fakeCampaignCluster{t: t, state: tc.state, clock: tc.clock, polls: 2, outcomes: outcomes, attempts: map[string]int{},
 		jobs: map[string]*fakeCampaignJob{}, runs: map[string]string{}, disks: map[string]string{}, atOnce: map[string]int{}, yields: map[string]string{},
 		steps: map[string]string{}, resumes: map[string]time.Time{}, storage: 100 << 40, fixRooms: map[string]string{}, records: tc.records}
-	tc.tools = &fakeCampaignTools{cluster: tc.cluster, help: "usage: loadgen stub-embed\n\n  -query-delays string\n    \tproduction's query-embedding times\n",
+	tc.tools = &fakeCampaignTools{cluster: tc.cluster, context: testKubeContext, help: "usage: loadgen stub-embed\n\n  -query-delays string\n    \tproduction's query-embedding times\n",
 		depths: map[string]int64{testFullServerCommit: 3000}, judged: map[string]time.Time{}, migrations: map[string]string{
 			campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer, " +
 				"ADD COLUMN cross_project_dropped boolean NOT NULL DEFAULT false, ADD COLUMN cross_project_drop_reason text;\n"}}
@@ -1945,7 +1972,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	tc.start = []string{"-state", tc.state, "-table", writeShapeTable(t, root, testShapeTable()),
 		"-dump-bucket", "example-dumps", "-dump-prefix", "dumps/2026-12-20T06:00:00Z/", "-dump-snapshot", testCampaignSnapshot.Format(time.RFC3339),
 		"-project", "example-project", "-prod-instance", "example-production", "-prod-address", "10.0.0.9",
-		"-instance-prefix", "example-scratch-", "-tool-configmap", "example-tool", "-tool-key", "tool.py", "-namespace", "example-namespace",
+		"-instance-prefix", "example-scratch-", "-tool-configmap", "example-tool", "-tool-key", "tool.py", "-namespace", "example-namespace", "-context", testKubeContext,
 		"-cluster-sh", filepath.Join(root, "cluster.sh"), "-image", "example.invalid/loadtest" + testDigest,
 		"-dispatch-image", "example.invalid/envoy-head" + testDigest, "-base-commit", testBaseCommit,
 		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class"}),
@@ -2540,4 +2567,23 @@ func testGraphQLCosts(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func testCopyDeletes(tc *testCampaign, cp *campaignCopy) []*fakeCampaignJob {
+	var out []*fakeCampaignJob
+	for _, j := range tc.stateNow().Jobs {
+		if j.Role == campaignRoleDelete && j.Host == cp.Job {
+			out = append(out, tc.cluster.jobs[j.Name])
+		}
+	}
+	return out
+}
+
+func testDeleteTime(t *testing.T, j *fakeCampaignJob) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
 }

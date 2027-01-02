@@ -23,7 +23,7 @@ const (
 )
 
 func (tc *testCampaign) resume(args ...string) []string {
-	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-campaign", tc.records.owner.Campaign}, args...)
+	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-context", testKubeContext, "-campaign", tc.records.owner.Campaign}, args...)
 }
 
 func (tc *testCampaign) losePod() {
@@ -346,6 +346,34 @@ func TestCampaignRecordsHoldEachFileOfTheStateOrLeaveItOutByRule(t *testing.T) {
 	}
 }
 
+// TestCampaignMakesNothingInAnotherClusterThanItsOwn has kubectl's current context name another cluster, at the
+// start, at a resume from the campaign's own state and at one from its claim.
+func TestCampaignMakesNothingInAnotherClusterThanItsOwn(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	elsewhere := func(what string, args []string) {
+		t.Helper()
+		const another = "example-build-manager"
+		tc.tools.context = another
+		pods, writes, made := tc.records.podsMade, tc.records.writes, len(tc.cluster.creates)
+		err := tc.run(args...)
+		if err == nil || !strings.Contains(err.Error(), another) || !strings.Contains(err.Error(), testKubeContext) ||
+			tc.records.podsMade != pods || tc.records.writes != writes || len(tc.cluster.creates) != made {
+			t.Fatalf("%s in another cluster ended with %v, made %d pods and %d Jobs and wrote %d records, want a refusal that names both contexts and nothing made",
+				what, err, tc.records.podsMade-pods, len(tc.cluster.creates)-made, tc.records.writes-writes)
+		}
+		tc.tools.context = testKubeContext
+	}
+	elsewhere("the start", tc.start)
+	tc.cluster.loseAt = func(j *campaignJob, before bool) bool { return j.Role == campaignRolePrepare && before }
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the start in its own cluster ended with %v, want the pod lost", err)
+	}
+	elsewhere("a resume from its state", []string{"-state", tc.state, "-resume"})
+	tc.losePod()
+	elsewhere("a resume from its claim", tc.resume())
+}
+
 func TestCampaignRestoreRefuses(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T) *testCampaign {
@@ -459,7 +487,7 @@ func TestCampaignEndsWithItsRecordsClaimAloneAndNamesIt(t *testing.T) {
 			t.Errorf("the campaign's %s names no claim %s with %q", what, claim, remove)
 		}
 	}
-	resume := "loadgen campaign -resume -state " + tc.state + " -namespace example-namespace -campaign " + id
+	resume := "loadgen campaign -resume -state " + tc.state + " -namespace example-namespace -context " + testKubeContext + " -campaign " + id
 	if start, _, _ := strings.Cut(tc.out.String(), "created the Job"); !strings.Contains(start, claim) || !strings.Contains(start, resume) {
 		t.Errorf("before its first Job the campaign printed no claim %s with %q:\n%s", claim, resume, start)
 	}
@@ -475,9 +503,9 @@ func TestCampaignNamesEachInstanceItLeavesWithItsEndAndItsDeleteCommand(t *testi
 		start    func([]string) []string
 		roles    []string
 	}{
-		"a dry run":                             {start: testDryRunStart, roles: []string{campaignRoleDerive}},
+		"a dry run":                             {start: testDryRunStart},
 		"a dry run whose prepared copy failed":  {outcomes: map[string][]string{tableCopyPrepared: {"job-fails"}}, start: testDryRunStart, roles: []string{campaignRolePrepare, campaignRolePrepare}},
-		"a run's clone kept for a check's fix":  {outcomes: map[string][]string{"recall/aprime": {"recall-invalid"}}, start: slices.Clone[[]string], roles: []string{campaignRoleDerive, campaignRoleShape}},
+		"a run's clone kept for a check's fix":  {outcomes: map[string][]string{"recall/aprime": {"recall-invalid"}}, start: slices.Clone[[]string], roles: []string{campaignRoleShape}},
 		"the dry run's recall part on one copy": {start: func(start []string) []string { return append(testDryRunStart(start), "-recall-only") }},
 	} {
 		t.Run(name, func(t *testing.T) {

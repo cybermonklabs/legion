@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,8 +26,32 @@ const (
 	firstVerdictFail     = "fail"
 	firstVerdictUnusable = "unusable"
 
+	firstWordStart = "start"
+	firstWordHold  = "hold"
+
 	campaignFirstPriority = "ep-32-cache"
+
+	campaignFirstWordConfigMap = "-first-word"
+	campaignFirstWordFile      = "first-word.json"
 )
+
+// campaignFirstWord is a person's word, after the first run's measured step and while its later steps go
+// on, on whether the other runs start. Word alone decides: Verdict is what the judge found, kept beside it,
+// since a machine that missed a limit need not hold the others back. A hold is for a fault that would spend
+// the other runs too, so no time ends it: a later start does. The sums name files which only the process
+// that brings the word holds.
+type campaignFirstWord struct {
+	Run          string    `json:"run"`
+	Word         string    `json:"word"`
+	Verdict      string    `json:"verdict"`
+	ReportSHA256 string    `json:"report_sha256"`
+	GroupSHA256  string    `json:"group_sha256"`
+	Shapes       []string  `json:"shapes"`
+	Reference    string    `json:"reference"`
+	At           time.Time `json:"at"`
+}
+
+func (g *campaignFirstGate) wordHolds() bool { return g.Word != nil && g.Word.Word == firstWordHold }
 
 type campaignFirstGate struct {
 	Kind           string     `json:"kind"`
@@ -42,6 +68,8 @@ type campaignFirstGate struct {
 	Reason         string     `json:"reason,omitempty"`
 	Priority       string     `json:"priority,omitempty"`
 	BlockedShapes  []string   `json:"blocked_shapes,omitempty"`
+
+	Word *campaignFirstWord `json:"word,omitempty"`
 }
 
 type campaignFirstDecision struct {
@@ -78,6 +106,10 @@ func (c *campaign) firstDecision(shape string) campaignFirstDecision {
 	case g.Kind == firstGatePause:
 		due := !c.now().Before(*g.ReviewAt)
 		return campaignFirstDecision{hold: !due, review: due, why: "the review of the repair pause " + g.Reference + " is due"}
+	case g.Word != nil && g.Word.Word == firstWordStart:
+		return campaignFirstDecision{why: fmt.Sprintf("the word %s starts them, with %s's measured step judged %s", g.Word.Reference, cfg.FirstAlone, g.Word.Verdict)}
+	case g.wordHolds():
+		return campaignFirstDecision{hold: true}
 	case g.Verdict == firstVerdictPass:
 		return campaignFirstDecision{why: cfg.FirstAlone + "'s first run passes"}
 	case g.Verdict == firstVerdictUnusable:
@@ -389,6 +421,103 @@ func (c *campaign) readFirstVerdict(ctx context.Context, d *campaignDump) error 
 	return c.save()
 }
 
+func (w campaignFirstWord) check(first *campaignJob, waiting []string, now time.Time) error {
+	isSum := func(s string) bool {
+		b, err := hex.DecodeString(s)
+		return err == nil && len(b) == sha256.Size
+	}
+	shapes := slices.Clone(w.Shapes)
+	slices.Sort(shapes)
+	switch {
+	case w.Run != first.Name:
+		return fmt.Errorf("it is on the run %q, not on %s", w.Run, first.Name)
+	case w.Word != firstWordStart && w.Word != firstWordHold:
+		return fmt.Errorf("its word is %q, neither %s nor %s", w.Word, firstWordStart, firstWordHold)
+	case !slices.Contains([]string{firstVerdictPass, firstVerdictFail, firstVerdictUnusable}, w.Verdict):
+		return fmt.Errorf("its verdict is %q, not %s, %s or %s", w.Verdict, firstVerdictPass, firstVerdictFail, firstVerdictUnusable)
+	case !isSum(w.ReportSHA256) || !isSum(w.GroupSHA256):
+		return fmt.Errorf("its report_sha256 %q and group_sha256 %q are not two SHA-256 sums", w.ReportSHA256, w.GroupSHA256)
+	case strings.TrimSpace(w.Reference) == "":
+		return errors.New("it names no reference")
+	case w.At.Before(first.CreatedAt) || w.At.After(now):
+		return fmt.Errorf("it was given at %s, which is not between the creation of %s and now", stampUTC(w.At), first.Name)
+	case !slices.Equal(shapes, waiting):
+		return fmt.Errorf("it is for %s, and %s wait", strings.Join(shapes, ","), strings.Join(waiting, ","))
+	}
+	return nil
+}
+
+// takeFirstWord gives the gate the word that a process with a Google identity brings, since this one reads
+// no run before its end, and after a hold the start that ends it. It touches the gate alone, never the first run.
+func (c *campaign) takeFirstWord(ctx context.Context, d *campaignDump) error {
+	g, first := c.st.FirstGate, c.firstRunOf(d, c.st.Config.FirstAlone)
+	held := g.wordHolds()
+	if !c.googleLater || first == nil || !held && (g.Word != nil || g.Verdict != "" || first.State != jobRunning) {
+		return nil
+	}
+	var waiting []string
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleShape && j.State == jobQueued && c.firstHolds(j.Shape) {
+			waiting = append(waiting, j.Shape)
+		}
+	}
+	slices.Sort(waiting)
+	waiting = slices.Compact(waiting)
+	name := c.st.ID + campaignFirstWordConfigMap
+	if awaited := fmt.Sprintf("run=%s shapes=%s", first.Name, strings.Join(waiting, ",")); awaited != c.wordAwaited {
+		c.wordAwaited = awaited
+		c.say("FIRST WORD AWAITED in the ConfigMap %s: %s", name, awaited)
+	}
+	word, err := c.kube.FirstWord(ctx, name)
+	if err == nil && (word == nil || held && word.Word == firstWordHold) {
+		return nil
+	}
+	if err == nil {
+		err = word.check(first, waiting, c.now())
+	}
+	if err != nil {
+		if err.Error() != c.wordRefused {
+			c.wordRefused = err.Error()
+			c.say("the word in the ConfigMap %s is not taken, and the other runs wait on: %v", name, err)
+		}
+		return nil
+	}
+	g.Word = word
+	c.say("the word %s is %s for the other runs; %s's measured step is judged %s, its report %s, and the run %s goes on as it was",
+		word.Reference, word.Word, first.Shape, word.Verdict, word.ReportSHA256, first.Name)
+	return c.save()
+}
+
+// keepsItsSteps is true of the first run that a word came for while it went on. The word is for the other
+// runs and changes nothing of that one, so none that waits for its place cuts its later steps.
+func (c *campaign) keepsItsSteps(j *campaignJob) bool {
+	g := c.st.FirstGate
+	return g != nil && g.Word != nil && g.Word.Run == j.Name
+}
+
+// endHeldRuns makes each run late that a hold kept until its clone could no longer be made in time for its
+// last start.
+func (c *campaign) endHeldRuns(d *campaignDump) error {
+	for _, j := range c.st.Jobs {
+		if j.Role != campaignRoleShape || j.Dump != d.Index || j.State != jobQueued || !c.firstHolds(j.Shape) {
+			continue
+		}
+		_, from := c.copyOf(d, j.Shape)
+		if from.Ready == nil {
+			continue
+		}
+		_, startBy := runWindow(*from.Ready)
+		if !c.now().Add(time.Duration(c.st.Config.Clone)).After(startBy) {
+			continue
+		}
+		if err := c.late(j, runLateForHold, false, fmt.Sprintf("the word %s held it, and no word to start came in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready",
+			c.st.FirstGate.Word.Reference, stampUTC(startBy), from.Key)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *campaign) firstReleased() bool {
 	g := c.st.FirstGate
 	return g != nil && g.Kind == firstGateReleased && len(g.BlockedShapes) == 0
@@ -399,10 +528,16 @@ func (c *campaign) updateFirstGate(ctx context.Context) error {
 	if g == nil || g.Kind == firstGateReleased || g.ComputedCutoff == nil || d.Done != "" {
 		return nil
 	}
+	if err := c.takeFirstWord(ctx, d); err != nil {
+		return err
+	}
 	if err := c.readFirstVerdict(ctx, d); err != nil {
 		return err
 	}
 	decision := c.firstDecision("")
+	if decision.hold && g.wordHolds() {
+		return c.endHeldRuns(d)
+	}
 	if decision.hold {
 		return nil
 	}
@@ -467,11 +602,20 @@ func (c *campaign) reviewFirst(ctx context.Context, d *campaignDump, jobs []*cam
 		}
 	}
 	if !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.State == jobQueued }) {
-		return c.endDump(d, fmt.Sprintf("every run of dump %d that waited for %s's first run is late, so the next dump owes them", d.Index, c.st.Config.FirstAlone))
+		why := fmt.Sprintf("every run of dump %d that waited for %s's first run is late, so the next dump owes them", d.Index, c.st.Config.FirstAlone)
+		if g := c.st.FirstGate; g.wordHolds() {
+			why += ": the word " + g.Word.Reference + " held them, and no word to start came in time"
+		}
+		return c.endDump(d, why)
 	}
 	if g := c.st.FirstGate; g.Kind == firstGateDefect {
 		return c.firstWaits(fmt.Sprintf("the common defect %s holds every other run, its next review %s; no time ends it: -first-passed REFERENCE does, once it is fixed or the runs are shown to count",
 			g.Reference, stampUTC(*g.ReviewAt)))
+	}
+	if c.st.FirstGate.wordHolds() {
+		if err := c.handOver(ctx); err != nil {
+			return err
+		}
 	}
 	return c.sleep(ctx, c.firstNap())
 }
@@ -568,7 +712,11 @@ func (c *campaign) firstGateText() string {
 	case firstGateReleased:
 		text += fmt.Sprintf("The other runs were released at %s: %s.", at(g.ReleasedAt), g.Reason)
 	case firstGateReview:
-		text += "The other runs wait for that review."
+		if g.wordHolds() {
+			text += "The word " + g.Word.Reference + " holds the other runs until a word to start, and no time ends it."
+		} else {
+			text += "The other runs wait for that review."
+		}
 	default:
 		text += fmt.Sprintf("The %s %s holds the other runs, its review %s.", g.Kind, g.Reference, at(g.ReviewAt))
 	}
