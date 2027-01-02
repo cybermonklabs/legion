@@ -52,7 +52,7 @@ func (c *campaign) refuseUncarriedRunFiles() error {
 			continue
 		}
 		path := args[i]
-		if args[i-1] == headroomMixFlag {
+		if slices.Contains(campaignStepFlags, args[i-1]) {
 			_, path, _ = strings.Cut(path, "=")
 		}
 		size, err := cfg.carriedSize(args[i-1], path)

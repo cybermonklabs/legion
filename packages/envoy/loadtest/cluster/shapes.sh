@@ -232,20 +232,22 @@ shape_own_late() {
 }
 
 headroom_mix_split() {
-  REST_ARGS=() HEADROOM_MIX=()
+  REST_ARGS=() HEADROOM_MIX=() HEADROOM_EDITS=()
   local f
   while [ $# -gt 0 ]; do
-    if [ "$1" != --headroom-mix ]; then
+    if [[ $1 != --headroom-mix && $1 != --headroom-edit-documents ]]; then
       REST_ARGS+=("$1")
       shift
       continue
     fi
     [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+(\.[0-9]+)?(-[0-2][0-9])?=. ]] ||
-      die "shape: --headroom-mix '${2:-}' is not F=FILE: a factor of --headroom and the load by agents that its step sends"
+      die "shape: $1 '${2:-}' is not F=FILE: a factor of --headroom and the file that its step takes"
+    local -n files=HEADROOM_MIX
+    [ "$1" = --headroom-mix ] || local -n files=HEADROOM_EDITS
     f=${2%%=*}
-    [ -z "${HEADROOM_MIX[$f]+set}" ] || die "shape: --headroom-mix names the factor $f twice"
-    HEADROOM_MIX[$f]=${2#*=}
-    [[ ${2#*=} != *.gz ]] || HEADROOM_MIX[$f]=$(load_file_unpack headroom-mix "${2#*=}") || exit 1
+    [ -z "${files[$f]+set}" ] || die "shape: $1 names the factor $f twice"
+    files[$f]=${2#*=}
+    [[ ${2#*=} != *.gz ]] || files[$f]=$(load_file_unpack "${1#--}" "${2#*=}") || exit 1
     shift 2
   done
 }
@@ -257,6 +259,10 @@ shape_headroom_mixes() {
   local f file why
   for f in "${!HEADROOM_MIX[@]}"; do
     [[ " ${HEADROOM_LIST[*]} " == *" $f "* ]] || die "shape: --headroom-mix $f='${HEADROOM_MIX[$f]}' names no factor of --headroom '${OPT[headroom]:-}'"
+  done
+  for f in "${!HEADROOM_EDITS[@]}"; do
+    [[ $f == *-* && -n "${HEADROOM_MIX[$f]:-}" ]] || die "shape: --headroom-edit-documents $f='${HEADROOM_EDITS[$f]}' names no step of another hour in --headroom '${OPT[headroom]:-}'"
+    [ -f "${HEADROOM_EDITS[$f]}" ] || die "shape: --headroom-edit-documents $f='${HEADROOM_EDITS[$f]}' is not a file"
   done
   [ -f "${OPT[mix]:-}" ] || return 0
   if [ "$(mix_schema "${OPT[mix]}")" != 2 ]; then
@@ -308,20 +314,23 @@ shape_load_one() {
 
 # The steps after the hour are planned before anything is made, since a plan refused after it would cost the run.
 shape_later_plans_check() (
-  local loadgen=$1 copy=$2 f
+  local loadgen=$1 copy=$2 f edits=${OPT[edit-documents]:-}
   [ -n "${OPT[schedule]:-}" ] || return 0
   ((${#HEADROOM_LIST[@]} + ${#PREWARM_LIST[@]} > 0)) || [ -n "${OPT[connection-memory-split]:-}$SWAP_MODE" ] || return 0
   unset 'OPT[schedule]' 'OPT[schedule-start-minute]'
   REPLAY_MEAN_RATE=1 OPT[duration]=${SHAPE_HEADROOM_DURATION:-${OPT[duration]}}
   replay_mix_schedule_check shape "$loadgen" "$copy"
   for f in "${!HEADROOM_MIX[@]}"; do
-    headroom_mix_take "$f"
+    headroom_mix_take "$f" "$edits"
     replay_mix_schedule_check shape "$loadgen" "$copy"
   done
 )
 
+# headroom_mix_take FACTOR EDITS sets the options of one step: its load, and the edited documents of its own hour or,
+# where it has none, those of EDITS, the measured step's.
 headroom_mix_take() {
-  EDIT_ANY_HOUR=$(headroom_hour "$1")
+  OPT[edit-documents]=${HEADROOM_EDITS[$1]:-$2} EDIT_ANY_HOUR=""
+  [ -n "${HEADROOM_EDITS[$1]:-}" ] || EDIT_ANY_HOUR=$(headroom_hour "$1")
   OPT[mix]=${HEADROOM_MIX[$1]}
   OPT[rate-multiple]=$(jq -er '.agents.multiple' "${OPT[mix]}") || die "shape: reading the multiple of --headroom-mix $1='${OPT[mix]}' failed"
   OPT[session-multiple]=${OPT[rate-multiple]}
@@ -333,6 +342,7 @@ shape_headroom_opts() {
   if [ -z "$spec" ]; then
     if [ -z "${OPT[connection-memory-split]:-}" ]; then
       ((${#HEADROOM_MIX[@]} == 0)) || die "shape: --headroom-mix belongs to --headroom: the load of a headroom step"
+      ((${#HEADROOM_EDITS[@]} == 0)) || die "shape: --headroom-edit-documents belongs to --headroom: the edited documents of a headroom step"
       [ -z "${OPT[headroom-duration]:-}" ] || die "shape: --headroom-duration belongs to --headroom: the headroom steps after the measured replay"
       return 0
     fi
@@ -1355,11 +1365,11 @@ scaled() {
 }
 
 shape_headroom() {
-  local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]} mix=${OPT[mix]} merges=${OPT[merges-per-day]:-}
+  local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]} mix=${OPT[mix]} merges=${OPT[merges-per-day]:-} edits=${OPT[edit-documents]:-}
   OPT[duration]=$SHAPE_HEADROOM_DURATION
   for f in "${HEADROOM_LIST[@]}"; do
     if [ -n "${HEADROOM_MIX[$f]:-}" ]; then
-      headroom_mix_take "$f"
+      headroom_mix_take "$f" "$edits"
     else
       OPT[rate-multiple]=$(scaled "$rate" "$f") OPT[session-multiple]=$(scaled "$sess" "$f")
     fi
@@ -1369,7 +1379,7 @@ shape_headroom() {
     replay_mix_run "headroom-$f" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SHAPE_HEADROOM_DURATION" "${OPT[probe]:-}"
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || break
   done
-  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration OPT[mix]=$mix EDIT_ANY_HOUR=""
+  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration OPT[mix]=$mix OPT[edit-documents]=$edits EDIT_ANY_HOUR=""
   [ -z "$merges" ] || OPT[merges-per-day]=$merges
 }
 
