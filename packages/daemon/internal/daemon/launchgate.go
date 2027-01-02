@@ -117,7 +117,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 			return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", c.Issue, supervise.ErrLaunchWaits)
 		}
 		var parents intake.AncestryRead
-		if client != nil {
+		if native {
 			row, err := w.readPlacementIssue(ctx, *issue)
 			if err != nil {
 				return fmt.Errorf("read parentage before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
@@ -134,7 +134,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		w.admissionWaits.Store(issue.Key, c.Token)
 		allowed, err := store.ReadOnly(ctx, w.pool, "read the architect's current local admission",
 			func(ctx context.Context, tx pgx.Tx) (bool, error) {
-				if client != nil {
+				if native {
 					current, err := w.records.Issue(ctx, tx, c.Issue)
 					if err != nil || current == nil || current.StoppedBy != "" ||
 						current.Tree != issue.Tree || current.Generation != issue.Generation || c.Tree != "" && current.Tree != c.Tree {
