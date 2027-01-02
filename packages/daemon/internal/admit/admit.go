@@ -340,7 +340,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		if err != nil || !matched {
 			return intake.Result{}, err
 		}
-		op.rankNeedsTaskRead = a.taskAdmission != nil
+		op.rankNeedsTaskRead = a.taskAdmission != nil && read.Unread == ""
 	case intake.ProjectUpdated:
 		op.pendingRank = fact
 		if read.AsksReread && read.Project == a.project {

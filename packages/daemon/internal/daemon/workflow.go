@@ -465,13 +465,16 @@ func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
 		return nil
 	}
 	order, err := reader.RankOrder(ctx, w.dispatchProject)
-	if dispatch.NoRouteAtV2(err) {
+	fact := intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}
+	var unread *dispatch.RankOrderUnread
+	switch {
+	case dispatch.NoRouteAtV2(err):
 		return nil
-	}
-	if err != nil {
+	case errors.As(err, &unread):
+		fact = intake.RankOrder{Project: unread.Project, Revision: unread.Revision, Unread: unread.Error()}
+	case err != nil:
 		return fmt.Errorf("read Dispatch's committed order of %s: %w", w.dispatchProject, err)
 	}
-	fact := intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := w.admission.Apply(ctx, tx, fact)
 		return err

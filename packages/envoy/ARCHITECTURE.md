@@ -1652,7 +1652,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   Where a package of tests has `module_<subject>.go` or `module_<subject>_test.go` files, the route's rows in that package's lists stand in the file of its subject, and the rows of its request types in `testdata/issue_key_census/<subject>.txt`.
   A small case table of one test keeps the rows of every subject.
-  A subject is not a route module, which is `api` or `v1legacy` alone.
+  A subject is not a route module, which is `api`, `v1legacy` or a set of operations such as `projectcalls`.
   To find it, search the `module_` files for the longest part of the new route's path that they hold: a `/api/v2/broadcasts` route is one of `posts`.
   Where the files of several subjects hold it, as they do for `/api/v2/issues/{key}/`, choose the subject of what the route reads or writes.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
@@ -1681,7 +1681,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
-  An operation under `dispatchops` that declares a path under `/api/internal` has that address alone, and its policy names its programs (`Policy.Programs`).
+  An operation under `dispatchops` whose `Versions` is `OnlyInternal` declares its path without that prefix, as `/projects/{key}/work`, has that address alone, and names its programs in its policy (`Policy.Programs`).
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.

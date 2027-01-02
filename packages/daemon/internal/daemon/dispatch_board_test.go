@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -471,7 +472,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	switch {
 	case outsideTaskRosterRequest(req, b.project):
-		_, _ = io.WriteString(w, `{"grants":[]}`)
+		_, _ = io.WriteString(w, `{"held_tasks":[]}`)
 	case req.Method == http.MethodGet && path == "/api/v2/issues":
 		b.listIssues(req, w)
 	case req.Method == http.MethodGet && path == "/api/v2/openapi":
@@ -1425,29 +1426,22 @@ func (b *liveDispatch) logReadsAfter(after int64) []liveDispatchLogRead {
 }
 
 func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool {
-	if req.Method != http.MethodPost || req.URL.Path != b.deliveryRankPath() {
+	if !asksForRanks(req, b.project) {
 		return false
 	}
-	var ask struct{ Returned, Starting, Holding, Waiting []string }
-	if err := json.NewDecoder(req.Body).Decode(&ask); err != nil {
-		b.t.Errorf("read the rank request: %v", err)
-		w.WriteHeader(http.StatusBadRequest)
-		return true
-	}
-	decision := fixtureRank(b.project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting, b.rankIssue)
 	b.mu.Lock()
-	for key, seq := range b.rankInputs.Issues {
-		decision.ReadSet.Issues[key] = seq
+	known := make([]testrank.Issue, 0, len(b.issues))
+	for key, issue := range b.issues {
+		if issue.status != record.DoneStatus {
+			known = append(known, b.rankedLocked(key, issue))
+		}
 	}
-	for project, seq := range b.rankInputs.Projects {
-		decision.ReadSet.Projects[project] = seq
-	}
+	work := fixtureRanks(b.project, known)
+	maps.Copy(work.Ranks.ReadSet.Issues, b.rankInputs.Issues)
+	maps.Copy(work.Ranks.ReadSet.Projects, b.rankInputs.Projects)
 	b.rankRequests++
 	b.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(decision); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the rank decision: %v", err)
-	}
+	writeFixtureWork(b.t, w, req, work)
 	return true
 }
 
@@ -1455,10 +1449,6 @@ func (b *liveDispatch) rankReadCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.rankRequests
-}
-
-func (b *liveDispatch) deliveryRankPath() string {
-	return "/api/v2/projects/" + b.project + "/delivery-rank"
 }
 
 func (b *liveDispatch) holdsEventID(id int64) bool {
@@ -1732,7 +1722,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
 	}
-	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
+	if asksForRanks(req, b.project) {
 		hold = b.heldRank
 	}
 	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {

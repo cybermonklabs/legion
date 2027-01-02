@@ -110,7 +110,7 @@ func (c rosterOfOne) ListIssues(context.Context, string, []string) ([]dispatch.I
 }
 
 func (rosterOfOne) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
-	return nil, &dispatch.Error{Status: http.StatusNotFound}
+	return nil, nil
 }
 
 // Dispatch refuses the close of an issue whose selected tasks are finished with 409

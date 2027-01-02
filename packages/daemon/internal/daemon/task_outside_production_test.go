@@ -1161,15 +1161,13 @@ func TestOutsideRosterGrantRetainsItsExactReleaseStateAcrossRestart(t *testing.T
 	var laterOnRoster atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/projects/LEGION/outside-task-grants":
+		case "GET /api/internal/projects/LEGION/held-tasks":
 			standing := dispatch.OutsideTaskGrant{Issue: prior.Issue, Task: prior.Task, Attempt: prior.Attempt,
 				TeamRun: prior.TeamRun, TeamIssue: prior.Team, Revision: 7}
 			if laterOnRoster.Load() {
 				standing.Attempt, standing.Revision = later.Attempt, 8
 			}
-			writeOutsideTaskTestJSON(t, w, struct {
-				Grants []dispatch.OutsideTaskGrant `json:"grants"`
-			}{Grants: []dispatch.OutsideTaskGrant{standing}})
+			writeOutsideTaskTestJSON(t, w, report.HeldTasks{HeldTasks: []dispatch.OutsideTaskGrant{standing}})
 		case "GET /api/v2/issues/" + take.Issue + "/workflow":
 			reads.Add(1)
 			http.Error(w, "source issue is private", http.StatusNotFound)

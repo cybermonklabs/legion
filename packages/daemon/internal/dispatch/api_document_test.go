@@ -576,8 +576,6 @@ func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
 		reason = holdsActor
 	case g.named.exported[s.name]:
 		reason = exportedUnused
-	case g.named.joinsExported(s.name):
-		reason = joinsAnswers
 	case g.actor:
 		reason = besideActor
 	}

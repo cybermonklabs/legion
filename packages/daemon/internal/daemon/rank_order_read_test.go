@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -398,7 +400,7 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 				http.Error(w, "unavailable", http.StatusInternalServerError)
 			})
 		}},
-		{"an unread order", func(t *testing.T, rig *backlogStopRig) {
+		{"an answer with no revision", func(t *testing.T, rig *backlogStopRig) {
 			rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"project":"CAPTURE","revision":null,"keys":null,"unread":{"code":"RANK_BOUND","reason":"the project holds more issues than one order places"}}`)
@@ -449,6 +451,57 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type workStopDispatch struct {
+	*backlogStopDispatch
+	work *dispatch.HTTPClient
+}
+
+func (d workStopDispatch) RankOrder(ctx context.Context, project string) (dispatch.RankOrder, error) {
+	return d.work.RankOrder(ctx, project)
+}
+
+func (d workStopDispatch) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	return d.work.DeliveryRank(ctx, project, returned, starting, holding, waiting)
+}
+
+func TestAFreedSlotGoesByTheRanksWhereDispatchCanReadNoOrder(t *testing.T) {
+	t.Parallel()
+	const firstOfTheOrder = "CAPTURE-972"
+	for name, to := range map[string]string{"a close": record.DoneStatus, "a backlog that stops a running issue": "backlog"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			rig.addWaiting(t, firstOfTheOrder, "C")
+			rig.haveOrder(t, backlogStopRoot, firstOfTheOrder, backlogStopWaiting)
+			work := fixtureRanks("CAPTURE", []testrank.Issue{{Key: backlogStopRoot, Rank: "A", Seq: 1}, {Key: backlogStopWaiting, Rank: "B", Seq: 1}, {Key: firstOfTheOrder, Rank: "C", Seq: 1}})
+			work.Revision = 1
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeFixtureWork(t, w, r, work) }))
+			t.Cleanup(server.Close)
+			rig.w.dispatch = workStopDispatch{rig.client, dispatch.New(server.URL, 0, nil)}
+
+			rig.move(t, backlogStopRoot, to)
+			rig.settle(t)
+			rig.settleAdmission(t)
+			if got := rig.slotHolder(t); got != "" {
+				t.Fatalf("the freed slot went to %s before the daemon read the ranks", got)
+			}
+			if lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an admission pass"); len(lines) != 0 {
+				t.Errorf("the daemon took the answer for a failed read: %v", lines)
+			}
+			lines := loggedMessages(t, rig.logs.String(), "admission: Dispatch can read no order of the project, so its ranks order the line")
+			if len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["reason"]), work.Unread.Code+": "+work.Unread.Reason) {
+				t.Errorf("the lines on the order that cannot be read are %v, want one with Dispatch's code and reason", lines)
+			}
+
+			startFixtureRankReader(t, rig.w)
+			testwait.Eventually(t, "the freed slot to go to the first issue by the ranks", func() bool {
+				rig.settle(t)
+				return rig.slotHolder(t) == backlogStopWaiting
+			})
+		})
 	}
 }
 

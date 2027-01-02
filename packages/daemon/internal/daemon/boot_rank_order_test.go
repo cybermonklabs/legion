@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -27,24 +28,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
-	t.Parallel()
-	committed := []string{"CAPTURE-4", "CAPTURE-3", "CAPTURE-2", "CAPTURE-1"}
-	roots := []struct{ key, rank string }{{"CAPTURE-1", "B"}, {"CAPTURE-2", "A"}, {"CAPTURE-3", "D"}, {"CAPTURE-4", "C"}}
-	listing := make([]map[string]any, 0, len(roots))
-	for _, root := range roots {
+var captureRoots = []struct{ key, rank string }{{"CAPTURE-1", "B"}, {"CAPTURE-2", "A"}, {"CAPTURE-3", "D"}, {"CAPTURE-4", "C"}}
+
+func captureRuntime(t *testing.T, serveRanks func(http.ResponseWriter, *http.Request)) *workflowRuntime {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	w := bootRuntimeOn(t, pool, captureDispatch(t, serveRanks))
+	for _, root := range captureRoots {
+		seedWaitingRoot(t, pool, root.key, root.rank)
+	}
+	return w
+}
+
+func captureDispatch(t *testing.T, serveRanks func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	t.Helper()
+	listing := make([]map[string]any, 0, len(captureRoots))
+	for _, root := range captureRoots {
 		listing = append(listing, map[string]any{"key": root.key, "title": root.key, "status": "todo", "rank": root.rank,
 			"labels": []string{"legion"}, "parent": nil, "unmet_blockers": []string{}, "eligible": true, "last_seq": 2, "claim": nil,
 			"resolved_repo": "acme/widgets"})
 	}
-	var asked atomic.Int64
-	pool := isolatedOutboxPool(t)
-	w := bootRuntimeOn(t, pool, func(rw http.ResponseWriter, r *http.Request) {
-		if serveFixtureRankOrder(t, rw, r, "CAPTURE", committed) {
-			asked.Add(1)
+	return func(rw http.ResponseWriter, r *http.Request) {
+		if asksForRanks(r, "CAPTURE") {
+			serveRanks(rw, r)
 			return
 		}
-		for _, root := range roots {
+		for _, root := range captureRoots {
 			if cutoverSnapshot(r, root.key) {
 				writeCutoverSnapshot(t, rw, "CAPTURE", root.key, 2)
 				return
@@ -68,10 +77,17 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 		if err := json.NewEncoder(rw).Encode(body); err != nil {
 			t.Errorf("write %s: %v", r.URL.Path, err)
 		}
-	})
-	for _, root := range roots {
-		seedWaitingRoot(t, pool, root.key, root.rank)
 	}
+}
+
+func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
+	t.Parallel()
+	committed := []string{"CAPTURE-4", "CAPTURE-3", "CAPTURE-2", "CAPTURE-1"}
+	var asked atomic.Int64
+	w := captureRuntime(t, func(rw http.ResponseWriter, r *http.Request) {
+		serveFixtureRankOrder(t, rw, r, "CAPTURE", committed)
+		asked.Add(1)
+	})
 
 	if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
 		t.Fatalf("the boot's reconcile: %v", err)
@@ -80,12 +96,19 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 	if got := asked.Load(); got != 1 {
 		t.Fatalf("the boot asked Dispatch for the committed order of CAPTURE %d times, want once", got)
 	}
-	line := startingLine(t, w)
-	want := slices.DeleteFunc(slices.Clone(committed), func(key string) bool { return !slices.Contains(line, key) })
-	if len(line) < len(committed)-1 || !slices.Equal(line, want) {
-		t.Fatalf("the starting part of the line after the boot = %v, want the roots that hold no slot in Dispatch's committed order %v: neither by key nor by the board ranks %v",
-			line, committed, roots)
+	requireCaptureLine(t, w, "after the boot", committed)
+}
+
+func requireCaptureLine(t *testing.T, w *workflowRuntime, when string, order []string) {
+	t.Helper()
+	if line := startingLine(t, w); !followsOrder(line, order) {
+		t.Fatalf("the starting part of the line %s = %v, want the roots that hold no slot in the order %v", when, line, order)
 	}
+}
+
+func followsOrder(line, order []string) bool {
+	want := slices.DeleteFunc(slices.Clone(order), func(key string) bool { return !slices.Contains(line, key) })
+	return len(line) >= len(order)-1 && slices.Equal(line, want)
 }
 
 func TestTaskChangesRefreshTheCommittedOrderBeforeAdmission(t *testing.T) {
@@ -94,11 +117,8 @@ func TestTaskChangesRefreshTheCommittedOrderBeforeAdmission(t *testing.T) {
 	var revision atomic.Int64
 	pool := isolatedOutboxPool(t)
 	w := bootRuntimeOn(t, pool, func(rw http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/CAPTURE/rank-order" {
-			rw.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(rw).Encode(dispatch.RankOrder{Project: "CAPTURE", Revision: revision.Add(1), Keys: []string{key}}); err != nil {
-				t.Error(err)
-			}
+		if asksForRanks(r, "CAPTURE") {
+			writeFixtureWork(t, rw, r, issues.ProjectWork{Project: "CAPTURE", Revision: revision.Add(1), Keys: []string{key}})
 			return
 		}
 		if cutoverSnapshot(r, key) {
@@ -188,6 +208,7 @@ func startingLine(t *testing.T, w *workflowRuntime) []string {
 }
 
 func serveFixtureRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, project string, keys []string) bool {
+	t.Helper()
 	if keys == nil {
 		keys = []string{}
 	}
@@ -196,12 +217,9 @@ func serveFixtureRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request,
 
 func serveRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, order dispatch.RankOrder) bool {
 	t.Helper()
-	if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+order.Project+"/rank-order" {
+	if !asksForRanks(r, order.Project) {
 		return false
 	}
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(order); err != nil && !clientGone(r, err) {
-		t.Errorf("write the committed order: %v", err)
-	}
+	writeFixtureWork(t, w, r, issues.ProjectWork{Project: order.Project, Revision: order.Revision, Keys: order.Keys})
 	return true
 }

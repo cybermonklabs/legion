@@ -321,6 +321,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.
 
+- An answer that Dispatch can read no order is no failed read: the order that the daemon has then counts no longer, and the board ranks of such an answer order the line (`applyRankOrder`).
+  The daemon marks its order as unread before it asks for the ranks, and no issue starts from the line between the two, because the project's order can have changed since.
+  The daemon's start goes on with this answer, and stops at a read that fails or that it cannot use.
+
 - Three cases can cost an issue its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
   A slot that comes free between the read of the order and the transaction goes by the order that was read.

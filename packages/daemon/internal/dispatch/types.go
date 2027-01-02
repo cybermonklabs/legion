@@ -529,7 +529,10 @@ type RankOrder struct {
 	Keys     []string `json:"keys"`
 }
 
+// DeliveryRankAnswer holds the project's order, or the order of the daemon's line by the ranks of the issues beside the
+// reason why Dispatch can read no order of the project. Unread alone says why neither could be read.
 type DeliveryRankAnswer struct {
+	Order    *RankOrder
 	Decision *issues.DeliveryRankDecision
 	Unread   *issues.RankUnread
 }

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon reads the work of its project, and the tasks of other projects' issues that its teams hold, at their addresses under `/api/internal` of Dispatch, and `legion rank-readers` reads the admission block of each project there. Each needs a Dispatch that serves them.
+  A daemon goes on while Dispatch can read no order of its project: it orders the line by the board ranks that Dispatch gives in the same answer, and the `rank:` line of `legion state` names the code and the reason of Dispatch.
+time: 2027-01-02T05:15:00Z
+custom:
+  Issue: INFRA-10582

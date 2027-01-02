@@ -161,10 +161,17 @@ func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.Rank
 		return fact
 	case err != nil:
 		fact.Unread = fmt.Sprintf("Dispatch did not answer the read: %v", err)
+	case answer.Decision != nil:
+		fact.Answer = rankDecisionFromDispatch(answer.Decision, requestedAt)
+		if answer.Unread != nil {
+			fact.Answer.NoOrder = dispatch.NoOrderReason(*answer.Unread)
+			w.log.Warn("delivery rank: Dispatch can read no order of the project, so its ranks order the line",
+				"project", ask.Project, "code", answer.Unread.Code, "reason", answer.Unread.Reason)
+		}
 	case answer.Unread != nil:
 		fact.Unread = fmt.Sprintf("Dispatch could not read the decision: %s: %s", answer.Unread.Code, answer.Unread.Reason)
-	default:
-		fact.Answer = rankDecisionFromDispatch(answer.Decision, requestedAt)
+	case answer.Order != nil:
+		fact.Order = &intake.RankOrder{Project: answer.Order.Project, Revision: answer.Order.Revision, Keys: answer.Order.Keys}
 	}
 	if fact.Unread != "" {
 		w.log.Warn("read delivery rank", "project", ask.Project, "reason", fact.Unread)
@@ -205,8 +212,7 @@ func rankDecisionFromDispatch(d *issues.DeliveryRankDecision, requestedAt time.T
 	return &record.RankDecision{
 		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands, First: orZero(d.First), Holders: holders,
 		ReadSet: record.RankReadSet(d.ReadSet), Revisions: revisions,
-		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt,
-		RequestedAt: requestedAt,
+		HiddenInputs: d.HiddenInputs, ReadAt: requestedAt, RequestedAt: requestedAt,
 	}
 }
 

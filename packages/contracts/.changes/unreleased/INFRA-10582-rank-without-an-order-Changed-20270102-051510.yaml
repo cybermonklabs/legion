@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `admission.rank` of the daemon's state has the optional `noOrder`: the code and the reason with which Dispatch says that it can read no order of the project. It is absent where Dispatch gives an order.
+time: 2027-01-02T05:15:10Z
+custom:
+  Issue: INFRA-10582

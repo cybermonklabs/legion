@@ -486,6 +486,7 @@ Check, in order:
    It starts no issue that the last decision does not rank.
    Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
    It logs `delivery rank fallback` at each such read.
+   Where `admission.rank.noOrder` has a code and a reason, Dispatch can read no order of the project, and the daemon starts the line by the board ranks that Dispatch gave instead.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing

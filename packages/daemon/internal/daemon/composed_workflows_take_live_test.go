@@ -396,7 +396,7 @@ func TestComposedOutsideScopedWakeReachesWorkerReceipt(t *testing.T) {
 	f.home.boot()
 	f.other.boot()
 	team := f.team(f.other, "Executing team with no dependency on the source")
-	roster := "/api/v2/projects/" + team.rig.cfg.Project + "/outside-task-grants"
+	roster := "/api/internal/projects/" + team.rig.cfg.Project + "/held-tasks"
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the executing daemon's initial grant census", func() bool {
 		return slices.ContainsFunc(f.proxy.landedSince(0), func(request proxyRecord) bool {
 			return request.Method == http.MethodGet && request.Route == roster && request.Status == http.StatusOK
