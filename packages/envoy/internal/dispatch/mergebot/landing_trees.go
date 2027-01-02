@@ -176,7 +176,7 @@ func (l *landing) mergesInGit(ctx context.Context, seen evaluated, unit []Member
 	if _, err := l.verifyLandingBase(ctx, seen); err != nil {
 		return err
 	}
-	return memberLeft(l.leave(ctx, m, m.Head, LeftConflict, strings.Join(answer.Conflict.Files, ", "), nil))
+	return l.failFor(ctx, m, m.Head, "conflict: "+strings.Join(answer.Conflict.Files, ", "), nil, nil)
 }
 
 // GitMergeLimit bounds one merge that the git worker makes for a landing, well under the minute of
