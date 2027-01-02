@@ -1,6 +1,5 @@
-// Package mergebot declares the reads of the merge bot's records that Dispatch answers to Legion's own
-// programs. Package delivery of internal/dispatch/api holds the handlers (MergeBotOperations), and package
-// mergebotstore the statements.
+// Package mergebot declares the reads of the merge bot's and the merge window's records that Dispatch answers
+// to Legion's own programs. Package delivery of internal/dispatch/api holds the handlers (MergeBotOperations).
 package mergebot
 
 import (

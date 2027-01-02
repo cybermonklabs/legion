@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// MergeBotOperations binds the reads of the merge bot's records to handlers that run on the server
-// that server answers.
+// MergeBotOperations binds the reads of the merge bot's and the merge window's records to handlers that run
+// on the server that server answers.
 func MergeBotOperations(server func() *core.Server) []routing.Binding {
 	handle := mergeBotHandlers{server}
 	return []routing.Binding{
@@ -27,6 +27,7 @@ func MergeBotOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(mergebotops.Stagings, handle.stagings, routing.Hooks{}),
 		routing.Bind(mergebotops.Journal, handle.journal, routing.Hooks{}),
 		routing.Bind(mergebotops.TargetReports, handle.targetReports, routing.Hooks{}),
+		routing.Bind(mergebotops.Decisions, handle.decisions, routing.Hooks{}),
 	}
 }
 
