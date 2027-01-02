@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
@@ -105,7 +106,7 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 	return d.settled != nil && d.settled.Load()
 }
 
-func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
+func subscribeDurable(client *bus.Client, wanted jetstream.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
 	return client.Subscribe(bus.PushConsumer{
 		Stream: bus.Stream, Name: wanted.Durable, FilterSubject: wanted.FilterSubject, DeliverSubject: deliverSubject,
 	}, deliver)

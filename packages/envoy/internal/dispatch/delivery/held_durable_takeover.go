@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
@@ -14,8 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
-	info, err := d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
+func (d *heldDurable) consumerInfo(call context.Context) (*jetstream.ConsumerInfo, error) {
+	info, err := bus.JetStreamRequest(call, d.nats, func(call context.Context, js jetstream.JetStream) (*jetstream.ConsumerInfo, error) {
+		push, err := js.PushConsumer(call, bus.Stream, d.name)
+		if err == nil {
+			return push.CachedInfo(), nil
+		}
+		if !errors.Is(err, jetstream.ErrNotPushConsumer) {
+			return nil, err
+		}
+		pull, err := js.Consumer(call, bus.Stream, d.name)
+		if err != nil {
+			return nil, err
+		}
+		return pull.CachedInfo(), nil
+	})
 	eventline.APIError("heldDurable.consumerInfo", "CONSUMER.INFO", err)
 	return info, err
 }
@@ -24,7 +37,7 @@ func onConnection[T any](ctx context.Context, client *bus.Client, request func(c
 	return bus.RequestOnConnection(ctx, client, request)
 }
 
-func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+func (d *heldDurable) readDurable(ctx context.Context) (*jetstream.ConsumerInfo, error) {
 	return readHeld(ctx, d, d.consumerInfo)
 }
 
@@ -42,7 +55,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	if d.reportPullGrantDenial(err) {
 		return
 	}
-	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", d.name, "error", err)
 		return
 	}
@@ -107,14 +120,16 @@ const (
 	takeOverLastRetry    = 2 * time.Second
 )
 
-func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool) {
+func (d *heldDurable) finishTakeOver(create jetstream.ConsumerConfig, deleteFirst bool) {
 	deleteDurable := func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-			err := d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+			_, err := bus.JetStreamRequest(request, d.nats, func(request context.Context, js jetstream.JetStream) (struct{}, error) {
+				return struct{}{}, js.DeleteConsumer(request, bus.Stream, d.name)
+			})
 			eventline.APIError("heldDurable.finishTakeOver", "CONSUMER.DELETE", err)
 			return struct{}{}, err
 		})
-		if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		if err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			return err
 		}
 		return nil
@@ -130,11 +145,11 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		return
 	}
 	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
-		created, err := d.createOn(call, &create)
+		created, err := d.createOn(call, create)
 		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(create) {
 			d.refused(err, create)
 			create = d.fallback(create)
-			created, err = d.createOn(call, &create)
+			created, err = d.createOn(call, create)
 		}
 		if err != nil || deliveredNothing(created) {
 			return err
@@ -152,7 +167,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
 }
 
-func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
+func (d *heldDurable) keepDurable(kept jetstream.ConsumerConfig, deployed *jetstream.ConsumerInfo, resumeAt uint64) {
 	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
 	defer cancel()
 	if !d.subscribeHeld(finish, kept) {
@@ -160,7 +175,7 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	}
 	floor := resumeAt - 1
 	if d.retryHeld(finish, "update NATS consumer to take it over", func(call context.Context) error {
-		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
+		_, err := onConnection(call, d.nats, func(request context.Context) (*jetstream.ConsumerInfo, error) {
 			return d.updateDurable(request, kept)
 		})
 		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(kept) {
@@ -174,11 +189,11 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	d.recordBound(finish, kept, resumeAt, "kept", true, "ack_floor", floor, "delivered_stream", deployed.Delivered.Stream)
 }
 
-func (d *heldDurable) updateDurable(call context.Context, config natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
+func (d *heldDurable) updateDurable(call context.Context, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	return d.nats.UpdateExistingConsumer(call, bus.Stream, config)
 }
 
-func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
+func (d *heldDurable) subscribeHeld(finish context.Context, config jetstream.ConsumerConfig) bool {
 	return d.retryHeld(finish, "bind NATS consumer", func(call context.Context) error {
 		handling, abandon, err := d.handlingContext(call)
 		if err != nil {
@@ -202,7 +217,7 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 	return handling, abandon, nil
 }
 
-func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
+func (d *heldDurable) recordBound(finish context.Context, config jetstream.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
 	d.recorded.start = resumeAt
 	d.oldEnd.Forget()
@@ -223,9 +238,9 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 	d.runAfterBound()
 }
 
-func (d *heldDurable) createOn(call context.Context, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
-	return onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
-		return d.tuning.createDurable(d.nats.JS(), config, natsgo.Context(request))
+func (d *heldDurable) createOn(call context.Context, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+	return onConnection(call, d.nats, func(request context.Context) (*jetstream.ConsumerInfo, error) {
+		return d.tuning.createDurable(request, d.nats, config)
 	})
 }
 
@@ -233,7 +248,7 @@ const grantRefusesConfig = "dispatch delivery: the NATS grant refuses this confi
 
 const fallbackRetried = "dispatch delivery: the NATS consumer has the fallback config; the next take-over tries this build's config again"
 
-func (d *heldDurable) refused(err error, config natsgo.ConsumerConfig) {
+func (d *heldDurable) refused(err error, config jetstream.ConsumerConfig) {
 	d.refusedAt = d.holdClock.Now()
 	d.tuning.log.Warn(grantRefusesConfig, "name", d.name,
 		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey),
@@ -245,7 +260,7 @@ func (d *heldDurable) refusalFresh() bool {
 	return d.fallback != nil && !d.refusedAt.IsZero() && d.holdClock.Now().Before(d.refusedAt.Add(d.tuning.fallbackRetry))
 }
 
-func isFallbackConfig(config natsgo.ConsumerConfig) bool {
+func isFallbackConfig(config jetstream.ConsumerConfig) bool {
 	return bus.MetadataGeneration(config.Metadata, consumerGenerationKey) < consumerConfigGeneration
 }
 

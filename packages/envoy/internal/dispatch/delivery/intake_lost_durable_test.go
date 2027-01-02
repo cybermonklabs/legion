@@ -13,10 +13,12 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -176,7 +178,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			want := publish(earlier) + 1
 			if row.found {
 				config := startingAt(deliveryConsumerConfig(tuningFor(t)), want)
-				if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+				if _, err := addDurable(testwait.Context(t), natsClient, config); err != nil {
 					t.Fatalf("create the durable the intake finds: %v", err)
 				}
 			}
@@ -205,9 +207,9 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			if row.failed == boundUnrecorded {
 				tuning := tuningFor(t)
 				create := tuning.createDurable
-				tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+				tuning.createDurable = func(ctx context.Context, client *bus.Client, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 					lose()
-					return create(js, config, opts...)
+					return create(ctx, client, config)
 				}
 			} else {
 				lose()

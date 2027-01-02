@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 )
@@ -233,8 +234,9 @@ func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error)
 }
 
 func serverAnswered(err error) bool {
-	var apiErr *nats.APIError
-	return !unanswered(err) && errors.As(err, &apiErr)
+	var legacy *nats.APIError
+	var answer *jetstream.APIError
+	return !unanswered(err) && (errors.As(err, &legacy) || errors.As(err, &answer))
 }
 
 func grantRefused(err error) bool {

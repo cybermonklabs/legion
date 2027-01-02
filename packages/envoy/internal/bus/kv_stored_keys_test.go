@@ -97,6 +97,10 @@ func TestNoReadTakesTheAnswerAboutAnotherStream(t *testing.T) {
 			_, err := client.CIStreamInfo(ctx, Stream)
 			return err
 		}},
+		"NotificationStreamProgress": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, _, _, err := client.NotificationStreamProgress(ctx)
+			return err
+		}},
 		"readStreamState": {stream: Stream, read: func(ctx context.Context, client *Client) error {
 			_, err := client.readStreamState(ctx)
 			return err

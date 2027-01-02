@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1319,12 +1320,12 @@ func failCreatesWhile(t *testing.T, failing func() bool) *atomic.Int32 {
 	attempts := &atomic.Int32{}
 	tuning := tuningFor(t)
 	create := tuning.createDurable
-	tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+	tuning.createDurable = func(ctx context.Context, client *bus.Client, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 		attempts.Add(1)
 		if failing() {
 			return nil, errors.New("the test fails the create: JetStream API timed out")
 		}
-		return create(js, config, opts...)
+		return create(ctx, client, config)
 	}
 	return attempts
 }

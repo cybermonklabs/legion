@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,7 +45,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
 	wanted := deliveryConsumerConfig(tuning)
-	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
+	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, func(*intakeTuning) jetstream.ConsumerConfig { return wanted },
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
@@ -58,7 +59,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder at %s: %v", wanted.DeliverSubject, err)
 	}
-	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
+	if _, err := addDurable(testwait.Context(t), client, wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: wanted.DeliverSubject}

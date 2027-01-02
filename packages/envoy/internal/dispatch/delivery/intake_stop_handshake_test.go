@@ -12,6 +12,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -56,11 +57,11 @@ func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelo
 	})
 	wanted := deliveryConsumerConfig(tuningFor(t))
 	if createDurable {
-		if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
+		if _, err := addDurable(testwait.Context(t), client, wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
 		}
 	}
-	durable := newHeldDurable(tuningFor(t), client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted }, key, handle)
+	durable := newHeldDurable(tuningFor(t), client, nil, func(*intakeTuning) jetstream.ConsumerConfig { return wanted }, key, handle)
 	clock := fakeIntakeClock()
 	durable.clock = clock
 	sub, err := durable.subscribe(wanted.DeliverSubject)

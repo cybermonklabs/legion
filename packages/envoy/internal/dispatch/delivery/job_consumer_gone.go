@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -46,9 +46,11 @@ func (r *Reconcile) deleteJobConsumerNobodyHolds(ctx context.Context) (deleted b
 	}
 	client := r.jobConsumer.nats
 	return bus.RequestOnConnection(ctx, client, func(request context.Context) (bool, error) {
-		err := client.JS().DeleteConsumer(bus.Stream, bus.DispatchJobDurable, natsgo.Context(request))
+		_, err := bus.JetStreamRequest(request, client, func(request context.Context, js jetstream.JetStream) (struct{}, error) {
+			return struct{}{}, js.DeleteConsumer(request, bus.Stream, bus.DispatchJobDurable)
+		})
 		eventline.APIError("Reconcile.deleteJobConsumerNobodyHolds", "CONSUMER.DELETE", err)
-		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+		if errors.Is(err, jetstream.ErrConsumerNotFound) {
 			return false, nil
 		}
 		return err == nil, err

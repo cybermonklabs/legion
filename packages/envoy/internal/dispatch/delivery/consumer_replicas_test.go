@@ -3,11 +3,12 @@ package delivery
 import (
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -22,8 +23,8 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	js := client.JS()
-	for _, config := range []natsgo.ConsumerConfig{deliveryConsumerConfig(tuningFor(t)), olderBuildsJobConsumer()} {
-		if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+	for _, config := range []jetstream.ConsumerConfig{deliveryConsumerConfig(tuningFor(t)), olderBuildsJobConsumer()} {
+		if _, err := addDurable(testwait.Context(t), client, config); err != nil {
 			t.Fatalf("create durable %s: %v", config.Durable, err)
 		}
 	}

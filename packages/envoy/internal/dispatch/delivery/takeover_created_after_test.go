@@ -5,21 +5,21 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func TestATakeOverKeepsThePlannedStartAtOrBelowTheStreamsNextSequence(t *testing.T) {
 	t.Parallel()
-	floorTwo := &natsgo.ConsumerInfo{
-		Config:   natsgo.ConsumerConfig{OptStartSeq: 3},
-		AckFloor: natsgo.SequenceInfo{Stream: 2, Consumer: 2}, Delivered: natsgo.SequenceInfo{Stream: 2, Consumer: 2},
+	floorTwo := &jetstream.ConsumerInfo{
+		Config:   jetstream.ConsumerConfig{OptStartSeq: 3},
+		AckFloor: jetstream.SequenceInfo{Stream: 2, Consumer: 2}, Delivered: jetstream.SequenceInfo{Stream: 2, Consumer: 2},
 	}
-	tip := &natsgo.ConsumerInfo{}
+	tip := &jetstream.ConsumerInfo{}
 	for _, row := range []struct {
 		name        string
-		deployed    *natsgo.ConsumerInfo
+		deployed    *jetstream.ConsumerInfo
 		first, last uint64
 		start       uint64
 	}{

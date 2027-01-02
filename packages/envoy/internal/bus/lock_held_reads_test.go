@@ -492,7 +492,7 @@ func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testin
 			return err
 		},
 		"UpdateExistingConsumer": func(ctx context.Context) error {
-			_, err := client.UpdateExistingConsumer(ctx, Stream, nats.ConsumerConfig{Durable: "lock-held-down"})
+			_, err := client.UpdateExistingConsumer(ctx, Stream, jetstream.ConsumerConfig{Durable: "lock-held-down"})
 			return err
 		},
 		"Bounded": func(ctx context.Context) error {

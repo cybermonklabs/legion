@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
 )
@@ -317,19 +318,19 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // ErrPublishDenied rather than at the end of ctx, and one whose connection is lost before the
 // answer comes ends as requestConfirmed's request does; its errors come back wrapped, and errors.Is
 // finds them. An API error the server answers, that refusal among them, comes back wrapped as the
-// *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
+// *jetstream.APIError it is. A config that names no consumer is jetstream.ErrInvalidConsumerName, and
 // nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
 //
 // The server's version is read once the client has a connection that can take the request
 // (connForRequest). A connection nats.go is reconnecting reports none, which reads as a
 // server older than 2.9.0, so a version read then would send the update, once the connection is
 // back, to an older server's create subject, which Dispatch's grant does not admit.
-func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
+func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {
-		return nil, nats.ErrConsumerNameRequired
+		return nil, jetstream.ErrInvalidConsumerName
 	}
-	data, err := consumerActionBody(stream, &config, "update")
+	data, err := json.Marshal(consumerConfigRequest{Stream: stream, Config: &config, Action: "update"})
 	if err != nil {
 		return nil, err
 	}
@@ -347,15 +348,24 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 	if !answered {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx, conn))
 	}
-	subject := consumerCreateSubject(version, stream, &config)
+	subject := consumerCreateSubject(version, stream, &nats.ConsumerConfig{Name: config.Name, Durable: config.Durable, FilterSubject: config.FilterSubject})
 	reply, err := c.requestConfirmed(ctx, subject, data)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	info, err := consumerActionAnswer(reply.Data)
-	eventline.APIError("Client.UpdateExistingConsumer", "CONSUMER.CREATE", err)
-	if err != nil {
-		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
+	var answer struct {
+		*jetstream.ConsumerInfo
+		Error *jetstream.APIError `json:"error"`
 	}
-	return info, nil
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return nil, fmt.Errorf("bus: update consumer %s of %s: read the answer: %w", name, stream, err)
+	}
+	if answer.Error != nil {
+		eventline.APIErrorCode("Client.UpdateExistingConsumer", "CONSUMER.CREATE", int(answer.Error.ErrorCode))
+		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, answer.Error)
+	}
+	if answer.ConsumerInfo == nil {
+		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, jetstream.ErrConsumerCreationResponseEmpty)
+	}
+	return answer.ConsumerInfo, nil
 }

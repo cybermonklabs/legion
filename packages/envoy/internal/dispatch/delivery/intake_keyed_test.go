@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -651,11 +652,11 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuningFor(t))
-	wanted.DeliverPolicy = natsgo.DeliverNewPolicy
+	wanted.DeliverPolicy = jetstream.DeliverNewPolicy
 	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
-	if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
+	if _, err := addDurable(testwait.Context(t), natsClient, wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -690,14 +691,14 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		hooked <- struct{}{}
 		return nil
 	})
-	recreate := func() natsgo.ConsumerConfig {
+	recreate := func() jetstream.ConsumerConfig {
 		t.Helper()
 		wanted := deliveryConsumerConfig(tuningFor(t))
-		wanted.DeliverPolicy = natsgo.DeliverNewPolicy
+		wanted.DeliverPolicy = jetstream.DeliverNewPolicy
 		if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Fatalf("delete the delivery durable: %v", err)
 		}
-		if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
+		if _, err := addDurable(testwait.Context(t), natsClient, wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
 		}
 		return wanted

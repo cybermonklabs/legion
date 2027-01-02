@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -106,13 +107,13 @@ type heldDurable struct {
 	leases      DurableLeases
 	holder      uuid.UUID
 	throttle    *bindThrottle
-	config      func(*intakeTuning) natsgo.ConsumerConfig
+	config      func(*intakeTuning) jetstream.ConsumerConfig
 	name        string
 	tuning      *intakeTuning
 	fencedHold  bool
 	key         func(*natsgo.Msg) (string, *contracts.Envelope, bool)
 	handle      func(delivery *intakeDelivery, message intakeMessage)
-	fallback    func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	fallback    func(config jetstream.ConsumerConfig) jetstream.ConsumerConfig
 	createdPast func(ctx context.Context, recorded uint64) error
 	missed      func(missed, after, at uint64)
 
@@ -139,7 +140,7 @@ type heldDurable struct {
 	lossWatchers atomic.Int32
 }
 
-func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases DurableLeases, config func(*intakeTuning) natsgo.ConsumerConfig,
+func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases DurableLeases, config func(*intakeTuning) jetstream.ConsumerConfig,
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{
@@ -256,7 +257,7 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	return 0
 }
 
-func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+func (d *heldDurable) lookupDurable(ctx context.Context) (*jetstream.ConsumerInfo, error) {
 	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
 	defer cancel()
 	lookup, _ := clock.WithShownDeadline(bounded)
@@ -317,7 +318,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	return 0
 }
 
-func (d *heldDurable) boundElsewhere(info *natsgo.ConsumerInfo) bool {
+func (d *heldDurable) boundElsewhere(info *jetstream.ConsumerInfo) bool {
 	if !info.PushBound || info.Config.DeliverSubject == d.recorded.subject {
 		return false
 	}
@@ -356,7 +357,7 @@ func (d *heldDurable) check(ctx context.Context) {
 		d.tuning.metrics.noFloorAge(d.name)
 	}
 	switch {
-	case errors.Is(err, natsgo.ErrConsumerNotFound):
+	case errors.Is(err, jetstream.ErrConsumerNotFound):
 		d.recordLoss(ctx)
 	case err != nil:
 		return
@@ -392,7 +393,7 @@ func (d *heldDurable) check(ctx context.Context) {
 // check whose read of the durable fails does (check): the gauge then shows no series for the
 // durable rather than a sample of a check before. Its limit: the age is this process's clock less
 // the NATS server's, so a skew between the two moves it by as much.
-func (d *heldDurable) observeAckFloor(ctx context.Context, info *natsgo.ConsumerInfo) {
+func (d *heldDurable) observeAckFloor(ctx context.Context, info *jetstream.ConsumerInfo) {
 	if info.NumAckPending == 0 {
 		d.tuning.metrics.ackFloorAge(d.name, 0)
 		return
@@ -421,7 +422,7 @@ type storedAfterFloor struct {
 // and it takes the earliest time among each filter's first message, so a step of the server's clock
 // between those messages can make it name one that is not the first by sequence. Its cost: one
 // stored-message read per filter of the durable, on each check that sees a message wait.
-func (d *heldDurable) oldestWaiting(ctx context.Context, info *natsgo.ConsumerInfo) (time.Time, bool, error) {
+func (d *heldDurable) oldestWaiting(ctx context.Context, info *jetstream.ConsumerInfo) (time.Time, bool, error) {
 	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
 	defer cancel()
 	read, _ := clock.WithShownDeadline(bounded)
@@ -433,7 +434,7 @@ func (d *heldDurable) oldestWaiting(ctx context.Context, info *natsgo.ConsumerIn
 }
 
 // durableFilters are the subjects a durable's config takes: its filters, or the whole stream.
-func durableFilters(config natsgo.ConsumerConfig) []string {
+func durableFilters(config jetstream.ConsumerConfig) []string {
 	switch {
 	case len(config.FilterSubjects) > 0:
 		return config.FilterSubjects

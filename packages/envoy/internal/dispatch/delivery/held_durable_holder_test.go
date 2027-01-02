@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -32,15 +33,15 @@ func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecor
 	t.Parallel()
 	for _, built := range []struct {
 		name    string
-		durable func(t *testing.T, leases DurableLeases, config natsgo.ConsumerConfig) *heldDurable
+		durable func(t *testing.T, leases DurableLeases, config jetstream.ConsumerConfig) *heldDurable
 	}{
-		{"an intake's durable", func(t *testing.T, leases DurableLeases, config natsgo.ConsumerConfig) *heldDurable {
-			d := newHeldDurable(tuningFor(t), intakeTestClient(t), leases, func(*intakeTuning) natsgo.ConsumerConfig { return config },
+		{"an intake's durable", func(t *testing.T, leases DurableLeases, config jetstream.ConsumerConfig) *heldDurable {
+			d := newHeldDurable(tuningFor(t), intakeTestClient(t), leases, func(*intakeTuning) jetstream.ConsumerConfig { return config },
 				intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 			return &d
 		}},
-		{"the Legion state intake's durable", func(t *testing.T, leases DurableLeases, config natsgo.ConsumerConfig) *heldDurable {
-			held := NewHeldDurable(intakeTestClient(t), leases, func() natsgo.ConsumerConfig { return config },
+		{"the Legion state intake's durable", func(t *testing.T, leases DurableLeases, config jetstream.ConsumerConfig) *heldDurable {
+			held := NewHeldDurable(intakeTestClient(t), leases, func() jetstream.ConsumerConfig { return config },
 				intakeKeyWithoutWindow, func(HeldMessage) {}, nil, nil)
 			return &held.heldDurable
 		}},
@@ -108,7 +109,7 @@ func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBou
 	config := deliveryConsumerConfig(tuningFor(t))
 	bind := func(who string) (*heldDurable, context.Context) {
 		t.Helper()
-		d := newHeldDurable(tuningFor(t), nil, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return config },
+		d := newHeldDurable(tuningFor(t), nil, deliveryTestLeases(t, pool), func(*intakeTuning) jetstream.ConsumerConfig { return config },
 			intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 		d.fencedHold, d.holdClock = true, fakeIntakeClock()
 		if d.takeHold(ctx); !d.holds() {
@@ -167,7 +168,7 @@ func TestTheAckFloorAgeReadsZeroWhileNoMessageWaitsAndOnceTheProcessLetsGo(t *te
 		}
 	}
 	seed("a check with no message waiting")
-	d.observeAckFloor(t.Context(), &natsgo.ConsumerInfo{AckFloor: natsgo.SequenceInfo{Stream: 11}})
+	d.observeAckFloor(t.Context(), &jetstream.ConsumerInfo{AckFloor: jetstream.SequenceInfo{Stream: 11}})
 	if got := floorAge(); got != "0" {
 		t.Fatalf("after a check with no message waiting the floor age reads %q, want 0:\n%s", got, registry.Text(floorAgeGauge))
 	}
@@ -201,7 +202,7 @@ func TestACheckOfAHeldDurableSetsItsFloorAge(t *testing.T) {
 	WithMetrics(registry)(tuningFor(t))
 	client := intakeTestClient(t)
 	config := deliveryConsumerConfig(tuningFor(t))
-	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+	if _, err := addDurable(testwait.Context(t), client, config); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
 	d := newHeldDurable(tuningFor(t), client, nil, deliveryConsumerConfig, nil, nil)
@@ -243,7 +244,7 @@ func TestAFoundDurablesSavedFloorControlsItsGapAndAFailedGapWriteKeepsThatFloor(
 				}
 			}
 			config := startingAt(deliveryConsumerConfig(tuningFor(t)), 10)
-			created, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config)
+			created, err := addDurable(testwait.Context(t), client, config)
 			if err != nil {
 				t.Fatalf("create the unbound durable at 10: %v", err)
 			}

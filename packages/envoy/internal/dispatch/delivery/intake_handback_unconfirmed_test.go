@@ -12,14 +12,15 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func lossWatchers(durable *heldDurable) int {
@@ -43,12 +44,12 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			var creates atomic.Int32
 			tuning := tuningFor(t)
 			create := tuning.createDurable
-			tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+			tuning.createDurable = func(ctx context.Context, client *bus.Client, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 				creates.Add(1)
 				if tc.refuse {
 					return nil, fmt.Errorf("the test's grant refuses the create: %w", envoybustest.ErrPublishDenied)
 				}
-				return create(js, config, opts...)
+				return create(ctx, client, config)
 			}
 			publisher := intakeTestClient(t)
 			tries := newHoldTries()
@@ -311,7 +312,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &first); err != nil {
+	if _, err := addDurable(testwait.Context(t), publisher, first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -422,7 +423,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &first); err != nil {
+	if _, err := addDurable(testwait.Context(t), client, first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -540,7 +541,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &first); err != nil {
+	if _, err := addDurable(testwait.Context(t), publisher, first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}

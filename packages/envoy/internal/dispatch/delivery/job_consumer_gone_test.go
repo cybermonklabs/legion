@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -16,16 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func olderBuildsJobConsumer() natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
+func olderBuildsJobConsumer() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
 		Durable:        consumernames.DispatchJobDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  "notifications.github.*.*.job.>",
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
+		DeliverPolicy:  jetstream.DeliverNewPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        30 * time.Second,
 		MaxAckPending:  64,
 	}
@@ -33,8 +35,11 @@ func olderBuildsJobConsumer() natsgo.ConsumerConfig {
 
 func makeJobConsumer(t *testing.T, client *envoybustest.Client) {
 	t.Helper()
-	config := olderBuildsJobConsumer()
-	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+	js, err := jetstream.New(client.Connection())
+	if err != nil {
+		t.Fatalf("open the JetStream client of an older build: %v", err)
+	}
+	if _, err := js.CreateOrUpdatePushConsumer(testwait.Context(t), testnatsstream.NotificationsStream, olderBuildsJobConsumer()); err != nil {
 		t.Fatalf("make the job consumer as an older build does: %v", err)
 	}
 }

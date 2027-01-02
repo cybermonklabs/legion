@@ -689,8 +689,8 @@ func awaitPushBound(t *testing.T, client *envoybustest.Client, notOn, failure st
 type consumerGenerationRow struct {
 	filterSubject  string
 	filterSubjects string
-	deliverPolicy  natsgo.DeliverPolicy
-	ackPolicy      natsgo.AckPolicy
+	deliverPolicy  jetstream.DeliverPolicy
+	ackPolicy      jetstream.AckPolicy
 	ackWait        time.Duration
 	maxAckPending  int
 }
@@ -699,8 +699,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 	1: {
 		consumernames.DispatchDeliveryDurable: {
 			filterSubject: "notifications.github.>",
-			deliverPolicy: natsgo.DeliverAllPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
+			deliverPolicy: jetstream.DeliverAllPolicy,
+			ackPolicy:     jetstream.AckExplicitPolicy,
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
@@ -708,8 +708,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 	2: {
 		consumernames.DispatchDeliveryDurable: {
 			filterSubject: "notifications.github.>",
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
+			deliverPolicy: jetstream.DeliverNewPolicy,
+			ackPolicy:     jetstream.AckExplicitPolicy,
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
@@ -733,8 +733,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 				"notifications.github.*.*.sub_issue", "notifications.github.*.*.sub_issue.>",
 				"notifications.github.*.*.workflow", "notifications.github.*.*.workflow.>",
 			}, ","),
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
+			deliverPolicy: jetstream.DeliverNewPolicy,
+			ackPolicy:     jetstream.AckExplicitPolicy,
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
@@ -759,8 +759,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 				"notifications.github.*.*.workflow", "notifications.github.*.*.workflow.>",
 				"notifications.github.*.*.stream.*.merge_conflict",
 			}, ","),
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
+			deliverPolicy: jetstream.DeliverNewPolicy,
+			ackPolicy:     jetstream.AckExplicitPolicy,
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
@@ -786,8 +786,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 				"notifications.github.*.*.stream.*.merge_conflict",
 				"notifications.github.*.*.readiness",
 			}, ","),
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
+			deliverPolicy: jetstream.DeliverNewPolicy,
+			ackPolicy:     jetstream.AckExplicitPolicy,
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
@@ -815,7 +815,7 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 	}
 	tuning := newIntakeTuning()
 	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, NewAttributor())
-	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning)} {
+	for _, config := range []jetstream.ConsumerConfig{delivery.config(delivery.tuning)} {
 		row, ok := rows[config.Durable]
 		if !ok {
 			t.Errorf("generation %d has no pinned row for %s", consumerConfigGeneration, config.Durable)

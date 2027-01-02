@@ -8,6 +8,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -25,10 +26,10 @@ const floorAgeGauge = "dispatch_delivery_ack_floor_age_seconds"
 // message the durable takes. The durable delivers that message to a subscription that never
 // acknowledges it, so its ack floor stands just below the other subject's message. It returns a
 // heldDurable that reads through reader and holds that subscription, and the durable's config.
-func waitingDurable(t *testing.T, client, reader *bus.Client, age time.Duration) (*heldDurable, natsgo.ConsumerConfig) {
+func waitingDurable(t *testing.T, client, reader *bus.Client, age time.Duration) (*heldDurable, jetstream.ConsumerConfig) {
 	t.Helper()
 	config := deliveryConsumerConfig(tuningFor(t))
-	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+	if _, err := addDurable(testwait.Context(t), client, config); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
 	foreign, err := client.JS().Publish(bus.DispatchTopicPrefix+"floor.probe", []byte(`{}`))
@@ -62,7 +63,7 @@ func waitingDurable(t *testing.T, client, reader *bus.Client, age time.Duration)
 			info.AckFloor.Stream, foreign.Sequence)
 	}
 	pool, ctx := deliveryTestPool(t)
-	held := newHeldDurable(tuningFor(t), reader, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return config }, nil, nil)
+	held := newHeldDurable(tuningFor(t), reader, deliveryTestLeases(t, pool), func(*intakeTuning) jetstream.ConsumerConfig { return config }, nil, nil)
 	if age > 0 {
 		held.holdClock = clocktest.New(waitingAt.Add(age))
 	}
@@ -170,7 +171,7 @@ func TestACheckOfAHeldDurableThatDeliversToAnotherSubscriptionGivesNoSample(t *t
 	WithMetrics(registry)(tuningFor(t))
 	client := intakeTestClient(t)
 	config := deliveryConsumerConfig(tuningFor(t))
-	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+	if _, err := addDurable(testwait.Context(t), client, config); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
 	d := newHeldDurable(tuningFor(t), client, nil, deliveryConsumerConfig, nil, nil)

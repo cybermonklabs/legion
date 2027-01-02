@@ -817,42 +817,6 @@
   },
   {
     "Package": "internal/dispatch/delivery",
-    "Function": "addDurable",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "finishTakeOver.retryHeld; waits for Reconnected before repeating the same-config create",
-    "Kind": "write-twice-safe",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "internal/dispatch/delivery.TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/dispatch/delivery",
-    "Function": "heldDurable.finishTakeOver",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "retryHeld; waits for Reconnected before repeating the idempotent delete",
-    "Kind": "write-twice-safe",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "internal/dispatch/delivery.TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/dispatch/delivery",
-    "Function": "heldDurable.consumerInfo",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "readDurable under takeOver and lookupDurable under attempt or check; the attempt ends and releases the lease, and the next one reads again",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/dispatch/delivery.TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/dispatch/delivery",
     "Function": "onConnection",
     "Helper": "RequestOnConnection",
     "Calls": 1,

@@ -23,16 +23,16 @@ func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *te
 	t.Cleanup(client.Close)
 	requireConsumerActions(t, client)
 	const durable = "update-of-a-missing-consumer"
-	config := nats.ConsumerConfig{
+	config := jetstream.ConsumerConfig{
 		Durable:        durable,
 		DeliverSubject: "deliver." + durable,
-		AckPolicy:      nats.AckExplicitPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
 		FilterSubject:  DispatchTopicPrefix + ">",
 	}
 
 	info, err := client.UpdateExistingConsumer(t.Context(), Stream, config)
-	var refusal *nats.APIError
-	if !errors.As(err, &refusal) || refusal.ErrorCode != nats.ErrorCode(jetstream.JSErrCodeConsumerDoesNotExist) {
+	var refusal *jetstream.APIError
+	if !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeConsumerDoesNotExist {
 		t.Fatalf("an update of a consumer the stream does not hold = %+v, %v; want the server's refusal %d (consumer does not exist)",
 			info, err, jetstream.JSErrCodeConsumerDoesNotExist)
 	}
@@ -55,10 +55,10 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	requireConsumerActions(t, client)
 	ctx, cancel := context.WithTimeout(t.Context(), RequestTimeout)
 	defer cancel()
-	config := nats.ConsumerConfig{
+	config := jetstream.ConsumerConfig{
 		Durable:        durable,
 		DeliverSubject: "deliver." + durable,
-		AckPolicy:      nats.AckExplicitPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
 		FilterSubject:  filter,
 	}
 
