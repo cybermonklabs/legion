@@ -1777,10 +1777,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	}
 }
 
-// checkUncoveredSummary checks that a replay's output that reaches its pass counts also holds one
-// line with the count and names of each test and package output whose own line says that the replay
-// does not cover it, because it fails the same way on both schemas; the line counts 0 when there is
-// none.
 func checkUncoveredSummary(t *testing.T, out, release string) {
 	t.Helper()
 	if !strings.Contains(out, " tests passed on both schemas and used a candidate-migrated database.") {
