@@ -395,9 +395,10 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 		settled = a.decideWithin(ctx, &turn{deciding: make(chan struct{}, 1), committing: make(chan struct{}, 1), ends: received.at.Add(decideBudget)})
 	}
 	_, userKey := testnats.User(t)
-	asked, opened := a.open(s.message(t, userKey, row), received)
+	msg := s.message(t, userKey, row)
+	_, opened := a.open(msg)
 	require.True(t, opened)
-	a.answer(asked, settled)
+	a.answer(msg, received, settled)
 	a.reportDecisions()
 
 	want := row.want

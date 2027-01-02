@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -365,8 +367,10 @@ const floodHost = "192.0.2.7"
 
 type floodedStand struct {
 	service  *Service
+	clock    *clocktest.Fake
 	url      string
 	live     *session
+	flooding *session
 	requests *signInStand
 	registry *metrics.Registry
 	hanging  atomic.Int64
@@ -375,16 +379,19 @@ type floodedStand struct {
 func startFlooded(t *testing.T, options ...replicaOption) *floodedStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	s := &floodedStand{url: testnats.StartWithCallout(t, keys), live: newSession(t, "ses_live", 15*time.Minute), requests: newSignInStand(t), registry: metrics.New()}
-	s.requests.xkeyPublic = keys.XKeyPublic
 	now := time.Now()
+	s := &floodedStand{
+		clock: clocktest.New(now), url: testnats.StartWithCallout(t, keys), requests: newSignInStand(t), registry: metrics.New(),
+		live: newSession(t, "ses_live", 15*time.Minute), flooding: newSession(t, "ses_flood", 15*time.Minute),
+	}
+	s.requests.xkeyPublic = keys.XKeyPublic
 	deps := Deps{
-		Clock: clocktest.New(now), Introspect: introspector(s.live), Metrics: NewMetrics(s.registry),
+		Clock: s.clock, Introspect: introspector(s.live), Metrics: NewMetrics(s.registry),
 		ServiceToken: serviceTokens(map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)}}),
 	}
 	released := make(chan struct{})
 	s.service = startTuned(t, s.url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		if req.Host == floodHost {
+		if req.Host == floodHost || req.Token == s.flooding.token {
 			s.hanging.Add(1)
 			<-released
 		}
@@ -435,28 +442,6 @@ func (s *floodedStand) signIn(t *testing.T, kind string) error {
 	return err
 }
 
-func (s *floodedStand) requireWaitsForNone(t *testing.T, kind, flood string) {
-	t.Helper()
-	const refused = 900
-	s.fill(t, flood)
-	s.deliver(t, flood, floodHost, refused)
-	testwait.Until(t, "the rest of the flood refused", func() (int, bool) {
-		n := refusedFor(t, s.registry, labelWaitingBound)
-		return n, n == refused
-	})
-	require.NoError(t, s.signIn(t, kind), "a %s was refused behind %d requests of the kind %s", kind, concurrentDecisions+maxWaiting+refused, flood)
-}
-
-func TestAServiceWaitsForNoSession(t *testing.T) {
-	t.Parallel()
-	startFlooded(t).requireWaitsForNone(t, credentialService, credentialSession)
-}
-
-func TestASessionWaitsForNoService(t *testing.T) {
-	t.Parallel()
-	startFlooded(t).requireWaitsForNone(t, credentialSession, credentialService)
-}
-
 func TestAFullRoomRefusesItsOwnAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ room, own, other string }{
@@ -481,6 +466,106 @@ func TestAQuestionWithoutACredentialTakesNoServicesSlot(t *testing.T) {
 	require.NoError(t, s.signIn(t, credentialService), "requests without a credential kept out a service")
 }
 
+func TestAServiceComesInBehindAFloodOfTheSubscription(t *testing.T) {
+	t.Parallel()
+	const flood = 50
+	s := startFlooded(t, replicaOpenings(1), replicaSlots(1), replicaWaitingBound(1))
+	var results []<-chan error
+	for range flood {
+		results = append(results, connectSessionInBackground(t, s.url, s.flooding))
+	}
+	testwait.Until(t, "the sessions' room full and the rest of the flood refused", func() (int, bool) {
+		n := refusedFor(t, s.registry, labelWaitingBound)
+		return n, n == flood-2
+	})
+	require.NoError(t, s.signIn(t, credentialService), "a flood of %d sessions kept out a service", flood)
+	for _, result := range results {
+		require.ErrorIs(t, testwait.Receive(t, "a session of the flood", result), nats.ErrAuthorization)
+	}
+}
+
+type heldKey struct {
+	nkeys.KeyPair
+	opening  atomic.Int64
+	released chan struct{}
+}
+
+func (k *heldKey) Open(sealed []byte, sender string) ([]byte, error) {
+	k.opening.Add(1)
+	<-k.released
+	return k.KeyPair.Open(sealed, sender)
+}
+
+func TestTheOpeningIsBoundedAndHoldsUpNoDelivery(t *testing.T) {
+	t.Parallel()
+	const places, waiting, past = 2, 3, 4
+	s := startFlooded(t, replicaOpenings(places), replicaOpeningBound(waiting))
+	key := &heldKey{KeyPair: s.service.answer.xkey, released: make(chan struct{})}
+	s.service.answer.xkey = key
+	release := sync.OnceFunc(func() { close(key.released) })
+	t.Cleanup(release)
+	s.deliver(t, credentialSession, floodHost, places)
+	testwait.Until(t, "every place for an opening taken", func() (int64, bool) {
+		n := key.opening.Load()
+		return n, n == places
+	})
+	s.deliver(t, credentialSession, floodHost, waiting+past)
+	testwait.Until(t, "the requests past the bound dropped", func() (int, bool) {
+		n := droppedFor(t, s.registry, dropPastBounds)
+		return n, n == past
+	})
+	require.EqualValues(t, waiting, s.service.opening.waiting.Load(), "the requests that wait to be opened")
+	require.EqualValues(t, places, key.opening.Load(), "the requests that are opened at once")
+	release()
+	testwait.Until(t, "each request that waited opened", func() (int64, bool) {
+		n := s.hanging.Load()
+		return n, n == places+waiting
+	})
+}
+
+func TestTheWaitForTheOpeningCountsAgainstTheBudget(t *testing.T) {
+	t.Parallel()
+	s := startFlooded(t, replicaOpenings(1))
+	s.service.opening.slots <- struct{}{}
+	t.Cleanup(func() { <-s.service.opening.slots })
+	s.deliver(t, credentialSession, "198.51.100.7", 1)
+	s.clock.Advance(decideBudget)
+	require.Equal(t, budgetRefusal("the wait for a decision slot").Reason, s.requests.reply(t).Error)
+}
+
+func TestTheCheckedRequestDecidesWhateverItsRoom(t *testing.T) {
+	t.Parallel()
+	s := startFlooded(t)
+	_, userKey := testnats.User(t)
+	service := Request{User: natscred.ServiceUser, Password: "daemon-token", Host: "198.51.100.7"}
+	queue := func(req Request, room *room, spoil func(opened []byte)) {
+		msg := s.requests.message(t, userKey, signInRow{req: req})
+		_, opened := s.service.answer.open(msg)
+		require.True(t, opened)
+		spoil(msg.Data)
+		received := receipt{at: s.clock.Now(), now: time.Now()}
+		turn := &turn{committing: s.service.commits, ends: received.at.Add(decideBudget)}
+		defer turn.leave()
+		s.service.queue(turn, room, msg, received)
+	}
+	asItIs := func([]byte) {}
+
+	queue(service, s.service.sessions, asItIs)
+	require.Empty(t, s.requests.reply(t).Error, "a service in the sessions' room was refused")
+	queue(Request{Host: service.Host}, s.service.services, asItIs)
+	require.Equal(t, noCredentialReason, s.requests.reply(t).Error, "a request without a credential in the services' room")
+
+	queue(service, s.service.services, func(opened []byte) {
+		signature := opened[bytes.LastIndexByte(opened, '.')+1:]
+		other := map[bool]byte{true: 'B', false: 'A'}
+		signature[0] = other[signature[0] == 'A']
+	})
+	testwait.Until(t, "the request with a wrong signature dropped", func() (int, bool) {
+		n := droppedFor(t, s.registry, dropUnreadable)
+		return n, n == 1
+	})
+}
+
 func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -503,9 +588,7 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 		return n, n == restart
 	})
 
-	began := time.Now()
 	s.deliver(t, credentialSession, floodHost, flood-restart)
-	t.Logf("%d requests opened in %s, %d at a time", flood-restart, time.Since(began), cap(s.service.opening))
 	testwait.Until(t, "each request of the flood to wait, be refused or be dropped", func() (int64, bool) {
 		n := room.waiting.Load() + room.refusing.Load() + int64(droppedFor(t, s.registry, dropPastBounds))
 		return n, n == flood

@@ -1,10 +1,10 @@
 # nats-login-one-room-for-both: services wait for their decisions in the room of the sessions, behind all that came before them.
 # package: ./internal/cipher/natscallout/
-# must fail: TestAServiceWaitsForNoSession
-# must fail: TestASessionWaitsForNoService
+# must fail: TestAFullRoomRefusesItsOwnAlone/sessions
+# must fail: TestAFullRoomRefusesItsOwnAlone/services
 --- a/packages/envoy/internal/cipher/natscallout/queue.go
 +++ b/packages/envoy/internal/cipher/natscallout/queue.go
-@@ -23,7 +23,7 @@
+@@ -27,7 +27,7 @@
  func (s *Service) roomOf(kind string) *room {
  	switch kind {
  	case credentialService, credentialClickHouse:

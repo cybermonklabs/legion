@@ -39,6 +39,8 @@ const maxWaiting = 1024
 
 const maxRefusing = 1024
 
+const maxOpening = 2048
+
 const maxCommitting = 1024
 
 // maxRequestBytes bounds a request as it arrives, sealed. nats-server writes a client's name into it
@@ -78,7 +80,8 @@ type Service struct {
 	loginStopped         chan struct{}
 	answer               *answerer
 	sessions, services   *room
-	opening, commits     chan struct{}
+	opening              *room
+	commits              chan struct{}
 	clock                clock.Clock
 	wait                 sync.WaitGroup
 	beat                 atomic.Int64
@@ -92,6 +95,7 @@ type Service struct {
 type replicaSettings struct {
 	tick, bound, budget                     time.Duration
 	maxWaiting, maxRefusing, slots, commits int
+	maxOpening, openings                    int
 	maxLinesLetIn, maxLinesRefused          int
 	holdDelivery                            func()
 	refusalWork                             func()
@@ -102,6 +106,7 @@ func deployed() replicaSettings {
 	return replicaSettings{
 		tick: livenessTick, bound: livenessBound, budget: decideBudget,
 		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions, commits: maxCommitting,
+		maxOpening: maxOpening, openings: runtime.GOMAXPROCS(0),
 		maxLinesLetIn: maxLinesLetIn, maxLinesRefused: maxLinesRefused,
 	}
 }
@@ -209,7 +214,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
 		return nil, err
 	}
-	hub := newNATSHub(2*(rs.maxWaiting+rs.maxRefusing)+1, clk)
+	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
@@ -230,7 +235,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		loginStopped: make(chan struct{}),
 		sessions:     newRoom("sessions", rs.slots),
 		services:     newRoom("services", rs.slots),
-		opening:      make(chan struct{}, runtime.GOMAXPROCS(0)),
+		opening:      newRoom("opening", rs.openings),
 		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
@@ -356,34 +361,13 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 	}
 }
 
-type question struct {
-	msg        *nats.Msg
-	received   receipt
-	serverXKey string
-	claims     *jwt.AuthorizationRequestClaims
-	req        Request
-	kind       string
-}
-
-func (a *answerer) open(msg *nats.Msg, received receipt) (question, bool) {
-	serverXKey := msg.Header.Get(serverXKeyHeader)
-	data := msg.Data
-	if serverXKey != "" {
-		opened, err := a.xkey.Open(data, serverXKey)
-		if err != nil {
-			if a.drops.add(dropUnopened) {
-				a.drops.note(dropUnopened, "did not open with the service's curve key: "+err.Error())
-			}
-			return question{}, false
-		}
-		data = opened
-	}
-	claims, err := jwt.DecodeAuthorizationRequestClaims(string(data))
+func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
+	claims, err := jwt.DecodeAuthorizationRequestClaims(string(msg.Data))
 	if err != nil {
 		if a.drops.add(dropUnreadable) {
 			a.drops.note(dropUnreadable, "no authorization request JWT: "+err.Error())
 		}
-		return question{}, false
+		return
 	}
 	req := Request{
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
@@ -395,16 +379,11 @@ func (a *answerer) open(msg *nats.Msg, received receipt) (question, bool) {
 	if claims.IssuedAt > 0 {
 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
 	}
-	msg.Data = nil
-	return question{msg: msg, received: received, serverXKey: serverXKey, claims: claims, req: req, kind: credentialKind(req)}, true
-}
-
-func (a *answerer) answer(asked question, settle settle) {
-	claims, req, received := asked.claims, asked.req, asked.received
+	kind, serverXKey := credentialKind(req), msg.Header.Get(serverXKeyHeader)
 	var decision Decision
 	var refused *Refusal
 	switch {
-	case asked.serverXKey == "":
+	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
 	case a.hubGaveUp(claims, received.at):
 		if a.drops.add(dropHubGaveUp) {
@@ -422,9 +401,9 @@ func (a *answerer) answer(asked question, settle settle) {
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
-	sent := a.send(asked.msg, req, user, refused, asked.serverXKey)
+	sent := a.send(msg, req, user, refused, serverXKey)
 	answered := a.clock.Now()
-	a.deps.Metrics.record(asked.kind, refused, answered.Sub(received.at))
+	a.deps.Metrics.record(kind, refused, answered.Sub(received.at))
 	if a.deps.Program != "" {
 		said := refused
 		if !sent {
@@ -433,7 +412,7 @@ func (a *answerer) answer(asked question, settle settle) {
 		a.decisions.add(a.line(req, user, decision, said, received, answered))
 	}
 	if refused != nil {
-		a.refusals.add(refused.Label, func() string { return refused.detail(asked.kind, req.Host, received.at, answered) })
+		a.refusals.add(refused.Label, func() string { return refused.detail(kind, req.Host, received.at, answered) })
 		if refused.Session != "" {
 			a.sessions.add(refused.Session, refused.Label)
 		}
