@@ -18,17 +18,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
-type sessionLifecycle interface {
+type noticeFollower interface {
 	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
+}
+
+var _ noticeFollower = (*sessionlog.PG)(nil)
+
+type sessionLifecycle interface {
+	noticeFollower
 	EndedFileSessions(context.Context, []uuid.UUID) ([]uuid.UUID, error)
 	EndedOrSetAside(context.Context, []uuid.UUID) ([]uuid.UUID, error)
 }
 
-var _ sessionLifecycle = (*sessionlog.PG)(nil)
-
 func (e *Executor) followSessionEnds() {
-	log, ok := e.cfg.Log.(sessionLifecycle)
+	follower, ok := e.cfg.Log.(noticeFollower)
 	if !ok {
+		return
+	}
+	lifecycle, scans := e.cfg.Log.(sessionLifecycle)
+	if !scans && e.cfg.IdleRelease <= 0 {
 		return
 	}
 	e.wg.Add(1)
@@ -40,19 +48,19 @@ func (e *Executor) followSessionEnds() {
 		refresh := func() {
 			if notices == nil {
 				var err error
-				notices, err = log.Follow(e.ctx, "executor")
+				notices, err = follower.Follow(e.ctx, "executor")
 				if err != nil && e.ctx.Err() == nil {
 					e.cfg.Logf("executor: follow session ends: %v", err)
 				}
 			}
-			if err := e.sweepFileState(log); err != nil && e.ctx.Err() == nil {
+			if !scans {
+				return
+			}
+			if err := e.sweepFileState(lifecycle); err != nil && e.ctx.Err() == nil {
 				e.cfg.Logf("executor: scan closed session file state: %v", err)
 			}
-			if err := e.sweepTold(log); err != nil && e.ctx.Err() == nil {
+			if err := e.sweepTold(lifecycle); err != nil && e.ctx.Err() == nil {
 				e.cfg.Logf("executor: scan ended and set-aside sessions: %v", err)
-			}
-			if err := e.sweepEndedGenerations(log); err != nil && e.ctx.Err() == nil {
-				e.cfg.Logf("executor: scan ended sessions that hold a reaper generation: %v", err)
 			}
 		}
 		refresh()
@@ -74,7 +82,6 @@ func (e *Executor) followSessionEnds() {
 				case notice.Ended:
 					e.removeFileState(notice.Session)
 					e.forgetSessions(notice.Session)
-					e.sessionEnded(notice.Session)
 				case notice.StateChanged:
 					e.forgetSessions(notice.Session)
 				}

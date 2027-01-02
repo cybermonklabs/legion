@@ -124,7 +124,6 @@ type sessionState struct {
 	uses    int
 	closing chan struct{}
 	owed    bool
-	ended   bool
 	dead    bool
 }
 

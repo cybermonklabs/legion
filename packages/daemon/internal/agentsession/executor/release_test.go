@@ -86,13 +86,28 @@ func (r *idleRig) hold(t *testing.T, sid uuid.UUID) *generation {
 	return gen
 }
 
-func (r *idleRig) stateDir(t *testing.T, sid uuid.UUID, gen *generation) string {
+func (r *idleRig) stateDir(sid uuid.UUID, gen *generation) string {
+	return reaperStateDir(r.dir, sid, uuid.MustParse(r.e.incarnation), gen.number)
+}
+
+func (r *idleRig) refused(t *testing.T, sid uuid.UUID) {
 	t.Helper()
-	socket, err := socketPath(r.dir, sid, uuid.MustParse(r.e.incarnation), gen.number)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Dir(socket)
+	testwait.Eventually(t, "an idle check to refuse the generation and retry it later", func() bool {
+		r.e.generationsMu.Lock()
+		defer r.e.generationsMu.Unlock()
+		entry, held := r.e.idle[sid]
+		return held && !entry.busy && entry.wait >= 2*idleForTest
+	})
+}
+
+func (r *idleRig) declined(t *testing.T, sid uuid.UUID) {
+	t.Helper()
+	testwait.Eventually(t, "an idle check to decline the generation", func() bool {
+		r.e.generationsMu.Lock()
+		defer r.e.generationsMu.Unlock()
+		_, held := r.e.idle[sid]
+		return !held && r.e.generations[sid] != nil
+	})
 }
 
 func reaperAlive(gen *generation) bool {
@@ -169,7 +184,7 @@ func TestIdleSharedGenerationsRotateAndLeaveNothingHeld(t *testing.T) {
 		if gen.number != want || gen.scope != scopeShared {
 			t.Fatalf("opened generation %d in scope %s; want %d in the shared scope", gen.number, gen.scope, want)
 		}
-		dir := r.stateDir(t, r.sid, gen)
+		dir := r.stateDir(r.sid, gen)
 		r.untouched(t, "a held", gen, dir)
 		if testwait.Holds(4*idleForTest, idleForTest/4, func() bool { return !reaperAlive(gen) || !fileExists(dir) }) {
 			t.Fatalf("generation %d was released while a use held it", want)
@@ -196,7 +211,7 @@ func TestTheNextGenerationNumberComesFromTheLog(t *testing.T) {
 	r := newIdleRig(t, nil)
 	for range 2 {
 		gen := r.hold(t, r.sid)
-		dir := r.stateDir(t, r.sid, gen)
+		dir := r.stateDir(r.sid, gen)
 		r.e.releaseUse(r.sid, gen)
 		testwait.Eventually(t, "the generation to be released", func() bool { return r.released(t, r.sid, gen, dir) })
 	}
@@ -221,7 +236,7 @@ func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	if err != nil || gen == nil {
 		t.Fatalf("hold the running call's generation: %v, %v", gen, err)
 	}
-	dir := r.stateDir(t, r.sid, gen)
+	dir := r.stateDir(r.sid, gen)
 	if res := r.result("one"); res.Status != event.StatusOK {
 		t.Fatalf("the tool did not run: %+v", res)
 	}
@@ -239,7 +254,8 @@ func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	}
 	r.e.releaseUse(r.sid, gen)
 	if open > 0 {
-		if testwait.Holds(8*idleForTest, idleForTest/4, func() bool { return !reaperAlive(gen) || len(r.recorded(t, r.sid).Lost) > 0 }) {
+		r.refused(t, r.sid)
+		if !reaperAlive(gen) || len(r.recorded(t, r.sid).Lost) > 0 {
 			t.Fatal("the generation was released while its call's launch right was open")
 		}
 		r.closeRight(t, r.sid, gen, "call", "one", sessionlog.Forker{PID: started.PID})
@@ -260,7 +276,7 @@ func TestALiveHelperKeepsItsGeneration(t *testing.T) {
 	r := newIdleRig(t, nil)
 	ctx := testwait.Context(t)
 	gen := r.hold(t, r.sid)
-	dir := r.stateDir(t, r.sid, gen)
+	dir := r.stateDir(r.sid, gen)
 	child, err := r.e.LaunchHelper(ctx, Helper{
 		Session: r.sid, Epoch: r.epoch, Dir: r.work, ID: "pool:0",
 		Argv: []string{"/bin/sh", "-c", "exec sleep 60"}, Env: []string{"PATH=/usr/bin:/bin"}, Stdio: helperStdio(t),
@@ -275,9 +291,8 @@ func TestALiveHelperKeepsItsGeneration(t *testing.T) {
 	})
 	r.closeRight(t, r.sid, gen, "helper", "helper:pool:0", sessionlog.Forker{PID: child.PID, StartTicks: int64(child.StartTicks)})
 	r.e.releaseUse(r.sid, gen)
-	if testwait.Holds(8*idleForTest, idleForTest/4, func() bool { return !reaperAlive(gen) || !fileExists(dir) }) {
-		t.Fatal("the generation was released while its helper ran")
-	}
+	r.refused(t, r.sid)
+	r.untouched(t, "a helper's", gen, dir)
 	if err := syscall.Kill(child.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +323,7 @@ func TestALossTheLogRefusesIsOwedAndBlocksTheNextGeneration(t *testing.T) {
 	})
 	ctx := testwait.Context(t)
 	gen := r.hold(t, r.sid)
-	dir := r.stateDir(t, r.sid, gen)
+	dir := r.stateDir(r.sid, gen)
 	r.e.releaseUse(r.sid, gen)
 	testwait.Eventually(t, "the reaper to end with its loss owed", func() bool {
 		s := r.e.heldState(r.sid)
@@ -350,11 +365,11 @@ func TestAStopAfterIdleReleasesOwesEvidenceAndTouchesOnlyThoseReapers(t *testing
 	lostOnly := r.log.session(t, evalTemp(t))
 	bystander := r.log.session(t, evalTemp(t))
 	kept := r.hold(t, bystander)
-	keptDir := r.stateDir(t, bystander, kept)
+	keptDir := r.stateDir(bystander, kept)
 	dirs := map[uuid.UUID]string{}
 	for _, sid := range []uuid.UUID{r.sid, lostOnly} {
 		gen := r.hold(t, sid)
-		dirs[sid] = r.stateDir(t, sid, gen)
+		dirs[sid] = r.stateDir(sid, gen)
 		r.e.releaseUse(sid, gen)
 		testwait.Eventually(t, "generation 1 to be released", func() bool { return r.released(t, sid, gen, dirs[sid]) })
 	}
@@ -362,7 +377,7 @@ func TestAStopAfterIdleReleasesOwesEvidenceAndTouchesOnlyThoseReapers(t *testing
 	if live.number != 2 {
 		t.Fatalf("the generation after the release is %d; want 2", live.number)
 	}
-	liveDir := r.stateDir(t, r.sid, live)
+	liveDir := r.stateDir(r.sid, live)
 	r.untouched(t, "the other session's", kept, keptDir)
 
 	request := requestStopOf(t, r.log, r.sid)
@@ -381,9 +396,8 @@ func TestAStopAfterIdleReleasesOwesEvidenceAndTouchesOnlyThoseReapers(t *testing
 		t.Fatal("the stop completed with no evidence")
 	}
 	r.e.releaseUse(r.sid, live)
-	if testwait.Holds(8*idleForTest, idleForTest/4, func() bool { return !reaperAlive(live) || !fileExists(liveDir) }) {
-		t.Fatal("a generation was released while a stop was pending")
-	}
+	r.refused(t, r.sid)
+	r.untouched(t, "a stopping session's", live, liveDir)
 	r.untouched(t, "the other session's", kept, keptDir)
 
 	other := requestStopOf(t, r.log, lostOnly)
@@ -398,26 +412,22 @@ func TestAStopAfterIdleReleasesOwesEvidenceAndTouchesOnlyThoseReapers(t *testing
 	r.untouched(t, "the live", live, liveDir)
 }
 
-// A delegated generation is never recorded lost: idle, it is kept. When its session ends the
-// executor ends its reaper and drops it without writing anything. The shared-scope case above,
-// with the same rig, is the control that an idle release would have happened.
-func TestADelegatedGenerationIsKeptWhileIdleAndEndsWithItsSession(t *testing.T) {
+// A delegated generation is never recorded lost: idle, it is kept with its reaper and its state
+// directory. The shared-scope cases above, with the same rig, are the control that an idle check
+// would have released it.
+func TestADelegatedGenerationIsKeptWhileIdle(t *testing.T) {
 	t.Parallel()
 	r := newIdleRig(t, nil)
 	gen := r.hold(t, r.sid)
-	dir := r.stateDir(t, r.sid, gen)
+	dir := r.stateDir(r.sid, gen)
+	t.Cleanup(func() { _ = endReaper(gen) })
 	s := r.e.heldState(r.sid)
 	s.mu.Lock()
 	gen.scope = scopeDelegated
 	s.mu.Unlock()
 	r.e.releaseUse(r.sid, gen)
-	if testwait.Holds(10*idleForTest, idleForTest/4, func() bool { return !reaperAlive(gen) || len(r.recorded(t, r.sid).Lost) > 0 }) {
-		t.Fatal("an idle delegated generation was released")
-	}
-	r.e.sessionEnded(r.sid)
-	testwait.Eventually(t, "the ended session's generation to be dropped", func() bool {
-		return !reaperAlive(gen) && !fileExists(dir) && r.e.heldState(r.sid) == nil
-	})
+	r.declined(t, r.sid)
+	r.untouched(t, "an idle delegated", gen, dir)
 	if lost := r.recorded(t, r.sid).Lost; len(lost) != 0 {
 		t.Fatalf("a delegated generation was recorded lost: %v", lost)
 	}

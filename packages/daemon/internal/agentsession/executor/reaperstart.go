@@ -155,12 +155,8 @@ var _ = toolwrap.ModeNamespace
 // hand one of them the other's binding. Two incarnations both open generation 1 of a session, and
 // the later one must never find the earlier one's reaper, or its records, under its own name.
 func socketPath(root string, session, incarnation uuid.UUID, generation int64) (string, error) {
-	digest := sha256.Sum256([]byte(root))
-	base := filepath.Join(os.TempDir(), fmt.Sprintf("legion-reaper-%x", digest[:6]))
-	// Session IDs are time-ordered, so their first bytes are shared by sessions made in the same
-	// millisecond: the name is a digest of the whole session and incarnation instead.
-	owner := sha256.Sum256(append(session[:], incarnation[:]...))
-	dir := filepath.Join(base, fmt.Sprintf("%x-%d", owner[:9], generation))
+	dir := reaperStateDir(root, session, incarnation, generation)
+	base := filepath.Dir(dir)
 	for _, d := range []string{base, dir} {
 		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return "", fmt.Errorf("executor: %w", err)
@@ -187,4 +183,13 @@ func socketPath(root string, session, incarnation uuid.UUID, generation int64) (
 		return "", fmt.Errorf("executor: the reaper socket path %s is too long for a unix socket", path)
 	}
 	return path, nil
+}
+
+func reaperStateDir(root string, session, incarnation uuid.UUID, generation int64) string {
+	digest := sha256.Sum256([]byte(root))
+	base := filepath.Join(os.TempDir(), fmt.Sprintf("legion-reaper-%x", digest[:6]))
+	// Session IDs are time-ordered, so their first bytes are shared by sessions made in the same
+	// millisecond: the name is a digest of the whole session and incarnation instead.
+	owner := sha256.Sum256(append(session[:], incarnation[:]...))
+	return filepath.Join(base, fmt.Sprintf("%x-%d", owner[:9], generation))
 }

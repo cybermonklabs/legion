@@ -6,9 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"syscall"
@@ -24,16 +23,14 @@ import (
 // DefaultIdleRelease is how long a session's reaper generation stays open after its last use, for
 // an executor set to release idle generations. After it, a generation in the cgroup the executor
 // shares has its reaper ended and is recorded lost, once the session's turn is closed, its calls
-// and its launch rights are settled, and its reaper has no live child. The session's next call
-// then opens the next generation. A generation of a delegated subtree is kept until the session
-// ends.
+// and its launch rights are settled, no stop is pending, and its reaper has no live child. The
+// session's next call then opens the next generation. A generation of a delegated subtree is kept.
 const DefaultIdleRelease = time.Second
 
 const (
 	idleRetryCap    = time.Minute
 	idleWorkers     = 4
 	reaperExitBound = 5 * time.Second
-	reaperExitPoll  = 10 * time.Millisecond
 )
 
 var (
@@ -318,8 +315,8 @@ func (e *Executor) idleCheck(session uuid.UUID) {
 		return
 	}
 	s.mu.Lock()
-	gen, ended, owed := s.gen, s.ended, s.owed
-	releasable := gen != nil && (ended || owed || gen.idleReleasable())
+	gen, owed := s.gen, s.owed
+	releasable := gen != nil && (owed || gen.idleReleasable())
 	if s.dead || s.uses > 0 || s.closing != nil || !releasable {
 		if !s.dead {
 			e.unidle(session)
@@ -331,7 +328,7 @@ func (e *Executor) idleCheck(session uuid.UUID) {
 	s.closing = closing
 	s.mu.Unlock()
 
-	err := e.releaseGeneration(session, gen, ended, owed)
+	err := e.releaseGeneration(session, gen, owed)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,8 +346,11 @@ func (e *Executor) idleCheck(session uuid.UUID) {
 	}
 }
 
-func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, ended, owed bool) error {
+func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed bool) error {
 	if !owed {
+		if gen.reaper == nil {
+			return fmt.Errorf("%w: this executor did not start its reaper", errGenerationBusy)
+		}
 		live, err := gen.launcher.Live()
 		if err == nil && live {
 			return fmt.Errorf("%w: its reaper has a live child", errGenerationBusy)
@@ -358,19 +358,15 @@ func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, ended, 
 		if err != nil && toolwrap.Alive(gen.forker.PID, uint64(gen.forker.StartTicks)) {
 			return fmt.Errorf("%w: ask its reaper for a live child: %w", errGenerationBusy, err)
 		}
-		if !ended {
-			if err := e.idleByLog(session, gen); err != nil {
-				return err
-			}
-		}
-		if err := endReaper(gen); err != nil {
+		if err := e.idleByLog(session, gen); err != nil {
 			return err
 		}
-	}
-	if !ended {
-		if err := e.recordLoss(e.ctx, session, gen.number); err != nil {
-			return fmt.Errorf("%w: %w", errLossOwed, err)
+		if err := endReaper(gen); err != nil {
+			e.cfg.Logf("executor: end session %s's idle reaper of generation %d: %v", session, gen.number, err)
 		}
+	}
+	if err := e.recordLoss(e.ctx, session, gen.number); err != nil {
+		return fmt.Errorf("%w: %w", errLossOwed, err)
 	}
 	e.removeReaperState(session, gen)
 	return nil
@@ -411,35 +407,25 @@ func (e *Executor) idleByLog(session uuid.UUID, gen *generation) error {
 }
 
 func endReaper(gen *generation) error {
-	_ = gen.launcher.Close()
-	if gen.reaper != nil {
-		_ = gen.reaper.Process.Signal(syscall.SIGTERM)
-		waited := make(chan struct{})
-		go func() {
-			_, _ = gen.reaper.Process.Wait()
-			close(waited)
-		}()
-		select {
-		case <-waited:
-			return nil
-		case <-time.After(reaperExitBound):
-		}
+	_ = gen.reaper.Process.Signal(syscall.SIGTERM)
+	waited := make(chan error, 1)
+	go func() {
+		_, err := gen.reaper.Process.Wait()
+		waited <- err
+	}()
+	var err error
+	select {
+	case err = <-waited:
+	case <-time.After(reaperExitBound):
 		_ = gen.reaper.Process.Kill()
-		<-waited
-		return nil
-	}
-	pid, start := gen.forker.PID, uint64(gen.forker.StartTicks)
-	if toolwrap.Alive(pid, start) {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
-	}
-	for deadline := time.Now().Add(reaperExitBound); toolwrap.Alive(pid, start); time.Sleep(reaperExitPoll) {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("executor: the reaper %d did not exit within %s", pid, reaperExitBound)
+		select {
+		case err = <-waited:
+		case <-time.After(reaperExitBound):
+			err = fmt.Errorf("the reaper %d did not exit within %s of SIGKILL", gen.reaper.Process.Pid, reaperExitBound)
 		}
 	}
-	var status syscall.WaitStatus
-	_, _ = syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
-	return nil
+	_ = gen.launcher.Close()
+	return err
 }
 
 func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int64) error {
@@ -469,10 +455,8 @@ func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int
 }
 
 func (e *Executor) settleOwed(ctx context.Context, session uuid.UUID, s *sessionState) error {
-	if !s.ended {
-		if err := e.recordLoss(ctx, session, s.gen.number); err != nil {
-			return fmt.Errorf("%w: %w", errLossOwed, err)
-		}
+	if err := e.recordLoss(ctx, session, s.gen.number); err != nil {
+		return fmt.Errorf("%w: %w", errLossOwed, err)
 	}
 	e.removeReaperState(session, s.gen)
 	s.gen, s.owed = nil, false
@@ -487,54 +471,10 @@ func (e *Executor) removeReaperState(session uuid.UUID, gen *generation) {
 	if err != nil {
 		return
 	}
-	socket, err := socketPath(e.cfg.Dir, session, reporter.Incarnation, gen.number)
-	if err == nil {
-		err = os.RemoveAll(filepath.Dir(socket))
-	}
-	if err != nil {
+	if err := os.RemoveAll(reaperStateDir(e.cfg.Dir, session, reporter.Incarnation, gen.number)); err != nil {
 		e.cfg.Logf("executor: remove the state of session %s's ended reaper of generation %d: %v", session, gen.number, err)
 	}
-}
-
-func (e *Executor) sessionEnded(session uuid.UUID) {
-	if e.cfg.IdleRelease <= 0 {
-		return
+	if err := os.Remove(reaperDir(e.cfg.Dir, session)); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+		e.cfg.Logf("executor: remove session %s's reaper working directory: %v", session, err)
 	}
-	s := e.heldState(session)
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.dead {
-		return
-	}
-	s.ended = true
-	switch {
-	case s.uses > 0 || s.closing != nil:
-	case s.gen == nil:
-		e.dropStateLocked(session, s)
-	default:
-		e.scheduleIdle(session, 0, true)
-	}
-}
-
-func (e *Executor) sweepEndedGenerations(log sessionLifecycle) error {
-	if e.cfg.IdleRelease <= 0 {
-		return nil
-	}
-	e.generationsMu.Lock()
-	held := slices.Collect(maps.Keys(e.generations))
-	e.generationsMu.Unlock()
-	if len(held) == 0 {
-		return nil
-	}
-	ended, err := log.EndedFileSessions(e.ctx, held)
-	if err != nil {
-		return err
-	}
-	for _, session := range ended {
-		e.sessionEnded(session)
-	}
-	return nil
 }
