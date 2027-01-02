@@ -115,13 +115,24 @@ func ChooseGoingRoute(entry core.GoingAction, arguments goingtools.Arguments, se
 				filled = false
 				break
 			}
-			path = strings.ReplaceAll(path, "{"+placeholder+"}", url.PathEscape(value))
+			path = fillPlaceholder(path, placeholder, value)
 		}
 		if filled {
 			return route, path, true
 		}
 	}
 	return core.GoingRoute{}, "", false
+}
+
+// fillPlaceholder puts value at the placeholder of a row's pattern, escaped for the part of the
+// address that holds it: PathEscape leaves the & and the = that would end a query's value.
+func fillPlaceholder(pattern, placeholder, value string) string {
+	path, query, asks := strings.Cut(pattern, "?")
+	path = strings.ReplaceAll(path, "{"+placeholder+"}", url.PathEscape(value))
+	if !asks {
+		return path
+	}
+	return path + "?" + strings.ReplaceAll(query, "{"+placeholder+"}", url.QueryEscape(value))
 }
 
 func GoingNoRouteReason(entry core.GoingAction) string {

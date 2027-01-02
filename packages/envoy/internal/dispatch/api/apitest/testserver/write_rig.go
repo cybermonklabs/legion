@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -309,7 +310,8 @@ func (rig WriteRig) MakeCall(t *testing.T, class apitest.CredentialClass, comman
 		call.Body["actor"] = actor
 	}
 	maps.Copy(call.Body, added)
-	return rig.SendCall(t, class, call.Route.Method, call.Route.Pattern, call.Path, call.Body)
+	pattern, _, _ := strings.Cut(call.Route.Pattern, "?")
+	return rig.SendCall(t, class, call.Route.Method, pattern, call.Path, call.Body)
 }
 
 // SendCall sends body to path, which the route of pattern serves, as class.

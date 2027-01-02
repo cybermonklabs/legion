@@ -18,11 +18,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -211,9 +213,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 			owner, pattern = project, goingtools.ProjectDocuments
 			owned.Set("issue", "none")
 		}
-		record, answer, err := goingDocumentNamed(artifact, owned, func(page url.Values) (agentwire.CallAnswer, error) {
-			return get(pattern, map[string]string{"key": owner}, page)
-		})
+		record, answer, err := goingDocumentNamed(ctx, doer, goingCandidatePath(pattern, map[string]string{"key": owner}), artifact, owned)
 		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
@@ -266,16 +266,37 @@ type goingNamedDocument struct {
 	DeletedAt            *time.Time `json:"deleted_at"`
 }
 
-func goingDocumentNamed(reference string, owned url.Values, read func(url.Values) (agentwire.CallAnswer, error)) (goingNamedDocument, agentwire.CallAnswer, error) {
-	id := func(row goingNamedDocument) string { return row.ID }
+// goingDocuments reads each page of the documents at address. The next of a page is the address of the page after it.
+func goingDocuments(ctx context.Context, doer core.GoingDoer, address string, query url.Values) ([]goingNamedDocument, agentwire.CallAnswer, error) {
+	query = maps.Clone(query)
+	query.Set("limit", strconv.Itoa(routing.MaxListLimit))
+	var rows []goingNamedDocument
+	for {
+		answer, err := goingGetCandidate(ctx, doer, address, query)
+		if err != nil || answer.Status != http.StatusOK || answer.Cut {
+			return nil, answer, err
+		}
+		var page dispatchwire.List[goingNamedDocument]
+		if err := json.Unmarshal(answer.Body, &page); err != nil {
+			return nil, agentwire.CallAnswer{}, fmt.Errorf("decode the documents of %s: %w", address, err)
+		}
+		rows = append(rows, page.Items...)
+		if page.Next == nil {
+			return rows, agentwire.CallAnswer{Status: answer.Status, ContentType: answer.ContentType}, nil
+		}
+		address, query = *page.Next, nil
+	}
+}
+
+func goingDocumentNamed(ctx context.Context, doer core.GoingDoer, address, reference string, owned url.Values) (goingNamedDocument, agentwire.CallAnswer, error) {
 	named := maps.Clone(owned)
 	named.Set("slug", reference)
-	matches, answer, err := core.GoingPages(named, id, read)
+	matches, answer, err := goingDocuments(ctx, doer, address, named)
 	if at := slices.IndexFunc(matches, func(row goingNamedDocument) bool { return row.Slug == reference }); at >= 0 {
 		matches = matches[at : at+1]
 	} else if len(matches) != 0 {
 		var standing []goingNamedDocument
-		standing, answer, err = core.GoingPages(owned, id, read)
+		standing, answer, err = goingDocuments(ctx, doer, address, owned)
 		matches = slices.DeleteFunc(standing, func(row goingNamedDocument) bool { return row.Kind != "doc" || row.Name != reference })
 	}
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
@@ -365,14 +386,18 @@ func (*Server) GoingPeopleCandidates(ctx context.Context, doer core.GoingDoer, q
 
 func goingCandidatePath(pattern string, values map[string]string) string {
 	for name, value := range values {
-		pattern = strings.ReplaceAll(pattern, "{"+name+"}", url.PathEscape(value))
+		pattern = fillPlaceholder(pattern, name, value)
 	}
 	return pattern
 }
 
 func goingGetCandidate(ctx context.Context, doer core.GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
 	if encoded := query.Encode(); encoded != "" {
-		path += "?" + encoded
+		join := "?"
+		if strings.Contains(path, "?") {
+			join = "&"
+		}
+		path += join + encoded
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 	if err != nil {

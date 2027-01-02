@@ -2,6 +2,7 @@ package going
 
 import (
 	"fmt"
+	"maps"
 
 	"net/http"
 
@@ -85,14 +86,33 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 	return buildGoingCatalogueOf(toolspec.DispatchTools, routes, table)
 }
 
-func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
-	mutating := mutatingRoutes(routes)
+func servedAtV2(routes []core.ApiRoute) map[string]bool {
 	served := make(map[string]bool, len(routes))
 	for _, route := range routes {
 		if route.Version == core.ApiV2 {
 			served[route.Method+" "+route.Pattern] = true
 		}
 	}
+	return served
+}
+
+// routeCalledBy is the route of the table that row calls. A row's pattern can carry a query, which
+// names the owner that a list or an upload takes.
+func routeCalledBy(row goingtools.Route) string {
+	route, _, _ := strings.Cut(row.Method+" "+row.Pattern, "?")
+	return route
+}
+
+func toolsServedBy(routes []core.ApiRoute, table map[string][]goingtools.Route) map[string][]goingtools.Route {
+	served, held := servedAtV2(routes), maps.Clone(table)
+	maps.DeleteFunc(held, func(_ string, rows []goingtools.Route) bool {
+		return slices.ContainsFunc(rows, func(row goingtools.Route) bool { return !served[routeCalledBy(row)] })
+	})
+	return held
+}
+
+func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
+	mutating, served := mutatingRoutes(routes), servedAtV2(routes)
 	families := edgeFamilies()
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
@@ -117,10 +137,11 @@ func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute
 		}
 		for _, row := range rows {
 			name := row.Method + " " + row.Pattern
+			route := routeCalledBy(row)
 			switch {
-			case !served[name]:
+			case !served[route]:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no row of the route table", tool.Name, name))
-			case !mutating[name]:
+			case !mutating[route]:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no write of the route table", tool.Name, name))
 			}
 			for _, placeholder := range goingPlaceholders(row.Pattern) {
