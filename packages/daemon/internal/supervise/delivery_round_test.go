@@ -74,8 +74,39 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 			TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "merge", Attempt: "attempt-1"}},
 	} {
 		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false); !strings.HasPrefix(got, d.Task+"\n\n") ||
-			!strings.Contains(got, "`merged_pull_request`") {
+			!strings.Contains(got, "`Legion merge order`") {
 			t.Fatalf("the merger is sent %q for the task %q of phase %q, want the task and then its rules before a merge", got, d.Task, d.Phase)
+		}
+	}
+}
+
+// The daemon refuses a completion that names a merged pull request (MERGE_REPORT_RETIRED), so no
+// merge notice names that form. A retained merger reports nothing of a confirmed merge, because
+// Dispatch records the delivery. A bound merger reports it in the form the bound handler reads: the
+// pull request of its report with the merge commit. Control: the notices as they were before this
+// test, which named `merged_pull_request` for both mergers and no `merge_commit`, fail it.
+func TestAMergerIsToldOnlyAMergeReportThatLegionTakes(t *testing.T) {
+	t.Parallel()
+	merger := Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}
+	for _, tc := range []struct {
+		name  string
+		d     Delivery
+		bound bool
+	}{
+		{"a retained merge phase", Delivery{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging}, false},
+		{"a wake of no phase", Delivery{ID: "outbox:6", Task: "A wake of no phase."}, false},
+		{"a bound merge task", Delivery{ID: "outbox:7", Task: "Merge the assigned pull request.", Phase: phase.Merging,
+			TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "merge", Attempt: "attempt-1"}}, true},
+	} {
+		for _, comment := range []bool{false, true} {
+			got, _ := tc.d.message(merger, comment)
+			if strings.Contains(got, "merged_pull_request") {
+				t.Errorf("%s (comment %t): the merger is told of `merged_pull_request`, a form the daemon refuses: %q", tc.name, comment, got)
+			}
+			if strings.Contains(got, "`merge_commit`") != tc.bound {
+				t.Errorf("%s (comment %t): the merger is told of `merge_commit` %t, want %t: only a bound merger reports the merge: %q",
+					tc.name, comment, !tc.bound, tc.bound, got)
+			}
 		}
 	}
 }

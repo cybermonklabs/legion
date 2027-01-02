@@ -42,7 +42,7 @@ For a conversation spec (`skill://dispatch-writing-specs` says which): hold the 
 - **Earlier plans.** Read how similar issues' plans in the project went (`dispatch plans`) before choosing tasks, and say in the task's text what this plan follows or changes.
 - **Delivery.** Reduce risk and deliver value early. Staff the blocker first. Put the riskiest and most valuable work first. Limit work in progress. A task that delivers separately merges when ready. Submit approved heads together when the merge route permits it. Do not wait for an unrelated pull request.
 - **Dependencies.** For each dependency, give a fresh agent the dependency and its evidence, not your plan. Ask what can start without it. Record real blockers.
-- **Staffing.** Make one owner responsible for both sides of a contract. Choose agents for what they must know. You give acceptance yourself. For each other task, name a fresh agent or an earlier task's agent, and explain the choice in the task text. Give independent tasks different agents when they should overlap. Review correctness before quality. Give each plan-defined role its goal, limits and missing context.
+- **Staffing.** Make one owner responsible for both sides of a contract. Choose agents for what they must know. For each task other than acceptance, name a fresh agent or an earlier task's agent, and explain the choice in the task text. Give independent tasks different agents when they should overlap. Review correctness before quality. Give each plan-defined role its goal, limits and missing context.
 - **One pull request per slice that lands alone.** A dependent change stacks on its input and lands with it.
   To combine unmerged outputs that are not stacked, write a join task that names those inputs.
   The join's agent prepares its pull request.
@@ -82,7 +82,7 @@ For a conversation spec (`skill://dispatch-writing-specs` says which): hold the 
 - **A child in `todo` that does not start** waits for its `legion` label, the root's gate, its blockers or a free admission slot. Read which one in its Dispatch summary: its labels and its `Legion` line. <!-- task_by_command: yes -->
 - **Take a task of another issue.** When your team does a ready task of another issue, take it with `dispatch task take`. The task and its result stay on that issue. <!-- task_by_command: yes -->
 - **Acceptance.** Use the exact input revisions assigned to the task. Report your verdict as the end of your task's text says. <!-- task_by_command: yes -->
-- **Failing acceptance.** Name the input tasks that need repair in the report's `failed_tasks`. <!-- task_by_command: yes -->
+- **Failing acceptance.** Name the input tasks that need repair in your report, as the end of your task's text says. <!-- task_by_command: yes -->
 - **Another tree on the same code.** Agree on stacking and merge order with its architect, in a comment on its issue.
 - **Obsolete pull requests.** Close a pull request Dispatch identifies as obsolete. For a cancelled task with unmerged implementation, preserve its work under the remote archival tag Dispatch verifies. Record the cancellation's reason. A cancellation records neither a delivery nor a pass.
 

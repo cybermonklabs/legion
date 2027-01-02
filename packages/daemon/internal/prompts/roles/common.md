@@ -12,13 +12,11 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Conflicts.** Use the code, its output and `--help` over conflicting descriptions of current behavior. Say which line is wrong. The applicable Legion prompt takes precedence over a skill's workflow. Follow the repository role instructions that Legion supplies for this work.
 
-- **Estimates.** Say what remains and how to tell it is done. Give a time estimate only if the person asks or the plan needs a task's `size`. Use a whole number of minutes from 1 to 10,000 with no unit in `size`.
+- **Estimates.** Say what remains and how to tell it is done. Give a time estimate only if the person asks or the plan needs a task's `size`.
 
 - **Model refusal.** If a model refuses, retry the same request.
 
 - **Gates.** Do not make yourself the gate for others' work, and invent no blocker for it. When two rules that agents wrote together make the work impossible, change one of them, and say which and why. Send a rule that rests on a person's decision to that person, with the change you propose.
-
-- **Standing decisions.** A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed. Check the edit against what it depended on. It lapses if an edit other than a merge of main changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it covered. Otherwise it stands. A person's spec approval lapses only when the requirement wording changes. Keep the records and decisions required at the new version or head. Record optional improvements without editing the work a decision covers.
 
 ### Workflow
 

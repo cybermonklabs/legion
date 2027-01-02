@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge notice that Legion gives a merger in a tool session no longer tells it to report a
+  confirmed merge with the `merged_pull_request` form of `handoff_complete`, which the daemon
+  refuses. A merger whose task has no task report identity now reports nothing of the merge, because
+  Dispatch records the delivery. A bound merger reports the pull request's merged head with its
+  repository, number and `merge_commit`, as the tool's description says.
+time: 2027-01-02T11:01:31Z
+custom:
+    Issue: INFRA-6331

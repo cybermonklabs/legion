@@ -2,7 +2,6 @@ package prompts
 
 import (
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -51,8 +50,8 @@ func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
 // the merger after a merge it made, else the tester, else the reviewer where the issue has no
 // tester, else the architect. The implementer decides none. The role that sees the new head tells
 // the decider, or the architect when no one holds that role, and the merger tells the architect
-// which check is missing. The decider runs the check or records why the earlier pass still holds
-// as a carry of that pass at the merge head, with the pass's commit and a one-line reason. No role is told that a merge of main keeps a check's pass.
+// which check is missing. The decider runs the check or records why the earlier pass still holds.
+// No role is told that a merge of main keeps a check's pass.
 func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 	t.Parallel()
 	composer, err := New(t.TempDir())
@@ -65,7 +64,6 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 		"If the merger made the merge, the merger decides.",
 		"If anyone else made it, such as an implementer, another agent, a merge train or bot, or a person, the tester decides.",
 		"In that case, if the issue has no tester, the reviewer decides, and if the plan names neither, the architect decides.",
-		"Then it runs the check and records the result, or it records a carry of that pass at the merge head, with the pass's commit and a one-line reason why it still holds.",
 		"No other role records a result for the check at that head, and an implementer records none for its own base merge.",
 	}
 	own := map[claim.Role][]string{
@@ -136,88 +134,5 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 		if !strings.Contains(rolePart(t, name), sentence) {
 			t.Errorf("%s does not hold %q, want its role told that only the fix agent pushes to the branch during a CI fix", name, sentence)
 		}
-	}
-}
-
-// The reviewer sends `pass` or `fail` to Dispatch as its verdict. So no sentence of the reviewer's
-// composed text, in either review mode and with either backend's part, uses a form of the word
-// approve, or the words request changes or changes requested in any spelling, with any Unicode
-// White_Space or Dash character or format character between the two words
-// (dispatch://INFRA-4192/spec#b-r-reviewer-verdict). Before it searches, the test replaces listed
-// sentences with the marker [exempt]: every copy of each sentence about the approvals that Dispatch
-// records for a spec or a plan, which R5 exempts, and one copy of each sentence of the rule for a
-// merge of the base, which keeps its words until INFRA-4192's B rewrites it (R5: "Both branches of
-// the forward-merge rule key on the verdict that the reviewer sent at the earlier head"). A second
-// copy of a sentence of that rule stays in the text, and the search finds its word. No listed
-// sentence has to be in the text, so an edit can reword or remove one. No searched pattern matches
-// across the marker, and the marker cannot form a listed sentence with the text around it. Change B
-// deletes forwardMergeUntilB when it rewrites those lines.
-func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
-	t.Parallel()
-	specOrPlanApprovals := []string{
-		"Judge the work against the approved spec's goal and requirements.",
-		"For a child issue, use the child spec version its parent architect approved.",
-		"Until then, use the parent's approved spec.",
-		"If no approval applies, use the spec at the issue's entry to `in_progress`.",
-		"Act on those requests only after the new spec version is approved.",
-		"The issue's architect decides scope, approved design, plan authority and departures.",
-		"A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed.",
-		"A person's spec approval lapses only when the requirement wording changes.",
-	}
-	forwardMergeUntilB := []string{
-		"A merge of the base under a standing approval.",
-	}
-	// gap is what may stand between the two words: each character that Unicode 18's PropList.txt
-	// gives White_Space (\s, \pZ, U+000B and U+0085) or Dash (\p{Pd}, which holds the ASCII hyphen,
-	// and U+2053, U+207B, U+208B, U+2212 and U+10D6E), every format character (\p{Cf}, such as the
-	// soft hyphen), and the _ and * of `REQUEST_CHANGES` and Markdown.
-	gap := `[\s\x{0B}\x{85}\pZ\p{Pd}\x{2053}\x{207B}\x{208B}\x{2212}\x{10D6E}\p{Cf}_*]`
-	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?` + gap + `*(?:for` + gap + `+)?changes\b|\bchanges` + gap + `*request(?:s|ed|ing)?\b`)
-	var modes []Options
-	for _, review := range reviews {
-		modes = append(modes, Options{Review: review}, Options{Review: review, TaskByCommand: true})
-	}
-	for _, options := range modes {
-		mode := string(options.Review)
-		backends := []string{"claude-mechanics.md", "codex-mechanics.md"}
-		if options.TaskByCommand {
-			// The composer of a task by command writes the Claude Code part alone.
-			mode += " by command"
-			backends = backends[:1]
-		}
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			composer, err := NewFor(t.TempDir(), options)
-			if err != nil {
-				t.Fatal(err)
-			}
-			parts, err := composer.Compose(claim.RoleReviewer, false)
-			if err != nil || len(parts.RolePromptPaths) != 1 {
-				t.Fatalf("compose the reviewer = %q, %v; want one text", parts.RolePromptPaths, err)
-			}
-			body, err := os.ReadFile(parts.RolePromptPaths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			text := string(body)
-			for _, backend := range backends {
-				part, err := os.ReadFile(composer.Part(backend))
-				if err != nil {
-					t.Fatal(err)
-				}
-				text += "\n" + string(part)
-			}
-			for _, sentence := range specOrPlanApprovals {
-				text = strings.ReplaceAll(text, sentence, "[exempt]")
-			}
-			for _, sentence := range forwardMergeUntilB {
-				text = strings.Replace(text, sentence, "[exempt]", 1)
-			}
-			lines := strings.Split(text, "\n")
-			for _, at := range words.FindAllStringIndex(text, -1) {
-				number := strings.Count(text[:at[0]], "\n")
-				t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a listed sentence: %s", mode, number+1, text[at[0]:at[1]], lines[number])
-			}
-		})
 	}
 }

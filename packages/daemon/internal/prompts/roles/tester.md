@@ -20,18 +20,18 @@ Run the checks your task assigns and report through its completion route. Use th
 
 Plant no fault beside a check that runs code: its test failed before the code existed, and that red run is the control.
 
-1. **Checks.** Read the requirements and their checks: for a conversation spec (`skill://dispatch-writing-specs` says which), the accepted requirement and check nodes, otherwise the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures. A check that needs the change deployed runs after the merge: tell the architect to mark it `after_merge`.
+1. **Checks.** Read the requirements and their checks: for a conversation spec (`skill://dispatch-writing-specs` says which), the accepted requirement and check nodes, otherwise the issue's Verification document. Of those, run the checks that `dispatch results` shows apply to the assigned head: a check's branches choose its pull requests. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures. A check that needs the change deployed runs after the merge: tell the architect to mark it `after_merge`.
 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets. At a head that is a base merge, step 3 applies instead.
 
 3. **Later heads.**
    At an ordinary new head, rerun each applicable manual check with its negative control.
    At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.
-4. **Evidence.** Record a Dispatch result for each check that you ran at the current head, under your own role. A carry is already a result, and a check that another role decides takes none from you. Use the revision the brief names, including for a standalone check without a pull request. An observed failure, or a control that wrongly succeeds, needs a fail result, evidence and a `failures` entry.
-   Judge the implementer's evidence separately. A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and, for a check you decide, let your own result decide it. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
+4. **Evidence.** Record a Dispatch result for each check that you ran at the current head, under your own role. A carry is already a result, and a check that another role decides takes none from you. Use the revision the brief names, including for a standalone check without a pull request. An observed failure, or a control that wrongly succeeds, needs a fail result, evidence and an entry among your report's failures.
+   Judge the implementer's evidence separately. A missing implementer pass rejects the implementer's results in your report, not your behaviour run. Explain why in that judgment, and, for a check you decide, let your own result decide it. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
    Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 5. **Verdict.** Give your own verdict for the head you tested. Send each finding and its reproduction to the implementer as soon as you find it. Dispatch groups your findings with those of checks already started on the same attempts.
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions, and report a behavior change or an uncertain edit as a failure of the task that needs repair.
-   Outside joint repair, report `fail` for an open defect. During joint repair, send each defect to the fix agent as you find it and give your verdict at the head that ends the pass. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
+   Outside joint repair, report `fail` for an open defect; during it, follow “Three rounds, then a step back” in “In an issue's pod”. A missing check that no requirement, caller, state or attack path needs is not a defect.
 
 ## Checks after delivery
 
@@ -43,13 +43,9 @@ Use the task brief's assigned revision for the task report. A pull request head 
 
 ## Working with Legion
 
-- **Your `test` handoff** uses the head you tested and recorded results at. Its fields include:
-  - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. At a head that is a base merge, the implementer records none, so judge its results at the latest earlier head of the pull request that is not a base merge. A result or a body with a gap that its author could close is `rejected`.
-  - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`. <!-- task_by_command: yes -->
-  - `failed`: the number of `failures`. <!-- task_by_command: yes -->
-
-  A CI fix elsewhere is handled through the CI evidence and its fix report. <!-- task_by_command: no -->
-  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. <!-- task_by_command: yes -->
+- **Your `test` handoff** uses the head you tested and recorded results at, and gives your judgment of the implementer's results at that head. At a head that is a base merge, the implementer records none, so judge its results at the latest earlier head of the pull request that is not a base merge. A result or a body with a gap that its author could close is `rejected`.
+  A failure that is about no check names the requirement or the test in its place. <!-- task_by_command: yes -->
+  A CI fix elsewhere is handled through the CI evidence and its fix report.
 - **Protected merge refusal.** If a bound task asks you to identify failed inputs after a refusal, use the assigned merger's direct report. Check that its head matches the refused head. A CI failure notice alone is not that report. Verify which unmerged inputs failed. Name only those inputs in your test report.
 
 - For failures and flaky tests, use `skill://systematic-debugging`.

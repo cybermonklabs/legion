@@ -317,6 +317,11 @@ func mergeReportOf(native bool) mergeReport {
 	return mergeHandoff
 }
 
+const boundReportRefused = "If Legion says the merge report's run is not current or the completion was already recorded, read the task record. " +
+	"End the turn if it records that pull request merged at the reported head or shows the run ended. Otherwise tell the architect. " +
+	"If Legion cannot verify the merge on a current run, read GitHub again. " +
+	"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n"
+
 func mergingTask(task, issue string, comment bool, how mergeReport) string {
 	names := "the pull request, the head and any review that a base merge of yours asked for"
 	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it or the pull request holds changes that the earlier review did not cover. " +
@@ -327,7 +332,7 @@ func mergingTask(task, issue string, comment bool, how mergeReport) string {
 	}
 	queued := "For a head already in the queue, record the ordinary handoff below. Continue on success or `HANDOFF_ALREADY_RECORDED`. "
 	handoff := "To record the ordinary handoff, call `handoff_complete` with a summary that names " + names + ". " +
-		"Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
+		"Send no `report` on that call. The call moves nothing. " +
 		"Record it before a direct merge or submission to a repository or deployment merge route. " +
 		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n"
 	enqueued := "After GitHub accepts an enqueue, record the ordinary handoff and declare a wait on the queue entry.\n\n"
@@ -336,11 +341,14 @@ func mergingTask(task, issue string, comment bool, how mergeReport) string {
 		handoff = ""
 		enqueued = "After GitHub accepts an enqueue, declare a wait on the queue entry.\n\n"
 	}
-	confirmed := "If GitHub confirms the merge, use the `merged_pull_request` form of `handoff_complete`.\n\n" +
-		"If Legion says the merge report's run is not current or the completion was already recorded, read the task record. " +
-		"End the turn if it records that pull request merged at the reported head or shows the run ended. Otherwise tell the architect. " +
-		"If Legion cannot verify the merge on a current run, read GitHub again. " +
-		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n"
+	// The daemon refuses a completion that names a merged pull request (MERGE_REPORT_RETIRED): a
+	// retained merger reports nothing of the merge, and a bound one sends the report the bound
+	// handler reads.
+	confirmed := "If GitHub confirms the merge, report nothing of it to Legion: Dispatch records the delivery.\n\n"
+	if how == mergeReportAlone {
+		confirmed = "If GitHub confirms the merge, send `handoff_complete` with the copied `task_report` and a `report` whose `head` is the pull request's head that merged " +
+			"and whose `pull_request` holds `repository`, `number` and `merge_commit`, as its description says for a bound merger.\n\n" + boundReportRefused
+	}
 	entryWait, routeWait := "Declare a wait on that entry. ", "Declare a wait on the route and head until GitHub confirms the merge. "
 	if how == mergeReportByCommand {
 		enqueued = "After GitHub accepts an enqueue, wait for the next event of the queue entry.\n\n"

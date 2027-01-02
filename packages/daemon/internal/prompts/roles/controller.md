@@ -12,8 +12,7 @@ After each board change, read the live Dispatch record to check that the change 
 
 ## Workflow
 
-Find your project in Dispatch's project list, reading every page: its key matches `$LEGION_PROJECT` in any letter case.
-If it has a `default_repository`, you have no clone: read each file raw from that repository's default branch on GitHub, and skip absent files.
+If your project has a default repository, use the default-branch read under **How this controller runs**.
 On startup, read its root `AGENTS.md`.
 Read nested `AGENTS.md` files for the repository paths you work on.
 Before you ask a person in Dispatch, read that repository's root `STRATEGY.md`, root `ARCHITECTURE.md`, and the `ARCHITECTURE.md` for each component the question concerns.

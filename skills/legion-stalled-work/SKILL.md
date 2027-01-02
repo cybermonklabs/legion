@@ -41,7 +41,7 @@ The advice sets no limit, count or gate.
 | Changes in progress conflict with each other. | Compare files changed by open pull requests before starting more work in parallel. Resolve or separate the conflicting edits first. Then sequence the work that still touches the same files. |
 | No one owns a pull request through merge. | Assign an owner to get it merged. |
 | Workers wait for the daemon to relay answers. | Have them talk directly on Envoy and resolve the open questions against the same commit. |
-| A finding comes back after its repair. | Find why the repair failed. Change the approach that failed before starting another round. |
+| A finding comes back after its repair. | Find why the repair failed. After the first or second return, change the approach that failed before starting another round. After the third return, take the finding into the joint repair below. |
 | The same blocker is reported again. | Ask what changed since the last report and what evidence shows the blocker is real. Diagnose it and assign its repair before starting work outside the path to the goal. |
 | A blocker on the path to the goal has no one fixing it, including a stuck P0 in that position. | Diagnose it and assign its repair before starting work outside the path to the goal. Ask the person only for a decision or access the team cannot provide. |
 | An issue's local team needs to stop. | To park a root, ask the project's controller or a person to move it to `backlog` in Dispatch. A proven managing architect can park an active child in `backlog`. A move to `backlog` preserves the plan's tasks. |
@@ -53,11 +53,10 @@ The advice sets no limit, count or gate.
 
 ## A pull request at its third round
 
-Count each round that ends with a changed result or a `fail` as one return: a test failure, a reviewer's `fail`, or a CI fix that commits a change. A CI fix that commits no change and whose checks all pass is no return.
-Use the recorded return count.
-
-After the third return, no fourth round starts: the agents plan the next fix together, and each later return goes to that joint repair. Legion sets no limit on joint repair passes.
-The planner, tester and reviewer write one repair plan together on Envoy, with the architect in the planner's place when the plan has no planner step.
-The implementer, tester and reviewer then carry it out together in one pass, and fix each defect found in the pass inside it.
-The pass ends when one commit has the tester's `pass`, the reviewer's `pass` and passing required checks, as “Three rounds, then a step back” in the pod prompt says.
-When diagnosing that third round, use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.
+1. **Count the returns.** Count each round that ends with a changed result or a `fail` as one return: a test failure, a reviewer's `fail`, or a CI fix that commits a change. A CI fix that commits no change and whose checks all pass is no return.
+   Use the recorded return count.
+2. **Start no fourth round.** After the third return, the agents plan the next fix together, and each later return goes to that joint repair. Legion sets no limit on joint repair passes.
+3. **Plan the repair.** The planner, tester and reviewer write one repair plan together on Envoy, with the architect in the planner's place when the plan has no planner step.
+4. **Repair in one pass.** The implementer, tester and reviewer carry it out together in one pass. The tester and reviewer send each defect to the implementer as they find it, and it is fixed inside the pass.
+   The pass ends when one commit has the tester's `pass`, the reviewer's `pass` and passing required checks, as “Three rounds, then a step back” in the pod prompt says.
+5. **Diagnose the third round.** Use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.

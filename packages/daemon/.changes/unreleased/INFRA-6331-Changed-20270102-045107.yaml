@@ -1,9 +1,18 @@
 kind: Changed
 body: |-
-  The role texts carry no command syntax or flags: each command's help holds them.
-  The engineering rules on CI restarts and on CI reads for subagents are in the pod part only, so the controller no longer gets them.
-  The controller's project lookup moves from the shared part to the controller part, so a controller whose text a deployment replaces gets it only from that text.
-  Each rule is stated once. A sentence that a tool description or a refusal already gives the role in its task mode leaves the role text, and so does a paragraph past its role's size target with no case.
+  The role texts say when to act, why, and what evidence to keep. Most command forms and flags move
+  out of them to each command's help, the tool descriptions and the task briefs. Some named forms
+  stay: those in the controller's own part, which an open pull request changes; the
+  `"$(which legion)"` form, because on Oh My Pi the word `legion` in a shell calls the tool; the
+  `task(agent="<name>")` form, which the daemon's boot check reads; and deployment facts that the
+  deployment instructions do not carry yet, such as the transcript store's address and token
+  variables and the GitHub App token and wait files.
+
+  The rules on CI restarts, on CI reads for subagents and on standing decisions move from the
+  shared part to the pod part, so the controller no longer gets them. The controller's project
+  lookup moves from the shared part into both controller launch parts, so a controller whose text a
+  deployment replaces keeps it. Sentences that a role's tool description, task brief or refusal
+  gives it in its task mode leave the role text.
 time: 2027-01-02T04:51:07Z
 custom:
     Issue: INFRA-6331
