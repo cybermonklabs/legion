@@ -1020,9 +1020,8 @@ export function createRemovals(
     if (ended.length === 0 || now() - askedAt < ASK_AFTER_MS) return;
     const names = ended.map(({ topic }) => topic).join(", ");
     const text =
-      `A person asked to end this session's subscription to ${names}, and the session no longer ` +
-      "follows it. This comes from Dispatch's list of requests, since the message about it is no " +
-      "longer kept.";
+      `A person asked to end this session's subscription to ${names}. That subscription has ended. ` +
+      "This comes from Dispatch's list of requests, since the message about it is no longer kept.";
     inBackground(host.tell(text, `ended.${eventId}`));
   };
 

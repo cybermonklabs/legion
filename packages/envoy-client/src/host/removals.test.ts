@@ -52,9 +52,9 @@ const REQUESTED_AT = "2026-12-30T12:00:00Z";
 const ASKED = Date.parse(REQUESTED_AT);
 const MINUTE_MS = 60_000;
 const OTHER_TEAM_TOPIC = "notifications.dispatch.issue.CORE-9.>";
-const ENDED =
-  `A person asked to end this session's subscription to ${TOPIC}, and the session no longer ` +
-  "follows it. This comes from Dispatch's list of requests, since the message about it is no longer " +
+const endedByList = (...topics: readonly string[]) =>
+  `A person asked to end this session's subscription to ${topics.join(", ")}. That subscription ` +
+  "has ended. This comes from Dispatch's list of requests, since the message about it is no longer " +
   "kept.";
 
 const row = (event_id: string, topics: readonly string[] = [TOPIC]): UnsubscribeRequest => ({
@@ -1027,9 +1027,13 @@ describe("the question for open requests", () => {
     [
       "73 hours ago, so its message is gone, names",
       REQUESTED_AT,
-      [`tell ended.dispatch-7 ${ENDED}`],
+      [`tell ended.dispatch-7 ${endedByList(TOPIC)}`],
     ],
-    ["at no known time, names", "0001-01-01T00:00:00Z", [`tell ended.dispatch-7 ${ENDED}`]],
+    [
+      "at no known time, names",
+      "0001-01-01T00:00:00Z",
+      [`tell ended.dispatch-7 ${endedByList(TOPIC)}`],
+    ],
     ["an hour ago, so its message still comes, leaves", "2027-01-02T12:00:00Z", []],
   ] as const)(
     "that finds a request made %s to the agent the topic that it ended, once",
@@ -1051,6 +1055,18 @@ describe("the question for open requests", () => {
       expect(told(f.steps)).toEqual([...words]);
     }
   );
+
+  test("that finds an old request names each topic that it ended in one line to the agent", async () => {
+    const f = removalHost();
+    const topics = [TOPIC, OTHER_TEAM_TOPIC];
+    for (const topic of topics) f.follow(topic, ASKED - MINUTE_MS);
+    f.clock.now = ASKED + 73 * HOUR_MS;
+    f.answers.open = async () => [row(REQUEST.eventId, topics)];
+    createRemovals(f.host).ask();
+    await settled();
+    expect(f.followed).toEqual(new Set());
+    expect(told(f.steps)).toEqual([`tell ended.dispatch-7 ${endedByList(...topics)}`]);
+  });
 
   test("that finds an old request tells the agent nothing where the topic was followed after it, or was not followed", async () => {
     const f = removalHost();
