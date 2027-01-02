@@ -48,7 +48,7 @@ func (g *generation) markCollected() bool {
 
 func waitExited(pid int) (bool, error) {
 	var info unix.Siginfo
-	if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT, nil); err != nil {
+	if err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOHANG, nil); err != nil {
 		return false, fmt.Errorf("ask whether the reaper %d exited: %w", pid, err)
 	}
 	return info.Signo != 0, nil
