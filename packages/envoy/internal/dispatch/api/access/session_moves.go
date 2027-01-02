@@ -84,7 +84,7 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	var input sessionMoveReserveInput
 	if _, err := core.ReadJSONBodyAllowingNUL(r, &input, core.MaxJSONRequestBytes, core.ErrJSONTooLarge); err != nil {
 		var refusal *apicode.Refused
-		if errors.As(err, &refusal) && (refusal.Code == apicode.JSONContentType || refusal.Code == apicode.RequestTooLarge) {
+		if errors.As(err, &refusal) && refusal.Code != apicode.InvalidJSON {
 			s.WriteHandlerError(w, r, refusal)
 		} else {
 			core.WriteError(w, r, apicode.InvalidJSON, "invalid session move reservation body")

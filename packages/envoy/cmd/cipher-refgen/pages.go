@@ -59,52 +59,51 @@ func writeRefusals(w io.Writer, a *api) error {
 	for _, class := range a.classes {
 		auth[class.Wrapper] = class.Refusals
 	}
-	type body struct{ code, typ string }
-	bodyTypes := map[body]struct{}{}
 	routes := make(map[string][]string, len(a.routes))
+	bodies := map[string]map[string][]string{}
 	for i, r := range a.routes {
 		codes := map[string]struct{}{}
+		fieldsByCode := map[string]map[string]struct{}{}
 		for _, outcomes := range [2][]outcome{auth[r.Wrapper], a.outcomes[i]} {
 			for _, o := range outcomes {
 				if o.Code == "" {
 					continue
 				}
 				codes[strconv.Itoa(o.Status)+" "+o.Code] = struct{}{}
-				if o.RespType != "" {
-					bodyTypes[body{o.Code, o.RespType}] = struct{}{}
+				if o.RespType == "" {
+					continue
+				}
+				ref, err := a.g.localStruct(o.RespType)
+				if err != nil {
+					return err
+				}
+				fields, err := a.g.fields(ref)
+				if err != nil {
+					return err
+				}
+				if fieldsByCode[o.Code] == nil {
+					fieldsByCode[o.Code] = make(map[string]struct{}, len(fields))
+				}
+				for _, field := range fields {
+					fieldsByCode[o.Code][field.Name] = struct{}{}
 				}
 			}
 		}
-		routes[r.Method+" "+r.Pattern] = sortedKeys(codes)
-	}
-	fieldsByCode := map[string]map[string]struct{}{}
-	for body := range bodyTypes {
-		ref, err := a.g.localStruct(body.typ)
-		if err != nil {
-			return err
+		name := r.Method + " " + r.Pattern
+		routes[name] = sortedKeys(codes)
+		if len(fieldsByCode) == 0 {
+			continue
 		}
-		fields, err := a.g.fields(ref)
-		if err != nil {
-			return err
+		bodies[name] = make(map[string][]string, len(fieldsByCode))
+		for code, fields := range fieldsByCode {
+			bodies[name][code] = sortedKeys(fields)
 		}
-		names := fieldsByCode[body.code]
-		if names == nil {
-			names = make(map[string]struct{}, len(fields))
-			fieldsByCode[body.code] = names
-		}
-		for _, field := range fields {
-			names[field.Name] = struct{}{}
-		}
-	}
-	bodies := make(map[string][]string, len(fieldsByCode))
-	for code, fields := range fieldsByCode {
-		bodies[code] = sortedKeys(fields)
 	}
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(struct {
-		Routes map[string][]string `json:"routes"`
-		Bodies map[string][]string `json:"bodies"`
+		Routes map[string][]string            `json:"routes"`
+		Bodies map[string]map[string][]string `json:"bodies"`
 	}{Routes: routes, Bodies: bodies})
 }
 

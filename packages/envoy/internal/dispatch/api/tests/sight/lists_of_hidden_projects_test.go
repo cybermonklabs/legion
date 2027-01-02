@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -143,7 +144,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 	const reachesAPrivateAgent, reachedPerson = "A remark of the open project for an agent.", "reached-through-an-agent"
 	var ownRemark string
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		for _, of := range []apitest.ProjectFixture{f.Seen, f.Hidden} {
 			seedArchitectureSource(t, rig.Database, of.Key)
 			testserver.SeededID(t, rig, "comment", "/api/v1/artifacts/"+of.Document+"/comments", map[string]any{"body": "A remark on " + of.Key + "'s document."})
@@ -311,7 +312,7 @@ func TestAQuestionAskedOutsideAnyProjectIsHeldToWhoAskedIt(t *testing.T) {
 	t.Parallel()
 	const person = apitest.BrokerTestPerson
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, nil)
+	f := routedrives.SightFixtureOn(t, rig, nil)
 	personal := func(name string, projects ...string) string {
 		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "projects": projects}, person)
 		apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)
@@ -406,7 +407,7 @@ func TestASpecSourceHidesItsWriterFromACallerWhoDoesNotSeeThatAgentsProject(t *t
 	options := testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/seen"))
 	options.TestHooks = true
 	rig := testserver.NewBrokerTokenRigOn(t, options)
-	f := testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
 		apitest.SeedExec(t, rig.Database, "SEEN's spec source, which HIDDEN's agent named", `
 			insert into spec_sources (project_key, repo, branch, enabled, created_by) values ($1, 'acme/seen', 'main', true, $2)`,
 			apitest.SightSeen, hiddenAgent)
@@ -455,7 +456,7 @@ func TestASpecSourceHidesItsWriterFromACallerWhoDoesNotSeeThatAgentsProject(t *t
 func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		plantWord(t, rig.Database, apitest.SightControl, "seen-in-a-document", "", "", f.Seen.Document)
 		plantWord(t, rig.Database, apitest.SightControl, "seen-in-a-question", apitest.SightSeen, f.Seen.Ask, "")
 		plantWord(t, rig.Database, apitest.SightControl, "document-with-its-project", apitest.SightHidden, "", f.Hidden.Document)
@@ -511,7 +512,7 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "a session of the person whose page is read", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('session', 'ses-of-the-person', 'alias_of', 'person', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0)`, apitest.BrokerTestPerson)
@@ -577,7 +578,7 @@ func TestAPersonWhoWroteOnlyInAHiddenProjectAnswersAsNobody(t *testing.T) {
 	writers := []string{remarks, reasons, unplaced, asks}
 	hidden := append([]string{hears}, writers...)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		apitest.RequireTaken(t, "a remark on HIDDEN", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 			"/api/v1/issues/"+f.Hidden.Issue+"/comments", map[string]any{"body": remark}, remarks), http.StatusCreated)
 		apitest.SeedExec(t, rig.Database, "a person who never wrote", `insert into people (email) values ($1) on conflict do nothing`, idle)

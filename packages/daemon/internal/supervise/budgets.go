@@ -498,30 +498,30 @@ func (m *Machine) CheckTaskRetry(ctx context.Context, r TaskRetry) error {
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	return m.taskRetryRefusal(ctx, r, false)
+	_, err := m.taskRetryRefusal(ctx, r, false)
+	return err
 }
 
-func (m *Machine) taskRetryRefusal(ctx context.Context, r TaskRetry, pass bool) error {
+func (m *Machine) taskRetryRefusal(ctx context.Context, r TaskRetry, pass bool) (epoch uint64, err error) {
 	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
 		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped || !m.holdsRetriedTask(r) {
-		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
+		return 0, &RefusedError{State: m.claim.State, Request: "retry the task launch",
 			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
 	if err := judgeStanding(ctx, m.claim.Token, pass); err != nil {
-		return err
+		return 0, err
 	}
 	if !r.Fresh {
-		return nil
+		return 0, nil
 	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
-		return &RefusedError{State: m.claim.State, Request: "retry in a new session",
+		return 0, &RefusedError{State: m.claim.State, Request: "retry in a new session",
 			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
 	if _, err := forgottenBy(r.By); err != nil {
-		return err
+		return 0, err
 	}
-	_, err := m.mayForget(ctx, "retry in a new session")
-	return err
+	return m.mayForget(ctx, "retry in a new session")
 }
 
 func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
@@ -531,16 +531,13 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if err := m.taskRetryRefusal(ctx, r, true); err != nil {
+	epoch, err := m.taskRetryRefusal(ctx, r, true)
+	if err != nil {
 		return err
 	}
-	why := ""
-	if r.Fresh {
-		forgot, err := forgottenBy(r.By)
-		if err != nil {
-			return err
-		}
-		why = forgot
+	left, err := m.leaveForTaskRetry(ctx, r, epoch)
+	if err != nil {
+		return err
 	}
 	if r.Launch != nil {
 		m.log.Info("supervise: a retry a person or the controller asked starts a claim holding its task launch past the stop that ended it",
@@ -551,7 +548,7 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 			"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
 	}
 	if err := m.startPastStop(ctx, r.StartRow); err != nil {
-		return err
+		return afterTheForget(err, left)
 	}
 	if len(m.claim.LaunchFailureTimes) > 0 {
 		m.clearLaunchFailures()
@@ -566,14 +563,53 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		m.claim.LeakCheckCause = ""
 	}
 	if r.Fresh {
-		if m.claim.Session != "" {
-			m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before its task's next launch starts it",
-				"by", string(r.By), "session", m.claim.Session, "state", m.claim.State)
-			m.forgetSession(why)
-		}
 		m.claim.authorizeFreshCodexLaunch()
 	}
-	return m.persist(ctx)
+	return afterTheForget(m.persist(ctx), left)
+}
+
+func (m *Machine) leaveForTaskRetry(ctx context.Context, r TaskRetry, epoch uint64) (left string, err error) {
+	request, run := "retry the task launch", m.claim.SessionRun
+	if r.Fresh && m.claim.Session != "" {
+		request = "retry in a new session"
+		why, err := forgottenBy(r.By)
+		if err != nil {
+			return "", err
+		}
+		if m.leaving == nil {
+			m.leaving = &leavingSession{abandoned: m.abandonedSession(why),
+				line:  "supervise: a retry in a new session leaves the claim's recorded session behind before its task's next launch starts it",
+				attrs: []any{"by", string(r.By), "session", m.claim.Session, "state", m.claim.State}}
+		}
+		m.leaving.epoch = epoch
+		m.claim.authorizeFreshCodexLaunch()
+	}
+	if m.leaving == nil {
+		return "", nil
+	}
+	left = m.leaving.abandoned.Session
+	if err := m.persist(ctx); err != nil {
+		if writeFailureOf(err) != WriteOwed {
+			m.leaving, m.claim.SessionRun = nil, run
+		}
+		return "", m.clearRefused(request, err)
+	}
+	return left, nil
+}
+
+func afterTheForget(err error, left string) error {
+	if err == nil || left == "" {
+		return err
+	}
+	var refused *RefusedError
+	if errors.As(err, &refused) && refused.Err != nil {
+		err = refused.Err
+	}
+	err = fmt.Errorf("%w; the claim had already left its recorded session %s behind, so its next start is in a new session", err, left)
+	if refused == nil {
+		return err
+	}
+	return &RefusedError{State: refused.State, Request: refused.Request, Err: err}
 }
 
 func (m *Machine) startPastStop(ctx context.Context, startRow func(context.Context, claim.Token, int64) (int64, error)) error {

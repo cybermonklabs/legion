@@ -90,6 +90,8 @@ export const NO_FILTER_VALUE = "none";
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
 
+export type InboxRowType = Exclude<InboxThreadType, "message">;
+
 export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply", "check-in"] as const;
 export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
 
@@ -103,6 +105,7 @@ export function inboxFilterType(type: string): string {
 export const INBOX_FILTER_VOCABULARY: Readonly<
   Record<InboxFilterField, readonly string[] | undefined>
 > = {
+  label: undefined,
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
   type: INBOX_TYPE_VALUES,

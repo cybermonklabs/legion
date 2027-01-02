@@ -297,6 +297,7 @@ func introspector(route string) func(context.Context, string) (oauthwire.Introsp
 			return oauthwire.Introspection{}, err
 		}
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Authorization", "Bearer calloutd")
 		response, err := client.Do(request)
 		if err != nil {
 			return oauthwire.Introspection{}, err

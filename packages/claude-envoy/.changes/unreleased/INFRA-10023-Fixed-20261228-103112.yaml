@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  When the Envoy server reports that it no longer holds some of this session's messages,
+  a status row appears in the transcript with an event id scoped to the stream and floor.
+  The status row does not start a model turn. If the write fails during startup, the status
+  is deferred and written when the next turn begins. The event id deduplicates same-floor
+  warnings on the same stream while allowing a raised floor or a recreated stream to write
+  a fresh row. The pending state between the warning and the next turn-start survives a
+  restart so the warning is retold if the process stops before the turn begins. A stream
+  switch, relay close or session handoff invalidates any pending deferred write. A new gap
+  status on the same stream supersedes a stale deferred. A late rejection from a previous
+  stream cannot reinstate a deferred that was already invalidated. When a deferred write
+  succeeds at the start of an enqueue, the display is acknowledged through the same
+  turn-start path as the initial write, using the gap identity captured when the warning
+  was first told. A late success after a stream switch or generation change cannot retire
+  a newer warning because both the generation guard in the delivery queue and the
+  epoch-and-relay check in the acknowledgement callback reject stale displays.
+time: 2026-12-28T10:31:15Z
+custom:
+    Issue: INFRA-10023

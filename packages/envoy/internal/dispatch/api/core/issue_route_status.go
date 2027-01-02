@@ -719,7 +719,7 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	held := r.state(claim.Actor.ID)
 	judged := JudgeClaim(held, r.LastSeen(claim.Actor.ID), now)
 	if r.hides(claim.Actor.ID) {
-		if !judged.Takeable && !r.onlyNamed(claim.Actor.ID) {
+		if !judged.Takeable {
 			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 		}
 		return model.IssueClaimLiveness{HolderState: new(envoy.StateGone), TakeableAt: new(now.UTC())}

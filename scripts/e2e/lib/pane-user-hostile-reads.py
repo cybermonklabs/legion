@@ -301,7 +301,7 @@ def planted(args):
 
 
 def probe_op(args):
-    print(json.loads(args[0])["argv"][3])
+    print(json.loads(args[0])["argv"][2])
     return 0
 
 

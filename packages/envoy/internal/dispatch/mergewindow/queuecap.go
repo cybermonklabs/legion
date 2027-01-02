@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -27,7 +27,7 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 
 // CheckQueueCaps refuses the caps' setting, raw, where ParseQueueCaps refuses it whatever the
 // window's repository list: an entry that is not owner/name=<cap>, a cap that is not a whole
-// number of at least 1, an entry whose repository is not a GitHub owner/name (conflicts.CheckRepo,
+// number of at least 1, an entry whose repository is not a GitHub owner/name (dispatchsettings.CheckRepo,
 // which every repository of the list passes), or a repository named twice. It holds no entry to a
 // repository list, for a caller whose list was itself refused.
 func CheckQueueCaps(raw string) error {
@@ -51,7 +51,7 @@ func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) 
 		switch {
 		case !read || limit < 1:
 			return nil, fmt.Errorf("entry %q: the cap must be a whole number of at least 1", entry)
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && dispatchsettings.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)

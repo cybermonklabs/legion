@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -19,7 +19,7 @@ import (
 // names has a package of its own.
 
 func QueueNodeStateChangedForTest(v *server, ctx context.Context, tx pgx.Tx, writer model.Actor, issue, kind, id, previous string) ([]model.Event, error) {
-	return apiissues.QueueNodeStateChangedForTest(&apiissues.Server{Server: v.Server}, ctx, tx, writer, issue, kind, id, previous)
+	return nodes.QueueNodeStateChangedForTest(v.Server, ctx, tx, writer, issue, kind, id, previous)
 }
 
 var ServerActingReaderForTest = (*server).ActingReader

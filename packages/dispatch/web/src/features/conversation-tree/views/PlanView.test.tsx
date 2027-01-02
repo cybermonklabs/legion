@@ -1,8 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import type { IssueSteps, StepRecord } from "@legion/contracts";
 import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import type { IssueSteps, StepRecord } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { type StepTaskRows, stepTaskRows } from "../../steps/steps-model";

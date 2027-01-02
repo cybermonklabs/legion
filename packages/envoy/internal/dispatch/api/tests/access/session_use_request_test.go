@@ -381,22 +381,19 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 		mend := breakSessionUse(t, rig.Database, useWriteRefused, "")
 		defer mend()
 		for _, text := range []struct {
-			name, sent, field, stored string
+			name, sent, attempt, field, stored string
 		}{
 			{"the error of a delivery", `
-				with message as (
-					insert into messages (issue_key, author, body, target)
-					values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', 'session:' || $2::text) returning id
-				)
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-				select id, 1, 'steer', $2, 'sent' from message returning message_id::text`,
-				"error", `select count(*) from message_deliveries where message_id = $1 and error = $2`},
+				insert into messages (issue_key, author, body, target)
+				values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', 'session:' || $2::text) returning id::text`,
+				`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', $2, 'sent')`,
+				"error", `select count(*) from comment_deliveries where comment_id = $1 and error = $2`},
 			{"the answer to a definition", `
 				with ask as (
 					insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Which store?') returning id
 				)
 				insert into definitions (id, person, ask_id, words, writer, agent_question)
-				select gen_random_uuid(), 'alice', id, '{store}', $2, 'What is the store?' from ask returning id::text`,
+				select gen_random_uuid(), 'alice', id, '{store}', $2, 'What is the store?' from ask returning id::text`, "",
 				"body", `select count(*) from definitions where id = $1 and agent_answer = $2`},
 		} {
 			for _, restricted := range []bool{true, false} {
@@ -410,6 +407,9 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 					var id string
 					if err := rig.Database.Pool.QueryRow(t.Context(), text.sent, issue, session).Scan(&id); err != nil {
 						t.Fatalf("store the item: %v", err)
+					}
+					if text.attempt != "" {
+						apitest.SeedExec(t, rig.Database, "store its attempt", text.attempt, id, session)
 					}
 					answer := apitest.LiveNamedToken(caller.Jkt)
 					answer.Session = session

@@ -3,8 +3,8 @@ import { type ComponentProps, type ReactNode, useRef } from "react";
 
 import { focusOwnStop } from "../../components/focus-place";
 import { type FootLayer, useFootInset } from "../../hooks/useFootInset";
+import { focusOnDocument } from "../../lib/roving";
 import { surfaceBg } from "../../theme/shell-classes";
-import { focusOnDocument } from "./roving";
 
 const FOOT_NOTICE_ATTRIBUTE = "data-foot-notice";
 

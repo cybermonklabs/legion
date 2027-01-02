@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In the live view of an agent, a message that was being written when the connection was lost is
+  whole again once you load the rows in between. Before, it kept its first words and said that it
+  was still being written until you reloaded the page.
+time: 2026-12-30T22:17:28Z
+custom:
+  Issue: INFRA-8609

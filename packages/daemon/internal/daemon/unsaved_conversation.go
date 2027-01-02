@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -118,25 +120,24 @@ type unsavedConversations struct {
 	now     func() time.Time
 	wake    func(issue string, kind record.OutboxKind)
 	log     *slog.Logger
+	project string
+	alert   func(context.Context, alertline.Alert) error
 
 	mu         sync.Mutex
 	told       map[claim.Token]string
 	recovering map[string]bool
 
-	keeping sync.Mutex
+	keeping, raising sync.Mutex
 }
 
 func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversations {
 	return &unsavedConversations{life: w.lifetime(), pool: st.Pool(), records: record.NewStore(), now: w.clockNow,
-		wake: w.wakeOutbox, log: w.log, told: map[claim.Token]string{}, recovering: map[string]bool{}}
+		wake: w.wakeOutbox, log: w.log, project: w.dispatchProject, alert: w.alerts.Deliver,
+		told: map[claim.Token]string{}, recovering: map[string]bool{}}
 }
 
 func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved shimwire.LauncherUnsaved) {
 	issue, ofIssue := token.IssueKey()
-	if !ofIssue {
-		u.log.Warn("the conversation of an agent of no issue is not saved outside its pod", "claim", token, "since", unsaved.Since, "error", unsaved.Error)
-		return
-	}
 	event := unsavedEvent(unsavedRunPrefix(token, run), unsaved.Since)
 	u.mu.Lock()
 	taken := u.told[token] == event
@@ -145,8 +146,16 @@ func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved 
 	if taken {
 		return
 	}
-	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "tell the architect of a conversation that is not saved", func(ctx context.Context) error {
-		held, err := u.keep(ctx, issue, token, run, unsaved)
+	what, send := "tell the architect of a conversation that is not saved", func(ctx context.Context) (bool, error) {
+		return u.keep(ctx, issue, token, run, unsaved)
+	}
+	if !ofIssue {
+		what, send = "raise the alert of a conversation that is not saved", func(ctx context.Context) (bool, error) {
+			return u.raise(ctx, token, event, unsaved)
+		}
+	}
+	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, what, func(ctx context.Context) error {
+		held, err := send(ctx)
 		if err == nil && held {
 			u.mu.Lock()
 			if u.told[token] == event {
@@ -156,6 +165,35 @@ func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved 
 		}
 		return err
 	})
+}
+
+func (u *unsavedConversations) raise(ctx context.Context, token claim.Token, event string, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
+	u.raising.Lock()
+	defer u.raising.Unlock()
+	var told bool
+	if err := u.pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2),
+		exists (select 1 from processed_events where source = $1 and starts_with(event_id, $3) and processed_at > now() - $4::interval)`,
+		unsavedNoticeSource, event, string(token)+"/", unsavedNoticesApart).Scan(&told, &held); err != nil {
+		return false, fmt.Errorf("read the alerts of the unsaved conversation of %s: %w", token, err)
+	}
+	if told || held {
+		return held && !told, nil
+	}
+	slot, _ := token.Slot()
+	if err := u.alert(ctx, alertline.Alert{Project: u.project, Kind: unsavedNoticeSource, Issue: u.project, Role: string(slot),
+		Key: unsavedNoticeSource + "/" + event, Text: fmt.Sprintf(
+			"The conversation of the %s (agent %s) is not saved outside its pod. Each save since %s failed. The agent works on. "+
+				"If the pod ends before a save succeeds, the next agent starts without the turns since then. The error of a failed save: %s",
+			slot, token, unsaved.Since.UTC().Format(time.RFC3339), storetext.FarSideError(unsaved.Error))}); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+		return false, err
+	}
+	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("keep that the alert of the unsaved conversation of %s was raised: %w", token, err)
+	}
+	return false, nil
 }
 
 func unsavedRunPrefix(token claim.Token, run taskway.Run) string {

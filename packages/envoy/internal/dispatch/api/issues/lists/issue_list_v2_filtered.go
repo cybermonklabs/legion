@@ -464,7 +464,7 @@ func (read *v2IssueListRead) snapshotViewer(s *Server, r *http.Request, tx pgx.T
 		}
 		read.keepKeys(keys)
 	}
-	if err := s.seeListingAgentsIn(ctx, tx, viewer, read.taken, read.routeStatus, read.takeable); err != nil {
+	if err := s.seeListingAgentsIn(ctx, tx, read.taken, read.routeStatus); err != nil {
 		return ctx, viewer, err
 	}
 	if read.takeable {

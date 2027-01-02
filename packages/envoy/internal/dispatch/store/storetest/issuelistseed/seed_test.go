@@ -524,6 +524,40 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 	}
 }
 
+// WriteBoard's check-ins can show a check_in= that reads another session's or a removed one: on
+// AccessTree, the busiest session has active, paused and removed check-ins, those that are not
+// removed on open issues and on closed ones, and the removed ones on issues that have another
+// session's check-in and on issues that have none. The other sessions hold most of the check-ins,
+// and the corpus counts the busiest session's that are not removed.
+func TestTheBoardsCheckInsDifferInSessionAndState(t *testing.T) {
+	t.Parallel()
+	database, corpus := seeded(t, AccessTree)
+	corpus, err := WriteBoard(context.Background(), database.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const held = `select count(*) from check_ins c join issues i on i.key = c.issue_key where c.session_id = $1 and `
+	for what, rule := range map[string]string{
+		"active":                             "c.state = 'active'",
+		"paused":                             "c.state = 'paused'",
+		"active or paused on an open issue":  "c.state <> 'removed' and i.closed_at is null",
+		"active or paused on a closed issue": "c.state <> 'removed' and i.closed_at is not null",
+		"removed on an issue that has another session's":       "c.state = 'removed' and exists (select 1 from check_ins o where o.issue_key = c.issue_key and o.state <> 'removed')",
+		"removed on an issue that has no check-in but removed": "c.state = 'removed' and not exists (select 1 from check_ins o where o.issue_key = c.issue_key and o.state <> 'removed')",
+	} {
+		if number(t, database, what, held+rule, corpus.CheckInSession) == 0 {
+			t.Errorf("%s has no check-in %s", corpus.CheckInSession, what)
+		}
+	}
+	live := number(t, database, "the busiest session's check-ins", held+`c.state <> 'removed'`, corpus.CheckInSession)
+	if corpus.CheckIns != live {
+		t.Errorf("the corpus counts %d check-ins of %s, and %d are not removed", corpus.CheckIns, corpus.CheckInSession, live)
+	}
+	if others := number(t, database, "the other sessions' check-ins", `select count(*) from check_ins where session_id <> $1 and state <> 'removed'`, corpus.CheckInSession); others <= live {
+		t.Errorf("the other sessions hold %d check-ins and %s %d, want most of them elsewhere", others, corpus.CheckInSession, live)
+	}
+}
+
 // AccessTree holds its tree of 903 issues 6 levels deep under one root, part of it in the private
 // project, a visible issue under a hidden one, the two chains through the private project with
 // the priorities its corpus names, the stating child under the hidden middle with its own priority

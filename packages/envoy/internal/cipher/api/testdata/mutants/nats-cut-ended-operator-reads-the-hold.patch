@@ -7,7 +7,7 @@
  func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
  	operator, operatorErr := s.verifyHoldOperator(r)
  	if operatorErr == nil {
--		return s.admitOperator(w, r, operator)
+-		return s.admitOperator(w, r, s.deps.Enroll.Store.Pool, operator)
 +		return caller{operator: operator.Account.Address}, true
  	}
  	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {

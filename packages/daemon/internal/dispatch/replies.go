@@ -27,11 +27,18 @@ type Thread struct {
 	Replies []Comment
 }
 
-func (c *HTTPClient) ReplyToMessage(ctx context.Context, messageID string, attempt int, session, body string) error {
-	return c.request(ctx, http.MethodPost, "/api/v2/messages/"+url.PathEscape(messageID)+"/replies", struct {
+func (c *HTTPClient) ReplyToMessage(ctx context.Context, messageID, target string, attempt int, session, body string) error {
+	err := c.request(ctx, http.MethodPost, "/api/v2/messages/"+url.PathEscape(messageID)+"/replies", struct {
 		posts.MessageReply
 		Actor actor `json:"actor"`
 	}{posts.MessageReply{Attempt: attempt, Body: &body}, sessionActor(session)}, nil)
+	if !routeEnded(err) {
+		return err
+	}
+	if target == "" {
+		return fmt.Errorf("answer Dispatch message %s as a comment: the message's event names no target: %w", messageID, err)
+	}
+	return c.ReplyToComment(ctx, messageID, target, attempt, session, body)
 }
 
 func (c *HTTPClient) ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error {

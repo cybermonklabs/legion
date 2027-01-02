@@ -6,7 +6,7 @@ import {
   scrollportTop,
   whatScrolls,
   whereTheReaderIs,
-} from "../doc/readers-place";
+} from "../../lib/readers-place";
 import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 

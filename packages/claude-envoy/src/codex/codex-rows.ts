@@ -1,5 +1,6 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
 import { sizedImage } from "@legion/pi-shared/agent-stream"
+import { WAITING_RESULTS_KEPT } from "@legion/pi-shared/agent-stream-tools"
 import { rememberBoundedEntry } from "../bounded-set"
 import { redactFields } from "../claude-transcript-events"
 import type { CodexRowSource, RolloutRead, RowPick } from "./codex-history"
@@ -8,10 +9,10 @@ import {
   type CodexAttachmentNote,
   type CodexItemCall,
   type CodexTranscriptEvent,
+  PROCESS_RUNNING,
 } from "./codex-transcript"
 
 export const CODEX_PROVIDER = "openai"
-const UNFAILED_RESULTS_MAX = 512
 
 function retainedOutput(output: string): string {
   const shown = capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars)
@@ -199,6 +200,7 @@ export function codexRowDrawing(
   draw: (row: CodexRow, source: CodexRowSource | undefined, place?: number) => void,
   settings: () => void = () => undefined,
   nested: (event: CodexNestedCall) => void = () => undefined,
+  ended: (callId: string, resultAt: number) => void = () => undefined,
 ): CodexRowDrawing {
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -283,11 +285,11 @@ export function codexRowDrawing(
           sourceOf({ id, kind: event.kind }, read, context, toolName, failed),
           place,
         )
-        if (event.kind === "tool-result" && !failed) {
+        if (event.kind === "tool-result" && !failed && !PROCESS_RUNNING.test(event.output)) {
           const kept = { ...event, output: retainedOutput(event.output) }
           const drawnResult = { context, event: kept, place: timestamp, read, toolName }
           unfailedResults.delete(id)
-          rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)
+          rememberBoundedEntry(unfailedResults, id, drawnResult, WAITING_RESULTS_KEPT)
         }
         return
       }
@@ -380,6 +382,8 @@ export function codexRowDrawing(
     event(event, read) {
       if (event.kind === "subagent") return
       if (event.kind === "tool-item" && (event.call === undefined || toolNames.has(event.callId))) {
+        const place = resultPlaces.get(event.callId)
+        if (place !== undefined) ended(event.callId, place)
         return
       }
       if (event.kind === "tool-failed") {

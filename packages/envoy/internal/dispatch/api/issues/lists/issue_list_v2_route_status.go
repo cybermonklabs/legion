@@ -78,8 +78,8 @@ func (taken *listingRoster) keep(ctx context.Context, roster core.RouteRoster, e
 	return err
 }
 
-func (s *Server) seeListingAgentsIn(ctx context.Context, tx pgx.Tx, viewer model.Viewer, taken *listingRoster, routeStatus string, takeable bool) error {
-	if routeStatus == "" && (!takeable || viewer.Open) {
+func (s *Server) seeListingAgentsIn(ctx context.Context, tx pgx.Tx, taken *listingRoster, routeStatus string) error {
+	if routeStatus == "" {
 		return nil
 	}
 	roster, err := s.SeeEveryAgentIn(ctx, tx, taken.roster)

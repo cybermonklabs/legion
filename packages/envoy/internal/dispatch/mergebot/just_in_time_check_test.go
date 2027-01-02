@@ -463,8 +463,8 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	const detail = "the grant this tunnel was opened with has ended"
-	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), detail) ||
-		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) ||
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || landingFailure(t, r) == "" || !strings.Contains(r.logs.String(), detail) ||
+		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) || strings.Contains(g.text("head-4"), detail) ||
 		rows[1].Action != mergebot.MergeFailurePosted ||
 		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
 		t.Fatalf("a stack call never sent: head-2 %q head-3 %q (%q) failure=%q row=%+v unsettled=%v",

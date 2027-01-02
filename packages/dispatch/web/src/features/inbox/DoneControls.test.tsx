@@ -686,7 +686,7 @@ test.each<[string, Partial<MyAnswerRow>]>([
 
 test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   ["a current answer to an answered question", {}, undefined, true],
-  ["an approval", { ask_kind: "approval" }, "An approval can't be changed", true],
+  ["an approval", { ask_kind: "approval" }, "An approval request's answer can't be changed", true],
   ["a closed question", { ask_state: "resolved" }, "Closed, so it can't be changed", true],
   ["a question open again", { ask_state: "open" }, "Open again: answer it from the Inbox", true],
   ["an answer replaced since", { current: false }, "Changed since", false],

@@ -69,6 +69,13 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 			placed := slices.ContainsFunc(l.Placements, func(native Placement) bool { return native.Kind == p.Kind })
 			require.NotEqual(t, placed, slices.Contains(l.Absent, p.Kind), "%s has a place, or none", p.Kind)
 		}
+		for _, step := range []Step{StepFirstHold, StepContainment} {
+			today := declared(t, step, Inputs{})
+			for _, p := range l.Placements {
+				placed := slices.ContainsFunc(today.Placements, func(old Placement) bool { return old.Kind == p.Kind })
+				require.True(t, placed || p.Kind == KindBackup || slices.Contains(today.Absent, p.Kind), "%s has a place at %s, or none", p.Kind, step)
+			}
+		}
 	})
 	t.Run("crossings", func(t *testing.T) {
 		require.ElementsMatch(t, want.Crossings, nativeCrossings(t, l))
@@ -217,37 +224,50 @@ func TestTheRoleServiceReadsItsMailAtNative(t *testing.T) {
 	}
 }
 
-func TestEachRightOfASessionHasAWayAtNative(t *testing.T) {
+func TestEachRightOfASessionAndOfAProgramHasAWayAtNative(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		kind, account string
+		grant         func(name, contextID string) (natsgrant.Permissions, error)
+	}{{KindSession, SessionAccount, natsgrant.NativeSession}, {KindProgram, ProgramsAccount, natsgrant.Program}} {
+		t.Run(row.kind, func(t *testing.T) {
+			t.Parallel()
+			grant, err := row.grant("ses_a", strings.Repeat("a", 64))
+			require.NoError(t, err)
+			requireAWay(t, row.account, grant)
+		})
+	}
+}
+
+func requireAWay(t *testing.T, account string, grant natsgrant.Permissions) {
+	t.Helper()
 	l := declared(t, StepNative, Inputs{})
-	sessions := mustAccount(t, l, SessionAccount)
-	grant, err := natsgrant.NativeSession("ses_a", strings.Repeat("a", 64))
-	require.NoError(t, err)
+	own := mustAccount(t, l, account)
 	carried := func(subject string, streams []StreamExport) bool {
 		return slices.ContainsFunc(streams, func(e StreamExport) bool { return bus.SubjectContains(e.Subject, subject) })
 	}
 	for _, subject := range grant.Publish {
-		require.True(t, carried(subject, sessions.StreamExports), "nothing carries %s out of %s", subject, SessionAccount)
+		require.True(t, carried(subject, own.StreamExports), "nothing carries %s out of %s", subject, account)
 	}
 	for _, entry := range grant.Subscribe {
 		subject := strings.Fields(entry)[0]
-		heard := slices.ContainsFunc(sessions.ServiceExports, func(e ServiceExport) bool { return bus.SubjectContains(e.Subject, subject) }) ||
-			slices.ContainsFunc(sessions.StreamImports, func(i StreamImport) bool { return bus.SubjectContains(i.LocalSubject(), subject) })
-		require.True(t, heard, "nothing carries %s into %s", subject, SessionAccount)
+		heard := slices.ContainsFunc(own.ServiceExports, func(e ServiceExport) bool { return bus.SubjectContains(e.Subject, subject) }) ||
+			slices.ContainsFunc(own.StreamImports, func(i StreamImport) bool { return bus.SubjectContains(i.LocalSubject(), subject) })
+		require.True(t, heard, "nothing carries %s into %s", subject, account)
 	}
 	reached := func(crossing string, entries []string) bool {
 		return slices.ContainsFunc(entries, func(entry string) bool { return natsgrant.SubjectsOverlap(crossing, strings.Fields(entry)[0]) })
 	}
-	for _, e := range sessions.StreamExports {
-		require.True(t, reached(e.Subject, grant.Publish), "no session sends %s", e.Subject)
+	for _, e := range own.StreamExports {
+		require.True(t, reached(e.Subject, grant.Publish), "nobody there sends %s", e.Subject)
 	}
-	for _, e := range sessions.ServiceExports {
-		require.True(t, reached(e.Subject, grant.Subscribe), "no session hears %s", e.Subject)
+	for _, e := range own.ServiceExports {
+		require.True(t, reached(e.Subject, grant.Subscribe), "nobody there hears %s", e.Subject)
 	}
-	for _, i := range sessions.StreamImports {
-		require.True(t, reached(i.LocalSubject(), grant.Subscribe), "no session hears %s", i.LocalSubject())
+	for _, i := range own.StreamImports {
+		require.True(t, reached(i.LocalSubject(), grant.Subscribe), "nobody there hears %s", i.LocalSubject())
 	}
-	require.Empty(t, sessions.ServiceImports)
+	require.Empty(t, own.ServiceImports)
 }
 
 func TestTheReadersSeeEveryStoreAtNative(t *testing.T) {

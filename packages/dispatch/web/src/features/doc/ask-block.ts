@@ -1,3 +1,4 @@
+import type { BlockSchema, BlockTypeSchema } from "@legion/contracts";
 import {
   type AnchoredBlock,
   type AnchoredBlockHost,
@@ -15,8 +16,6 @@ import {
   SlottedBlockView,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
-
-import type { BlockSchema, BlockTypeSchema } from "../../api/types";
 import { pictureNodeView, type WatchPicture } from "./picture-view";
 import {
   type AskBlockHost,
