@@ -315,6 +315,7 @@ _SESSION_MOVE_TESTS = [
     "TestACommandKilledAtARequestMovesASessionWithTheRealSignIn",
     "TestACommandMovesASessionWithTheRealSignIn",
     "TestASessionWithoutAPathIsServedByOneSide",
+    "TestTheOldPathEndsOnceNobodyIsLeftOnIt",
 ]
 
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
@@ -528,6 +529,7 @@ go_test(
         "natscallout_issuers_test.go",
         "natscallout_login_test.go",
         "oauth_secret_timeout_test.go",
+        "old_path_ends_live_test.go",
         "old_sessions_test.go",
         "ordering_test.go",
         "ordinary_grade_admission_budget_test.go",
@@ -1497,6 +1499,7 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
             "cipherd_session_move_requests_test",
             "cipherd_session_move_test",
             "cipherd_session_without_a_path_test",
+            "cipherd_old_path_ends_test",
         ],
         _SESSION_MOVE_TESTS,
     )

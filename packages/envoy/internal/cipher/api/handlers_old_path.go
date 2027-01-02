@@ -78,10 +78,10 @@ func (s *server) endSession(w http.ResponseWriter, r *http.Request, who pathCall
 		return
 	case refused == nil:
 	case refused.Code == sessionpath.RefusedNoPath:
-		writePathRefusal(w, http.StatusNotFound, refused.Code, "no path is stored for the session, so there is nothing to end", refused.Changed)
+		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, "no path is stored for the session, so there is nothing to end", refused.Changed)
 		return
 	case refused.Code == sessionpath.RefusedOtherPath:
-		writePathRefusal(w, http.StatusConflict, refused.Code, "the session is not on legacy, and only a session on the old path is ended here", refused.Changed)
+		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, "the session is not on legacy, and only a session on the old path is ended here", refused.Changed)
 		return
 	default:
 		writeInternal(w, "end the session", fmt.Errorf("the store refused with the unknown code %q", refused.Code))
