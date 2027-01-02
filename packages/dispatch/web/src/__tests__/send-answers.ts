@@ -1,4 +1,16 @@
 import { type Mock, mock, spyOn } from "bun:test";
+import type { CommentBodyInput, CommentBodyV2, MarkV2 } from "@legion/contracts/dispatch-api-v2";
+
+import {
+  ApiError,
+  api,
+  type CreateArtifactReviewInput,
+  type DeclineAskInput,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../api/client";
+import type { Body, Result } from "../api/paths";
 import type {
   AnswerAskInput,
   ArtifactReview,
@@ -14,28 +26,13 @@ import type {
   InboxTypedReadRequest,
   Issue,
   Message,
+  PatchPriorityInput,
+  Priority,
   UpdateIssueInput,
   UserAgentState,
   UserAgentStateInput,
   UserIssueState,
-} from "@legion/contracts";
-import type {
-  CommentBodyInput,
-  CommentBodyV2,
-  MarkV2,
-  PatchPriorityInput,
-  Priority,
-} from "@legion/contracts/dispatch-api-v2";
-import {
-  ApiError,
-  api,
-  type CreateArtifactReviewInput,
-  type DeclineAskInput,
-  type WriteBounds,
-  type WriteMethod,
-  type WriteRequest,
-} from "../api/client";
-import type { Body, Result } from "../api/paths";
+} from "../api/types";
 
 export interface SendAnswers {
   readonly answer: <R extends WriteRequest>(

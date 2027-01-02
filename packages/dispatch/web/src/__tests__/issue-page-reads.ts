@@ -1,3 +1,5 @@
+import { http } from "msw";
+
 import type {
   Artifact,
   ArtifactText,
@@ -5,8 +7,7 @@ import type {
   GraphReferences,
   IssueCoverage,
   IssueReferences,
-} from "@legion/contracts";
-import { http } from "msw";
+} from "../api/types";
 import { documentReadHandler } from "./document-rows";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";

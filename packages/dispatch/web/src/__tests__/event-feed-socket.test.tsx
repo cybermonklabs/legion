@@ -1,10 +1,4 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type {
-  AuthenticatedUser,
-  DispatchEvent,
-  LegionIssueResponse,
-  LiveServerFrame,
-} from "@legion/contracts";
 import {
   focusManager,
   QueryClient,
@@ -22,6 +16,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+
 import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
 import { credentialPendingQuery } from "../api/credential-pending";
@@ -34,6 +29,12 @@ import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
 import { issueReferenceCountsQuery } from "../api/reference-reads";
+import type {
+  AuthenticatedUser,
+  DispatchEvent,
+  LegionIssueResponse,
+  LiveServerFrame,
+} from "../api/types";
 import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { referencesOfKindQuery, referencesQuery } from "../features/refs/reference-queries";
@@ -52,6 +53,7 @@ import {
   RESTART_RECONNECT_MS,
   snapshotFrame,
 } from "./live-socket-harness";
+import { asInboxAnswers } from "./network";
 
 let sockets: FakeLiveSockets;
 const clients: QueryClient[] = [];
@@ -1361,7 +1363,7 @@ test("returning to an aged Inbox reads rows whose project access changed while h
     changeFocus(true);
     await advance(500);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(observer.getCurrentResult().data).toEqual([row]);
+    expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([row]));
   } finally {
     stop();
     read.mockRestore();
@@ -1431,7 +1433,7 @@ test("an event during the Inbox GET gets one trailing read after the quiet windo
     expect(observer.getCurrentResult().data).toEqual([]);
     await advance(100);
     expect(read).toHaveBeenCalledTimes(2);
-    expect(observer.getCurrentResult().data).toEqual([row]);
+    expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([row]));
     await advance(MIN_REFETCH_INTERVAL_MS * 2);
     expect(read).toHaveBeenCalledTimes(2);
   } finally {
