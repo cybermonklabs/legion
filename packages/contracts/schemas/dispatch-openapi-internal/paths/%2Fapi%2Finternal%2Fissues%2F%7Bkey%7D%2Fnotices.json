@@ -124,6 +124,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -162,9 +165,7 @@
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_COMMENT": 400,
-      "INVALID_JSON": 400,
-      "INVALID_QUERY": 400,
-      "INVALID_UTF8": 400,
+      "INVALID_INPUT": 400,
       "ISSUE_NOT_FOUND": 404,
       "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
@@ -177,7 +178,6 @@
       "NOTICE_DAEMON_REQUIRED": 403,
       "NOTICE_RENDER_FAILED": 500,
       "NO_IDENTITY": 401,
-      "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "POST_DELETED": 409,

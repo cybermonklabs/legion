@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The merge bot's record of first readiness in repo (owner/name) for numbers, a comma-separated list of 1 to 100 pull request numbers. Both keys are required. Items holds one row for each of those pull requests with a record, in number order: the first ready and first unread times and their source proposals, and the earliest delivery rank if it was read. Ranks have the same visibility as group reads. A pull request whose first readiness expired has history_incomplete set. Total is the number of items. Next is always null: every requested row is in this one answer. A repo that is not owner/name returns 400 INVALID_REPOSITORY. Numbers that do not give 1 to 100 positive numbers return 400 INVALID_QUERY. A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
+    "description": "The merge bot's record of first readiness in repo (owner/name) for numbers, a comma-separated list of 1 to 100 pull request numbers. Both keys are required. Items holds one row for each of those pull requests with a record, in number order: the first ready and first unread times and their source proposals, and the earliest delivery rank if it was read. Ranks have the same visibility as group reads. A pull request whose first readiness expired has history_incomplete set. Total is the number of items. Next is always null: every requested row is in this one answer. A repo that is not owner/name returns 400 INVALID_REPOSITORY. Numbers that do not give 1 to 100 positive numbers return 400 INVALID_INPUT. A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
     "operationId": "getApiInternalMergeBotFirstReadiness",
     "parameters": [
       {
@@ -99,6 +99,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblem"
                 }
               ]
             }
@@ -142,11 +145,9 @@
       "FEATURE_OFF": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
-      "INVALID_QUERY": 400,
+      "INVALID_INPUT": 400,
       "INVALID_REPOSITORY": 400,
-      "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,
-      "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,

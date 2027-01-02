@@ -100,9 +100,6 @@ func (shape inputShape) fill(input reflect.Value, request *Request) error {
 			into.Set(value)
 		}
 	}
-	if shape.file != nil && request.File != nil {
-		input.FieldByIndex(shape.file).Set(reflect.ValueOf(*request.File))
-	}
 	if shape.body == nil || request.Body == nil {
 		return nil
 	}

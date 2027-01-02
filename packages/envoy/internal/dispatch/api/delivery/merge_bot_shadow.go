@@ -114,7 +114,7 @@ func (s *Server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
-	repo, day, ok := parseMergeBotDay(w, r)
+	repo, day, ok := s.parseMergeBotDay(w, r)
 	if !ok {
 		return
 	}

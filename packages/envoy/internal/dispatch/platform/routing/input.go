@@ -50,7 +50,8 @@ func (chain *Chain) Address() *url.URL { return chain.of().address }
 // the query names its page in the list's own form (Policy.OwnPage).
 func (chain *Chain) Page() *keyset.Page { return chain.of().Page }
 
-// Raw is the request's body as it was sent.
+// Raw is the request's body as it was sent. Where Huma reads an upload that is a form, it is the form's
+// fields as one JSON object.
 func (chain *Chain) Raw() []byte { return chain.of().Raw }
 
 // MediaType is the body's media type without its parameters, and empty where the request has no body.
@@ -281,9 +282,13 @@ func (shape inputShape) key(name string) (inputField, bool) {
 	return shape.keys[at], true
 }
 
+// chain gives input its Chain, and the file of an upload, which the chain reads for either reader.
 func (shape inputShape) chain(input reflect.Value, request *Request) {
 	for _, index := range shape.chains {
 		input.FieldByIndex(index).Set(reflect.ValueOf(Chain{request: request}))
+	}
+	if shape.file != nil && request.File != nil {
+		input.FieldByIndex(shape.file).Set(reflect.ValueOf(*request.File))
 	}
 }
 

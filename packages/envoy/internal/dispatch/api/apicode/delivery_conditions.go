@@ -11,12 +11,6 @@ var (
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
 	// MergeBotDayBeforeRetention is a groups or shadow report for a day wholly before the cutoff.
 	MergeBotDayBeforeRetention = Condition{"merge bot day before retention"}
-	// MergeBotReadinessQueryInvalid is a first-readiness read, GET /api/internal/merge-bot/first-readiness,
-	// whose numbers do not give 1 to 100 positive pull request numbers.
-	MergeBotReadinessQueryInvalid = Condition{"merge bot readiness query invalid"}
-	// MergeBotStateQueryInvalid is a read of the merge bot state, GET /api/internal/merge-bot/state,
-	// whose at gives no RFC 3339 time.
-	MergeBotStateQueryInvalid = Condition{"merge bot state query invalid"}
 	// MergeBotStateBeforeRetention is a read of the merge bot state at a time before the group
 	// history retention cutoff.
 	MergeBotStateBeforeRetention = Condition{"merge bot state time before group history retention"}

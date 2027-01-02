@@ -99,6 +99,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblem"
                 }
               ]
             }

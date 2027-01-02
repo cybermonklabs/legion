@@ -106,6 +106,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblem"
                 }
               ]
             }
@@ -165,10 +168,8 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
-      "INVALID_QUERY": 400,
-      "INVALID_UTF8": 400,
+      "INVALID_INPUT": 400,
       "NO_IDENTITY": 401,
-      "NUL_CHARACTER": 400,
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,

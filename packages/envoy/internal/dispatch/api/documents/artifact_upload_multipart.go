@@ -70,7 +70,7 @@ func readMultipartActor(r *http.Request) (*apicode.Refused, error) {
 		}
 		if unstorable == nil || name < invalidField {
 			textReader.Reset(source)
-			refusal, err := core.UnstorableTextReader(name, textReader)
+			refusal, err := core.UnstorableTextReader(name, name, textReader)
 			if limited.N == 0 {
 				return nil, multipart.ErrMessageTooLarge
 			}

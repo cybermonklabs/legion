@@ -30,7 +30,7 @@ func OpenPage(r *http.Request, own func(url.Values) bool, order keyset.Order, li
 		return nil, nil
 	}
 	if sent.Has("page_token") && sent.Has("offset") {
-		return nil, Errorf(apicode.PageTokenOffset,
+		return nil, InputErrorf("offset", apicode.PageTokenOffset,
 			"page_token holds the place of the page, so it takes no offset: send the address in next as it stands, or page by offset without page_token")
 	}
 	page, err := keyset.Open(order, r.URL.EscapedPath(), sent, limit)

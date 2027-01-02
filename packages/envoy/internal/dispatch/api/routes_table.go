@@ -175,7 +175,7 @@ func stampRoutes(routes []core.ApiRoute) []string {
 			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() || route.Read.AsOf == routing.AsOfAnswers {
-			route.Description += routing.AsOfDescription(route.Read, route.AbsentFields)
+			route.Description += route.AsOfDescription()
 		}
 		if requestkit.CallerRuleAlternative(route.Caller) == routing.ControllerRule {
 			route.Description += apiaccess.ControllerRuleText

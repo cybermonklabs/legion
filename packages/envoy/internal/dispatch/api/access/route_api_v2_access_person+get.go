@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person's credentials: the answer the secrets broker reads. Only a verified service-account token whose " +
 			"subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names reads it. When any service-account " +
 			"list is set, a service token not listed for this route is 401 UNAUTHORIZED. Other callers receive " +
-			"403 ACCESS_ACCOUNT_REQUIRED. A query that names no person is 400 INVALID_QUERY.",
+			"403 ACCESS_ACCOUNT_REQUIRED. A query that names no person is 400.",
 		Handler: (&Server{Server: s}).getPersonAccessAnswer,
 		Read:    core.ReadNoHistory,
 		Query:   personAccessAnswerQuery{},

@@ -128,7 +128,10 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			"sort=session_id&before=ses_a":            apicode.QueryKeyUnknown,
 		}
 		if resource == "agents" {
-			for _, query := range []string{"sort=-last_seen&after=ses_a", "sort=last_seen&after=ses_a", "sort=-session_id&after=ses_a", "sort=session_id&after=ses_a&offset=1"} {
+			for _, query := range []string{
+				"sort=-last_seen&after=ses_a", "sort=last_seen&after=ses_a", "sort=-session_id&after=ses_a", "sort=session_id&after=ses_a&offset=1",
+				"sort=session_id&after=ses_a&after=ses_B", "sort=title",
+			} {
 				refusals[query] = apicode.InvalidInput
 			}
 			t.Run("agents, after in the order that no sort names", func(t *testing.T) {

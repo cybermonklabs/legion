@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -205,6 +206,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	}
 	expectAnswer := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, response *httptest.ResponseRecorder, status int, code apicode.Code) {
 		t.Helper()
+		code = apirefusal.CodeIn(core.ApiRouteRefusalFormForTest(route), code)
 		var body struct {
 			Code string `json:"code"`
 		}

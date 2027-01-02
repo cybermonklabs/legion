@@ -79,6 +79,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblem"
                 }
               ]
             }
@@ -95,9 +98,7 @@
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "INTERNAL": 500,
-      "INVALID_QUERY": 400,
-      "INVALID_UTF8": 400,
-      "NUL_CHARACTER": 400,
+      "INVALID_INPUT": 400,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,

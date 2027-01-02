@@ -190,7 +190,7 @@ func (s *Server) BrokerReplay(codes []apicode.Code, recover core.KeyedReplay) co
 			return
 		}
 		if !held.OwnRefusal {
-			form := core.RequestRefusalForm(r)
+			form := core.RequestRefusalForm(r).Kept()
 			if held.Problem != nil {
 				form = form.Names()
 			}

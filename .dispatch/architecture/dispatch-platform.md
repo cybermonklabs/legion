@@ -66,6 +66,7 @@ paths:
   - packages/envoy/internal/dispatch/api/indexretirement
   - packages/envoy/internal/dispatch/api/continuation
   - packages/envoy/internal/dispatch/apirefusal
+  - packages/envoy/internal/dispatch/routes/v2
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/cmd/dispatch-grant
