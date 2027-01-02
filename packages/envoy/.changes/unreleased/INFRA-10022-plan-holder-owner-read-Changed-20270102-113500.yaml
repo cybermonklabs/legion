@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Who holds an issue's planning task, and whether the run of its team is still on, is read as the tables' owner. So a route that runs on the server's request pool can judge the write of a plan, its milestones and its document also once requests may no longer read `workflow_task_slots` and `workflow_task_attempts`. Every route has the two owner rules without declaring them. No answer changes.
+time: 2027-01-02T11:35:00Z
+custom:
+  Issue: INFRA-10022

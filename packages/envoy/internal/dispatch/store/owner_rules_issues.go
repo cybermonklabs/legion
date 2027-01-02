@@ -27,6 +27,10 @@ const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller c
 // No answer and no refusal holds what it read there.
 const OwnerReadsPlanHolder ownerrule.Rule = "read who holds an issue's planning task"
 
+// OwnerChecksTeamRun reads whether a named run of a team still holds the planning task of the team's own issue, one hidden from the caller too,
+// and by which attempt. The run and its project come from a stored attempt, or from a daemon that names a run of its own project.
+const OwnerChecksTeamRun ownerrule.Rule = "check that a team's run still holds its plan"
+
 // OwnerPlacesIssueRanks preserves global implicit adjacency and tied-rank rewrites; named targets remain caller-authorized.
 const OwnerPlacesIssueRanks ownerrule.Rule = "place issue ranks in the global order"
 

@@ -35,7 +35,7 @@ func ownerRulesOf(route core.ApiRoute) func(context.Context) context.Context {
 
 var everyRouteOwnerRules = []ownerrule.Rule{
 	store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse, legion.OwnerReadsFence,
-	store.OwnerReadsPlanHolder,
+	store.OwnerReadsPlanHolder, store.OwnerChecksTeamRun,
 	store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph, store.OwnerJudgesSpecForm,
 	store.OwnerPublishesRankOrders,
 }

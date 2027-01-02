@@ -50,18 +50,22 @@ func CurrentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (s
 	return session, err
 }
 
+// ReadActiveTaskTeamRun answers the attempt by which run, a run of issue's own team in project, holds the planning task of issue, and nothing
+// where that run is not active or is of another project. It reads as the tables' owner.
 func ReadActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
 	var attempt string
-	err := q.QueryRow(ctx, `select a.id::text
-		from issues i join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $4
-		join workflow_task_attempts a on a.issue_key = i.key and a.id = slot.attempt
-		where i.key = $1 and i.project_key = $2 and a.team_project = $2 and a.team_run = $3
-			and coalesce(a.task->>'team_issue', i.key) = i.key
-			and i.closed_at is null and i.status = any($5::text[])
-			and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion')
-			and a.task->'revoked_by_fold' is distinct from 'true'::jsonb
-			and slot.closed_at is null and not slot.cancelled`, issue, project, run,
-		workflowstore.PlanningTaskKey, model.IssueStatusesInFlight).Scan(&attempt)
+	err := store.AsOwnerIn(ctx, q, store.OwnerChecksTeamRun, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select a.id::text
+			from issues i join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $4
+			join workflow_task_attempts a on a.issue_key = i.key and a.id = slot.attempt
+			where i.key = $1 and i.project_key = $2 and a.team_project = $2 and a.team_run = $3
+				and coalesce(a.task->>'team_issue', i.key) = i.key
+				and i.closed_at is null and i.status = any($5::text[])
+				and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion')
+				and a.task->'revoked_by_fold' is distinct from 'true'::jsonb
+				and slot.closed_at is null and not slot.cancelled`, issue, project, run,
+			workflowstore.PlanningTaskKey, model.IssueStatusesInFlight).Scan(&attempt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
