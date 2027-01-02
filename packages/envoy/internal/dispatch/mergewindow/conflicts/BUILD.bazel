@@ -42,6 +42,7 @@ go_test(
     name = "conflicts_test",
     srcs = [
         "ancestry_test.go",
+        "changed_paths_test.go",
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
         "client_unanswered_test.go",

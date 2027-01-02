@@ -118,6 +118,7 @@ go_test(
         "mint_backoff_replicas_test.go",
         "named_test.go",
         "observed_rank_test.go",
+        "overlap_filter_test.go",
         "pass_retry_test.go",
         "project_owner_window_test.go",
         "publication_adoption_test.go",
