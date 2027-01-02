@@ -34,3 +34,15 @@ alone agent-tasks.sh --program omp --case pause --spec-file agent-tasks-texts/pa
 alone agent-tasks.sh --program claude-code --case pause --spec-file agent-tasks-texts/pause.md
 alone agent-tasks.sh --program omp --case pause-kept --spec-file agent-tasks-texts/pause.md
 alone agent-tasks.sh --program claude-code --case pause-kept --spec-file agent-tasks-texts/pause.md
+alone agent-tasks.sh --program omp --case wait --spec-file agent-tasks-texts/wait.md
+alone agent-tasks.sh --program claude-code --case wait --spec-file agent-tasks-texts/wait.md
+alone agent-tasks.sh --program omp --case wait-dropped --spec-file agent-tasks-texts/wait.md
+alone agent-tasks.sh --program claude-code --case wait-dropped --spec-file agent-tasks-texts/wait.md
+agent-tasks.sh --program omp --case wait-killed --spec-file agent-tasks-texts/wait-killed.md
+agent-tasks.sh --program claude-code --case wait-killed --spec-file agent-tasks-texts/wait-killed.md
+agent-tasks.sh --program omp --case wait-answers --spec-file agent-tasks-texts/wait-answers.md
+agent-tasks.sh --program claude-code --case wait-answers --spec-file agent-tasks-texts/wait-answers.md
+agent-tasks.sh --program omp --case no-start --spec-file agent-tasks-texts/no-start.md
+agent-tasks.sh --program claude-code --case no-start --spec-file agent-tasks-texts/no-start.md
+agent-tasks.sh --program omp --case quiet --spec-file agent-tasks-texts/quiet.md
+agent-tasks.sh --program claude-code --case quiet --spec-file agent-tasks-texts/quiet.md

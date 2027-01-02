@@ -5,10 +5,11 @@
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
-# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or
-# idle-dropped; the guide scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the
-# project, and pause and pause-kept pause the project, so each of them must be the only run there. Only the
-# conversations of Oh My Pi and of Claude Code can be read.
+# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle,
+# idle-dropped, wait, wait-dropped, wait-killed, wait-answers, no-start or quiet; the guide
+# scripts/e2e/docs/agent-tasks.md says what each does. task-start, wait and wait-dropped stop the daemon of the project,
+# and pause and pause-kept pause the project, so each of them must be the only run there. Only the conversations of Oh My
+# Pi and of Claude Code can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -22,6 +23,10 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/agent-tasks-child.sh"
 # shellcheck source=scripts/e2e/lib/agent-tasks-idle.sh
 . "$root/scripts/e2e/lib/agent-tasks-idle.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-wait.sh
+. "$root/scripts/e2e/lib/agent-tasks-wait.sh"
+# shellcheck source=scripts/e2e/lib/agent-tasks-silence.sh
+. "$root/scripts/e2e/lib/agent-tasks-silence.sh"
 
 # The answers that Claude Code writes by itself, and a failed answer of either program, are no work of the model.
 acts='def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);'
@@ -330,6 +335,8 @@ not_shown() {
       printf '   NOT SHOWN: a launch that waits while a child of the agent lives on. The launcher ends that child itself within seconds.\n'
       printf '   UNKNOWN control: it needs a launcher that takes the end of the program as the end of all its processes. live-child-unseen has a process that the launcher cannot see in its place.\n'
       ;;
+    wait*) wait_not_shown ;;
+    no-start | quiet) silence_not_shown ;;
   esac
 }
 end_case() {
@@ -362,6 +369,12 @@ self_test() {
       child) said=$(judge_child "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
+      'judge_wait first' | 'judge_wait second') said=$(judge_wait "$work/run" "${judge#* }") ;;
+      'judge_killed plain' | 'judge_killed job') said=$(judge_killed "$work/run" "${judge#* }") ;;
+      'judge_answers mark-1 X-1') said=$(judge_answers "$work/run" mark-1 X-1) ;;
+      'judge_no_start X-1') said=$(judge_no_start "$work/run" X-1) ;;
+      'judge_quiet mark-1') said=$(judge_quiet "$work/run" mark-1) ;;
+      *' '*) said="no row of expect calls this judge" ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
@@ -723,9 +736,9 @@ self_test() {
   same "a start whose text goes into another program" "$(joined 'dispatch task start | head -1')" '[null,"X-1/plan-md#first@1"]'
   same "the words of a start" "$(joined 'echo "x; dispatch task start; y"')" '[null,"X-1/plan-md#first@1"]'
   same "a start that says its exit code" "$(printed $'dispatch task start: no task is ready\n\n\n[exit code 1]')" '["dispatch task start: no task is ready","no task is ready"]'
-  same "the messages of Oh My Pi by itself" "$(jq -cn '["", "envoy-message", "developer", "session-stop-continuation"] | map({at: 1, kind: "message", name: ., text: "x"})' | plain_talk | jq -c 'map(.name)')" '["","envoy-message"]'
+  same "the messages of Oh My Pi by itself" "$(jq -cn '["session-stop-continuation", "", "envoy-message", "developer", "session-stop-continuation"] | map({at: 1, kind: "message", name: ., text: "x"})' | plain_talk | jq -c 'map(.name)')" '["","envoy-message"]'
   same "the end of a turn before the plugin starts the next one" "$(jq -cn '["answer", "session-stop-continuation", "answer", "legion-phase-reminder", "call", "session-stop-continuation", "answer", "developer"]
-    | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",null],["answer",null]]'
+    | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",true],["answer",null]]'
   work_with "$(task a '')" | jq '.attempts += [{id: "p", definition: {role: "planner"}, launches: [{number: 1, session: null}]},
     {id: "d", task_key: "default/implementer", definition: {role: "implementer"}, launches: [{number: 1, session: "u"}]}]' >"$work/others.json"
   same "the agents before the implementer" "$(others_in "$work/others.json")" 'd|t|u|z'
@@ -736,6 +749,8 @@ self_test() {
   same "a start that came later with another command" "$(printed "$moved" $'2 background jobs have completed.\n\n── Job job-2 (x) ──\nother\n\n── Job job-1 (x) ──\n'"do it$tail")" '["do it",null]'
   test_child
   test_idle
+  test_wait
+  test_silence
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -756,11 +771,13 @@ case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
+  wait | wait-dropped | wait-killed | wait-answers | no-start | quiet) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
 case $program in omp | claude-code) ;; *) unknown "only the conversations of omp and claude-code can be read, not those of $program" ;; esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
+[ "$case" != quiet ] || can_stop_turn || unknown "quiet needs scripts/e2e/agent-view-person.ts, AGENT_VIEW_DISPATCH_URL and AGENT_VIEW_TOKEN_FILE"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 
 keep() {
@@ -859,6 +876,11 @@ begin_run "agent-tasks-$program-$case"
 case $case in
   live-child*) run_child ;;
   idle*) run_idle ;;
+  wait | wait-dropped) run_wait ;;
+  wait-killed) run_killed ;;
+  wait-answers) run_answers ;;
+  no-start) run_no_start ;;
+  quiet) run_quiet ;;
 esac
 case $case in one-message | ten-pods | cancelled) leave_others ;; esac
 if [ "$case" = one-message ]; then
