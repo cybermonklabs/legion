@@ -1216,8 +1216,8 @@ talks() {
   done
 }
 
-# daemon stop|start|restart: the exit of the script starts a daemon that is down.
-daemon() {
+# order_daemon stop|start|restart: the exit of the script starts a daemon that is down.
+order_daemon() {
   [ "$1" = start ] || down=yes
   staging "do" daemon "$1" || unknown "the daemon did not $1"
   [ "$1" = stop ] || down=''
@@ -1244,7 +1244,7 @@ hung() {
   jq -n --arg role "$role" --arg issue "$issue" --slurpfile work "$dir/work.json" --slurpfile agents "$dir/agents.json" \
     "$talk"' {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation}' >"$dir/before.json"
   if [ "$what" = daemon-down ]; then
-    daemon stop
+    order_daemon stop
     down_at=$(date +%s)
   fi
   talks 720 'any(.[]; cancels) or call($run).answered != null' || true
@@ -1254,7 +1254,7 @@ hung() {
   fi
   if [ "$what" = daemon-down ]; then
     up_at=$(date +%s)
-    daemon start
+    order_daemon start
   fi
   sleep 180
   take conversation published work agents
@@ -1284,9 +1284,9 @@ restarts_daemon() {
   word="agent-restart-$RANDOM$RANDOM"
   down_at=$(date +%s)
   case $what in
-    daemon-stops) daemon stop ;;
+    daemon-stops) order_daemon stop ;;
     daemon-cut) fault_on daemon refuse ;;
-    daemon-rollout) daemon restart & ;;
+    daemon-rollout) order_daemon restart & ;;
   esac
   [ "$what" != daemon-rollout ] || down=yes
   staging "do" say "$word: this message needs no answer and no work. Go on with your task." "$role" || unknown "the message was not sent"
@@ -1297,7 +1297,7 @@ restarts_daemon() {
   fi
   [ "$SECONDS" -ge "$end" ] || sleep $((end - SECONDS))
   case $what in
-    daemon-stops) up_at=$(date +%s) && daemon start ;;
+    daemon-stops) up_at=$(date +%s) && order_daemon start ;;
     daemon-cut)
       take_met
       up_at=$(date +%s)

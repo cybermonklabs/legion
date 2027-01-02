@@ -48,13 +48,17 @@ func milestoneIssueSummaries(ctx context.Context, q store.Queryer, keys map[stri
 		return nil, nil
 	}
 	actor, _, admitted := core.AdmittedCallerIn(ctx)
-	viewer, held := core.ViewerFrom(ctx)
-	if !admitted || !held {
+	if !admitted {
 		return nil, core.ErrNoAdmittedCaller
+	}
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := q.Query(ctx, `select i.key, i.title, i.status, i.closed_at, i.due_date::text
 		from issues i where i.key = any($1) and `+refs.VisibleKind("issue", "i.key", "$2")+
-		` and `+access.ProjectClause("i.project_key", "$3"), slices.Collect(maps.Keys(keys)), refs.VisibilityArg(actor), access.VisibilityArgument(viewer))
+		` and `+access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$3")),
+		slices.Collect(maps.Keys(keys)), refs.VisibilityArg(actor), credential)
 	if err != nil {
 		return nil, fmt.Errorf("read visible milestone issues: %w", err)
 	}
@@ -271,7 +275,13 @@ func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
 	if err := checkMilestoneIssueNames(input.WaitsFor.Issues); err != nil {
 		return err
 	}
-	if start, end, present := core.TopLevelMember(raw, "asks"); present && string(raw[start:end]) == "null" {
+	var sent struct {
+		Asks json.RawMessage `json:"asks"`
+	}
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return core.Errorf(apicode.MilestoneInput, "waits_for must be an object")
+	}
+	if string(sent.Asks) == "null" {
 		return core.Errorf(apicode.MilestoneInput, "waits_for asks must be an array of ask IDs. Give [] to clear it")
 	}
 	for i, id := range input.WaitsFor.Asks {
