@@ -1,0 +1,2 @@
+Two whole Dispatch servers on one PostgreSQL database and one NATS: the build of 3c43d55607 beside an older release. The older releases are v91.0.0 (the rollback floor), v102.2.0 (the release in production) and v102.5.0 (the newest in this head).
+Order: the older release starts on its own database, this head migrates while it serves, this head's server starts beside it, both write, and the older release then starts again alone.

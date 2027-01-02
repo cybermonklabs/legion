@@ -1,0 +1,3 @@
+Dropped the trigger server_process_facts_kept, which keeps the old tables for an older build. Beside each older build the test then fails: the older build answers a move of equal rank 409 RANK_CONTENDED and a raise of the fence 503 FENCE_NOT_CHECKED, and a new process has no row in the five tables.
+Put a read row in agent_tokens where the build lacks the change: each older build accepts its comment (201), and on main at 26c6ef0ed7 the command-bar run of such a row renames the issue.
+Wrote an admission's other two rows before its server_processes row: the process is then live without them after a prune, and the repository's TestAReadmissionBesideAPruneKeepsTheRowsOfTheProcess fails.
