@@ -2460,6 +2460,28 @@ describe("the order before the agent", () => {
     ]);
   });
 
+  test.each([false, true])(
+    "PROOF a direct message to the older session that lies in this session's own mailbox: the person went back to it: %s",
+    async (hasReturned) => {
+      const world = new World(replaced(hasReturned ? { hasReturned: true as const } : {}));
+      world.earlier.set("old-a", new World());
+      const process = await world.start();
+      const words: string[] = [];
+      for (const [id, to] of [
+        ["m-1", "old-a"],
+        ["m-2", SESSION],
+      ] as const) {
+        const mail = { origin_subject: `notifications.agent.${to}` };
+        const handling = process.handle(message(id, `to ${to}`, { mail }));
+        words.push(
+          await Promise.race([handling, world.settle().then(() => world.settle()).then(() => "no word yet")])
+        );
+      }
+      console.log(`PROOF returned=${hasReturned} words=${JSON.stringify(words)} shown=${JSON.stringify(world.read)}`);
+      expect(words).toEqual(["handled", "handled"]);
+    }
+  );
+
   test("a quiet message to a session that this one replaced shows here, but not this one's own words", async () => {
     const world = new World(replaced());
     world.earlier.set("old-a", new World());
