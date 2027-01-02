@@ -785,7 +785,7 @@ func (t *BuildTester) deleteUnended(ctx context.Context, s Staging, push int, jo
 }
 
 func (t *BuildTester) abandonUnended(ctx context.Context, s Staging, push int, run buildRunState) {
-	if _, err := t.abandon(ctx, s, push, append([]*buildJobState{run.plan()}, run.parts()...), unendedBuildReason); err != nil {
+	if _, err := t.abandon(ctx, s, push, run.planned(), unendedBuildReason); err != nil {
 		t.log().Warn("merge bot: a build run lost at its test limit kept Jobs that the bot could not delete",
 			"repo", s.Repo, "staging", s.ID, "push", push, "error", err)
 	}
