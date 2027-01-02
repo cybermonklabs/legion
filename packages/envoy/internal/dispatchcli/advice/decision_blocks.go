@@ -5,12 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/asks"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/wholelist"
@@ -51,22 +52,11 @@ type OpenBlockRefusal struct {
 	Remedy string
 }
 
-type typedBlock struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
-}
+type typedBlock = documents.ArtifactBlock[json.RawMessage, json.RawMessage, json.RawMessage]
 
-type blockAsk struct {
-	ID            string  `json:"id"`
-	BlockID       *string `json:"block_id"`
-	BlockArtifact *struct {
-		ID string `json:"id"`
-	} `json:"block_artifact"`
-	Question string `json:"question"`
-	State    string `json:"state"`
-}
+type blockAsk = asks.Ask
+
+type blockRead = documents.ArtifactReadV2[json.RawMessage, json.RawMessage, json.RawMessage, documents.TextAsk, typedBlock, json.RawMessage]
 
 // RefuseRemovingOpenDecisionBlocks refuses an edit whose delete or retype would remove an ask block
 // whose ask is still open, before the edit is sent. path is the Go command, such as "artifact edit".
@@ -211,24 +201,23 @@ func refused(lines []string) error {
 }
 
 func readBlocks(ctx context.Context, x dispatchcli.Exec, step, id string, version int) ([]typedBlock, error) {
-	query := url.Values{"include": {"blocks"}}
+	query := documents.ArtifactReadV2Query{Include: []string{"blocks"}}
 	if version > 0 {
-		query.Set("version", strconv.Itoa(version))
+		query.Version = &version
 	}
-	var answer struct {
-		Blocks []typedBlock `json:"blocks"`
-	}
-	if _, err := x.Step(ctx, step, dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: query}, &answer); err != nil {
+	var answer blockRead
+	if _, err := x.Step(ctx, step, dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: query.Values()}, &answer); err != nil {
 		return nil, err
 	}
-	return answer.Blocks, nil
+	if answer.Blocks == nil {
+		return nil, nil
+	}
+	return *answer.Blocks, nil
 }
 
 func readTextAsks(ctx context.Context, x dispatchcli.Exec, id string) ([]documents.TextAsk, error) {
-	var answer struct {
-		Asks []documents.TextAsk `json:"asks"`
-	}
-	in := dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: url.Values{"include": {"text"}}}
+	var answer blockRead
+	in := dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: documents.ArtifactReadV2Query{Include: []string{"text"}}.Values()}
 	if _, err := x.Step(ctx, "read-artifact-text", in, &answer); err != nil {
 		return nil, err
 	}
@@ -241,15 +230,9 @@ func blockAsks(ctx context.Context, x dispatchcli.Exec, doc DecisionDocument, st
 		step, path = "list-artifact-ask", map[string]string{"id": doc.ID}
 	}
 	rows, err := wholelist.Read(ctx, func(ctx context.Context, limit, offset int) (wholelist.Page[blockAsk], error) {
-		query := url.Values{"limit": {strconv.Itoa(limit)}}
-		if state != "" {
-			query.Set("state", state)
-		}
-		if offset > 0 {
-			query.Set("offset", strconv.Itoa(offset))
-		}
+		query := asks.ListV2Query{PageQuery: dispatchwire.PageQuery{Limit: limit, Offset: offset}, State: state}
 		var page wholelist.Page[blockAsk]
-		_, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path, Query: query}, &page)
+		_, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path, Query: query.Values()}, &page)
 		return page, err
 	}, func(ask blockAsk) string { return ask.ID }, wholelist.KeptChanging)
 	if err != nil {

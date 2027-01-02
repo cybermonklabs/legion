@@ -27,6 +27,7 @@ var editAskOpener = regexp.MustCompile(`(?m)^:{3,}ask\{.*\n([\s\S]*)`)
 
 type editArgs struct {
 	ops          []json.RawMessage
+	fields       []map[string]any
 	edits        []advice.BlockEdit
 	summary      *string
 	precondition json.RawMessage
@@ -105,10 +106,14 @@ func editInput(x dispatchcli.Exec) (editArgs, error) {
 	if in.ops == nil {
 		return editArgs{}, clikit.Usage("--ops-json must be a JSON array of operations.")
 	}
+	var elements []any
+	if err := json.Unmarshal([]byte(text), &elements); err != nil {
+		return editArgs{}, clikit.Usage("--ops-json must be a JSON array of operations.")
+	}
 	var problems []string
-	for i, raw := range in.ops {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+	for i, element := range elements {
+		fields, ok := element.(map[string]any)
+		if !ok {
 			problems = append(problems, fmt.Sprintf("--ops-json[%d] must be an object", i))
 			continue
 		}
@@ -125,7 +130,8 @@ func editInput(x dispatchcli.Exec) (editArgs, error) {
 				problems = append(problems, fmt.Sprintf("unknown field %q in --ops-json[%d]; allowed: %s", name, i, strings.Join(editOpFields, ", ")))
 			}
 		}
-		in.edits = append(in.edits, advice.BlockEdit{Op: jsonString(fields["op"]), Block: jsonString(fields["block"]), Type: jsonString(fields["type"])})
+		in.fields = append(in.fields, fields)
+		in.edits = append(in.edits, advice.BlockEdit{Op: fieldString(fields["op"]), Block: fieldString(fields["block"]), Type: fieldString(fields["type"])})
 	}
 	if len(problems) > 0 {
 		return editArgs{}, clikit.Usage(problems...)
@@ -181,13 +187,9 @@ func printEdit(ctx context.Context, x dispatchcli.Exec, target docref.Target, in
 	if n := len(edited.UnchangedOps); n > 0 {
 		applied += fmt.Sprintf("; %s %s changed nothing", operations(n), joinInts(edited.UnchangedOps))
 	}
-	var lost []int
-	lostNull := string(edited.LostOps) == "null"
-	if len(edited.LostOps) > 0 && !lostNull {
-		_ = json.Unmarshal(edited.LostOps, &lost)
-	}
+	lost := edited.LostOps.Ops
 	switch {
-	case lostNull:
+	case edited.LostOps.Present && lost == nil:
 		applied += "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read, or because Dispatch ran out of time to check \u2014 re-read it"
 	case len(lost) > 0:
 		applied += fmt.Sprintf("; %s carries text the live document no longer has: a concurrent change removed what %s %s wrote \u2014 re-read the document", versionText, operations(len(lost)), joinInts(lost))
@@ -208,7 +210,7 @@ func printEdit(ctx context.Context, x dispatchcli.Exec, target docref.Target, in
 	}
 	compared := advice.ComparedByMeaning(ctx, x, advice.Written{Step: "related-ask", Project: target.Project, Issue: target.Issue, Document: target.ID, AskBlocks: true}, first)
 	lines := []string{line}
-	lines = append(lines, advice.DecisionBlockLines(compared, advice.Check{Project: target.Project, Text: editAskText(in.ops), Link: x.Link})...)
+	lines = append(lines, advice.DecisionBlockLines(compared, advice.Check{Project: target.Project, Text: editAskText(in.fields), Link: x.Link})...)
 	if target.Issue != "" {
 		lines = append(lines, advice.DeclinedAskLines(first, target.Issue, x.Link)...)
 	}
@@ -241,7 +243,7 @@ func printEdit(ctx context.Context, x dispatchcli.Exec, target docref.Target, in
 	if nothingChanged {
 		fields["changed"] = false
 	}
-	if len(edited.LostOps) > 0 {
+	if edited.LostOps.Present {
 		fields["lost_ops"] = edited.LostOps
 	}
 	if len(edited.UnguardedBlocks) > 0 {
@@ -260,20 +262,16 @@ func printEdit(ctx context.Context, x dispatchcli.Exec, target docref.Target, in
 	return x.Print(clikit.Resource, body, recipients.Append(strings.Join(lines, "\n"), raw))
 }
 
-func editAskText(ops []json.RawMessage) string {
-	for _, raw := range ops {
-		var op struct {
-			Markdown *string `json:"markdown"`
-			With     *string `json:"with"`
-		}
-		if json.Unmarshal(raw, &op) != nil {
+func editAskText(ops []map[string]any) string {
+	for _, op := range ops {
+		markdown, markdownOK := op["markdown"].(string)
+		with, withOK := op["with"].(string)
+		if !markdownOK && op["markdown"] != nil || !withOK && op["with"] != nil {
 			continue
 		}
-		text := ""
-		if op.Markdown != nil {
-			text = *op.Markdown
-		} else if op.With != nil {
-			text = *op.With
+		text := with
+		if markdownOK {
+			text = markdown
 		}
 		if m := editAskOpener.FindStringSubmatch(text); m != nil {
 			return m[1]
@@ -322,11 +320,8 @@ func joinInts(values []int) string {
 	return strings.Join(text, ", ")
 }
 
-func jsonString(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) != nil {
-		return ""
-	}
+func fieldString(value any) string {
+	text, _ := value.(string)
 	return text
 }
 

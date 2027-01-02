@@ -2,9 +2,10 @@ package advice
 
 import (
 	"context"
-	"net/url"
+	"encoding/json"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
@@ -16,12 +17,7 @@ type Post struct {
 	AskReply bool
 }
 
-type chainIssue struct {
-	Key     string   `json:"key"`
-	Project string   `json:"project"`
-	Parent  *string  `json:"parent"`
-	Labels  []string `json:"labels"`
-}
+type chainIssue = issues.IssueReadFields[json.RawMessage, json.RawMessage]
 
 // LegionRunsPostedIssue says whether Legion runs the issue of post, so its cadence line is left
 // out. It reads nothing when the advice holds no cadence line for the post. It takes the server's
@@ -37,7 +33,7 @@ func LegionRunsPostedIssue(ctx context.Context, x dispatchcli.Exec, step string,
 	}
 	read := func(key string) (chainIssue, bool) {
 		var issue chainIssue
-		in := dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: url.Values{"exclude": {"artifacts"}}}
+		in := dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: issues.IssueReadV2Query{Exclude: []string{"artifacts"}}.Values()}
 		_, err := x.Step(ctx, step, in, &issue)
 		return issue, err == nil
 	}

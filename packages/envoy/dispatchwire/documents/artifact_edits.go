@@ -31,9 +31,36 @@ type ArtifactEditAnswer struct {
 	Version         *EditVersion     `json:"version"`
 	Changed         *bool            `json:"changed,omitempty"`
 	UnchangedOps    []int            `json:"unchanged_ops,omitempty"`
-	LostOps         json.RawMessage  `json:"lost_ops,omitempty"`
+	LostOps         EditLostOps      `json:"lost_ops,omitzero"`
 	Written         string           `json:"written,omitempty"`
 	UnguardedBlocks []EditBlockGuard `json:"unguarded_blocks,omitempty"`
 	Token           *string          `json:"token,omitempty"`
 	Advice          json.RawMessage  `json:"advice,omitempty"`
 }
+
+// EditLostOps is the lost_ops member of an edit answer. Present is false when the answer left it
+// out; Ops is nil when the answer held null and the numbers of the lost operations otherwise.
+type EditLostOps struct {
+	Present bool
+	Ops     []int
+}
+
+// UnmarshalJSON reads null or an array of operation numbers.
+func (l *EditLostOps) UnmarshalJSON(data []byte) error {
+	*l = EditLostOps{Present: true}
+	if string(data) == "null" {
+		return nil
+	}
+	return json.Unmarshal(data, &l.Ops)
+}
+
+// MarshalJSON writes null when Ops is nil and the array of operation numbers otherwise.
+func (l EditLostOps) MarshalJSON() ([]byte, error) {
+	if l.Ops == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(l.Ops)
+}
+
+// IsZero reports that the answer left lost_ops out.
+func (l EditLostOps) IsZero() bool { return !l.Present }

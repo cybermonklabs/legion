@@ -105,11 +105,12 @@ func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if err != nil {
 		return err
 	}
-	var body any
+	var form *dispatchcli.Multipart
+	var input *documents.ArtifactUploadInput[*issues.Actor]
 	if args.Path != nil {
-		body = uploadForm(args, deleteCount, actor, fileBytes, document)
+		form = uploadForm(args, deleteCount, actor, fileBytes, document)
 	} else {
-		body = &documents.ArtifactUploadInput[*issues.Actor]{Name: args.Name, Summary: args.Summary, Precondition: args.Precondition, Actor: actor, DeleteCount: deleteCount, Content: sent}
+		input = &documents.ArtifactUploadInput[*issues.Actor]{Name: args.Name, Summary: args.Summary, Precondition: args.Precondition, Actor: actor, DeleteCount: deleteCount, Content: sent}
 	}
 	var answer documents.ArtifactUploadAnswer
 	step, path := "upload-issue-artifact", map[string]string{"key": owner.issue}
@@ -124,7 +125,12 @@ func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		capped: args.Path != nil && !document && len(fileBytes) > pictureUploadMax,
 		named:  !force && (args.Path != nil || !blank),
 	})
-	reply, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path, Body: body}, &answer)
+	var reply dispatchclient.Answer
+	if form != nil {
+		reply, err = x.Step(ctx, step, dispatchcli.StepInput{Path: path, Body: form}, &answer)
+	} else {
+		reply, err = x.Step(ctx, step, dispatchcli.StepInput{Path: path, Body: input}, &answer)
+	}
 	if err != nil {
 		return err
 	}
@@ -346,11 +352,9 @@ type roundTripFailure struct {
 	status      int
 }
 
-func roundTrip(ctx context.Context, x dispatchcli.Exec, step, route string, body any) (string, *roundTripFailure) {
-	var answer documents.MarkdownRoundTrip
-	_, err := x.Step(ctx, step, dispatchcli.StepInput{Body: body}, &answer)
+func roundTripResult(route, stored string, err error) (string, *roundTripFailure) {
 	if err == nil {
-		return answer.Markdown, nil
+		return stored, nil
 	}
 	var refusal *dispatchclient.Error
 	status := 0
@@ -374,7 +378,9 @@ func storedTextCheck(ctx context.Context, x dispatchcli.Exec, name, content stri
 	if content == "" {
 		return kept, nil
 	}
-	stored, failed := roundTrip(ctx, x, "round-trip-markdown", "POST /api/v2/markdown-round-trips", &documents.MarkdownRoundTripInput{Markdown: content, NewDocument: !force})
+	var trip documents.MarkdownRoundTrip
+	_, err := x.Step(ctx, "round-trip-markdown", dispatchcli.StepInput{Body: &documents.MarkdownRoundTripInput{Markdown: content, NewDocument: !force}}, &trip)
+	stored, failed := roundTripResult("POST /api/v2/markdown-round-trips", trip.Markdown, err)
 	blank := strings.TrimSpace(content) == ""
 	switch {
 	case failed != nil && failed.refusal != nil:
@@ -399,7 +405,9 @@ func storedTextCheck(ctx context.Context, x dispatchcli.Exec, name, content stri
 }
 
 func storedFileCheck(ctx context.Context, x dispatchcli.Exec, body []byte, force bool) error {
-	_, failed := roundTrip(ctx, x, "round-trip-file", "POST /api/v2/markdown-file-round-trips", &documents.FileRoundTripInput{File: base64.StdEncoding.EncodeToString(body), NewDocument: !force})
+	var trip documents.MarkdownRoundTrip
+	_, err := x.Step(ctx, "round-trip-file", dispatchcli.StepInput{Body: &documents.FileRoundTripInput{File: base64.StdEncoding.EncodeToString(body), NewDocument: !force}}, &trip)
+	_, failed := roundTripResult("POST /api/v2/markdown-file-round-trips", trip.Markdown, err)
 	if failed != nil && failed.refusal != nil {
 		return failed.refusal
 	}
