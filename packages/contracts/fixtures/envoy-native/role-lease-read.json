@@ -253,6 +253,33 @@
       }
     },
     {
+      "name": "an unavailable read of a held role whose holder's state alone is unknown, with the lease's epoch",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":2000,\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 2000,
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "an unavailable read with the least epoch",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":1}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1000,
+        "holder_epoch": 1
+      }
+    },
+    {
+      "name": "an unavailable read with the largest epoch JSON carries",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":9007199254740991}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1000,
+        "holder_epoch": 9007199254740991
+      }
+    },
+    {
       "name": "the least epoch",
       "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1}",
       "decoded": {
@@ -694,8 +721,33 @@
       "refused": true
     },
     {
-      "name": "an unavailable answer carrying an epoch",
-      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":1798387200123456}",
+      "name": "an unavailable answer carrying an epoch of 0",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":0}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch past the largest JSON sequence",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":9007199254740992}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch written as null",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":null}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch written as text",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":\"1798387200123456\"}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer with its epoch before its retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"holder_epoch\":1798387200123456,\"retry_after_ms\":1000}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch and no retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"holder_epoch\":1798387200123456}",
       "refused": true
     },
     {
