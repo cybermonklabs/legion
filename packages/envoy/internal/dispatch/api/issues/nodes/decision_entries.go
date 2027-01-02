@@ -92,6 +92,7 @@ type decisionEntryDocument struct {
 type decisionReading struct {
 	Node       decisionEntryNode        `json:"node"`
 	State      string                   `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	CreatedAt  time.Time                `json:"created_at"`
 	ArtifactID *string                  `json:"artifact_id"`
 	BlockID    string                   `json:"block_id"`
 	Text       *string                  `json:"text"`
@@ -176,15 +177,15 @@ func decisionEntriesSQL(scope string) string {
 		`t.from_kind = m.kind and t.from_id = m.id and t.kind = any($3::text[])`) + `) f
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
-		                 'id', r.id, 'state', r.state, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
+		                 'id', r.id, 'state', r.state, 'made_at', r.made_at, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
 		                 'text', (select x.text from document_block_history x
 		                          where x.artifact_id = rd.artifact_id and x.block_id = rd.block_id
 		                          order by x.version desc limit 1),
-		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.id), '[]'::json)
+		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.made_at, r.id), '[]'::json)
 		        from (` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 		`t.to_kind = m.kind and t.to_id = m.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) part
 		        cross join lateral (
-		        	select r.kind, r.id, r.state from graph_nodes r
+		        	select r.kind, r.id, r.state, r.made_at from graph_nodes r
 		        	where r.kind = part.from_kind and r.id = part.from_id
 		        	  and r.supertag = '` + refs.ReadingSupertag + `' and r.state <> '` + graphstore.StateGone + `'
 		        	  and ` + refs.VisibleRow("r", "$2") + `
@@ -594,13 +595,14 @@ func (s *Server) decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries [
 
 func (entry *decisionEntry) readReadings(encoded []byte) error {
 	var readings []struct {
-		ID         string  `json:"id"`
-		State      string  `json:"state"`
-		ArtifactID *string `json:"artifact_id"`
-		BlockID    *string `json:"block_id"`
-		Text       *string `json:"text"`
-		AuthorKind *string `json:"author_kind"`
-		AuthorID   *string `json:"author_id"`
+		ID         string    `json:"id"`
+		State      string    `json:"state"`
+		MadeAt     time.Time `json:"made_at"`
+		ArtifactID *string   `json:"artifact_id"`
+		BlockID    *string   `json:"block_id"`
+		Text       *string   `json:"text"`
+		AuthorKind *string   `json:"author_kind"`
+		AuthorID   *string   `json:"author_id"`
 	}
 	if err := json.Unmarshal(encoded, &readings); err != nil {
 		return err
@@ -610,6 +612,7 @@ func (entry *decisionEntry) readReadings(encoded []byte) error {
 		reading := decisionReading{
 			Node:       decisionEntryNode{Kind: refs.BlockNodeKind, ID: held.ID},
 			State:      held.State,
+			CreatedAt:  held.MadeAt.UTC(),
 			ArtifactID: held.ArtifactID, Text: held.Text,
 		}
 		if held.BlockID != nil {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/issues/{key}/decisions` and `GET /api/v2/issues/{key}/decisions` give each reading of a
+  decision or an answered ask its `created_at`, the time its node was made, and list the readings in
+  the order they were made. Before, a reading carried no time, and the readings came in the order of
+  their node ids.
+time: 2027-01-02T11:47:59Z
+custom:
+    Issue: INFRA-4066
