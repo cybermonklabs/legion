@@ -29,7 +29,7 @@ import (
 
 const (
 	requestMemoryBound        = 256 << 20
-	concurrentMemoryBound     = 512 << 20
+	concurrentMemoryBound     = 1 << 20
 	documentCap               = 1 << 20
 	documentReadBudgetForTest = 256 << 20
 	marginEditAllowance       = 128 << 20
