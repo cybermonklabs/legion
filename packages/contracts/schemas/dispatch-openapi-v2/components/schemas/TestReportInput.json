@@ -1,0 +1,54 @@
+{
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "event": {
+      "type": "string"
+    },
+    "inventory": {
+      "$ref": "#/components/schemas/DeclarationInventory"
+    },
+    "outcomes": {
+      "items": {
+        "$ref": "#/components/schemas/TestOutcome"
+      },
+      "type": "array"
+    },
+    "parents": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_kind": {
+      "enum": [
+        "pull_request",
+        "group",
+        "main"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "commit",
+    "run_id",
+    "run_attempt",
+    "run_kind",
+    "event",
+    "inventory",
+    "outcomes"
+  ],
+  "type": "object"
+}

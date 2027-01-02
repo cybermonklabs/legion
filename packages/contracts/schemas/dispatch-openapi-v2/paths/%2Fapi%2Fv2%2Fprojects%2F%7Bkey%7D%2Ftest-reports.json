@@ -1,0 +1,196 @@
+{
+  "post": {
+    "description": "Record the test report of one GitHub Actions run attempt: the tested commit, the complete declaration list of the tested tree, and one outcome for each declaring test. Only the publisher job's results token may send it (403 RESULTS_SCOPE_REQUIRED). A results token writes the reports of the project it names alone: any other project's path is 403 PROJECT_SCOPE, and a person who may not see the project is answered 404 PROJECT_NOT_FOUND. A body that lacks a member the schema requires, such as the declaration list (inventory), its tree or its file list, or whose JSON does not fit the schema's types, is 400 INVALID_INPUT naming the member, and so is a member that the report does not declare, at any depth, or a repository, commit, run, attempt, run kind, event or parents that is malformed. A test report has no dry run: a body that names dry_run is 400 INVALID_INPUT, and a dry_run query parameter, which this operation does not declare, is 400 QUERY_KEY_UNKNOWN. Dispatch reads the report's identity from the token's GitHub claims alone and reads nothing from GitHub: a repository, run, attempt or event that the body names and the token does not is 403 REPORT_NOT_THE_RUNS, another commit is 403 COMMIT_NOT_THE_RUNS, and a repository that is not the project's default one is 403 REPOSITORY_NOT_THE_PROJECTS. The repository's settings (DISPATCH_REPOSITORY_SETTINGS) must name its GitHub ID, its publisher at the default branch and the calling workflow as a producer, and the run must be a pull request's merge ref, a push to the default branch, a merge bot staging push the bot recorded, or a merge group the settings allow; any other run is 403 REPORT_SOURCE_REFUSED. A pull request's report is bound to the merge commit's second parent, which must be the commit of the token's check run in Dispatch's CI record (503 CHECK_RUN_UNREADABLE until it is recorded, 403 CHECK_RUN_NOT_THE_RUNS for another commit) and a head of the pull request; a head that Dispatch has not recorded, or a merge group commit that it has not recorded from a merge_group event for the run's ref, is 503 REPORT_NOT_BOUND. A declaration list that is not complete, whose counts, files or outcomes do not hold, or that names a test, issue or check longer than 1,024 bytes is 400 REPORT_DECLARATIONS_INCOMPLETE. Every refusal stores nothing, and Dispatch never reads a missing list as an empty one. A report binds only checks of the project the token names. The receipt names the stored report and lists each declared check it refused, among them each declared at a revision above the check's, and each it took at a revision older than the check's. The same report sent again answers its first receipt, whatever the order of its members.",
+    "operationId": "postApiV2ProjectsByKeyTestReports",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/TestReportInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TestReportReceipt"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cli": {
+      "no_command": "The publisher job of a CI run sends this operation with its results token."
+    },
+    "x-refusal-codes": {
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CHECK_RUN_NOT_THE_RUNS": 403,
+      "CHECK_RUN_UNREADABLE": 503,
+      "COMMIT_NOT_THE_RUNS": 403,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_INPUT": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
+      "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REPORT_DECLARATIONS_INCOMPLETE": 400,
+      "REPORT_NOT_BOUND": 503,
+      "REPORT_NOT_THE_RUNS": 403,
+      "REPORT_SOURCE_REFUSED": 403,
+      "REPOSITORY_NOT_THE_PROJECTS": 403,
+      "REQUEST_BODIES_BUSY": 503,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_SCOPE_REQUIRED": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "project"
+  }
+}
