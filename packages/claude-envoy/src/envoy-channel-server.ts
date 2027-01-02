@@ -5477,6 +5477,7 @@ function installSessionAdoption(
       return undefined
     }
     const leaving = vars.recorded
+    leaving?.held?.end()
     const leavingState = vars.stateWriter
     void ledger.leave()
     if (!isFork) {
@@ -5886,6 +5887,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   let shutdownStarted = false
   let endHeartbeats = (): void => undefined
   const endTraffic = (): void => {
+    vars.recorded?.held?.end()
     vars.shuttingDown = true
     vars.removals?.end()
     endHeartbeats()

@@ -374,8 +374,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - One function, `heldMessages` (`src/host/held-messages.ts`), tells Dispatch how many of a session's messages wait for its records, for the live agent view: the host says only when each wait starts and ends.
   A message that waits in the host's serial queue (`queued`) counts too while a message ahead of it in that queue waits for the records, since it cannot pass that message.
   The delivery coordinator names each of its questions as one to the records or one about the rows of the conversation (`waitsForRecords` in `src/host/record-delivery.ts`), so a host whose conversation lives outside its records counts only the first.
+  On the native path the mail host names its own waits too (`held` in `src/host/session-mail-host.ts`): those of a person's message, and of no other.
+  It reads the records before it asks for the message's row, since a host can wait for its records in that question too, and such a wait does not count.
+  One session has one reporter for both paths, since a second one would erase the first one's number.
   The number goes out once a message has waited 10 seconds, again when it changes, as 0 when no message waits, and once at each start.
   An end sends nothing: Dispatch shows the number only while the session is live, and keeps the last report until the session's next start reports the present value.
+  So at a stop or a leave the host ends the reporter before it lets any wait go, or the waits it lets go would send a smaller number.
   A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends its first report only once the earlier one's last request is answered, so Dispatch keeps the newer value.
   No delivery waits for that report, and a Dispatch without the route (404, 405 or `API_ROUTE_ENDED`) or one that refuses the session with 403 hears nothing more until the next start.
 
