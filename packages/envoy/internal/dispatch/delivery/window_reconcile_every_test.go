@@ -263,3 +263,44 @@ func TestPullRequestEventClearsItsVerificationRecoveryFlag(t *testing.T) {
 		t.Fatal("the pull request event left its head flagged as recovered for verification")
 	}
 }
+
+func TestVerificationBootRechecksAStoredOpenPullRequestMissingFromTheCensus(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo, head = "acme/widgets", "head-7"
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: repo, Number: 9, HeadSHA: head,
+		HeadRef: "branch-9", BaseRef: "main", State: "open", VerifiedHeadRepository: "another-owner/widgets"}); err != nil {
+		t.Fatal(err)
+	}
+	fork := windowTestUnapprovedPull(9, "main", head)
+	fork["isCrossRepository"] = true
+	closed := windowTestUnapprovedPull(7, "main", head)
+	closed["state"] = "CLOSED"
+	closedREST := windowRESTPullAt(7, "Closed while Dispatch was down", "main", head)
+	closedREST["state"] = "closed"
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{fork}
+	fake.direct[7] = closed
+	fake.rest[7] = closedREST
+	fake.mu.Unlock()
+	open := func() []int {
+		t.Helper()
+		var numbers []int
+		if err := r.pool.QueryRow(ctx, `select array(select number from pull_request_heads
+			where repo = $1 and state = 'open' and head_sha = $2 order by number)`, repo, head).Scan(&numbers); err != nil {
+			t.Fatal(err)
+		}
+		return numbers
+	}
+	if got := open(); !slices.Equal(got, []int{7, 9}) {
+		t.Fatalf("before recovery, the stored open pull requests at the shared head are %v; want [7 9]", got)
+	}
+	r.WithOpenHeadRecovery([]string{repo})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read all verification heads: %v", err)
+	}
+	if got := open(); !slices.Equal(got, []int{9}) {
+		t.Fatalf("after recovery, the stored open pull requests at the shared head are %v; want only fork #9", got)
+	}
+}
