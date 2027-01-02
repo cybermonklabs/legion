@@ -954,16 +954,7 @@ func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, named string, i
 	if i := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == issue.Tree }); i >= 0 {
 		root = members[i]
 	}
-	var beneath []record.Issue
-	if walked := stopWalkMembers(ctx, named); named == issue.Key && walked != nil {
-		for _, member := range members {
-			if walked[member.Key] {
-				beneath = append(beneath, member)
-			}
-		}
-	} else {
-		beneath = record.Beneath(issue, members)
-	}
+	beneath := record.Beneath(issue, members)
 	reaches, err := e.walkReaches(ctx, tx, named, beneath...)
 	if err != nil {
 		return record.Issue{}, nil, err
