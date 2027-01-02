@@ -68,14 +68,17 @@ judge_notices() {
 
 judge_pods() {
   local file files=()
-  for file in published work pods met fault starts pod-now; do files+=(--slurpfile "${file//-/_}" "$1/$file.json"); done
+  for file in published work pods met fault starts pod-now claims halted; do files+=(--slurpfile "${file//-/_}" "$1/$file.json"); done
   jq -rn "${files[@]}" '
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
     [$published[0][] | select(.payload.kind? == "task-waiting")] as $notices |
     ($notices | group_by([.payload.attempt, .payload.launch]) | map({of: .[0].payload, keys: (map(.key) | unique | length)})) as $told |
     [$starts[0][] | select(.task != null)] as $given |
     ([$pods[0][].uid] | unique | length) as $count |
-    if $count < 11 then "UNKNOWN the pod was replaced \($count - 1) times"
+    if $count > 0 and any($claims[0][]; .role == "implementer" and .state == "exhausted") then "the daemon stopped the agent after \($count) pods"
+    elif $count > 0 and $halted[0] == "pod" then "no new pod ran within an hour after pod \($count) ended"
+    elif $count > 0 and $halted[0] == "launch" then "no new launch was announced within 20 minutes after pod \($count) ended"
+    elif $count < 11 then "UNKNOWN the pod was replaced \($count - 1) times"
     elif ([$pods[0][].launch] | unique | length) < 11 then "UNKNOWN \([$pods[0][].launch] | unique | length) launches stood in the \($count) pods"
     elif $met[0][0].requests == 0 then "UNKNOWN the fault met no start of a task"
     elif any($given[]; .at < $fault[0].end) then "UNKNOWN the agent had its task before the last pod was alone with it"
@@ -466,8 +469,15 @@ self_test() {
   sent=$(for count in {1..11}; do notice "k$count" "$count" a; done | jq -cs '. + [.[0]]')
   pods=$(jq -cn '[range(1; 12) | {uid: "u\(.)", launch: {attempt: "a", launch: .}}]')
   one=pods
-  files pods "$pods" published "$sent" work '{"attempts":['"$launched"']}' met '[{"requests":9}]' fault '{"start":0,"end":100}' starts "[$early,$late]" pod-now '{"uid":"u11"}'
+  files pods "$pods" published "$sent" work '{"attempts":['"$launched"']}' met '[{"requests":9}]' fault '{"start":0,"end":100}' starts "[$early,$late]" pod-now '{"uid":"u11"}' claims '[]' halted '""'
   expect judge_pods ""
+  local six exhausted='[{"role":"implementer","state":"exhausted"}]'
+  six=$(jq -c '.[:6]' <<<"$pods")
+  expect judge_pods "the daemon stopped the agent after 6 pods" pods "$six" claims "$exhausted" halted '"launch"'
+  expect judge_pods "no new pod ran within an hour after pod 6 ended" pods "$six" halted '"pod"'
+  expect judge_pods "no new launch was announced within 20 minutes after pod 6 ended" pods "$six" claims "$(jq -c '.[].state = "working"' <<<"$exhausted")" halted '"launch"'
+  expect judge_pods "no new launch was announced within 20 minutes after pod 6 ended" pods "$six" claims "$(jq -c '.[].role = "reviewer"' <<<"$exhausted")" halted '"launch"'
+  expect judge_pods "UNKNOWN the pod was replaced -1 times" pods '[]' claims "$exhausted" halted '"pod"'
   in_omp judge_pods
   expect judge_pods "UNKNOWN the pod was replaced 9 times" pods "$(jq -c '.[9].uid = "u11"' <<<"$pods")"
   expect judge_pods "UNKNOWN 2 launches stood in the 11 pods" pods "$(jq -c '.[1:][].launch.launch = 2' <<<"$pods")"
@@ -891,9 +901,11 @@ if [ "$case" = ten-pods ]; then
   faulty=yes began_at=$(date +%s)
   staging on "$issue" dispatch status:503 --from pod --match "$starts_get" || unknown "the fault did not start"
   echo '[]' >"$dir/pods.json"
+  echo '[]' >"$dir/claims.json"
+  halted=''
   for count in {0..10}; do
-    within 3600 "pod $((count + 1)) runs" another_pod || break
-    within 1200 "Envoy has a message about the task for its agent" announced || break
+    within 3600 "pod $((count + 1)) runs" another_pod || { halted=pod; break; }
+    within 1200 "Envoy has a message about the task for its agent" announced || { halted=launch; break; }
     jq --slurpfile now "$dir/pod-now.json" --slurpfile launch "$dir/launch.json" '. + [{uid: $now[0].uid, launch: $launch[0]}]' "$dir/pods.json" >"$dir/pods-now.json" && mv "$dir/pods-now.json" "$dir/pods.json"
     [ "$count" = 10 ] || staging "do" "$issue" end-pod >/dev/null || unknown "the pod was not ended"
   done
@@ -901,10 +913,15 @@ if [ "$case" = ten-pods ]; then
   jq -n --argjson start "$began_at" --argjson end "$(date +%s)" '{$start, $end}' >"$dir/fault.json"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
-  within 3600 "the task has a report" reported 1 || true
-  { keep pod pod-now && keep conversation last; } || unknown "nobody can read the last pod"
+  jq -n --arg halted "$halted" '$halted' >"$dir/halted.json"
+  if [ -n "$halted" ]; then
+    { keep pod pod-now && keep claims claims && echo '[]' >"$dir/last.json"; } || unknown "nobody can read whether the agent was stopped"
+  else
+    within 3600 "the task has a report" reported 1 || true
+    { keep pod pod-now && keep conversation last; } || unknown "nobody can read the last pod"
+  fi
   task_starts <"$dir/last.json" >"$dir/starts.json"
-  sleep 600
+  [ -n "$halted" ] || sleep 600
   { works_now && keep published published; } || unknown "nobody can read what happened"
   wrong=$(judge_pods "$dir") || unknown "the observations cannot be read"
   conclude "$program $case" "$wrong"

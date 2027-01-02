@@ -64,6 +64,7 @@ So a fault that is meant for the implementer waits for the planner's launch and 
 The implementer of the default plan can start for a few seconds before the plan of the issue text is in force, and no judge counts it.
 
 In `one-message`, two sends with one idempotency key are one message.
+In `ten-pods`, it is a fault when the daemon stops the agent, or when a pod that ended brings no new pod or no new launch in time.
 
 In `cancelled`, the run sends the late message itself, so the sender that the agent sees is the account of the run and not the daemon.
 The text is word for word the one that the daemon sent for the cancelled launch, as the door `envoy` kept it.
