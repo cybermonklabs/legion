@@ -22,35 +22,26 @@ func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 		t.Fatalf("the agent read before attach = %+v, want nothing", got)
 	}
 	w.attach(&supervision{supervisor: sup, log: quietLogger()})
-	supervised := func(token claim.Token, role claim.Role, session string, generation uint64) *supervise.Machine {
+	supervised := func(token claim.Token, role claim.Role, session, model string, generation uint64) {
 		t.Helper()
 		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-			Role: role, State: supervise.StateWorking, Session: session, Generation: generation})
+			Role: role, State: supervise.StateWorking, Session: session, AnsweredModel: model, Generation: generation})
 		if err != nil {
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
 		if got := machine.Claim().Generation; got != generation {
 			t.Fatalf("the %s's claim is at generation %d, want %d", role, got, generation)
 		}
-		return admitted(t, machine)
+		admitted(t, machine)
 	}
-	answered := func(machine *supervise.Machine, token claim.Token, model string, generation uint64) {
-		t.Helper()
-	}
-	testerMachine := supervised(tester, claim.RoleTester, "ses_tester", 3)
-	if got := w.stepAgent(ctx, nil, tester); got != (workflow.StepAgent{Session: "ses_tester"}) {
-		t.Fatalf("the agent read before any answer = %+v, want its session and no model", got)
-	}
-	reviewerMachine := supervised(reviewer, claim.RoleReviewer, "ses_reviewer", 5)
-	answered(testerMachine, tester, "second/tester-model", 3)
-	answered(reviewerMachine, reviewer, "second/reviewer-model", 5)
-	answered(testerMachine, tester, "second/not-the-testers-launch", 5)
+	supervised(tester, claim.RoleTester, "ses_tester", "", 3)
+	supervised(reviewer, claim.RoleReviewer, "ses_reviewer", "second/reviewer-model", 5)
 	for token, want := range map[claim.Token]workflow.StepAgent{
-		tester:   {Session: "ses_tester", Model: "second/tester-model"},
+		tester:   {Session: "ses_tester"},
 		reviewer: {Session: "ses_reviewer", Model: "second/reviewer-model"},
 	} {
 		if got := w.stepAgent(ctx, nil, token); got != want {
-			t.Errorf("the agent read of %s after both answered = %+v, want its own session and model %+v", token, got, want)
+			t.Errorf("the agent read of %s = %+v, want its own session and model %+v", token, got, want)
 		}
 	}
 	if got := w.stepAgent(ctx, nil, mustClaimToken(t, "LEGION-208", claim.RoleImplementer)); got != (workflow.StepAgent{}) {
@@ -58,12 +49,11 @@ func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 	}
 }
 
-func admitted(t *testing.T, machine *supervise.Machine) *supervise.Machine {
+func admitted(t *testing.T, machine *supervise.Machine) {
 	t.Helper()
 	if err := machine.HoldsItsSession(context.Background()); err != nil {
 		t.Fatalf("hold the session of %s: %v", machine.Claim().Token, err)
 	}
-	return machine
 }
 
 func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {
@@ -87,7 +77,7 @@ func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {
 			issue := fmt.Sprintf("LEGION-%d", 300+i)
 			planner := mustClaimToken(t, issue, claim.RolePlanner)
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-				Role: claim.RolePlanner, State: supervise.StateWorking, Session: tc.session, Generation: generation})
+				Role: claim.RolePlanner, State: supervise.StateWorking, Session: tc.session, AnsweredModel: tc.model, Generation: generation})
 			if err != nil {
 				t.Fatalf("create the planner's claim: %v", err)
 			}

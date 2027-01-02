@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -38,12 +37,11 @@ func takenReport(row store.SavedTaskLaunch) *report.Receipt {
 	return &report.Receipt{ID: "report-1", Issue: row.Issue, Run: row.Attempt, Launch: row.Launch, Session: row.Session, Status: report.Accepted}
 }
 
-// idleOnTask makes the implementer of the issue idle between turns, with its begun task's delivery.
+// idleOnTask makes the implementer of the issue idle between turns of its begun task.
 func idleOnTask(t *testing.T, sup *supervisor, issue string) (*supervise.Machine, store.SavedTaskLaunch) {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	row := releaseTaskLaunch(token, issue)
-	_ = time.Now().Add(-time.Hour)
 	m, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateIdle, Locator: workingPane(token)})
 	if err != nil {

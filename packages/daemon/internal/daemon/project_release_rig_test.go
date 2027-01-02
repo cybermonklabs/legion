@@ -11,10 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -687,4 +690,19 @@ func TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold(t *testing.T) {
 			t.Errorf("the late Sandbox %s stands %t after the release, want %t", name, standing, stays)
 		}
 	}
+}
+
+// startMessagesOf is what the starts of an issue's agents that ran have still to say to them.
+func startMessagesOf(t *testing.T, pool *store.Pool, issue string) []record.AgentMessage {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select payload from outbox where issue = $1 and kind = $2 and payload ? 'of' order by id`,
+		issue, string(record.OutboxKindAgentMessage))
+	if err != nil {
+		t.Fatalf("list what the starts of %s say: %v", issue, err)
+	}
+	said, err := pgx.CollectRows(rows, pgx.RowTo[record.AgentMessage])
+	if err != nil {
+		t.Fatalf("read what the starts of %s say: %v", issue, err)
+	}
+	return said
 }

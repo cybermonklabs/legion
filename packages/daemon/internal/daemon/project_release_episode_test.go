@@ -162,44 +162,29 @@ func TestAProjectReleasesFinishStartsWhatItHeldAtOnceAndOnce(t *testing.T) {
 
 func TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause(t *testing.T) {
 	t.Parallel()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	mark := &projectRelease{}
-	sup.deps.ProjectReleaseHolds = mark.held
-	ctx := t.Context()
-	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleArchitect)
-	m, _ := sup.Machine(token)
-	registered, _ := sup.deps.Conns.Conn(token)
-	conn := registered.(*fake.Conn)
-	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start the turn: %v", err)
-	}
-	mark.mark()
-	mark.recorded(2)
-	if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-		t.Fatalf("end the turn: %v", err)
-	}
-	m.Wait()
-	if prompts := conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("release 2 let %d prompts through, want none", len(prompts))
+	mark := markedFor(t, 2)
+	p := newHeldTaskStart(t).process(t, mark)
+	if spawned := p.read(); spawned != 0 {
+		t.Fatalf("while release 2 runs, the start spawned %d processes, want none", spawned)
 	}
 
-	releaser := &projectReleaser{mark: mark, log: quietLogger()}
-	releaser.completed(ctx, 1)
+	releaser := &projectReleaser{mark: mark, taskWorkflow: p.w, log: quietLogger()}
+	releaser.completed(t.Context(), 1)
 	if !mark.held() {
 		t.Fatal("release 1's finish ended release 2's pause")
 	}
-	if testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return len(conn.Prompts()) != 0 }) {
-		t.Fatalf("release 1's finish sent %d tasks that release 2 holds, want none", len(conn.Prompts()))
+	if spawned := p.read(); spawned != 0 {
+		t.Fatalf("after release 1's finish, the start that release 2 holds spawned %d processes, want none", spawned)
 	}
 
-	releaser.completed(ctx, 2)
-	releaser.completed(ctx, 2)
-	testwait.Eventually(t, "release 2's finish to send the task it held", func() bool { return len(conn.Prompts()) == 1 })
-	if prompt := conn.Prompts()[0]; !strings.Contains(prompt.Message, "Carry on with the tree.") {
-		t.Fatalf("the role was sent %q, want the task it held", prompt.Message)
-	}
-	if testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return len(conn.Prompts()) != 1 }) {
-		t.Fatalf("release 2's finish, told twice, sent %d prompts, want one", len(conn.Prompts()))
+	rosters := p.client.rosters.Load()
+	releaser.completed(t.Context(), 2)
+	releaser.completed(t.Context(), 2)
+	p.awaitRoster(rosters, "the finish of release 2 to read the task roster again")
+	for _, look := range []string{"release 2's finish, told twice,", "a second read"} {
+		if spawned := p.read(); spawned != 1 {
+			t.Fatalf("after %s, %d processes are spawned, want the one that the release held", look, spawned)
+		}
 	}
 }
 
