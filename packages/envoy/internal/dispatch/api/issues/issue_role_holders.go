@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	legionops "github.com/sjawhar/envoy/dispatchops/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
@@ -69,7 +70,7 @@ func roleHoldersNotProven(project, key string) error {
 		project, key, daemon, daemon)
 }
 
-const maxRoleHolderSessionBytes = 256
+const maxRoleHolderSessionBytes = legionops.RoleSessionMax
 
 func v1RoleHoldersAnswer(stored legionkit.IssueRoleHolderSet, revision int64) issueRoleHolders {
 	return issueRoleHolders{Issue: stored.Issue, Holders: foldRoleHolders(stored.Holders), Revision: revision}

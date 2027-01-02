@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	legionops "github.com/sjawhar/envoy/dispatchops/legion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,8 +29,7 @@ import (
 // failure causes (launch_refused, never_registered, died, provider_error) are.
 const roleFailureCausePattern = `^[a-z][a-z0-9_]{0,63}$`
 
-// roleFailureDetailMax is the most Unicode code points the text of an agent failure holds.
-const roleFailureDetailMax = 2000
+const roleFailureDetailMax = legionops.RoleFailureDetailMax
 
 var (
 	roleFailureCause = regexp.MustCompile(roleFailureCausePattern)
@@ -109,10 +109,6 @@ func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failur
 	return recorded, true, nil
 }
 
-// recordRoleFailure appends one issue.role_failed on the issue for the failure its daemon sent,
-// under the issue's owner lock, and answers 201 with it. A failure of the same role, task, launch and
-// kind that the issue already holds appends nothing and answers 200 with the event that holds it,
-// so a daemon that sends a failure again, after a lost answer or a restart, records it once.
 func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
@@ -124,48 +120,51 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if refusal := roleFailureRefusal(key, input); refusal != "" {
-		core.WriteError(w, r, apicode.InvalidBody, refusal+". Nothing was recorded.")
-		return
-	}
-	var issue string
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		return lockFoundIssueAndRead(ctx, tx, key, `select i.key from issues i where i.key = $1`, &issue)
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeRoleHoldersIssueNotFound(w, r, key)
-		return
-	}
+	status, recorded, err := s.recordFailure(r.Context(), writer, key, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	routing.WriteJSON(w, status, recorded)
+}
+
+func (s *Server) recordFailure(ctx context.Context, writer core.IssueWriter, key string, input roleFailureInput) (int, roleFailureRecorded, error) {
+	var none roleFailureRecorded
+	if refusal := roleFailureRefusal(key, input); refusal != "" {
+		return 0, none, core.Errorf(apicode.InvalidBody, "%s. Nothing was recorded.", refusal)
+	}
+	var issue string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return lockFoundIssueAndRead(ctx, tx, key, `select i.key from issues i where i.key = $1`, &issue)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, none, core.Errorf(apicode.IssueNotFound, "no issue %s", key)
+	}
+	if err != nil {
+		return 0, none, err
+	}
+	defer tx.Rollback(ctx)
 	failure := model.IssueRoleFailedEventPayload{
 		Key: issue, Kind: input.Kind, Role: input.Role, Task: input.Task, Session: input.Session,
 		Cause: input.Cause, Detail: input.Detail, Launch: input.Launch, At: input.At.UTC(),
 	}
-	stored, found, err := storedRoleFailure(r.Context(), tx, issue, failure)
+	stored, found, err := storedRoleFailure(ctx, tx, issue, failure)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return 0, none, err
 	}
 	if found {
-		routing.WriteJSON(w, http.StatusOK, stored)
-		return
+		return http.StatusOK, stored, nil
 	}
-	event, err := s.AppendEvent(r.Context(), tx, model.IssueRoleFailed.New(
+	event, err := s.AppendEvent(ctx, tx, model.IssueRoleFailed.New(
 		core.IssueOwner(issue).Event(writer.Actor), writer.Actor, failure))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return 0, none, err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := tx.Commit(ctx); err != nil {
+		return 0, none, err
 	}
-	s.Publish(r.Context(), event)
-	routing.WriteJSON(w, http.StatusCreated, roleFailureRecorded{
+	s.Publish(ctx, event)
+	return http.StatusCreated, roleFailureRecorded{
 		Issue: issue, EventID: event.ID, Seq: event.Seq, CreatedAt: event.CreatedAt, Failure: failure,
-	})
+	}, nil
 }

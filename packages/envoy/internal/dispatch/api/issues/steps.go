@@ -329,19 +329,24 @@ func lockRecordedIssue(ctx context.Context, tx pgx.Tx, key string) (project stri
 	return issues.ProjectOf(ctx, tx, key)
 }
 
-// beginRecordWrite opens the transaction of a write of key's steps or attestations once the write
-// has its turn, and answers the issue's project. It answers a refusal itself.
 func (s *Server) beginRecordWrite(w http.ResponseWriter, r *http.Request, key string) (pgx.Tx, string, bool) {
+	tx, project, err := s.beginRecord(r.Context(), key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return tx, project, err == nil
+}
+
+func (s *Server) beginRecord(ctx context.Context, key string) (pgx.Tx, string, error) {
 	var project string
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		project, err = lockRecordedIssue(ctx, tx, key)
 		return err
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return nil, "", false
+		return nil, "", core.IssueNotFoundOf(err, key)
 	}
-	return tx, project, true
+	return tx, project, nil
 }
 
 func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"slices"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -11,7 +13,7 @@ func legion(core.Deps) Built {
 	var server *core.Server
 	served := func() *core.Server { return server }
 	return Built{
-		Operations: append(issues.RoleHolderOperations(served), legionapi.TaskTakeOperations(served)...),
+		Operations: slices.Concat(issues.RoleHolderOperations(served), legionapi.TaskTakeOperations(served), issues.RecordOperations(served)),
 		Background: func(background *api.Background) { server = background.Server },
 	}
 }

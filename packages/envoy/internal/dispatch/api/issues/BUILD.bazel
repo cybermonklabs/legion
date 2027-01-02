@@ -110,6 +110,7 @@ go_library(
         "reasoning_routes.go",
         "reasoning_write.go",
         "reference_graph_reads.go",
+        "record_operations.go",
         "references.go",
         "references_budget.go",
         "references_counts.go",

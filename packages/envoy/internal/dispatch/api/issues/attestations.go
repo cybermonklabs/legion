@@ -22,7 +22,14 @@ type attestationInput struct {
 	report.AttestationWrite
 }
 
-func (input attestationInput) write(r *http.Request) (workflowstore.AttestationWrite, error) {
+type attestationAddress struct {
+	issue, generation, task, attester, place string
+	pullRequest                              *attestedPullRequest
+}
+
+type attestedPullRequest struct{ owner, repo, number string }
+
+func (input attestationInput) write(at attestationAddress) (workflowstore.AttestationWrite, error) {
 	var missing []string
 	for _, member := range []struct {
 		name   string
@@ -38,33 +45,49 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	if len(missing) > 0 {
 		return workflowstore.AttestationWrite{}, fmt.Errorf("%s required: every attestation write names step, entry, attempt, source_head, read_head and verdict", strings.Join(missing, ", "))
 	}
-	generation, err := strconv.ParseInt(r.PathValue("generation"), 10, 64)
+	generation, err := strconv.ParseInt(at.generation, 10, 64)
 	if err != nil {
-		return workflowstore.AttestationWrite{}, fmt.Errorf("generation %q is not a whole number: it is the plan's generation, from 1", r.PathValue("generation"))
+		return workflowstore.AttestationWrite{}, fmt.Errorf("generation %q is not a whole number: it is the plan's generation, from 1", at.generation)
 	}
-	place, err := strconv.Atoi(r.PathValue("place"))
+	place, err := strconv.Atoi(at.place)
 	if err != nil {
-		return workflowstore.AttestationWrite{}, fmt.Errorf("place %q is not a whole number: it is the place of the attesting step in its task, from 1", r.PathValue("place"))
+		return workflowstore.AttestationWrite{}, fmt.Errorf("place %q is not a whole number: it is the place of the attesting step in its task, from 1", at.place)
 	}
-	return workflowstore.AttestationWrite{
-		Issue: r.PathValue("key"), Generation: generation, Task: r.PathValue("task"), Attester: r.PathValue("attester"),
+	write := workflowstore.AttestationWrite{
+		Issue: at.issue, Generation: generation, Task: at.task, Attester: at.attester,
 		TaskBlockID: input.TaskBlockID, AttesterBlockID: input.AttesterBlockID,
 		Place: place, Step: *input.Step, Entry: *input.Entry, Attempt: *input.Attempt,
 		SourceHead: *input.SourceHead, ReadHead: *input.ReadHead, Verdict: *input.Verdict, Report: core.Deref(input.Report),
-	}, nil
+	}
+	if pull := at.pullRequest; pull != nil {
+		number, err := strconv.Atoi(pull.number)
+		if err != nil || number < 1 {
+			return workflowstore.AttestationWrite{}, errors.New("pull_request must be a whole number from 1")
+		}
+		write.PullRequest = &workflowstore.StepPullRequest{Repo: pull.owner + "/" + pull.repo, Number: number}
+	}
+	return write, nil
+}
+
+func attestationAddressOf(r *http.Request) attestationAddress {
+	return attestationAddress{
+		issue: r.PathValue("key"), generation: r.PathValue("generation"), task: r.PathValue("task"),
+		attester: r.PathValue("attester"), place: r.PathValue("place"),
+	}
 }
 
 func (s *Server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
-	s.recordIssueAttestation(w, r, false)
+	s.recordIssueAttestation(w, r, attestationAddressOf(r))
 }
 
 func (s *Server) putIssuePullRequestAttestation(w http.ResponseWriter, r *http.Request) {
-	s.recordIssueAttestation(w, r, true)
+	at := attestationAddressOf(r)
+	at.pullRequest = &attestedPullRequest{owner: r.PathValue("owner"), repo: r.PathValue("repo"), number: r.PathValue("number")}
+	s.recordIssueAttestation(w, r, at)
 }
 
-func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, named bool) {
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
+func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, at attestationAddress) {
+	if !s.RequireIssueV2(w, r, at.issue) {
 		return
 	}
 	input := core.V2Body[attestationInput](r)
@@ -72,39 +95,36 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	write, err := input.write(r)
+	record, err := s.recordAttestation(r.Context(), actor, at, input)
 	if err != nil {
-		core.WriteError(w, r, apicode.StepInput, err.Error())
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if named {
-		number, err := strconv.Atoi(r.PathValue("number"))
-		if err != nil || number < 1 {
-			core.WriteError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
-			return
-		}
-		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
+	routing.WriteJSON(w, http.StatusOK, record)
+}
+
+func (s *Server) recordAttestation(ctx context.Context, actor model.Actor, at attestationAddress, input attestationInput) (model.AttestationRecord, error) {
+	write, err := input.write(at)
+	if err != nil {
+		return model.AttestationRecord{}, core.Errorf(apicode.StepInput, "%s", err)
 	}
-	tx, project, ok := s.beginRecordWrite(w, r, key)
-	if !ok {
-		return
+	tx, project, err := s.beginRecord(ctx, at.issue)
+	if err != nil {
+		return model.AttestationRecord{}, err
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	write.Project = project
-	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
-	switch {
-	case errors.Is(err, workflowstore.ErrAttestationInput):
-		core.WriteError(w, r, apicode.StepInput, err.Error())
-		return
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return
+	written, err := workflowstore.PutAttestation(ctx, tx, write, actor, time.Now())
+	if errors.Is(err, workflowstore.ErrAttestationInput) {
+		err = core.Errorf(apicode.StepInput, "%s", err)
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err != nil {
+		return model.AttestationRecord{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
+	if err := tx.Commit(ctx); err != nil {
+		return model.AttestationRecord{}, err
+	}
+	return shownAttestation(ctx, written), nil
 }
 
 func shownAttestation(ctx context.Context, attestation workflowstore.Attestation) model.AttestationRecord {
