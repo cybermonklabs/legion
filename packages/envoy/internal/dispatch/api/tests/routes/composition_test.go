@@ -1166,7 +1166,7 @@ func TestAnOperationAsksItsHooksForAKeyedWriteInOrder(t *testing.T) {
 		{why: "that takes its key as a step, again", key: "three", colour: "green", step: true, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, WithholdsStoredSuccess, AuthorizeStoredSuccess", status: http.StatusOK, says: `"green"`},
 		{why: "for a run that is not its caller's, its key held by another write", key: "one", colour: "red", run: true, asked: "AuthorizeBeforeRun, AuthorizeRequestKey, KeyedFor, BeforeClaim", status: http.StatusUnprocessableEntity, says: apicode.KeyReused.Name()},
 		{why: "for such a run, a decision kept", key: "four", colour: "red", run: true, kept: true, asked: "AuthorizeBeforeRun, KeepsDecision, AuthorizeRequestKey, KeyedFor, BeforeClaim", status: http.StatusOK, says: `"dim"`},
-		{why: "for such a run, a decision kept, that takes no key", key: "four", colour: "blue", run: true, kept: true, asked: "AuthorizeBeforeRun, KeepsDecision, AuthorizeRequestKey, KeyedFor", status: http.StatusNotFound, says: apicode.GoingRunNotFound.Name()},
+		{why: "for such a run, a decision kept, that takes no key", key: "four", colour: "blue", run: true, kept: true, asked: "AuthorizeBeforeRun, KeepsDecision, AuthorizeRequestKey, KeyedFor", status: http.StatusNotFound, says: apicode.GoingRequestNotFound.Name()},
 	} {
 		asked, kept, withheld, refusedLate = nil, sent.kept, sent.withheld, sent.refusedLate
 		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: sent.colour})
