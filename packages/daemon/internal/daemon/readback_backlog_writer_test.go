@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -190,6 +192,7 @@ type readbackRig struct {
 	original   runtime.Locator
 
 	mu      sync.Mutex
+	park    *report.TaskLifecycleEvent
 	reads   []readbackRead
 	gate    chan struct{}
 	waiting int
@@ -284,6 +287,11 @@ func (r *readbackRig) watchBoard() {
 		}
 		answer := &readbackAnswer{}
 		r.board.ServeHTTP(answer, req)
+		if answer.status == http.StatusOK && req.URL.Path == "/api/v2/issues/"+r.key+"/workflow" {
+			shown := r.withLifecycle(answer.body.Bytes())
+			answer.body.Reset()
+			answer.body.Write(shown)
+		}
 		body := answer.body.String()
 		stopped := answer.status == http.StatusOK && strings.Contains(body, `"backlog"`) &&
 			(strings.Contains(req.URL.Path, "/"+r.key+"/") || strings.HasSuffix(req.URL.Path, "/"+r.key) || strings.Contains(body, `"`+r.key+`"`))
@@ -304,6 +312,28 @@ func (r *readbackRig) watchBoard() {
 		_, _ = w.Write(answer.body.Bytes())
 		return true
 	})
+}
+
+func (r *readbackRig) withLifecycle(raw []byte) []byte {
+	var shown map[string]any
+	if err := json.Unmarshal(raw, &shown); err != nil {
+		r.t.Errorf("read the workflow of %s the stand-in answered: %v", r.key, err)
+		return raw
+	}
+	lifecycle := report.TaskLifecycle{Readmission: &report.TaskReadmission{}}
+	r.mu.Lock()
+	park := r.park
+	r.mu.Unlock()
+	if revision, _ := shown["revision"].(float64); park != nil && int64(revision) >= park.Seq {
+		lifecycle.Last, lifecycle.Holding, lifecycle.HoldSeq = park, park, park.Seq
+	}
+	shown["lifecycle"] = lifecycle
+	out, err := json.Marshal(shown)
+	if err != nil {
+		r.t.Errorf("write the workflow of %s with its lifecycle: %v", r.key, err)
+		return raw
+	}
+	return out
 }
 
 func (r *readbackRig) holdReadsThatShowTheStop() {
@@ -541,6 +571,12 @@ func (r *readbackRig) recordIdentities(agent, writer readbackProcess) {
 func (r *readbackRig) commitTheBacklogMove(seq int64) busEvent {
 	r.t.Helper()
 	moved := r.issueUpdated(r.key, "backlog", seq)
+	kind, _ := moved.Actor["kind"].(string)
+	id, _ := moved.Actor["id"].(string)
+	r.mu.Lock()
+	r.park = &report.TaskLifecycleEvent{ID: moved.ID, Seq: seq, Cause: "backlog", By: r.key, BySeq: seq,
+		Actor: report.TaskLifecycleActor{Kind: kind, ID: id}, Status: "backlog", Labeled: true}
+	r.mu.Unlock()
 	r.board.show(r.key, "backlog")
 	r.board.sequence(r.key, "A1", seq)
 	r.board.feed(r.key, seq)
