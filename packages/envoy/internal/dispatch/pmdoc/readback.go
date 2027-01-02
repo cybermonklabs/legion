@@ -352,29 +352,27 @@ func differingSpan(wanted, read string) string {
 }
 
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *WrittenReadBack) *Node {
-	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
-	for index := first; index <= last; index++ {
-		out.Children[index] = cloneNode(doc.Children[index])
+	var reads *NodeReads
+	if kept != nil && kept.proven != nil {
+		reads = kept.proven.reads
 	}
+	out := doc
 	if halves {
-		children := make([]*Node, 0, len(out.Children))
-		written := writtenChildren(out)
+		out = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: make([]*Node, 0, len(doc.Children))}
 		dropped := 0
-		for index, child := range out.Children {
-			changed := index >= first && index <= last
-			if changed {
-				dropUnwrittenHalves(child)
+		for index, child := range doc.Children {
+			if index >= first && index <= last {
+				if leavesUnwritten(doc, index) {
+					dropped++
+					continue
+				}
+				child = reads.withoutUnwrittenHalves(child)
 			}
-			if changed && !slices.Contains(written, child) && child.ID() == "" {
-				dropped++
-				continue
-			}
-			children = append(children, child)
+			out.Children = append(out.Children, child)
 		}
-		out.Children = children
 		last -= dropped
 	}
-	if !slices.ContainsFunc(out.Children[first:last+1], holdsList) {
+	if !slices.ContainsFunc(out.Children[first:last+1], reads.holdsAListPart) {
 		return out
 	}
 	held := sync.OnceValue(func() map[string]*Node {
@@ -391,37 +389,45 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
 		previous, ok := held()[node.ID()]
 		return ok && previous.Equal(node)
 	}
-	if kept != nil && kept.proven.agree(out, first, last, stood) {
-		return out
+	if kept != nil {
+		if settled, ok := kept.proven.agree(out, first, last, stood); ok {
+			return settled
+		}
 	}
 	back, err := readBack(out, maxSpanCells, kept)
 	if err != nil {
 		return out
 	}
 	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
-	settled := false
+	spreads := map[*Node]Attr[bool]{}
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		if stood(node) {
 			if stale, known := staleBefore(); !known || stale[node.ID()] {
 				return
 			}
 		}
-		settled = true
-		setListSpread(node, listSpread(read))
+		spreads[node] = listSpread(read)
 	})
-	if kept != nil && !settled {
+	if kept != nil && len(spreads) == 0 {
 		kept.proven.readWhole(out, kept, readsAlike(asWritten(out), back, skip{}))
 	}
-	return out
+	return reads.withListSpreads(out, spreads)
 }
 
-func holdsList(block *Node) bool {
-	found := false
-	Walk(block, func(node *Node) bool {
-		found = isList(node) || node.Type == "list_item"
-		return !found
-	})
-	return found
+func (r *NodeReads) holdsAListPart(node *Node) bool {
+	return r.holdsAny(node, holdsAList, func(node *Node) bool { return isList(node) || node.Type == "list_item" })
+}
+
+func (r *NodeReads) withListSpreads(node *Node, spreads map[*Node]Attr[bool]) *Node {
+	if len(spreads) == 0 || node.Type != "doc" && !r.holdsAListPart(node) {
+		return node
+	}
+	out := node
+	if spread, settled := spreads[node]; settled {
+		out = shallowCopy(node)
+		setListSpread(out, spread)
+	}
+	return withChangedChildren(node, out, func(child *Node) *Node { return r.withListSpreads(child, spreads) })
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {
@@ -452,20 +458,30 @@ func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *
 
 var spreadAside = skip{names: map[string]bool{"spread": true}}
 
-func dropUnwrittenHalves(node *Node) {
-	if isTextblock(node.Type) {
-		return
+func (r *NodeReads) withoutUnwrittenHalves(node *Node) *Node {
+	if !r.holdsAny(node, leavesAHalf, holdsAnUnwrittenHalf) {
+		return node
 	}
-	written := writtenChildren(node)
-	kept := node.Children[:0]
-	for _, child := range node.Children {
-		if !slices.Contains(written, child) && child.ID() == "" {
-			continue
+	children := make([]*Node, 0, len(node.Children))
+	for index, child := range node.Children {
+		if !leavesUnwritten(node, index) {
+			children = append(children, r.withoutUnwrittenHalves(child))
 		}
-		dropUnwrittenHalves(child)
-		kept = append(kept, child)
 	}
-	node.Children = kept
+	return copyHolding(node, children)
+}
+
+func holdsAnUnwrittenHalf(node *Node) bool {
+	for index := range node.Children {
+		if leavesUnwritten(node, index) {
+			return true
+		}
+	}
+	return false
+}
+
+func leavesUnwritten(node *Node, index int) bool {
+	return node.Children[index].ID() == "" && !isWritten(node, index)
 }
 
 func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
@@ -477,23 +493,27 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 }
 
 func writtenChildren(node *Node) []*Node {
-	only := len(node.Children) == 1
-	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
-		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
+		if isWritten(node, index) {
 			written = append(written, child)
 		}
 	}
 	return written
 }
 
+func isWritten(node *Node, index int) bool {
+	child := node.Children[index]
+	if len(node.Children) == 1 || child.Type != "paragraph" || len(child.Children) != 0 {
+		return true
+	}
+	return index == 0 && node.Children[1].Type != "paragraph" && (node.Type == "list_item" || opensWithAParagraph(node.Type))
+}
+
 func writtenIndexes(doc *Node) []int {
-	written := writtenChildren(doc)
-	indexes := make([]int, 0, len(written))
-	for index, child := range doc.Children {
-		if slices.Contains(written, child) {
+	indexes := make([]int, 0, len(doc.Children))
+	for index := range doc.Children {
+		if isWritten(doc, index) {
 			indexes = append(indexes, index)
 		}
 	}

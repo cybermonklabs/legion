@@ -222,7 +222,7 @@ func (b *displayJSONBudget) value(value any) bool {
 		return b.take(5)
 	case float64:
 		var scratch [32]byte
-		return b.take(len(appendTokenFloat(scratch[:0], v)))
+		return b.take(len(appendJSONFloat(scratch[:0], v)))
 	case float32:
 		return b.float32(v)
 	case int:

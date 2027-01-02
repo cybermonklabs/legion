@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When an issue closes, or an agent's edit gives a question a new id, the question keeps the author
+  of the text that the close or the edit read. It could name somebody who wrote the question anew
+  while the close or the edit still ran.
+time: 2027-01-02T04:01:00Z
+custom:
+  Issue: INFRA-7430

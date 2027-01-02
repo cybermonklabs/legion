@@ -150,7 +150,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 				if write.edited, err = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
-				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
+				return s.registerStampedAskBlocks(ctx, artifactID, write.valid.Node(), stamped)
 			})
 		})
 		if mutationErr != nil {
@@ -363,7 +363,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 				if write.edited, updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
-				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
+				updateErr = s.registerStampedAskBlocks(ctx, artifactID, write.valid.Node(), stamped)
 			})
 			return updateErr
 		})
@@ -384,17 +384,20 @@ func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*b
 	return newBatchTree(tree), nil
 }
 
-func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) error {
+func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stored *pmdoc.Node, stamped []stampedAsk) error {
 	if len(stamped) == 0 {
 		return nil
 	}
 	write, ledger := joinedLiveWrite(ctx, room), ledgerFrom(ctx)
-	renamed := make(map[string]struct{}, len(stamped))
+	held, renamed := askBlockIDs(stored), make(map[string]struct{}, len(stamped))
 	for _, ask := range stamped {
-		renamed[ask.minted] = struct{}{}
+		if _, stays := held[ask.minted]; stays {
+			renamed[ask.minted] = struct{}{}
+		}
 	}
+	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
 	state := s.lockState(room)
-	unstored := state.unstoredAskAuthors()
+	unstored := state.unstoredAskAuthors(write.forkSeq, state.takenCreditsLocked(bound))
 	s.unlockState(room, state)
 	carried, err := carriedAskAuthors(ctx, ledger.tx, room, stamped, unstored)
 	if err != nil {

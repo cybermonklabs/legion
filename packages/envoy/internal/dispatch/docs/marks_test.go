@@ -1524,6 +1524,62 @@ func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	}
 }
 
+func TestAnAcceptOfWhiteSpaceOverAWholeParagraphTakesTheParagraphOut(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+		want           []string
+	}{
+		{"the last paragraph", "First.\n\nGone.\n", []string{"First."}},
+		{"a paragraph before a list that does not read back", "First.\n\nGone.\n\n- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Note.\n  :::\n", []string{"First.", "Lead.Note."}},
+		{"the only paragraph, which a document keeps", "Gone.\n", []string{""}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := pmdoc.Parse(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unreadable := false
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				switch {
+				case node.Type == "paragraph" && pmdoc.TextContent(node) == "Gone.":
+					node.Attrs = pmdoc.Attrs{}
+				case node.Type == "callout":
+					node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{
+						BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")},
+					}, Children: node.Children}}
+					unreadable = true
+					return false
+				}
+				return true
+			})
+			if _, err := pmdoc.ReadBack(tree); (err != nil) != unreadable {
+				t.Fatalf("the document before the accept reads back with %v", err)
+			}
+			valid, err := pmdoc.ValidateDocument(tree, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone, err := pmdoc.NewQuoteFinder(tree).Find("Gone.", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := acceptedSuggestionTree(valid, gone, "s1", " ")
+			if err != nil {
+				t.Fatalf("the accept is refused: %v", err)
+			}
+			held := []string{}
+			for _, block := range after.Children {
+				held = append(held, pmdoc.TextContent(block))
+			}
+			if !slices.Equal(held, test.want) {
+				t.Fatalf("after the accept the blocks hold %q, want %q", held, test.want)
+			}
+		})
+	}
+}
+
 func TestAcceptSuggestionInAFootnoteDefinitionWhoseReferenceIsGone(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

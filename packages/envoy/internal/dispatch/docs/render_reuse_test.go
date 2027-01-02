@@ -707,13 +707,12 @@ func TestRenderReuseAWarmAskKeepsItsAuthor(t *testing.T) {
 	state := service.room(artifactID)
 	state.mu.Lock()
 	_, recorded := state.askBlocks["reuse-ask"]
-	author, authored := state.askAuthors["reuse-ask"]
 	state.mu.Unlock()
 	if !recorded {
 		t.Error("the room does not record the write's ask block")
 	}
-	if !authored || author != reuseAgent {
-		t.Errorf("the room owes the ask block to %#v (recorded %t), want %#v", author, authored, reuseAgent)
+	if author := recordedAskAuthors(t, service.store, artifactID)["reuse-ask"]; author != reuseAgent {
+		t.Errorf("the ask block is recorded as written by %#v, want %#v", author, reuseAgent)
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	if author := blockAskAuthor(t, service, artifactID, "reuse-ask"); author != reuseAgent {
@@ -846,72 +845,74 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
+func TestRenderReuseARoomReloadedBeforeTheAppendNeverTakesTheWritesRendering(t *testing.T) {
 	t.Parallel()
-	for _, afterCommit := range []bool{false, true} {
-		name := "before the append"
-		if afterCommit {
-			name = "after the commit"
+	expectReloadedRoomLeavesTheWritesRendering(t, false)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRenderReuseARoomReloadedAfterTheCommitNeverTakesTheWritesRendering(t *testing.T) {
+	t.Parallel()
+	expectReloadedRoomLeavesTheWritesRendering(t, true)
+}
+
+func expectReloadedRoomLeavesTheWritesRendering(t *testing.T, afterCommit bool) {
+	t.Helper()
+	service, artifactID, sh := newWarmRenderReuseRoom(t)
+	reload := func() {
+		closeDocumentRoom(t, service, artifactID)
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("reload the room: %v", err)
 		}
-		t.Run(name, func(t *testing.T) {
-			service, artifactID, sh := newWarmRenderReuseRoom(t)
-			reload := func() {
-				closeDocumentRoom(t, service, artifactID)
-				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-					t.Fatalf("reload the room: %v", err)
-				}
-			}
-			reloaded := false
-			if !afterCommit {
-				sh.onForkRead = func() {
-					if !reloaded {
-						reloaded = true
-						reload()
-					}
-				}
-			}
-			m := sh.measure()
-			ctx := context.Background()
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			write := sh.op(t, joined, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 21 opens the section with enough words"}))
-			sh.onForkRead = nil
-			if err := ledger.writes.Commit(ctx); err != nil {
-				t.Fatalf("commit the write: %v", err)
-			}
-			rendering := write.renderings[0]
-			if !rendering.warm() {
-				t.Fatal("the write's fork was not read warm, so nothing here is tested")
-			}
-			if afterCommit {
-				reload()
-				reloaded = true
-				editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlocks(t, "A paragraph typed into the reloaded room.\n"))
-				waitForLandedAppends(t, service, artifactID)
-			}
-			if !reloaded {
-				t.Fatal("the room was never reloaded")
-			}
-			live := service.srv.GetDoc(artifactID)
-			roomRender := service.renderingOf(live)
-			if rendering.cursor == service.cursorOf(live) {
-				t.Error("the reloaded room is the room instance the write's fork read")
-			}
-			if afterCommit && roomRender.position(live) != rendering.seq {
-				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
-			}
-			ledger.publish()
-			sh.check(t)
-			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
-			sh.versions(t, write)
-		})
 	}
+	reloaded := false
+	if !afterCommit {
+		sh.onForkRead = func() {
+			if !reloaded {
+				reloaded = true
+				reload()
+			}
+		}
+	}
+	m := sh.measure()
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	write := sh.op(t, joined, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 21 opens the section with enough words"}))
+	sh.onForkRead = nil
+	if err := ledger.writes.Commit(ctx); err != nil {
+		t.Fatalf("commit the write: %v", err)
+	}
+	rendering := write.renderings[0]
+	if !rendering.warm() {
+		t.Fatal("the write's fork was not read warm, so nothing here is tested")
+	}
+	if afterCommit {
+		reload()
+		reloaded = true
+		editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlocks(t, "A paragraph typed into the reloaded room.\n"))
+		waitForLandedAppends(t, service, artifactID)
+	}
+	if !reloaded {
+		t.Fatal("the room was never reloaded")
+	}
+	live := service.srv.GetDoc(artifactID)
+	roomRender := service.renderingOf(live)
+	if rendering.cursor == service.cursorOf(live) {
+		t.Error("the reloaded room is the room instance the write's fork read")
+	}
+	if afterCommit && roomRender.position(live) != rendering.seq {
+		t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
+	}
+	ledger.publish()
+	sh.check(t)
+	m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
+	sh.versions(t, write)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1435,12 +1436,8 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 		noteReused:      uint64(agentWrites),
 		beforeFromRoom:  uint64(agentWrites),
 	})
-	state := service.room(artifactID)
-	state.mu.Lock()
-	author, authored := state.askAuthors["typed-ask"]
-	state.mu.Unlock()
-	if !authored || author != reuseBob {
-		t.Errorf("the room owes the browser's ask block to %#v (recorded %t), want %#v", author, authored, reuseBob)
+	if author := recordedAskAuthors(t, service.store, artifactID)["typed-ask"]; author != reuseBob {
+		t.Errorf("the browser's ask block is recorded as written by %#v, want %#v", author, reuseBob)
 	}
 }
 
@@ -1457,8 +1454,9 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	state := service.room(artifactID)
 	state.mu.Lock()
-	blocks, authors := maps.Clone(state.askBlocks), maps.Clone(state.askAuthors)
+	blocks := maps.Clone(state.askBlocks)
 	state.mu.Unlock()
+	authors := recordedAskAuthors(t, service.store, artifactID)
 	if _, recorded := blocks["unreadable-ask"]; !recorded || authors["unreadable-ask"] != reuseBob {
 		t.Fatalf("the room records ask blocks %v with authors %v, want the browser's ask block credited to it", sortedIDs(blocks), authors)
 	}
@@ -1481,8 +1479,9 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 		t.Fatalf("the chain and the keystroke took the paths %+v, want two whole renders", paths)
 	}
 	state.mu.Lock()
-	keptBlocks, keptAuthors := maps.Clone(state.askBlocks), maps.Clone(state.askAuthors)
+	keptBlocks := maps.Clone(state.askBlocks)
 	state.mu.Unlock()
+	keptAuthors := recordedAskAuthors(t, service.store, artifactID)
 	if !maps.Equal(keptBlocks, blocks) || !maps.Equal(keptAuthors, authors) {
 		t.Errorf("after the keystroke the room records ask blocks %v with authors %v, want %v with %v",
 			sortedIDs(keptBlocks), keptAuthors, sortedIDs(blocks), authors)

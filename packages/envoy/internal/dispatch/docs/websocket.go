@@ -545,7 +545,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	} else {
 		state.observeAskBlocks(loaded.askBlocks, nil)
 		if state.liveWriter == nil {
-			state.pendingAskAuthors = nil
+			state.unlandedAskBlocks = nil
 		}
 	}
 	if state.failed == nil && owed && !settlementLoads {

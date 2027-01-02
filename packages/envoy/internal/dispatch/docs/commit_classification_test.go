@@ -1322,7 +1322,7 @@ func liveCommitRows() []liveCommitRow {
 						edit := room.stream.entries[from]
 						for _, note := range listed {
 							if note.Seq == edit.seq && !slices.Equal(note.Asks, []string{"dup"}) {
-								t.Errorf("the note of the edit before the stamp lists the ask ids %q once the stamp and recordStampedAskBlocks have run, want those it was made with, [dup]", note.Asks)
+								t.Errorf("the note of the edit before the stamp lists the ask ids %q once the stamp and its renames in the room have run, want those it was made with, [dup]", note.Asks)
 							}
 						}
 					})
