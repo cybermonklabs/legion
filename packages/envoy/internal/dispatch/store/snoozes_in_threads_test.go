@@ -5,10 +5,12 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -109,6 +111,26 @@ func TestSnoozesMoveIntoThreads(t *testing.T) {
 	}
 }
 
+func TestTheMoveOfSnoozesStopsAtOneThatItCannotMove(t *testing.T) {
+	t.Parallel()
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, snoozesInThreadsVersion))
+	seedSnoozedQuestions(t, database)
+	snoozeExec(t, database, `insert into user_ask_snooze (login, ask_id, snoozed_until) values ('bob', $1, now())`, snoozedAlone)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `delete from asks where id = $1`, snoozedAlone)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := storetest.MigrateThrough(t.Context(), database, snoozesInThreadsVersion)
+	if err == nil || !strings.Contains(err.Error(), "user_threads does not hold the snoozes of user_ask_snooze") {
+		t.Fatalf("the migration of a snooze on a question that is gone ends with %v, want it stopped", err)
+	}
+}
+
 func jsonText(t *testing.T, value any) string {
 	t.Helper()
 	text, err := json.Marshal(value)
@@ -197,6 +219,13 @@ func TestEachWriteOfASnoozeReachesTheOtherSide(t *testing.T) {
 				if row["snoozed_until"] != want {
 					t.Fatalf("step %d, %s: bob's snooze ends at %v, want %v", step, write.name, row["snoozed_until"], want)
 				}
+				var issue, document any = "CORE-1", nil
+				if question == snoozedOnPaper {
+					issue, document = nil, snoozedPaper
+				}
+				if row["issue_key"] != issue || row["artifact_id"] != document {
+					t.Fatalf("step %d, %s: bob's row stands on the issue %v and the document %v, want %v and %v", step, write.name, row["issue_key"], row["artifact_id"], issue, document)
+				}
 				if part != nil {
 					row["snoozed_until"] = nil
 					if jsonText(t, row) != jsonText(t, part) {
@@ -229,8 +258,8 @@ func TestSnoozesApartNamesTheQuestionOfAWriteThatATriggerMissed(t *testing.T) {
 			}
 			snoozeExec(t, database, `alter table `+missed.table+` disable trigger `+missed.trigger)
 			missed.write.run(t, database, snoozedWithPart, time.Date(2032, 1, 1, 0, 0, 0, 0, time.UTC))
-			if apart := storetest.SnoozesApart(t, database); len(apart) != 1 {
-				t.Errorf("with %s disabled, after %s these snoozes differ: %v, want the one of bob", missed.trigger, missed.write.name, apart)
+			if apart := storetest.SnoozesApart(t, database); len(apart) != 1 || !strings.HasPrefix(apart[0], "bob on "+snoozedWithPart+":") {
+				t.Errorf("with %s disabled, after %s these snoozes differ: %v, want bob's of %s alone", missed.trigger, missed.write.name, apart, snoozedWithPart)
 			}
 		})
 	}

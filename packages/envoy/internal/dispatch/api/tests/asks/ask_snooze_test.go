@@ -395,6 +395,33 @@ func TestAMentionInASnoozedQuestionIsUnreadAndKeepsTheSnooze(t *testing.T) {
 	}
 }
 
+func TestASecondMentionKeepsHowFarThePersonRead(t *testing.T) {
+	t.Parallel()
+	const carol = "carol@example.com"
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mentioned twice", "spec")
+	ask := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
+	if unread := apitest.UnreadThreads(t, handler, carol); len(unread) != 0 {
+		t.Fatalf("carol's unread threads before the mention are %v, want none", unread)
+	}
+	commentOnAsk(t, handler, "bob", issue.Key, ask, "[@Carol](dispatch://person/"+carol+") what do you say?")
+	first := myMark(t, handler, carol, "thread", ask).ReadThrough
+	if first == nil {
+		t.Fatal("the first mention gave carol no part in the thread")
+	}
+
+	commentOnAsk(t, handler, "bob", issue.Key, ask, "[@Carol](dispatch://person/"+carol+") and by when?")
+
+	if second := myMark(t, handler, carol, "thread", ask).ReadThrough; second == nil {
+		t.Error("the second mention ended carol's part in the thread")
+	} else if *second != *first {
+		t.Errorf("after the second mention carol has read up to %s, want %s as before it, since the first one is unread", *second, *first)
+	}
+	if unread := apitest.UnreadThreads(t, handler, carol); !slices.Equal(unread, []string{ask}) {
+		t.Errorf("carol's unread threads after the second mention are %v, want the question %s", unread, ask)
+	}
+}
+
 func TestTheEndOfASnoozeLeavesTheThreadAsItWas(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

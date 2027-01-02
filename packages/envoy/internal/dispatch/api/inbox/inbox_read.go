@@ -321,9 +321,9 @@ func (s *Server) markInboxReadUnder(
 // (lockThreadRead, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
 // /api/v2/me/marks/{kind}/{id} take steps 0 to 4 once for all the marks the request names
 // (writeMarksIn and lockMarkTargets, mark_writes.go): step 1 exclusively where the request moves a
-// thread's read mark and with the owners of the asks it puts aside as well, since a snooze writes the
-// person's user_threads row of the ask, and step 2 with the projects of the issues and the asks it
-// marks as well. PUT /api/v1/me/agents/{session_id}/state takes steps 0 and 3.
+// thread's read mark and with the owners of the asks it marks as well, since a snooze and its end
+// write the person's user_threads row of the ask, and step 2 with the projects of the issues and the
+// asks it marks as well. PUT /api/v1/me/agents/{session_id}/state takes steps 0 and 3.
 //
 // Two presses of this button by one person - two tabs, two devices, a narrowed press against an
 // unfiltered one - take turns at step 0. Two presses of an earlier build take turns at step 2.
