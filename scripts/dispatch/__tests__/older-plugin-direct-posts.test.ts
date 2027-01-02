@@ -651,7 +651,7 @@ test("the direct posts of a window are those with an attempt in it, without thei
     return sql as unknown as SQL;
   };
   const window = { from: SENT, to: at(60) };
-  const [read] = await readDirectPosts(connect, window);
+  const [read] = await readDirectPosts(connect, window, new Map());
   expect(read?.attempts.map((one) => one.attempt)).toEqual([2]);
   expect(queries).toHaveLength(1);
 });
@@ -678,7 +678,10 @@ test("the whole count reads the database first, and prints no words and no diges
   const connect = () => {
     steps.push("database");
     const transaction = {
-      unsafe: async () => [{ records: JSON.stringify([direct({ createdAt: at(-60) })]) }],
+      unsafe: async (query: string) => {
+        const posts = query.includes("from event_delivery") ? [] : [direct({ createdAt: at(-60) })];
+        return [{ records: JSON.stringify(posts) }];
+      },
     };
     const sql = {
       begin: (_mode: string, read: (reads: typeof transaction) => unknown) => read(transaction),
@@ -701,7 +704,8 @@ test("the whole count reads the database first, and prints no words and no diges
   const report = await countAll(
     { ...options, json: true, after: window, before: COUNT_BEFORE },
     connect,
-    source
+    source,
+    async () => {}
   );
   expect(steps.lastIndexOf("database")).toBeLessThan(steps.indexOf("transcripts"));
   expect(report.after?.directPosts.posts).toMatchObject([

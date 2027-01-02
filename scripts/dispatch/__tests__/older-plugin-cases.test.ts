@@ -14,6 +14,7 @@ import {
   type CommentRecord,
   DATABASE_VARIABLE,
   readComments,
+  readEvents,
   sessionsOf,
 } from "../older-plugin-cases/dispatch-records.ts";
 import { renderReport, windowReport } from "../older-plugin-cases/report.ts";
@@ -43,6 +44,12 @@ const RELEASE = "2026-12-28T10:00:00.000Z";
 const SENT = "2026-12-28T11:00:00.000Z";
 const at = (minutes: number): string => new Date(Date.parse(SENT) + minutes * 60_000).toISOString();
 const COUNT_BEFORE = join(import.meta.dir, "../__fixtures__/older-plugin-cases/count-before.json");
+const noTranscripts: TranscriptSource = {
+  heads: async () => [],
+  async *deliveries() {},
+  async *prompts() {},
+  conversations: async () => new Map(),
+};
 
 function card(fields: {
   readonly comment: string;
@@ -877,7 +884,6 @@ describe("the comments of a window", () => {
     authorId: "alice@example.com",
     createdAt: SENT,
     askId: null,
-    events: [],
     attempts: [],
     ...fields,
   });
@@ -891,7 +897,7 @@ describe("the comments of a window", () => {
       refusedDestinations: {},
     },
   ];
-  const sent = record(COMMENT, { events: copy });
+  const sent = record(COMMENT, {});
 
   const connectTo = (records: readonly object[], steps: string[]) => () => {
     steps.push("connect");
@@ -915,18 +921,18 @@ describe("the comments of a window", () => {
       ...{ state: "sent", error: null, resolveError: null, replyId: null, requestedByKind: null },
       ...{ settledAt: null, withdrawnAt: null, mentionAddedAt: null },
     };
+    const events = [
+      {
+        ...event,
+        id: "7",
+        type: "comment.created",
+        createdAt: "2026-12-28T10:01:00.000Z",
+        publishedDestinations: ["notifications.agent.s-copy"],
+      },
+      { ...event, id: "8", type: "comment.edited", createdAt: "2026-12-28T11:06:00.000Z" },
+    ];
     const older = record(COMMENT, {
       createdAt: "2026-12-28T10:01:00.000Z",
-      events: [
-        {
-          ...event,
-          id: "7",
-          type: "comment.created",
-          createdAt: "2026-12-28T10:01:00.000Z",
-          publishedDestinations: ["notifications.agent.s-copy"],
-        },
-        { ...event, id: "8", type: "comment.edited", createdAt: "2026-12-28T11:06:00.000Z" },
-      ],
       attempts: [
         {
           ...attempt,
@@ -943,20 +949,19 @@ describe("the comments of a window", () => {
       ],
     });
     const window = { from: "2026-12-28T11:00:00.000Z", to: "2026-12-28T12:00:00.000Z" };
-    const [read] = await readComments(connectTo([older], []), window);
+    const found = new Map([[COMMENT, events]]);
+    const [read] = await readComments(connectTo([older], []), window, found);
     if (read === undefined) throw new Error("the older message was not read");
     expect(sessionsOf(read)).toEqual(["s-two"]);
     expect(read.events.map(({ id }) => id)).toEqual(["8"]);
   });
 
   test("keep the copy of a new comment whose event was stamped just before the window", async () => {
-    const [event] = copy;
-    const early = record(COMMENT, {
-      createdAt: "2026-12-28T11:00:00.004Z",
-      events: [{ ...event, createdAt: "2026-12-28T10:59:59.998Z" }],
-    });
+    const early = record(COMMENT, { createdAt: "2026-12-28T11:00:00.004Z" });
+    const events = copy.map((event) => ({ ...event, createdAt: "2026-12-28T10:59:59.998Z" }));
     const window = { from: "2026-12-28T11:00:00.000Z", to: "2026-12-28T12:00:00.000Z" };
-    const comments = await readComments(connectTo([early], []), window);
+    const found = new Map([[COMMENT, events]]);
+    const comments = await readComments(connectTo([early], []), window, found);
     expect(comments.map(sessionsOf)).toEqual([["s-one"]]);
   });
 
@@ -966,11 +971,82 @@ describe("the comments of a window", () => {
     const steps: string[] = [];
     const connect = connectTo([sent, reply, unsent], steps);
     const window = { from: "2026-12-28T10:00:00.000Z", to: "2026-12-28T20:00:00.000Z" };
-    const comments = await readComments(connect, window);
+    const comments = await readComments(connect, window, new Map([[COMMENT, copy]]));
     expect(comments.map(({ id }) => id)).toEqual([COMMENT, OTHER]);
     const first = "2026-12-28T10:00:00.000Z to 2026-12-28T16:00:00.000Z";
     const second = "2026-12-28T16:00:00.000Z to 2026-12-28T20:00:00.000Z";
     expect(steps).toEqual([...["connect", first, "close"], ...["connect", second, "close"]]);
+  });
+
+  test("find their events by time, from an hour before the window until the count", async () => {
+    const [event] = copy;
+    const slices = [
+      [
+        { ...event, post: COMMENT, id: "10" },
+        { ...event, post: OTHER, id: "8" },
+      ],
+      [{ ...event, post: COMMENT, id: "9", type: "comment.edited" }],
+    ];
+    const steps: string[] = [];
+    const connect = () => connectTo(slices.shift() ?? [], steps)();
+    const pause = async () => {
+      steps.push("pause");
+    };
+    const from = "2026-12-28T10:00:00.000Z";
+    const events = await readEvents(connect, from, "2026-12-28T12:30:00.000Z", pause);
+    expect([...events].map(([post, of]) => [post, of.map(({ id }) => id)])).toEqual([
+      [COMMENT, ["9", "10"]],
+      [OTHER, ["8"]],
+    ]);
+    expect(steps).toEqual([
+      ...["connect", "2026-12-28T09:00:00.000Z to 2026-12-28T11:00:00.000Z", "close", "pause"],
+      ...["connect", "2026-12-28T11:00:00.000Z to 2026-12-28T12:30:00.000Z", "close"],
+    ]);
+  });
+
+  test("keep their copies where the window ends after the time of the count", async () => {
+    const createdAt = "2026-12-28T15:30:00.000Z";
+    const rowsOf = (query: string) => {
+      if (query.includes("from event_delivery")) return [{ ...copy[0], post: COMMENT, createdAt }];
+      return query.includes("'broadcast'") ? [] : [record(COMMENT, { createdAt })];
+    };
+    const connect = () => {
+      const transaction = {
+        unsafe: async (query: string, [from = "", to = ""]: readonly string[] = []) => {
+          const rows = rowsOf(query).filter(() => createdAt >= from && createdAt < to);
+          return [{ records: JSON.stringify(rows) }];
+        },
+      };
+      const sql = {
+        begin: (_mode: string, read: (reads: typeof transaction) => unknown) => read(transaction),
+        close: async () => {},
+      };
+      return sql as unknown as SQL;
+    };
+    const report = await count(
+      {
+        ...{ before: COUNT_BEFORE, attached: [], now: [], saved: [], json: true },
+        releaseAt: RELEASE,
+        countedAt: "2026-12-28T12:00:00.000Z",
+        after: { from: RELEASE, to: "2026-12-28T16:00:00.000Z" },
+      },
+      connect,
+      noTranscripts,
+      async () => {}
+    );
+    expect(report.after.comments).toBe(1);
+  });
+
+  test("find their events with a rest only after a read that found some", async () => {
+    const slices = [[], [{ ...copy[0], post: COMMENT }], [], []];
+    const steps: string[] = [];
+    const connect = () => connectTo(slices.shift() ?? [], steps)();
+    const pause = async () => {
+      steps.push("pause");
+    };
+    await readEvents(connect, "2026-12-28T10:00:00.000Z", "2026-12-28T17:00:00.000Z", pause);
+    const order = steps.filter((step) => step === "connect" || step === "pause");
+    expect(order).toEqual(["connect", "connect", "pause", "connect", "connect"]);
   });
 });
 
@@ -989,12 +1065,6 @@ describe("the numbers from before the release", () => {
       close: async () => {},
     };
     return sql as unknown as SQL;
-  };
-  const noTranscripts: TranscriptSource = {
-    heads: async () => [],
-    async *deliveries() {},
-    async *prompts() {},
-    conversations: async () => new Map(),
   };
   const countBeside = (before: string, releaseAt = RELEASE) =>
     count(
