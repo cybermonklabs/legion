@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `legion-harness` exports its spans only to the full OTLP/HTTP URL in `LEGION_HARNESS_OTLP_TRACES_ENDPOINT`
+  (for example `http://collector:4318/v1/traces`), and sends none when that variable is unset. It no
+  longer sends them to `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`: a pod sets
+  those for Oh My Pi's spans, and the spend collector that they name makes no usage row of a harness
+  span, which carries no response id. The harness's export uses none of the headers, certificates,
+  compression, protocol or timeout of the `OTEL_EXPORTER_OTLP_*` variables, and follows no redirect. A
+  serving command stops with an error that names the variable when it holds no http or https URL with a
+  host name and a port from 1 to 65535, or holds user info, a query, a fragment or an escaped path, which
+  the exporter would drop or rewrite.
+time: 2027-01-02T13:09:48Z
+custom:
+  Issue: INFRA-10531
