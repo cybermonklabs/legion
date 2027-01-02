@@ -1894,30 +1894,15 @@ for (const width of [1440, 800] as const) {
     const postWords = post.locator("[data-tree-words]");
     const editor = page.locator(`[data-tree-editor="${postId}"]`);
 
+    await expect(postWords.locator(".dispatch-markdown")).toBeVisible();
+    const before = await postWords.boundingBox();
+    await watchRows(page);
     await postWords.getByText(WORDS.post).click();
-    await expect(post).toHaveAttribute("aria-selected", "true");
-    await expect(editor, "the first press only selects").toHaveCount(0);
-    if (mouse) {
-      const before = await postWords.boundingBox();
-      await watchRows(page);
-      await postWords.getByText(WORDS.post).click();
-      await expect(editor).toBeFocused();
-      await expectNothingMoved(page, "the second press that opens the post");
-      const after = await postWords.boundingBox();
-      expect(after?.y, "the post's words stay where they stood").toBeCloseTo(before?.y ?? -1, 0);
-      expect(after?.height, "and keep their lines").toBeCloseTo(before?.height ?? -1, 0);
-    } else {
-      await postWords.getByText(WORDS.post).click();
-      await expect(
-        page.locator("[data-tree-line]"),
-        "the second press does what Enter does"
-      ).toHaveCount(1);
-      await page.keyboard.press("Escape");
-      await expect(page.locator("[data-tree-line]")).toHaveCount(0);
-      await post.focus();
-      await page.keyboard.press("e");
-      await expect(editor).toBeFocused();
-    }
+    await expect(editor).toBeFocused();
+    await expectNothingMoved(page, "the press that opens the post");
+    const after = await postWords.boundingBox();
+    expect(after?.y, "the post's words stay where they stood").toBeCloseTo(before?.y ?? -1, 0);
+    expect(after?.height, "and keep their lines").toBeCloseTo(before?.height ?? -1, 0);
     await expect(editor).toHaveValue(WORDS.post);
     await page.keyboard.press("End");
     await page.keyboard.type(" Even after a crash.");

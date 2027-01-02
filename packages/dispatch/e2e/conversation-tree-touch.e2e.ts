@@ -822,7 +822,7 @@ test("tree-touch-arrive: a row a session writes, and a post the person saves, is
     "the arriving row keeps one height from its first frame"
   ).toHaveLength(1);
 
-  await tapWords(page, postRow, "A post that will hold a proposal.");
+  await tapAfterWords(page, postRow, "A post that will hold a proposal.");
   await expect(postRow.locator("[data-tree-editor]")).toBeFocused();
   await page.keyboard.press("Enter");
   const field = page.getByRole("textbox", { name: "Row words" });

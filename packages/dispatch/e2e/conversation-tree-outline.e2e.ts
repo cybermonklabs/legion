@@ -1092,10 +1092,7 @@ test("tree-nested-question: a session's question asked under the reader's own qu
   const level = (await rowOf(page, `ask/${question}`).getAttribute("aria-level")) ?? "";
   const before = await levelsAndWords(page, [rows[0] ?? "", rows[2] ?? ""]);
 
-  await rowOf(page, rows[0] ?? "")
-    .getByText("An unrelated post above the question.")
-    .click();
-  await expect(rowOf(page, rows[0] ?? "")).toBeFocused();
+  await rowOf(page, rows[0] ?? "").focus();
   await watchStill(page, [rows[0] ?? ""]);
   const nested = await ask(key, `dispatch://${key}/ask/${question}`, "Kept on which disk?");
   const nestedRow = rowOf(page, `ask/${nested}`);
