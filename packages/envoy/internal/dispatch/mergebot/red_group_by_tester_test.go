@@ -71,8 +71,9 @@ func TestMergeBotPreservesMainFailureEvidenceFromARefusedDirectReply(t *testing.
 // TestMergeBotWritesNoMainFailureRecordForAMergeIntoAnotherBranch checks that the main failure
 // record never reads a squash that merged into another branch than the landing's as a commit of
 // main, though it has the tested tree: its row records a refusal of its own kind, also where the
-// squash carries another run's trailers. A squash on main that the bot refused for its trailers
-// keeps its record, as the control of the same fixture.
+// squash carries another run's trailers, and the landing owes no full run on main at it. A squash
+// on main that the bot refused for its trailers keeps its record, as the control of the same
+// fixture, and owes no full run either, as it is none of the bot's merges.
 func TestMergeBotWritesNoMainFailureRecordForAMergeIntoAnotherBranch(t *testing.T) {
 	anotherRun := func(g *landingGitHub) {
 		commit := g.commits[g.main]
@@ -122,7 +123,64 @@ func TestMergeBotWritesNoMainFailureRecordForAMergeIntoAnotherBranch(t *testing.
 			if len(records.writes) != tc.records {
 				t.Fatalf("main failure writes = %+v; want %d for a squash refused as %s", records.writes, tc.records, rows[0].RefusedKind)
 			}
+			if intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, started.ID); err != nil || len(intents) != 0 {
+				t.Fatalf("main build intents = %+v, %v; want none for a landing whose one squash is none of the bot's merges on main", intents, err)
+			}
 		})
+	}
+}
+
+// A build-service landing whose last member merged into another branch than the landing's owes
+// its full run on main at the squash of the member before it, where one landed, and at no commit
+// where none did: the squash into the other branch is no commit of main. Where the last member
+// merged into main, the run is owed at its squash.
+func TestMergeBotOwesNoMainBuildAtASquashIntoAnotherBranch(t *testing.T) {
+	requireDatabaseInCI(t)
+	for _, members := range []int{1, 2} {
+		for _, other := range []bool{false, true} {
+			name := map[int]string{1: "one_member", 2: "two_members"}[members] + map[bool]string{false: "_main", true: "_release"}[other]
+			t.Run(name, func(t *testing.T) {
+				r, g, _, finish := testerBuildStaging(t)
+				r.group.Members = r.group.Members[:members]
+				g.members = members
+				r.recordGroup(t)
+				g.onMerge = func() {
+					if g.applied[len(g.applied)-1] != members {
+						return
+					}
+					g.onMerge = nil
+					if other {
+						g.pulls[members].base = "release"
+					}
+				}
+				r.step(t)
+				started := r.first(t)
+				finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+				for range 4 {
+					r.step(t)
+				}
+				intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, started.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				commits := []string{}
+				for _, i := range intents {
+					commits = append(commits, i.MainCommit)
+				}
+				want := []string{g.pulls[members].mergeCommit}
+				if other {
+					want = []string{}
+					if members > 1 {
+						want = []string{g.pulls[members-1].mergeCommit}
+					}
+				}
+				if !slices.Equal(commits, want) || slices.Contains(want, "") {
+					rows, err := r.s.Merges(t.Context(), stagingRepo, started.ID)
+					t.Fatalf("main build intents at %v, want %v; the squash of #%d into %s is %s; merges=%v journal=%+v err=%v failure=%q discarded=%t",
+						commits, want, members, g.pulls[members].base, g.pulls[members].mergeCommit, g.merges(), rows, err, landingFailure(t, r), discarded(t, r))
+				}
+			})
+		}
 	}
 }
 
