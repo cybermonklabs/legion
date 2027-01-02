@@ -3937,7 +3937,7 @@ pg_tier() {
     tier: "db-custom-\($cpu)-\($mb)", cpu: "\($cpu)", memory: "\($gi)Gi",
     settings: {max_connections: "\($conns)", shared_buffers: "\($mb / 3 | floor)MB",
       effective_cache_size: "\($mb * 4 / 10 | floor)MB", work_mem: "4MB",
-      maintenance_work_mem: "64MB", max_wal_size: "1504MB"}}'
+      maintenance_work_mem: "64MB", max_wal_size: "8192MB"}}'
 }
 
 PG_LOAD_WAL_GB=32
