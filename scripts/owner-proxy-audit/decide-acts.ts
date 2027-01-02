@@ -59,7 +59,9 @@ export async function checkAsk(
   } else if (markers[0] !== entry.item) {
     findings.faults.push(`${about}: its marker line names ${markers[0]}`);
   }
-  const listed = await attempt(findings, () => readOpenAsks(get, act.project, entry.at));
+  const listed = await attempt(findings, () =>
+    readOpenAsks(get, act.project, entry.at, ["question"])
+  );
   if (listed === null) return;
   const open = listed.items;
   if (act.ask_id !== null && !open.some((row) => stringField(row, "id") === act.ask_id)) {

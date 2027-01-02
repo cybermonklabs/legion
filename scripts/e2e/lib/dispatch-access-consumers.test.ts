@@ -69,24 +69,24 @@ test("one recorded history-probe refusal excuses one request in a mixed log", ()
 });
 
 test("pane accepts read complete request paths and numeric statuses in both encodings", () => {
-  const path = `/api/v1/messages/${session}/deliveries/`;
-  const text = `msg="dispatch: request" method=POST path=${path}1/accept user_agent="status=500" status=200`;
+  const path = `/api/v2/comments/${session}/deliveries/`;
+  const text = `msg="dispatch: request" method=PUT path=${path}1/state user_agent="status=500" status=200`;
   const json = JSON.stringify({
     message: "dispatch: request",
-    method: "POST",
-    path: `${path}2/accept`,
+    method: "PUT",
+    path: `${path}2/state`,
     status: 409,
   });
   const warning = JSON.stringify({
     message: "dispatch: request authenticated with a previous shared agent token",
-    method: "POST",
-    path: `${path}3/accept`,
+    method: "PUT",
+    path: `${path}3/state`,
     status: 500,
   });
   const other = JSON.stringify({
     message: "dispatch: request",
-    method: "POST",
-    path: `${path}4/accept/extra`,
+    method: "PUT",
+    path: `${path}4/state/extra`,
     status: 500,
   });
   expect(paneDelivery(session, [], [text, json, warning, other].join("\n"), 2)).toEqual({

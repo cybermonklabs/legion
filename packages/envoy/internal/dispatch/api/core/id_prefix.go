@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -39,31 +40,30 @@ func (route ApiRoute) AnswersAmbiguousID() bool {
 	})
 }
 
-func namesDirectMessage(candidate refs.Candidate, err error) bool {
-	if err == nil {
-		return candidate.IssueKey == ""
-	}
-	var ambiguous *refs.ErrPrefixAmbiguous
-	return errors.As(err, &ambiguous) && slices.ContainsFunc(ambiguous.Candidates, func(candidate refs.Candidate) bool {
-		return candidate.IssueKey == ""
-	})
+// WholeID is the id of the one row of kind that prefix starts, "" for none.
+func WholeID(ctx context.Context, q Queryer, kind string, scope refs.Scope, prefix string, caller model.Actor, viewer refs.Viewer) (string, error) {
+	return wholeIDOf(refs.ResolvePrefix(ctx, q, caller.Recorded(), kind, scope, prefix, viewer))
 }
 
-func (s *Server) WholeID(
-	ctx context.Context,
-	q Queryer,
-	kind string,
-	scope refs.Scope,
-	prefix string,
-	caller model.Actor,
-	viewer refs.Viewer,
-) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, q, caller.Recorded(), kind, scope, prefix, viewer)
-	if kind == "message" && !viewer.Human && viewer.Session != "" && !caller.Credential.Holds(model.ScopePerson) && namesDirectMessage(candidate, err) {
-		if err := s.RefuseNamedConversationSession(ctx, q, caller, viewer.Session); err != nil {
-			return "", err
+// RequestWholeID is WholeID for a request, whose ambiguous answer also shows the first line of each
+// direct post whose session the caller replaced: only the listener knows that.
+func (s *Server) RequestWholeID(r *http.Request, kind string, scope refs.Scope, prefix string, caller model.Actor, viewer refs.Viewer) (string, error) {
+	who, q := caller.Recorded(), s.Database()
+	candidate, err := refs.ResolvePrefix(r.Context(), q, who, kind, scope, prefix, viewer)
+	var ambiguous *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguous) {
+		ctx, confirmed, confirmErr := s.withConfirmedSuccessors(r, viewer, ambiguous.Candidates)
+		if confirmErr != nil {
+			return "", confirmErr
+		}
+		if confirmed {
+			candidate, err = refs.ResolvePrefix(ctx, q, who, kind, scope, prefix, viewer)
 		}
 	}
+	return wholeIDOf(candidate, err)
+}
+
+func wholeIDOf(candidate refs.Candidate, err error) (string, error) {
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -72,3 +72,38 @@ func (s *Server) WholeID(
 	}
 	return "", err
 }
+
+func (s *Server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, candidates []refs.Candidate) (context.Context, bool, error) {
+	ctx := r.Context()
+	if viewer.Human || viewer.Session == "" {
+		return ctx, false, nil
+	}
+	asked := map[string]bool{}
+	confirmed := false
+	for _, candidate := range candidates {
+		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
+			continue
+		}
+		direct, owner, head, _, err := DirectPostOwner(ctx, s.Database(), candidate.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		if !direct || asked[owner] {
+			continue
+		}
+		asked[owner] = true
+		_, successor, err := s.InDirectConversation(r, owner, head, viewer.Session)
+		if err != nil {
+			slog.Warn("dispatch: ask the listener whether an id prefix's caller succeeds a direct post's session; the post's first line stays out of the ambiguous answer",
+				"post", candidate.ID, "error", err)
+			continue
+		}
+		if successor {
+			ctx = refs.WithConfirmedSuccessorOf(ctx, owner)
+			confirmed = true
+		}
+	}
+	return ctx, confirmed, nil
+}
+
+type WholeIDRead func(kind string, scope refs.Scope, prefix string) (string, error)

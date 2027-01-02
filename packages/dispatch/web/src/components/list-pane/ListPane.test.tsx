@@ -15,10 +15,10 @@ import {
   type ThreadsRow,
   threadsRowId,
 } from "../../features/issue-threads/handoff-rows";
-import { KeymapProvider } from "../../features/shell/KeymapProvider";
-import { useKeymap, useKeymapScope } from "../../features/shell/keymap";
 import { replyRow } from "../../features/threads/replies-fixture";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useAddressNavigate, useNavigationState, usePageAddress } from "../../lib/page-address";
+import { KeymapProvider } from "../KeymapProvider";
 import {
   type ListAddress,
   ListPane,
