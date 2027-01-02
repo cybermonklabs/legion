@@ -572,46 +572,51 @@ func TestAnUpdateIsAPersonsWhereItHoldsWhatNoPageWritesByItself(t *testing.T) {
 
 func TestARemovalThatWaitsInTheStoreNamesNobodyWhenAPageSendsItAgain(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	service, document := newTestService(t)
-	service.settle = time.Hour
-	seedSettledDocument(t, service, document, "First.\n")
-	if err := service.Evict(ctx, document); err != nil {
-		t.Fatalf("close the document's room: %v", err)
-	}
-	missing := documentOf(t, "Second.\n")
-	removal := transactedEdit(t, missing, replaceRun("Second.", "Sec"))
-	if _, err := service.persistence.AppendParkedUpdate(ctx, document, BrowserUpdate{Update: removal}); err != nil {
-		t.Fatalf("store a removal that waits: %v", err)
-	}
-	if err := service.warmLiveDocument(ctx, document); err != nil {
-		t.Fatalf("open the document's room: %v", err)
-	}
-	service.addConnection(document, 1, model.Actor{Kind: "user", ID: "bob"})
-	room := service.srv.GetDoc(document)
-	origin := &struct{ page bool }{true}
-	service.pageApplies.Store(origin, struct{}{})
-	names := func(update []byte) bool {
-		t.Helper()
-		if err := crdt.ApplyUpdateV1(room, update, origin); err != nil {
-			t.Fatalf("the page's removal: %v", err)
-		}
-		state := service.lockState(document)
-		defer service.unlockState(document, state)
-		if len(state.parked) == 0 {
-			t.Fatal("the page's removal does not wait")
-		}
-		return state.parked[len(state.parked)-1].update.unmeasuredCredit != nil
-	}
-	if names(removal) {
-		t.Error("the removal that the store already holds names the page's user, want nobody")
-	}
-	if !names(transactedEdit(t, missing, replaceRun("Second.", "S"))) {
-		t.Error("a removal of more text names nobody, want the page's user")
-	}
-	service.handOffParked(document)
-	if err := service.parkedAppends.WaitContext(ctx); err != nil {
-		t.Fatalf("wait for the removals to be stored: %v", err)
+	for _, recordsSizes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the build records the sizes of waiting edits: %v", recordsSizes), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			service, document := newTestService(t)
+			service.settle, service.recordsMessageFacts = time.Hour, recordsSizes
+			seedSettledDocument(t, service, document, "First.\n")
+			if err := service.Evict(ctx, document); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			missing := documentOf(t, "Second.\n")
+			removal := transactedEdit(t, missing, replaceRun("Second.", "Sec"))
+			if _, err := service.persistence.AppendParkedUpdate(ctx, document, BrowserUpdate{Update: removal}); err != nil {
+				t.Fatalf("store a removal that waits: %v", err)
+			}
+			if err := service.warmLiveDocument(ctx, document); err != nil {
+				t.Fatalf("open the document's room: %v", err)
+			}
+			service.addConnection(document, 1, model.Actor{Kind: "user", ID: "bob"})
+			room := service.srv.GetDoc(document)
+			origin := &struct{ page bool }{true}
+			names := func(update []byte) bool {
+				t.Helper()
+				service.pageApplies.Store(origin, update)
+				if err := crdt.ApplyUpdateV1(room, update, origin); err != nil {
+					t.Fatalf("the page's removal: %v", err)
+				}
+				if room.PendingStats().DeleteRanges == 0 {
+					t.Fatal("the page's removal does not wait")
+				}
+				state := service.lockState(document)
+				defer service.unlockState(document, state)
+				return len(state.parked) > 0 && state.parked[len(state.parked)-1].update.unmeasuredCredit != nil
+			}
+			if names(removal) {
+				t.Error("the removal that the store already holds names the page's user, want nobody")
+			}
+			if !names(transactedEdit(t, missing, replaceRun("Second.", "S"))) {
+				t.Error("a removal of more text names nobody, want the page's user")
+			}
+			service.handOffParked(document)
+			if err := service.parkedAppends.WaitContext(ctx); err != nil {
+				t.Fatalf("wait for the removals to be stored: %v", err)
+			}
+		})
 	}
 }
 
