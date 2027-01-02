@@ -252,6 +252,258 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 	h.expect("another value of a variable", "m TestVariable")
 }
 
+// TestANameWithALineEndIsAskedFor has a test that reads a file whose name holds a line's end. The engine is asked for it, so the process
+// holds until the file changes. A name with a byte that no name of the file that holds what was asked for can carry counts as lost.
+func TestANameWithALineEndIsAskedFor(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"testing"
+)
+
+func TestLineEnd(t *testing.T) {
+	if _, err := os.ReadFile("testdata/a\nb"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestOdd(t *testing.T) { t.Log(os.ReadFile("testdata/a\xffb")) }
+`,
+		"testdata/a\nb": "one",
+	})
+	h.expect("nothing was there", "program m", "m TestLineEnd", "m TestOdd")
+	h.expect("no edit", "m TestOdd")
+	h.write("testdata/a\nb", "two")
+	h.expect("the file with a line's end in its name", "m TestLineEnd", "m TestOdd")
+}
+
+// lookingAt is a module whose test looks at so many names below testdata, each so many times.
+func lookingAt(test, names, times string) map[string]string {
+	program := strings.NewReplacer("TEST", test, "NAMES", names, "TIMES", times, "DIR", "testdata/"+strings.Repeat("a", 200))
+	return map[string]string{
+		"go.mod":       "module example.com/m\n\ngo 1.26\n",
+		"testdata/one": "one",
+		"m_test.go": program.Replace(`package m
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+)
+
+func TEST(t *testing.T) {
+	dir, err := filepath.Abs("DIR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range TIMES {
+		for i := range NAMES {
+			os.Stat(filepath.Join(dir, strconv.Itoa(i)))
+		}
+	}
+}
+`),
+	}
+}
+
+// TestANameThatAProcessLooksAtAgainIsWrittenOnce has a test that looks at 20,000 names, 32 times each. The file that holds what a process
+// asked for has room for each name once, not for each look, so the test holds until one of those names is there.
+func TestANameThatAProcessLooksAtAgainIsWrittenOnce(t *testing.T) {
+	h := newHost(t, lookingAt("TestMany", "20000", "32"))
+	h.expect("nothing was there", "program m", "m TestMany")
+	h.expect("no edit")
+	h.write("testdata/"+strings.Repeat("a", 200)+"/17", "one")
+	h.expect("one of the names is there", "m TestMany")
+}
+
+// TestAProcessThatAsksForMoreThanTheFileHoldsRunsAgain has a test that looks at 300,000 names, each once. The file that holds what a process
+// asked for has no room for all of them, so the test runs in each run.
+func TestAProcessThatAsksForMoreThanTheFileHoldsRunsAgain(t *testing.T) {
+	h := newHost(t, lookingAt("TestTooMany", "300000", "1"))
+	h.expect("nothing was there", "program m", "m TestTooMany")
+	h.expect("no edit", "m TestTooMany")
+	if !strings.Contains(h.said, "more than the file for that holds") {
+		t.Errorf("the engine gives another reason:\n%s", h.said)
+	}
+}
+
+// TestAProcessThatStartsItsOwnProgramWithOtherVariablesIsHeard has a test that starts its own program with variables that say nothing of
+// where to write: by its name, by a link, as /proc/self/exe and by a name from another directory. That program writes there all the same, and
+// sees only the variables that it was given, as another program does.
+func TestAProcessThatStartsItsOwnProgramWithOtherVariablesIsHeard(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod":         "module example.com/m\n\ngo 1.26\n",
+		"testdata/child": "one",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("CHILD") == "1" {
+		if _, err := os.ReadFile(os.Args[1]); err != nil {
+			os.Exit(3)
+		}
+		os.Stdout.WriteString(strings.Join(os.Environ(), "\n") + "\n")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestStarts(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := filepath.Abs("testdata/child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(self, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []struct{ name, dir string }{{self, ""}, {link, ""}, {"/proc/self/exe", ""}, {"./link", filepath.Dir(link)}, {"/usr/bin/env", ""}} {
+		cmd := exec.Command(start.name, file)
+		if start.name == "/usr/bin/env" {
+			cmd = exec.Command(start.name)
+		}
+		cmd.Dir, cmd.Env = start.dir, []string{"CHILD=1"}
+		if out, err := cmd.Output(); err != nil || string(out) != "CHILD=1\n" {
+			t.Errorf("%s in %q: %v, %q", start.name, start.dir, err, out)
+		}
+	}
+}
+`,
+	})
+	h.expect("nothing was there", "program m", "m TestStarts")
+	h.expect("no edit")
+	h.write("testdata/child", "two")
+	h.expect("a file that only the children read", "m TestStarts")
+}
+
+// TestANameThatIsTooLongHolds has a test that looks for a file by a name longer than a directory can hold. The system says so each time, and
+// the test holds.
+func TestANameThatIsTooLongHolds(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestLong(t *testing.T) {
+	if _, err := os.Stat(strings.Repeat("x", 300)); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Fatal(err)
+	}
+}
+`,
+	})
+	h.expect("nothing was there", "program m", "m TestLong")
+	h.expect("no edit")
+}
+
+// madeIn is a module whose test makes a directory of a random name below a base, writes a file into it, reads that and removes it all, as a
+// temporary directory of its own.
+func madeIn(base string) map[string]string {
+	return map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.26\n",
+		".cache/made/one": "one",
+		"m_test.go": strings.ReplaceAll(`package m
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestMade(t *testing.T) {
+	base, err := filepath.Abs("BASE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "lg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "in"), []byte("in"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(dir, "in")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+`, "BASE", base),
+	}
+}
+
+// TestADirectoryThatAProcessMadeAndRemovedHolds has a test that makes a directory of a random name below the project and removes it again.
+// Nothing was there when it first looked, so the test holds.
+func TestADirectoryThatAProcessMadeAndRemovedHolds(t *testing.T) {
+	h := newHost(t, madeIn(".cache/made"))
+	h.expect("nothing was there", "program m", "m TestMade")
+	h.expect("no edit")
+}
+
+// TestADirectoryThatAProcessMadeAndRemovedInTmpHolds is the same below /tmp.
+func TestADirectoryThatAProcessMadeAndRemovedInTmpHolds(t *testing.T) {
+	h := newHost(t, madeIn("/tmp"))
+	h.expect("nothing was there", "program m", "m TestMade")
+	h.expect("no edit")
+}
+
+// TestAFileThatAProcessRemovedAndLookedForAgainRuns has a test that reads a file, removes it and looks for it again. What it got first was the
+// file, so once that is gone it runs again. There it finds nothing at its first look, and then it holds.
+func TestAFileThatAProcessRemovedAndLookedForAgainRuns(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod":         "module example.com/m\n\ngo 1.26\n",
+		"testdata/again": "again",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestAgain(t *testing.T) {
+	name, err := filepath.Abs("testdata/again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(name); err != nil {
+		return
+	}
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(name); err == nil {
+		t.Fatal("it is still there")
+	}
+}
+`,
+	})
+	h.expect("nothing was there", "program m", "m TestAgain")
+	h.expect("the file that it read is gone", "m TestAgain")
+	h.expect("no edit")
+}
+
 func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
 	h := newHost(t, project)
 	h.run()

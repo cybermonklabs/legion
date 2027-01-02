@@ -20,10 +20,11 @@ import (
 // the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at or changed, D for the
 // directory in which the process began, C for one that it went to, H for a program that it started in silence, M for a link that it made, with
 // where that leads, E for a variable, P for a program that it started, T for a file whose time it asked for, U for one of which it asked for all
-// numbers, and W for a name that it gave to a file that was open. Behind B, O, S, D,
+// numbers, W for a name that it gave to a file that was open, A for a name at whose first look it found nothing, and G for one that it made at its
+// first look, where nothing was. Behind B, O, S, D,
 // C, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
-// each. A question mark is a place that nobody here could read, X a name that does not fit into a line, and F says that there is no file for what
-// this process ran.
+// each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
+// for a name that holds that byte itself. F says that there is no file for what this process ran.
 
 // The file has holes, and takes up only what is written.
 const legionSize = 1 << 26
@@ -31,7 +32,9 @@ const legionSize = 1 << 26
 var (
 	legionAt   uintptr
 	legionPid  int
-	legionSeen [1 << 13]uintptr
+	// legionSeen holds the keys of the lines that were written, so that each is written once. It has room for about 300,000 of them, and takes up
+	// memory only where a key fell: a process that asks for few names touches few of its pages.
+	legionSeen [1 << 19]uintptr
 	// legionAloud says that the process reads what package testing prints.
 	legionAloud bool
 )
@@ -42,6 +45,7 @@ func legionBegin() {
 	if dir == "" {
 		return
 	}
+	legionKeepDir(dir)
 	name := append([]byte(dir), "/told\x00"...)
 	// The numbers are O_RDWR with O_CLOEXEC, and MAP_SHARED.
 	fd := open(&name[0], 0x2|0x80000, 0)
@@ -63,6 +67,39 @@ func legionBegin() {
 	for _, name := range [...]string{"GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"} {
 		legionHears("E", name)
 	}
+}
+
+// legionDir is the directory into which the process writes.
+var legionDir string
+
+// legionKeepDir keeps the directory for the programs that the process starts. Where the process that started this one added it to variables
+// that said nothing of it, with a mark that it did (legionStarts in package syscall), it takes both out again before anybody reads them, so that
+// the program sees the variables that it was given.
+func legionKeepDir(dir string) {
+	legionDir = dir
+	for _, one := range envs {
+		if one != "LEGION_RAN_ADDED=1" {
+			continue
+		}
+		kept := make([]string, 0, len(envs))
+		for _, one := range envs {
+			if one != "LEGION_RAN_ADDED=1" && !(len(one) >= len("LEGION_RAN_DIR=") && one[:len("LEGION_RAN_DIR=")] == "LEGION_RAN_DIR=") {
+				kept = append(kept, one)
+			}
+		}
+		envs = kept
+		return
+	}
+}
+
+// legionOwnDir gives the directory into which the process writes, or nothing where it writes nowhere.
+//
+//go:linkname legionOwnDir
+func legionOwnDir() string {
+	if atomic.Loaduintptr(&legionAt) == 0 {
+		return ""
+	}
+	return legionDir
 }
 
 // legionLay lays a file under the bytes into which the functions of our own code store that they ran (marks.go). It is a file of this process alone. It
@@ -122,21 +159,33 @@ func legionLay(dir string) bool {
 //
 //go:linkname legionHears
 func legionHears(kind, name string) {
+	legionHeard(kind, name, true)
+}
+
+// legionLook is legionHears for a look whose answer the caller hands to legionGot.
+//
+//go:linkname legionLook
+func legionLook(kind, name string) uintptr {
+	return legionHeard(kind, name, true)
+}
+
+// legionQuiet is legionHears where package os tells of a look before package syscall makes it, which marks it (legionFirst).
+//
+//go:linkname legionQuiet
+func legionQuiet(kind, name string) {
+	legionHeard(kind, name, false)
+}
+
+// legionHeard writes what the process asked for, and where marks says so, marks the look (legionFirst).
+func legionHeard(kind, name string, marks bool) (first uintptr) {
 	if legionAt == 0 || name == "" {
 		return
 	}
-	odd := false
 	for i := 0; i < len(name); i++ {
-		switch name[i] {
-		case 0:
+		if name[i] == 0 {
 			// No file and no variable can have this name.
 			return
-		case '\n':
-			odd = true
 		}
-	}
-	if odd {
-		kind, name = "X", ""
 	}
 	if kind == "V" {
 		legionAloud = true
@@ -147,6 +196,9 @@ func legionHears(kind, name string) {
 	case "O", "S", "R", "D", "C", "H", "M":
 	default:
 		of = -1
+	}
+	if marks {
+		first = legionFirst(kind, name)
 	}
 	// A name that does not begin at the root means another file once the process has gone to another directory.
 	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S" || kind == "R")) && legionKnown(legionKey(kind[0], name, 0), true) {
@@ -160,6 +212,12 @@ func legionSay(kind, file string, line int) {
 	at := atomic.Loaduintptr(&legionAt)
 	if at == 0 {
 		return
+	}
+	for i := 0; i < len(file); i++ {
+		if file[i] == 0xff {
+			kind, file, line = "X", "", -1
+			break
+		}
 	}
 	var digits [20]byte
 	first := len(digits)
@@ -188,7 +246,11 @@ func legionSay(kind, file string, line int) {
 		put(kind[i])
 	}
 	for i := 0; i < len(file); i++ {
-		put(file[i])
+		if c := file[i]; c != '\n' {
+			put(c)
+		} else {
+			put(0xff)
+		}
 	}
 	for ; first < len(digits); first++ {
 		put(digits[first])
@@ -197,6 +259,9 @@ func legionSay(kind, file string, line int) {
 }
 
 // legionKnown says whether something was written down before. Two goroutines that come here at once may both write it, which does no harm.
+// It holds the key of a text and not the text. With 78,000 names the chance that two of them share a key is about one in 6,000 million, and nobody
+// can choose names that do, as the key is another one in each process. Where 16 places in a row are taken, it says no, and the line is written
+// again.
 func legionKnown(key uintptr, keep bool) bool {
 	if key == 0 {
 		key = 1
@@ -211,6 +276,57 @@ func legionKnown(key uintptr, keep bool) bool {
 				atomic.Casuintptr(slot, 0, key)
 			}
 			return false
+		}
+	}
+	return false
+}
+
+// legionFirst marks a look at a name that begins at the root. The first look of the process at it gets a number, which it hands to legionGot with
+// what it found. Each later one says that the first was not alone, as another goroutine can have looked at the same time.
+func legionFirst(kind, name string) uintptr {
+	if name[0] != '/' || kind != "O" && kind != "S" && kind != "R" && kind != "C" {
+		return 0
+	}
+	if first := legionKey('*', name, 0); legionClaim(first) {
+		return first
+	}
+	legionClaim(legionKey('!', name, 0))
+	return 0
+}
+
+// legionGot hears what the first look at a name found: nothing, or nothing until the process made it there. It says so only where no other look
+// came since, and after it none can.
+//
+//go:linkname legionGot
+func legionGot(first uintptr, name string, absent, made bool) {
+	if first == 0 || !legionClaim(legionKey('!', name, 0)) {
+		return
+	}
+	if made {
+		legionSay("G", name, legionPid)
+	} else if absent {
+		legionSay("A", name, legionPid)
+	}
+}
+
+// legionClaim keeps a key in the table, and says whether this call kept it. Where the key was there before, or there is no room, it did not.
+func legionClaim(key uintptr) bool {
+	if key == 0 {
+		key = 1
+	}
+	for i := uintptr(0); i < 16; i++ {
+		slot := &legionSeen[(key*0x9e3779b97f4a7c15>>40+i)%uintptr(len(legionSeen))]
+		for {
+			was := atomic.Loaduintptr(slot)
+			if was == key {
+				return false
+			}
+			if was != 0 {
+				break
+			}
+			if atomic.Casuintptr(slot, 0, key) {
+				return true
+			}
 		}
 	}
 	return false
