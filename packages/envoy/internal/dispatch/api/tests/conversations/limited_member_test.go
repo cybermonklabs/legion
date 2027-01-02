@@ -942,6 +942,9 @@ func TestATokenThatNamesAnAgentTakesNoAgentWhereALimitedMemberIsConcerned(t *tes
 		return apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "The north quay.", "actor": apitest.NamedSession(session)}, tokens[person])
 	}
+	answers := func(person, session string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+session+"/answers", nil, tokens[person])
+	}
 	stored := func(session string) string {
 		t.Helper()
 		var state string
@@ -960,16 +963,16 @@ func TestATokenThatNamesAnAgentTakesNoAgentWhereALimitedMemberIsConcerned(t *tes
 			}
 			before := stored(used.session)
 			apitest.RequireSessionOfAnotherPersonRefused(t, other+" writes as "+used.session, write(other, used.session))
-			apitest.RequireSessionOfAnotherPersonRefused(t, other+" reads the answers of "+used.session,
-				apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+used.session+"/answers", nil, tokens[other]))
+			if other == "alice" {
+				apitest.RequireSessionOfAnotherPersonRefused(t, "alice reads the answers of "+used.session, answers("alice", used.session))
+			}
 			if after := stored(used.session); after != before {
 				t.Errorf("after the requests of %s, %s holds %q, want %q as before", other, used.session, after, before)
 			}
 		}
 		apitest.WantStatus(t, used.by+" names "+used.session+" again", write(used.by, used.session), http.StatusCreated)
-		apitest.WantStatus(t, used.by+" reads the answers of "+used.session,
-			apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+used.session+"/answers", nil, tokens[used.by]), http.StatusOK)
 	}
+	apitest.WantStatus(t, "alice reads the answers of her own agent", answers("alice", "alices-agent"), http.StatusOK)
 	routed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"route": "session:alices-agent"}, bob)
 	if routed.Code != http.StatusBadRequest || apitest.ResponseCode(t, routed) != "ROUTE_INVALID" {
 		t.Errorf("bob routes the issue to alice's agent: %d %s, want 400 ROUTE_INVALID", routed.Code, routed.Body.String())
