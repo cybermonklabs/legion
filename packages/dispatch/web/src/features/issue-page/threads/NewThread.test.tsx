@@ -15,6 +15,7 @@ import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixt
 import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
+import { loadDraftParties } from "../../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -109,6 +110,7 @@ async function openNewThread(user: UserEvent): Promise<void> {
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadDraftParties();
 });
 
 describe("New thread (R10, R11, R15)", () => {
