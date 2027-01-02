@@ -474,6 +474,7 @@ go_test(
         "accesslog_v1forms_test.go",
         "ask_comparison_test.go",
         "cloudsqlcpu_test.go",
+        "collector_test.go",
         "conditionalreads_test.go",
         "continuation_cleanup_test.go",
         "continuation_integrity_test.go",

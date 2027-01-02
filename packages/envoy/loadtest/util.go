@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -70,23 +71,32 @@ func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
 
 const metaMode os.FileMode = 0o600
 
+const collectorBlock = 1 << 16
+
+// collector keeps its items in blocks that never move. A single growing slice would copy every item under the mutex at
+// each growth. The runtime cannot preempt that copy, so a garbage collection that starts in it stops the whole generator.
 type collector[T any] struct {
-	mu    sync.Mutex
-	items []T
+	mu     sync.Mutex
+	blocks [][]T
 }
 
 func newCollector[T any](capacity int) *collector[T] {
-	return &collector[T]{items: make([]T, 0, capacity)}
+	return &collector[T]{blocks: [][]T{make([]T, 0, capacity)}}
 }
 
 func (c *collector[T]) add(x T) {
 	c.mu.Lock()
-	c.items = append(c.items, x)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	last := len(c.blocks) - 1
+	if len(c.blocks[last]) == cap(c.blocks[last]) {
+		c.blocks = append(c.blocks, make([]T, 0, collectorBlock))
+		last++
+	}
+	c.blocks[last] = append(c.blocks[last], x)
 }
 
 func (c *collector[T]) snapshot() []T {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]T(nil), c.items...)
+	return slices.Concat(c.blocks...)
 }
