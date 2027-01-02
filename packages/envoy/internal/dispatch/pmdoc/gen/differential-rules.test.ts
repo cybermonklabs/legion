@@ -69,7 +69,7 @@ const read = readFileSync(out, "utf8").replaceAll(/"level":[2-6]/g, '"level":1')
 writeFileSync(out, read.replaceAll('"blockId":"ask-1"', '"blockId":"ask-2"'));
 `
   );
-});
+}, limit);
 
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -194,6 +194,24 @@ test(
     const { exitCode, out } = compare("held", wrong, ...against(wrong));
     expect(out).toMatch(/^HELD reading: /m);
     expect(out).not.toMatch(/^(NEW|FOUND) /m);
+    expect(exitCode).toBe(0);
+  },
+  limit
+);
+
+test(
+  "a run in full counts the faults of each side, also where the head has none",
+  () => {
+    const { exitCode, out } = compare(
+      "full",
+      right,
+      ...["--in-full", "--generated", "0"],
+      ...against(wrong)
+    );
+    const [, base, head] = out.split(/^the (?:base|head) alone:$/m);
+    expect(base).toMatch(/^judged 1 text, [^]*^FOUND reading: 1 text, /m);
+    expect(head).toMatch(/^judged 1 text, /m);
+    expect(head).not.toMatch(/^(NEW|HELD|FOUND) /m);
     expect(exitCode).toBe(0);
   },
   limit
