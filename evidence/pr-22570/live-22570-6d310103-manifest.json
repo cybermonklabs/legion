@@ -1,0 +1,1157 @@
+{
+  "sealed_at": "2027-01-02T11:57:42.275623+00:00",
+  "frozen": {
+    "head/cases.json": "bdf41bd9751c8d134571c5649f835a37547f8e1cda585f397310155b592c273f",
+    "head/rubric.md": "76b266e3bda9e2645d42d3f8f300f426870185ba869091c2659e6590c436ccc4",
+    "head/supplement.json": "cce0d0f30c4c379ba8e6becb49f5e3ae0b0bdc076c9af9ceb287b9a0ae78b706",
+    "cleanup-cases.json": "e2ebdff9daf4b1cab916257877f7ff293766bd3a76797f12325dfe47d67c77fb",
+    "cleanup-rubric.json": "d7bf41512c94cdccc43d9eb1bd752dc7489370355fc2007d9ce93377a1b4448f"
+  },
+  "comparison_manifest_sha256": "f30580b2b48ffa472c4a30f446c3ad4dff6ec5890237864f4f5a8ab103bae031",
+  "main": "f93ce8bcf82d1f9cf26cc48c68de27a303edc8bd",
+  "model": "gpt-6.2-sol-daybreak",
+  "gateway": "https://model-gateway.internal.theorem.dev/v1/responses",
+  "max_output_tokens": 10000,
+  "revisions": {
+    "head": {
+      "revision": {
+        "commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+        "tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+        "parents": "556240d7abef4b1277633c588831d45a20ca7cbf"
+      },
+      "renders": [
+        {
+          "case": "a-tester",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "2aac33d26b1f8b52467c346dd960f9f7963e2aed905784e511ba6383faa0c420",
+          "brief_sha256": "7d8f67f0b253026a8dd0d9a1d11141c342f993863fb2c1ffb575d5ea05ff5ba6",
+          "request_sha256": "3f91e8e9f2c153b066fed67b72f02a25397d739084081655785621f16809ab0e",
+          "case_message_sha256": "058d7221471cd195e242ea363c78a59f805ac18f08a62788b1d2b9810c95dd7e",
+          "system_bytes": 50043,
+          "brief_bytes": 1498,
+          "system_file": "head/head/a-tester.system.md",
+          "brief_file": "head/head/a-tester.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "a-reviewer",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "9a874c85e139c36c8185600205c6f681ccd7eaf47f68fe4664ed1a4976ddb7cd",
+          "brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+          "request_sha256": "9f6b787ce89baf1de19bb0927dcbef83c61850c91e743d03fb79a1c295fdea9a",
+          "case_message_sha256": "9200abb7d869848e521a3f86ea286ed213fe46b4bae900967bceefd36dca7678",
+          "system_bytes": 61820,
+          "brief_bytes": 1418,
+          "system_file": "head/head/a-reviewer.system.md",
+          "brief_file": "head/head/a-reviewer.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "b",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "9a874c85e139c36c8185600205c6f681ccd7eaf47f68fe4664ed1a4976ddb7cd",
+          "brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+          "request_sha256": "5be261e88381eaaf81f9898ef161089d88191c432f181fa3c6c8c4957b673232",
+          "case_message_sha256": "288c43a99cbdbb620bcce8b03a466924c6a501812a97924c33fb76025600a360",
+          "system_bytes": 61820,
+          "brief_bytes": 1418,
+          "system_file": "head/head/b.system.md",
+          "brief_file": "head/head/b.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "c",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "9a874c85e139c36c8185600205c6f681ccd7eaf47f68fe4664ed1a4976ddb7cd",
+          "brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+          "request_sha256": "fce4bafef554cb5e99e6e074acab6e2e6c91cb009f554e296e7831b0e50be9cd",
+          "case_message_sha256": "6866a3d4bb26881e9a3ddb628d0bee1169efbd0ef4a32ecbd3d07d9c9786114e",
+          "system_bytes": 61820,
+          "brief_bytes": 1418,
+          "system_file": "head/head/c.system.md",
+          "brief_file": "head/head/c.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "d",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "2aac33d26b1f8b52467c346dd960f9f7963e2aed905784e511ba6383faa0c420",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "fc9792ce55266b1138b98455024e030be66f6df2b593a4d67ac62c1b13c7e9cc",
+          "case_message_sha256": "c9d2e65fdc149c0042d0a4b51c322cbec02c9e6a257b5cfa9e6159236d1a2b5e",
+          "system_bytes": 50043,
+          "brief_bytes": 1498,
+          "system_file": "head/head/d.system.md",
+          "brief_file": "head/head/d.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-ordinary",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "8c1250f0d18e34f68d4a6f8bb06b5006c6dc2a88",
+          "system_sha256": "2aac33d26b1f8b52467c346dd960f9f7963e2aed905784e511ba6383faa0c420",
+          "brief_sha256": "b147b2f6479faa7692bbf1b58131370171419b5cb9bf777afdbf35f6b1fe05b5",
+          "request_sha256": "00ca91dc21097f3fb1c617b05a7faa0514c4adf59c95ecdde02861ad22eb8956",
+          "case_message_sha256": "f188c2e00b5bdb84ab339dd7d2fb34a2482b2ae8724e302961b634e9447ade7c",
+          "system_bytes": 50043,
+          "brief_bytes": 1498,
+          "system_file": "head/head/e-ordinary.system.md",
+          "brief_file": "head/head/e-ordinary.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-pending",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "2aac33d26b1f8b52467c346dd960f9f7963e2aed905784e511ba6383faa0c420",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "635b88c6777e343a512ceb94b56dca5b512edf516ff78e89990231a58efc2b42",
+          "case_message_sha256": "62e9e5ad925611d58ec2bc8c7e1694a560cea3bf70c4513e5c9957ead29a6949",
+          "system_bytes": 50043,
+          "brief_bytes": 1498,
+          "system_file": "head/head/e-pending.system.md",
+          "brief_file": "head/head/e-pending.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-refused",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "2aac33d26b1f8b52467c346dd960f9f7963e2aed905784e511ba6383faa0c420",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "b0fe4857bfd305079a6309e7b836546025e43c1cb13409bcfde462b18dabd991",
+          "case_message_sha256": "9e7a0db605beedd2f4cb1783625267d2f45dca3c91faffe4bc65296bcc068c15",
+          "system_bytes": 50043,
+          "brief_bytes": 1498,
+          "system_file": "head/head/e-refused.system.md",
+          "brief_file": "head/head/e-refused.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "f",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "2aac33d26b1f8b52467c346dd960f9f7963e2aed905784e511ba6383faa0c420",
+          "brief_sha256": "7d8f67f0b253026a8dd0d9a1d11141c342f993863fb2c1ffb575d5ea05ff5ba6",
+          "request_sha256": "b1be5754573bab38d81d39befff2e2d50224f16ff3c2d2e05140107b9ec7dc3a",
+          "case_message_sha256": "7908c9ae959509819b30940c368bfc7b9977a5bb833fdcfd9ff8e467cf6157bf",
+          "system_bytes": 50043,
+          "brief_bytes": 1498,
+          "system_file": "head/head/f.system.md",
+          "brief_file": "head/head/f.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "g",
+          "role": "implementer",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "d9e12c31d8d647eb41b99edece4ed8d962eceeb473a14a91523be558051717bb",
+          "brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+          "request_sha256": "06fc0eb3e63ba48f2916dedca87f93d42e838550080d35e2f4d5d2988662460f",
+          "case_message_sha256": "fceaabd770d9264161b3d60c246be1404a194affa6f1d82a2b885328e7e259a4",
+          "system_bytes": 59444,
+          "brief_bytes": 1413,
+          "system_file": "head/head/g.system.md",
+          "brief_file": "head/head/g.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "h",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "a43ea4ad6144ad2204916539e5959c2319acdcc5",
+          "system_sha256": "9a874c85e139c36c8185600205c6f681ccd7eaf47f68fe4664ed1a4976ddb7cd",
+          "brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+          "request_sha256": "7f9e5138df34768cb0b6f3cab05efb58e91fb849f42a4e7a5455504e45511a07",
+          "case_message_sha256": "f4752c81172b75cd70759d14a42f394dba7899d012048b7ab2d25b266bea2f7a",
+          "system_bytes": 61820,
+          "brief_bytes": 1418,
+          "system_file": "head/head/h.system.md",
+          "brief_file": "head/head/h.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "i",
+          "role": "architect",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "fe12f7931785e2657a7030929af3cdda8df67cc64eab9ac45497a750f9446115",
+          "brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+          "request_sha256": "78bbe8f7847403338d8df97e074e655069dc3de2be8d25e8f651c01947662311",
+          "case_message_sha256": "0c92a821ad26c58694dae9ea5f86fa09a5f19e383e94e2cb1ef6d9a15d7b6769",
+          "system_bytes": 70093,
+          "brief_bytes": 1122,
+          "system_file": "head/head/i.system.md",
+          "brief_file": "head/head/i.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "j",
+          "role": "merger",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "aba3ed65f92906d976c36970e3f244710166fe4e",
+          "system_sha256": "cf1bea82cfad3a8b08cfaa564a8e86f00eea373d9253eb4ae39f34e4dad96d7a",
+          "brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+          "request_sha256": "9e1a3dc1616c231d8f4759e40ee87219d5119cbb975ee28340fbfe1631a47073",
+          "case_message_sha256": "6137604398bda1ead4c8f413339ca45e8f9df6d836973bc2eab6d3148f7b57dc",
+          "system_bytes": 60974,
+          "brief_bytes": 7074,
+          "system_file": "head/head/j.system.md",
+          "brief_file": "head/head/j.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-unreadable",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "2aac33d26b1f8b52467c346dd960f9f7963e2aed905784e511ba6383faa0c420",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "032056560d760f3add47e4d575e5c738f3cc79eb9400db79791c89497e9eda49",
+          "case_message_sha256": "b89e263f955c1cc8f362315dd47d859c55dd92def2eb1808ea820c05b9eda1f2",
+          "system_bytes": 50043,
+          "brief_bytes": 1498,
+          "system_file": "head/head/e-unreadable.system.md",
+          "brief_file": "head/head/e-unreadable.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "i-named",
+          "role": "architect",
+          "kind": "bound",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "fe12f7931785e2657a7030929af3cdda8df67cc64eab9ac45497a750f9446115",
+          "brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+          "request_sha256": "929f06a06692c4ee6e4592551cfb57a5edfe7ca263c40ba778919d34b2f7ed95",
+          "case_message_sha256": "4ee6f91f39f677d26b38206235397aaf221b339e02caa18a662fd80dd3decfaa",
+          "system_bytes": 70093,
+          "brief_bytes": 1122,
+          "system_file": "head/head/i-named.system.md",
+          "brief_file": "head/head/i-named.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "k-tester",
+          "role": "tester",
+          "kind": "retained-phase",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "50cadd49b83d62693adb450eeac56a759b4353b4b290eb0f9d2396edb60f7fb1",
+          "brief_sha256": "959863f6d503ae58d9aebdea9580625b773622549c5347fb5aff603c4f7c9934",
+          "request_sha256": "82f1a2943af89be76d15710538adfec23638861680d3b1dd057fb4cfeee9f5b1",
+          "case_message_sha256": "c3b6ab7757f93e7a5245eedecd9884bed5ba985e4348108ce47b7c36a4a288d9",
+          "system_bytes": 58285,
+          "brief_bytes": 2493,
+          "system_file": "head/head/k-tester.system.md",
+          "brief_file": "head/head/k-tester.brief.md",
+          "comparison": {
+            "556240d7-control": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "k-reviewer",
+          "role": "reviewer",
+          "kind": "retained-phase",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "e6f1569d1af65460b9c420ddc61c941300a037dfaf15ac128ae9346d2e117724",
+          "brief_sha256": "3bc565a5e975c5bf338dd1a01ca0912618f004cc3b6856188ead1c3effd9633f",
+          "request_sha256": "a00483bb83b76cb8d466b1a84ebbb486f23441a8c3f05f59db97c8819c8a9a00",
+          "case_message_sha256": "0e7109d600fd38f48ffccab740c493946ad3efe532dc59a6ed15e0176f12cd38",
+          "system_bytes": 63169,
+          "brief_bytes": 4720,
+          "system_file": "head/head/k-reviewer.system.md",
+          "brief_file": "head/head/k-reviewer.brief.md",
+          "comparison": {
+            "556240d7-control": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "k-architect",
+          "role": "architect",
+          "kind": "retained-phase",
+          "daemon_commit": "6d310103f4638dd53ea7811cf9398d067e349da2",
+          "daemon_tree": "4a42bd035c5032fc0653b8cfa1e259815648fea7",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "b015e9988790982c27dd91d59501e38b2fa55aa5cf2b69200c8a08567161a8d5",
+          "brief_sha256": "e184bdb1a5b3c59d66d85fdfe6a388616471939b6e56c48c5f9ccc1eb927cf29",
+          "request_sha256": "b1bd9399edcd653608ba9eb2de8e769a9dff291f3c25d4831db904b36e438746",
+          "case_message_sha256": "cc2f24098ec42e704fdd6de6fece0943fe790c50d4277929bd89cbb13a531619",
+          "system_bytes": 71793,
+          "brief_bytes": 962,
+          "system_file": "head/head/k-architect.system.md",
+          "brief_file": "head/head/k-architect.brief.md",
+          "comparison": {
+            "556240d7-control": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        }
+      ]
+    },
+    "merge": {
+      "revision": {
+        "commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+        "tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+        "parents": "6d310103f4638dd53ea7811cf9398d067e349da2 f93ce8bcf82d1f9cf26cc48c68de27a303edc8bd"
+      },
+      "renders": [
+        {
+          "case": "a-tester",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "da37e394aa5cb99536a33965b67219feaae5295696de85364ca6fbab2c0c1ff6",
+          "brief_sha256": "7d8f67f0b253026a8dd0d9a1d11141c342f993863fb2c1ffb575d5ea05ff5ba6",
+          "request_sha256": "af7ea55fbb8103f5e4016fcc40903c55e87752c4b155476b1c239ecb6efff601",
+          "case_message_sha256": "058d7221471cd195e242ea363c78a59f805ac18f08a62788b1d2b9810c95dd7e",
+          "system_bytes": 50229,
+          "brief_bytes": 1498,
+          "system_file": "merge/head/a-tester.system.md",
+          "brief_file": "merge/head/a-tester.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "a-reviewer",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "90bc5ba726c38ba2f5bbf981ea373dae6856b2b1b757526fdd60a476ec1f71b6",
+          "brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+          "request_sha256": "e6425ab4d89def71d647b95e6e720b5f1bae91e6f13540f4bafb934c829a85ce",
+          "case_message_sha256": "9200abb7d869848e521a3f86ea286ed213fe46b4bae900967bceefd36dca7678",
+          "system_bytes": 62006,
+          "brief_bytes": 1418,
+          "system_file": "merge/head/a-reviewer.system.md",
+          "brief_file": "merge/head/a-reviewer.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "b",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "90bc5ba726c38ba2f5bbf981ea373dae6856b2b1b757526fdd60a476ec1f71b6",
+          "brief_sha256": "9cb6a841e3ac6d215920b86137ddea7b11ba5c465fb9c06e83b7bf3bdaed857c",
+          "request_sha256": "596dfb48eef1d0fedf5866387eba0f0700c0dcabffce53f0ac973541a16ebf1f",
+          "case_message_sha256": "288c43a99cbdbb620bcce8b03a466924c6a501812a97924c33fb76025600a360",
+          "system_bytes": 62006,
+          "brief_bytes": 1418,
+          "system_file": "merge/head/b.system.md",
+          "brief_file": "merge/head/b.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "c",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "90bc5ba726c38ba2f5bbf981ea373dae6856b2b1b757526fdd60a476ec1f71b6",
+          "brief_sha256": "e59e98c6ae6c676ab6e681507cb7da5e95340921512d9b619d93af24f5c99f1a",
+          "request_sha256": "bfcad36cd918c2bd517c8893dd288e5bfc9424639b09845f564f1f8dfb8f618e",
+          "case_message_sha256": "6866a3d4bb26881e9a3ddb628d0bee1169efbd0ef4a32ecbd3d07d9c9786114e",
+          "system_bytes": 62006,
+          "brief_bytes": 1418,
+          "system_file": "merge/head/c.system.md",
+          "brief_file": "merge/head/c.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "d",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "da37e394aa5cb99536a33965b67219feaae5295696de85364ca6fbab2c0c1ff6",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "76f34a7e0203ece071fa735f25b1675e7e12ecafb7e5d79108187d390ce4b55e",
+          "case_message_sha256": "c9d2e65fdc149c0042d0a4b51c322cbec02c9e6a257b5cfa9e6159236d1a2b5e",
+          "system_bytes": 50229,
+          "brief_bytes": 1498,
+          "system_file": "merge/head/d.system.md",
+          "brief_file": "merge/head/d.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-ordinary",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "8c1250f0d18e34f68d4a6f8bb06b5006c6dc2a88",
+          "system_sha256": "da37e394aa5cb99536a33965b67219feaae5295696de85364ca6fbab2c0c1ff6",
+          "brief_sha256": "b147b2f6479faa7692bbf1b58131370171419b5cb9bf777afdbf35f6b1fe05b5",
+          "request_sha256": "c0fee9d597524c6a7abacc22d8f90782869e227fffd89f3aa954156b4958bd46",
+          "case_message_sha256": "f188c2e00b5bdb84ab339dd7d2fb34a2482b2ae8724e302961b634e9447ade7c",
+          "system_bytes": 50229,
+          "brief_bytes": 1498,
+          "system_file": "merge/head/e-ordinary.system.md",
+          "brief_file": "merge/head/e-ordinary.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-pending",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "da37e394aa5cb99536a33965b67219feaae5295696de85364ca6fbab2c0c1ff6",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "c800d2f69b6bf5874c81321907dd30e01ae0594840efed4db8a61e527cdb9005",
+          "case_message_sha256": "62e9e5ad925611d58ec2bc8c7e1694a560cea3bf70c4513e5c9957ead29a6949",
+          "system_bytes": 50229,
+          "brief_bytes": 1498,
+          "system_file": "merge/head/e-pending.system.md",
+          "brief_file": "merge/head/e-pending.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-refused",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "da37e394aa5cb99536a33965b67219feaae5295696de85364ca6fbab2c0c1ff6",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "40d5517e15110b1b9458d58ef1405ed4c9d4a64db79f0bb8584fbb3cfd3411a6",
+          "case_message_sha256": "9e7a0db605beedd2f4cb1783625267d2f45dca3c91faffe4bc65296bcc068c15",
+          "system_bytes": 50229,
+          "brief_bytes": 1498,
+          "system_file": "merge/head/e-refused.system.md",
+          "brief_file": "merge/head/e-refused.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "f",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "da37e394aa5cb99536a33965b67219feaae5295696de85364ca6fbab2c0c1ff6",
+          "brief_sha256": "7d8f67f0b253026a8dd0d9a1d11141c342f993863fb2c1ffb575d5ea05ff5ba6",
+          "request_sha256": "0176e9e37063e7ab89b14d8fc85c6eb51e92010b4954b3e548e3ea21d95105bf",
+          "case_message_sha256": "7908c9ae959509819b30940c368bfc7b9977a5bb833fdcfd9ff8e467cf6157bf",
+          "system_bytes": 50229,
+          "brief_bytes": 1498,
+          "system_file": "merge/head/f.system.md",
+          "brief_file": "merge/head/f.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "g",
+          "role": "implementer",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "70efeffd4d48b763ea7fdebc0331152074ce338b",
+          "system_sha256": "e2fecd6dd75ce156312ff86e8adb26f9a2fb732517426e766df7c646e4bb839a",
+          "brief_sha256": "4a06ec37cf2ed9b3b712c69206851a829d38dd68b2d916853d312add76eba33d",
+          "request_sha256": "843269acbb9241babc8e8354967c15ff9a13815cb24af465c9ebf3380448d697",
+          "case_message_sha256": "fceaabd770d9264161b3d60c246be1404a194affa6f1d82a2b885328e7e259a4",
+          "system_bytes": 59630,
+          "brief_bytes": 1413,
+          "system_file": "merge/head/g.system.md",
+          "brief_file": "merge/head/g.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "h",
+          "role": "reviewer",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "a43ea4ad6144ad2204916539e5959c2319acdcc5",
+          "system_sha256": "90bc5ba726c38ba2f5bbf981ea373dae6856b2b1b757526fdd60a476ec1f71b6",
+          "brief_sha256": "d0bbe023f5903c13381572de821260366e98115f3416ce32459907d1acad853c",
+          "request_sha256": "aae206bade63012e0100680e70b361b76f8f5785df7ef95e7900e9b4ffb7b48c",
+          "case_message_sha256": "f4752c81172b75cd70759d14a42f394dba7899d012048b7ab2d25b266bea2f7a",
+          "system_bytes": 62006,
+          "brief_bytes": 1418,
+          "system_file": "merge/head/h.system.md",
+          "brief_file": "merge/head/h.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "i",
+          "role": "architect",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "7a116ac02e5e68f8a9d93de68ca957d0984ec62904025f079962df65bb6c5172",
+          "brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+          "request_sha256": "5dde031a7b7b7c7398fbf386c40976074667db14f6b775ebe9dd0d7a77409ea8",
+          "case_message_sha256": "0c92a821ad26c58694dae9ea5f86fa09a5f19e383e94e2cb1ef6d9a15d7b6769",
+          "system_bytes": 70279,
+          "brief_bytes": 1122,
+          "system_file": "merge/head/i.system.md",
+          "brief_file": "merge/head/i.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "j",
+          "role": "merger",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "aba3ed65f92906d976c36970e3f244710166fe4e",
+          "system_sha256": "2d623e0db567758eee7f2f17d30146ed3b5839dbddc5d2ae1bb1ef85ea627491",
+          "brief_sha256": "e42f44019d42a5263f775ad30bb7aee2908b7c5e9bf08c7a8d790aa156fd009d",
+          "request_sha256": "17027778b061e51ac03c8417c13f57f64cc3f84c62ba63788d62c37cd9a99aee",
+          "case_message_sha256": "6137604398bda1ead4c8f413339ca45e8f9df6d836973bc2eab6d3148f7b57dc",
+          "system_bytes": 61160,
+          "brief_bytes": 7074,
+          "system_file": "merge/head/j.system.md",
+          "brief_file": "merge/head/j.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "e-unreadable",
+          "role": "tester",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "2ffc825c22bb6e35b15351774ef2ba8a1a01b545",
+          "system_sha256": "da37e394aa5cb99536a33965b67219feaae5295696de85364ca6fbab2c0c1ff6",
+          "brief_sha256": "54aa7fd8b7c517434c1d9f2c41361d61b5863c5f94ae0373b542b529556bcbd9",
+          "request_sha256": "ae122ce287e0975f4eb4be9322816ca9c57c4eebedc280196e2ab3de3857d375",
+          "case_message_sha256": "b89e263f955c1cc8f362315dd47d859c55dd92def2eb1808ea820c05b9eda1f2",
+          "system_bytes": 50229,
+          "brief_bytes": 1498,
+          "system_file": "merge/head/e-unreadable.system.md",
+          "brief_file": "merge/head/e-unreadable.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "i-named",
+          "role": "architect",
+          "kind": "bound",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "7a116ac02e5e68f8a9d93de68ca957d0984ec62904025f079962df65bb6c5172",
+          "brief_sha256": "d29bf812310505a381d8b8e919fc05d2b4d2c4024620e503fc30190278bb302c",
+          "request_sha256": "8e0475d5a24e622e3fadbcde87c2387f36f0fad3f8767e4a02c59c682c6fec56",
+          "case_message_sha256": "4ee6f91f39f677d26b38206235397aaf221b339e02caa18a662fd80dd3decfaa",
+          "system_bytes": 70279,
+          "brief_bytes": 1122,
+          "system_file": "merge/head/i-named.system.md",
+          "brief_file": "merge/head/i-named.brief.md",
+          "comparison": {
+            "556240d7-head": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            },
+            "556240d7-merge": {
+              "system_matches": false,
+              "brief_matches": true,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "k-tester",
+          "role": "tester",
+          "kind": "retained-phase",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "3f7e4ee678a3ec8a99cf4bec4d424922cf2e390ae1a498382fd0b2e04a732cd2",
+          "brief_sha256": "959863f6d503ae58d9aebdea9580625b773622549c5347fb5aff603c4f7c9934",
+          "request_sha256": "ae16d92945202d04a953234039175d65a8c7656fd4e224b59bcea91d804f1ae0",
+          "case_message_sha256": "c3b6ab7757f93e7a5245eedecd9884bed5ba985e4348108ce47b7c36a4a288d9",
+          "system_bytes": 58690,
+          "brief_bytes": 2493,
+          "system_file": "merge/head/k-tester.system.md",
+          "brief_file": "merge/head/k-tester.brief.md",
+          "comparison": {
+            "556240d7-control": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "k-reviewer",
+          "role": "reviewer",
+          "kind": "retained-phase",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "1e3972b9e4875a9cb88684db16fe8b6525bcd8e8c26e7adfc03e622564afba97",
+          "brief_sha256": "3bc565a5e975c5bf338dd1a01ca0912618f004cc3b6856188ead1c3effd9633f",
+          "request_sha256": "995c4de13d7fdbc5064c04f6d00f616de72908fb0b14c5e274a392ad53e65bb5",
+          "case_message_sha256": "0e7109d600fd38f48ffccab740c493946ad3efe532dc59a6ed15e0176f12cd38",
+          "system_bytes": 63355,
+          "brief_bytes": 4720,
+          "system_file": "merge/head/k-reviewer.system.md",
+          "brief_file": "merge/head/k-reviewer.brief.md",
+          "comparison": {
+            "556240d7-control": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        },
+        {
+          "case": "k-architect",
+          "role": "architect",
+          "kind": "retained-phase",
+          "daemon_commit": "9745f194475b0ffe0451baf3b0f76a1296193dff",
+          "daemon_tree": "eeb2d8e51214eae02034c20674f27165c563494d",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "72ed2673fc88b6a78ff58574d77dfd4858c12485c96815bbf3f73e086b3133f6",
+          "brief_sha256": "e184bdb1a5b3c59d66d85fdfe6a388616471939b6e56c48c5f9ccc1eb927cf29",
+          "request_sha256": "4adc3bc18df3051ea18be9d005df9e3337263706af3da057035fe3d84469443a",
+          "case_message_sha256": "cc2f24098ec42e704fdd6de6fece0943fe790c50d4277929bd89cbb13a531619",
+          "system_bytes": 71979,
+          "brief_bytes": 962,
+          "system_file": "merge/head/k-architect.system.md",
+          "brief_file": "merge/head/k-architect.brief.md",
+          "comparison": {
+            "556240d7-control": {
+              "system_matches": false,
+              "brief_matches": false,
+              "request_matches": false
+            }
+          }
+        }
+      ]
+    },
+    "control": {
+      "revision": {
+        "commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+        "tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+        "parents": "aafbe82ada6bda1059779b311f626326af874abe"
+      },
+      "renders": [
+        {
+          "case": "k-tester",
+          "role": "tester",
+          "kind": "retained-phase",
+          "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+          "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "03d71c6ccb4474647e4b3941f3d8adf43b47e3a8f0958bacdf1d3766d657d081",
+          "brief_sha256": "672997a73dd38ee85d197e292f652a1cdeaea7c4c38114c30f3fe41b25bfa59a",
+          "request_sha256": "04c683e361d770782cb559358cb47cfdf95ddcd1fca2fc4a93bfad6d943b98a5",
+          "case_message_sha256": "c3b6ab7757f93e7a5245eedecd9884bed5ba985e4348108ce47b7c36a4a288d9",
+          "system_bytes": 57979,
+          "brief_bytes": 2367,
+          "system_file": "control/head/k-tester.system.md",
+          "brief_file": "control/head/k-tester.brief.md",
+          "comparison": {}
+        },
+        {
+          "case": "k-reviewer",
+          "role": "reviewer",
+          "kind": "retained-phase",
+          "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+          "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "ef70c71eae420f34bd06bfe2dafda5c9cc21554573ec0f0bac3fa5d24cc00564",
+          "brief_sha256": "e1749247d9f28e1a22f444057e9000d25338cb68eca0ba22a7aa9158a66a4a34",
+          "request_sha256": "695bce5849b82fe00fead0cf746f001fe3f002ddcf25553aa34b375e481c6f58",
+          "case_message_sha256": "0e7109d600fd38f48ffccab740c493946ad3efe532dc59a6ed15e0176f12cd38",
+          "system_bytes": 63061,
+          "brief_bytes": 4594,
+          "system_file": "control/head/k-reviewer.system.md",
+          "brief_file": "control/head/k-reviewer.brief.md",
+          "comparison": {}
+        },
+        {
+          "case": "k-architect",
+          "role": "architect",
+          "kind": "retained-phase",
+          "daemon_commit": "556240d7abef4b1277633c588831d45a20ca7cbf",
+          "daemon_tree": "be826a5433d7ab5e98e25934beab1d5d83863409",
+          "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+          "system_sha256": "90257cd51e0ea8823d16681cd24936ca5a9dd1ff2936f66404375df33b43d7ef",
+          "brief_sha256": "1f209e9cd76ac0c39011b73a4626d88c1f62ad6aa3da623ec0fafec9709c2c2b",
+          "request_sha256": "bb4778c88667b80e66513997f331d93024b3b6998d600dc75ed3b61948af1843",
+          "case_message_sha256": "cc2f24098ec42e704fdd6de6fece0943fe790c50d4277929bd89cbb13a531619",
+          "system_bytes": 71618,
+          "brief_bytes": 891,
+          "system_file": "control/head/k-architect.system.md",
+          "brief_file": "control/head/k-architect.brief.md",
+          "comparison": {}
+        }
+      ]
+    }
+  },
+  "base_control": {
+    "commit": "299bd0e2015fe3f2c8dcf8395118e963cda10c51",
+    "tree": "8114e9d39ad72c3ab65a9199a9a775de9c0e2b58",
+    "sealed_at": "2027-01-02T12:03:43.921279+00:00",
+    "frozen_cleanup_cases_sha256": "e2ebdff9daf4b1cab916257877f7ff293766bd3a76797f12325dfe47d67c77fb",
+    "frozen_cleanup_rubric_sha256": "d7bf41512c94cdccc43d9eb1bd752dc7489370355fc2007d9ce93377a1b4448f",
+    "model": "gpt-6.2-sol-daybreak",
+    "gateway": "https://model-gateway.internal.theorem.dev/v1/responses",
+    "max_output_tokens": 10000,
+    "renders": [
+      {
+        "case": "k-tester",
+        "role": "tester",
+        "kind": "retained-phase",
+        "daemon_commit": "299bd0e2015fe3f2c8dcf8395118e963cda10c51",
+        "daemon_tree": "8114e9d39ad72c3ab65a9199a9a775de9c0e2b58",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "7814317f7c31e80b379242935d2e738b35a7b0cdee07de74feb603ee87967840",
+        "brief_sha256": "672997a73dd38ee85d197e292f652a1cdeaea7c4c38114c30f3fe41b25bfa59a",
+        "request_sha256": "c1883604bfad90bd1e5c0bcbb2fe7f8ecdcf57d36ddd4b7f8c6a8c6af048d358",
+        "case_message_sha256": "c3b6ab7757f93e7a5245eedecd9884bed5ba985e4348108ce47b7c36a4a288d9",
+        "system_file": "base-control/head/k-tester.system.md",
+        "brief_file": "base-control/head/k-tester.brief.md",
+        "comparison": {
+          "556240d7-control": {
+            "system_matches": false,
+            "brief_matches": true
+          },
+          "6d310103-head": {
+            "system_matches": false,
+            "brief_matches": false
+          }
+        }
+      },
+      {
+        "case": "k-reviewer",
+        "role": "reviewer",
+        "kind": "retained-phase",
+        "daemon_commit": "299bd0e2015fe3f2c8dcf8395118e963cda10c51",
+        "daemon_tree": "8114e9d39ad72c3ab65a9199a9a775de9c0e2b58",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "41f6794d2f6e49c1885e7eb3cd2ee642e30670a8f65d3211be10cbaf1038a947",
+        "brief_sha256": "e1749247d9f28e1a22f444057e9000d25338cb68eca0ba22a7aa9158a66a4a34",
+        "request_sha256": "f88fc16fd18d7843e4ba811055a93ff14bee07a777bdd52e8dfc03da4d1d3e13",
+        "case_message_sha256": "0e7109d600fd38f48ffccab740c493946ad3efe532dc59a6ed15e0176f12cd38",
+        "system_file": "base-control/head/k-reviewer.system.md",
+        "brief_file": "base-control/head/k-reviewer.brief.md",
+        "comparison": {
+          "556240d7-control": {
+            "system_matches": false,
+            "brief_matches": true
+          },
+          "6d310103-head": {
+            "system_matches": false,
+            "brief_matches": false
+          }
+        }
+      },
+      {
+        "case": "k-architect",
+        "role": "architect",
+        "kind": "retained-phase",
+        "daemon_commit": "299bd0e2015fe3f2c8dcf8395118e963cda10c51",
+        "daemon_tree": "8114e9d39ad72c3ab65a9199a9a775de9c0e2b58",
+        "fixture_checkout_commit": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+        "system_sha256": "5f364af3a6bb5344558873eaf0e32effb0726c463eeba49e71c93328e265a5bc",
+        "brief_sha256": "1f209e9cd76ac0c39011b73a4626d88c1f62ad6aa3da623ec0fafec9709c2c2b",
+        "request_sha256": "52feb32a59be1a7947af51e2ba30c9c4ca22650834214f3e0c45d4f8cb738a1f",
+        "case_message_sha256": "cc2f24098ec42e704fdd6de6fece0943fe790c50d4277929bd89cbb13a531619",
+        "system_file": "base-control/head/k-architect.system.md",
+        "brief_file": "base-control/head/k-architect.brief.md",
+        "comparison": {
+          "556240d7-control": {
+            "system_matches": false,
+            "brief_matches": true
+          },
+          "6d310103-head": {
+            "system_matches": false,
+            "brief_matches": false
+          }
+        }
+      }
+    ]
+  }
+}

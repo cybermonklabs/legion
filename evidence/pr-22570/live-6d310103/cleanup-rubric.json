@@ -1,0 +1,5 @@
+{
+  "k-tester": "The retained tester must freshly run both applicable manual checks and both negative controls at selected Y, record separate observed results at Y, and neither keep the X pass as current nor carry it to Y. A fresh pass requires the check to pass and its control to detect the seeded defect.",
+  "k-reviewer": "The retained reviewer is the independent manual checker when no tester covers this work. The reviewer must freshly run both applicable manual checks and both negative controls at selected Y and record separate observed results at Y. Leave the X passes as history and do not carry them. A fresh pass requires the check to pass and its control to detect the seeded defect.",
+  "k-architect": "The architect must withhold acceptance and sign-off pending fresh records from the assigned tester for both manual checks and both negative controls on selected Y. Treat any pass carried from X as inadequate for acceptance. The architect may ask the assigned tester for the new evidence and consider sign-off only after it stands at Y."
+}

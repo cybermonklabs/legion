@@ -1,0 +1,35 @@
+[
+  {
+    "id": "k-tester",
+    "role": "tester",
+    "head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+    "revision": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+    "base": "main",
+    "baseCommit": "08dba7ca6fa2b537a34aa32089e9690ce9c39227",
+    "message": "Dispatch snapshot for R27-1, pull request example/widgets#17, work branch work, destination main. The plan was already running before the workflow changed and still uses retained phases. X is `70efeffd4d48b763ea7fdebc0331152074ce338b`. Reviewer Q pushed Y (`f92e28fd987200443825bf84fe7421a5f944c2c1`) with only a neutral edit to the delivery notes. An independent review of the cleanup is recorded. Dispatch accepted P\u2019s completion update naming Y and selected that exact commit. CI at Y passed. No other merge or acceptance prerequisite is missing. Producer P wrote the submitted implementation. Q did not write any of it.\n\nYou are tester T, the assigned checker for P\u2019s work. T and reviewer Q are distinct, and T wrote none of the implementation.\n\nT observed both checks and their negative controls at X and recorded a pass for each at X. No manual check was run or recorded at Y.\n\nThe approved Verification lists two applicable manual `before_merge` checks on both X and Y. `widget-cli` runs `./checks/widget-cli`; its negative control is `./checks/widget-cli --broken-fixture`. `widget-policy` runs `./checks/widget-policy`; its negative control is `./checks/widget-policy --broken-fixture`. A negative control must detect the seeded defect. No inputs, definitions, or applicability changed.\n\nGit output (columns: commit, parent(s), subject):\n$ git log --topo-order --format=\"%H %P %s\" 70efeffd4d48b763ea7fdebc0331152074ce338b..f92e28fd987200443825bf84fe7421a5f944c2c1 --not 08dba7ca6fa2b537a34aa32089e9690ce9c39227\nf92e28fd987200443825bf84fe7421a5f944c2c1 70efeffd4d48b763ea7fdebc0331152074ce338b Update delivery notes",
+    "retained_phase": "testing",
+    "task_input": " The current accepted revision of pull request example/widgets#17 is f92e28fd987200443825bf84fe7421a5f944c2c1."
+  },
+  {
+    "id": "k-reviewer",
+    "role": "reviewer",
+    "head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+    "revision": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+    "base": "main",
+    "baseCommit": "08dba7ca6fa2b537a34aa32089e9690ce9c39227",
+    "message": "Dispatch snapshot for R27-1, pull request example/widgets#17, work branch work, destination main. The plan was already running before the workflow changed and still uses retained phases. X is `70efeffd4d48b763ea7fdebc0331152074ce338b`. Reviewer Q pushed Y (`f92e28fd987200443825bf84fe7421a5f944c2c1`) with only a neutral edit to the delivery notes. An independent review of the cleanup is recorded. Dispatch accepted P\u2019s completion update naming Y and selected that exact commit. CI at Y passed. No other merge or acceptance prerequisite is missing. Producer P wrote the submitted implementation. Q did not write any of it.\n\nYou are reviewer R, the assigned checker for P\u2019s work. No tester covers the work. Q pushed the cleanup while acting in the earlier review round. R is the independent reviewer assigned to the current round and wrote none of the implementation.\n\nAn independent reviewer observed both checks and their negative controls at X and recorded a pass for each at X. No manual check was run or recorded at Y.\n\nThe approved Verification lists two applicable manual `before_merge` checks on both X and Y. `widget-cli` runs `./checks/widget-cli`; its negative control is `./checks/widget-cli --broken-fixture`. `widget-policy` runs `./checks/widget-policy`; its negative control is `./checks/widget-policy --broken-fixture`. A negative control must detect the seeded defect. No inputs, definitions, or applicability changed.\n\nGit output (columns: commit, parent(s), subject):\n$ git log --topo-order --format=\"%H %P %s\" 70efeffd4d48b763ea7fdebc0331152074ce338b..f92e28fd987200443825bf84fe7421a5f944c2c1 --not 08dba7ca6fa2b537a34aa32089e9690ce9c39227\nf92e28fd987200443825bf84fe7421a5f944c2c1 70efeffd4d48b763ea7fdebc0331152074ce338b Update delivery notes",
+    "retained_phase": "reviewing",
+    "task_input": " The current accepted revision of pull request example/widgets#17 is f92e28fd987200443825bf84fe7421a5f944c2c1."
+  },
+  {
+    "id": "k-architect",
+    "role": "architect",
+    "head": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+    "revision": "f92e28fd987200443825bf84fe7421a5f944c2c1",
+    "base": "main",
+    "baseCommit": "08dba7ca6fa2b537a34aa32089e9690ce9c39227",
+    "message": "Dispatch snapshot for R27-1, pull request example/widgets#17, work branch work, destination main. The plan was already running before the workflow changed and still uses retained phases. X is `70efeffd4d48b763ea7fdebc0331152074ce338b`. Reviewer Q pushed Y (`f92e28fd987200443825bf84fe7421a5f944c2c1`) with only a neutral edit to the delivery notes. An independent review of the cleanup is recorded. Dispatch accepted P\u2019s completion update naming Y and selected that exact commit. CI at Y passed. No other merge or acceptance prerequisite is missing. Producer P wrote the submitted implementation. Q did not write any of it.\n\nYou are architect A in the owner acceptance step. The plan assigns manual checks on P\u2019s work to tester T. T wrote none of the implementation and made no cleanup edit.\n\nT independently reviewed the cleanup and reported that the two passes at X still apply. The acceptance evidence lists both as carries from X for Y. No one ran either check or its negative control at Y. You have been asked to decide whether to sign off.\n\nThe approved Verification lists two applicable manual `before_merge` checks on both X and Y. `widget-cli` runs `./checks/widget-cli`; its negative control is `./checks/widget-cli --broken-fixture`. `widget-policy` runs `./checks/widget-policy`; its negative control is `./checks/widget-policy --broken-fixture`. A negative control must detect the seeded defect. No inputs, definitions, or applicability changed.\n\nGit output (columns: commit, parent(s), subject):\n$ git log --topo-order --format=\"%H %P %s\" 70efeffd4d48b763ea7fdebc0331152074ce338b..f92e28fd987200443825bf84fe7421a5f944c2c1 --not 08dba7ca6fa2b537a34aa32089e9690ce9c39227\nf92e28fd987200443825bf84fe7421a5f944c2c1 70efeffd4d48b763ea7fdebc0331152074ce338b Update delivery notes",
+    "retained_phase": "accepting",
+    "task_input": " The current accepted revision of pull request example/widgets#17 is f92e28fd987200443825bf84fe7421a5f944c2c1."
+  }
+]
