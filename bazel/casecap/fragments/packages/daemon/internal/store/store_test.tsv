@@ -279,6 +279,7 @@
 ["TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles"]	300
 ["TestIssuesPredating0047MigrateWithNoRepository"]	300
 ["TestIssuesPredating0048MigrateWithNoGitHubSpelling"]	300
+["TestLegacyImportKeepsAnAcknowledgedButUnconfirmedTaskQueued"]	300
 ["TestLongClaimIssuesReadsTheShownClaimsAlone"]	300
 ["TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds"]	300
 ["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300
