@@ -98,6 +98,7 @@ type row struct {
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	jobs       []shownJob
 }
 
 type part struct {
@@ -305,13 +306,22 @@ func (f *fold) closeReply(l line) {
 
 func (f *fold) userMessage(l line, saved bool) {
 	u := l.update
-	if u.Meta.DeliveryID+u.Meta.ActingFor == "" && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
+	unnamed := u.Meta.DeliveryID+u.Meta.ActingFor == ""
+	if unnamed && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
 		return
 	}
 	r := f.writing
 	if r == nil || u.MessageID == "" || r.message != u.MessageID {
 		if saved {
 			f.endPart(l.number - 1)
+		}
+		if unnamed {
+			text := wordsOf(readBlocks(u.Content))
+			if jobs := endedJobs(text); jobs != nil {
+				r = f.jobsEnded(l, text, jobs)
+				r.message, f.writing = u.MessageID, r
+				return
+			}
 		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {

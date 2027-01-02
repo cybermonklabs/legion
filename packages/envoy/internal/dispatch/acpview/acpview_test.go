@@ -529,6 +529,62 @@ func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 	}
 }
 
+func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	// Oh My Pi's own line names no writer.
+	told := func(id, words string) string { return text("user_message_chunk", id, words) }
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"Subagents","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","status":"running"},{"id":"Lint","agent":"task","status":"pending"},{"id":"Read","agent":"task","status":"running"}]}}}`,
+	)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	states := func() string {
+		var shown []string
+		for _, kid := range page.state["subagents"]["subagents"].([]any) {
+			row := kid.(map[string]any)
+			shown = append(shown, fmt.Sprint(row["id"], " ", row["state"], " ", row["endedAt"] != nil))
+		}
+		return strings.Join(shown, ", ")
+	}
+	l.say(programSession,
+		told("n1", "Background job Echo finished after 33.5s: Echo\nBackground job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false"),
+		person("d1", "Background job Read finished after 1.0s: Read"),
+		told("n2", "Background job Read finished after 1.0s: Read\nSo says the note."),
+		told("n3", "Background job Lint-2 was cancelled: Lint"),
+		said("m1", "Done."),
+	)
+	v.waitFor("the reply after the lines", page, func() bool { return strings.Contains(page.text(), "Done.") })
+	if got, want := states(), "Echo completed true, Lint incomplete true, Read running false"; got != want {
+		t.Errorf("subagents = %s, want %s", got, want)
+	}
+	for _, want := range []string{
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Echo finished after 33.5s: Echo⏎Background job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false
+  job Echo completed 33500ms
+  job sleep-1 failed 62000ms`,
+		`user (message d1) (user ana@example.com)
+  text: Background job Read finished after 1.0s: Read`,
+		`user (system Unknown writer)
+  text: Background job Read finished after 1.0s: Read⏎So says the note.`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Lint-2 was cancelled: Lint
+  job Lint-2 cancelled 0ms`,
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+	for id := range page.rows {
+		if strings.HasPrefix(id, "e:") && !strings.HasPrefix(id, "e:omp:") {
+			t.Errorf("the event %s is not one that the page reads the jobs of", id)
+		}
+	}
+}
+
 func TestPictures(t *testing.T) {
 	t.Parallel()
 	picture := strings.Repeat("picture!", 70_000)
