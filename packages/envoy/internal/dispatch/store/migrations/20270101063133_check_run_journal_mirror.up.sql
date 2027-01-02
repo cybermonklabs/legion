@@ -96,7 +96,6 @@ $$;
 
 create function public.check_run_attempts_in_turn(ids bigint[]) returns bigint[] language plpgsql as $$
 begin
-  perform 1 from public.merge_window_post_attempts where id = any(ids) order by id for update;
   return ids;
 end
 $$;
