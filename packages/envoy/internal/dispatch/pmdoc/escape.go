@@ -50,10 +50,6 @@ var plainBytes = func() (plain [256]bool) {
 	return plain
 }()
 
-func mayNeedEscape(char rune) bool {
-	return char < utf8.RuneSelf && !plainBytes[char]
-}
-
 func needsInlineEscape(value string, offset int, char rune, context *escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
@@ -578,65 +574,88 @@ const (
 	labelBracketsEscaped
 )
 
-func linkLabelBrackets(brackets string) labelBrackets {
-	if bracketsBalance(brackets, false) {
-		return labelBracketsWritten
-	}
-	if bracketsBalance(brackets, true) {
-		return labelBracketsParagraph
-	}
-	return labelBracketsEscaped
-}
-
-func bracketsBalance(value string, paragraphRule bool) bool {
-	depth := 0
-	for offset := 0; offset < len(value); offset++ {
-		switch value[offset] {
-		case '[':
-			depth++
-		case paragraphEscapedBracket:
-			if !paragraphRule {
-				depth++
-			}
-		case ']':
-			depth--
-			if depth < 0 {
-				return false
-			}
-		}
-	}
-	return depth == 0
-}
-
 const paragraphEscapedBracket = '\x00'
 
-func bracketsInLinkLabel(nodes []*Node, index int, link Mark) string {
-	var brackets strings.Builder
-	for _, node := range nodes[index:] {
-		if node.Type != "text" {
-			break
+type linkLabels struct {
+	nodes    []*Node
+	brackets []labelBrackets
+}
+
+func (l *linkLabels) bracketsFrom(index int, link Mark) labelBrackets {
+	if outer, held := outerLink(l.nodes[index]); !held || !sameMark(outer, link) {
+		return labelBracketsWritten
+	}
+	if l.brackets == nil {
+		l.brackets = labelBracketsFromEach(l.nodes)
+	}
+	return l.brackets[index]
+}
+
+func outerLink(node *Node) (Mark, bool) {
+	if node.Type != "text" || !HasMark(node, "link") {
+		return Mark{}, false
+	}
+	return visibleMarks(node.Marks)[0], true
+}
+
+type bracketDepth struct{ end, least int }
+
+func (d bracketDepth) behind(step int) bracketDepth {
+	return bracketDepth{end: step + d.end, least: min(0, step+d.least)}
+}
+
+func labelBracketsFromEach(nodes []*Node) []labelBrackets {
+	from := make([]labelBrackets, len(nodes))
+	var outer Mark
+	var all, paragraph bracketDepth
+	for index, node := range slices.Backward(nodes) {
+		link, held := outerLink(node)
+		if !held || !sameMark(link, outer) {
+			all, paragraph = bracketDepth{}, bracketDepth{}
 		}
-		marks := visibleMarks(node.Marks)
-		if len(marks) == 0 || !sameMark(marks[0], link) {
-			break
-		}
-		if HasMark(node, "inlineCode") {
+		outer = link
+		if !held {
 			continue
 		}
-		scan := newForwardScan(node.Text)
-		for offset := 0; offset < len(node.Text); offset++ {
-			switch char := node.Text[offset]; char {
-			case '[':
-				if linkOpener(node.Text, offset, scan) {
-					char = paragraphEscapedBracket
+		if !HasMark(node, "inlineCode") {
+			for _, bracket := range slices.Backward(bracketsIn(node.Text)) {
+				switch bracket {
+				case '[':
+					all, paragraph = all.behind(1), paragraph.behind(1)
+				case paragraphEscapedBracket:
+					all = all.behind(1)
+				case ']':
+					all, paragraph = all.behind(-1), paragraph.behind(-1)
 				}
-				brackets.WriteByte(char)
-			case ']', paragraphEscapedBracket:
-				brackets.WriteByte(char)
 			}
 		}
+		switch (bracketDepth{}) {
+		case all:
+			from[index] = labelBracketsWritten
+		case paragraph:
+			from[index] = labelBracketsParagraph
+		default:
+			from[index] = labelBracketsEscaped
+		}
 	}
-	return brackets.String()
+	return from
+}
+
+func bracketsIn(text string) []byte {
+	var brackets []byte
+	scan := newForwardScan(text)
+	for offset := range len(text) {
+		switch char := text[offset]; char {
+		case '[':
+			if linkOpener(text, offset, scan) {
+				char = paragraphEscapedBracket
+			}
+			brackets = append(brackets, char)
+		case ']', paragraphEscapedBracket:
+			brackets = append(brackets, char)
+		}
+	}
+	return brackets
 }
 
 func opensAngleConstruct(char byte) bool {

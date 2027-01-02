@@ -403,14 +403,15 @@ func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	}
 }
 
-func TestTheBufferIsSizedByTheTextAlone(t *testing.T) {
+func TestTheBufferIsSizedByTheTextAndTheHTML(t *testing.T) {
 	t.Parallel()
 	address := "https://x.test/" + strings.Repeat("a", 262_144-len("https://x.test/"))
+	inner := typedLink("", address+"b").Marks
 	code := Mark{Type: "inlineCode"}
 	var oneLink, twoLinks []*Node
 	for range 4_096 {
 		oneLink = append(oneLink, typedLink("x", address), typedLink("y", address, code))
-		twoLinks = append(twoLinks, typedLink("x", address, typedLink("", address+"b").Marks...))
+		twoLinks = append(twoLinks, typedLink("x", address, inner...))
 	}
 	for _, row := range []struct {
 		name        string
@@ -419,6 +420,7 @@ func TestTheBufferIsSizedByTheTextAlone(t *testing.T) {
 	}{
 		{"one link with a long address around texts and code", oneLink, 8_192, 2 * 8_192},
 		{"two links with long addresses on each text", twoLinks, 4_096, 2 * 4_096},
+		{"an html node between texts", []*Node{typedText("a"), {Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<!--" + strings.Repeat("a", 8_184) + "-->")}}}, typedText("b")}, 8_193, 2 * 8_193},
 		{"more text than a document may hold", []*Node{typedText(strings.Repeat("a", 2*MaxDocumentBytes))}, MaxDocumentBytes, MaxDocumentBytes},
 	} {
 		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.inline}}}
