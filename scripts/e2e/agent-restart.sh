@@ -707,15 +707,16 @@ self_test_frozen() {
 calls='tool-call-hangs daemon-down model-call-hangs architect-hangs subagent-hangs slow-model own-deadline slow-subagent'
 
 # The launcher counts from the first word of a call, and the conversation has its time from the last one, so a cancel
-# may seem some seconds early. An agent of Oh My Pi waits for its subagent in calls of wait (.call.waits, see talk),
-# none of which may be cancelled. Only a wait that lasts longer than the limit of a tool call can show that the launcher
-# gives it the longer limit of a wait.
+# may seem some seconds early. An agent of Oh My Pi waits for its subagent in calls of wait (.call.waits, see talk).
+# Only a wait that lasts longer than the limit of a tool call can show that the launcher gives it the longer limit of a
+# wait. A wait of Oh My Pi lasts at most 4 to 10 minutes, by the lifetime of the prompt cache. So in subagent-hangs one
+# can reach the limit of a wait, and then .call is that wait, which must be cancelled there, like any call that hangs.
 # shellcheck disable=SC2016
 hung_judge='
   def wrong($run):
     (.call.waits != null) as $waiting |
-    (if $waiting then null else {"tool-call-hangs": .limits.tool, "daemon-down": .limits.tool, "architect-hangs": .limits.tool,
-      "model-call-hangs": .limits.model, "subagent-hangs": .limits.wait}[$run] end) as $limit |
+    (if $waiting and .call.cancelled == null then null else {"tool-call-hangs": .limits.tool, "daemon-down": .limits.tool,
+      "architect-hangs": .limits.tool, "model-call-hangs": .limits.model, "subagent-hangs": .limits.wait}[$run] end) as $limit |
     ({"slow-model": 180, "own-deadline": 300, "slow-subagent": 300, "subagent-hangs": (if $waiting then 300 else null end)}[$run]) as $long |
     (if .call.name == "model" then "a call of the model" else .call.name end) as $name | (.call.name | IN("bash", "eval")) as $titled |
     (if .call.name == "model" then "a call of its model" else .call.name end) as $told |
@@ -840,13 +841,18 @@ talk='
     if $result == null then {began: .at, answered: null, cancelled: null}
     elif $result | broken then {began: .at, answered: null, cancelled: $result.at}
     else {began: .at, answered: $result.at, cancelled: null} end;
-  # The wait for the subagent ends with the first call after task that is not one of wait: then the agent goes on.
+  # The wait for the subagent ends with the first call after task that is not one of wait: then the agent goes on. A wait
+  # that the launcher cancelled has a mark, or is the last one that began before the message of the cancel.
   def waited($at): .[$at + 1:] as $later | [$later[] | select(.kind == "call")] as $calls |
     ([$calls | to_entries[] | select(.value.name != "wait") | .key] | first) as $next |
     [$calls[:$next // ($calls | length)][] | lasted($later)] as $waits |
-    {name: "wait", began: .[$at].at, waits: $waits,
-      cancelled: ([($waits[] | .cancelled // empty), ($later[] | select(cancels) | .at)] | min),
-      answered: (if $next == null or $waits == [] then null else $waits[-1].answered end)};
+    ([$later[] | select(cancels) | .at] | first) as $cut |
+    ([$waits[] | select(.cancelled != null)] | first) as $marked |
+    (if $cut == null then null else [$waits[] | select(.began < $cut)] | last end) as $before |
+    ($marked // (if $before == null then null else $before + {answered: null, cancelled: $cut} end)) as $cancelled |
+    if $cancelled != null then {name: "wait", waits: $waits} + $cancelled
+    else {name: "wait", began: .[$at].at, waits: $waits, cancelled: null,
+      answered: (if $next == null or $waits == [] then null else $waits[-1].answered end)} end;
   def call($run): place($run) as $at | if $at == null then {name: null, began: null, answered: null, cancelled: null}
     elif .[$at].name == "task" then waited($at) else
     .[$at] as $call | .[$at + 1:] as $later | (if tools($run) then $call.name else "model" end) as $tool |
@@ -1146,9 +1152,17 @@ self_test_readings() {
   cp "$work/waits.json" "$work/conversation.json"
   hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json" && judge_hung slow-subagent "$work/run.json"
   hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json" && judge_hung subagent-hangs "$work/run.json"
-  jq -c '.[5].text = "[cancelled]\n"' "$work/waits.json" >"$work/conversation.json"
+  printf '[{"at":1491,"to":"notifications.role.legion-x-x-1-architect","key":"W","status":200,"text":"message-refused on X-1","payload":{"kind":"message-refused","reason":"cancelled, because a call of its tool wait did not end within 8m0s"}}]' >"$work/published.json"
+  jq -c '.[:5] + [{at: 1490, kind: "result", id: "3", name: "wait", text: "Operation aborted"},
+    {at: 1490.5, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `wait` (wait) did not end within 8m0s."},
+    {at: 1495, kind: "call", id: "5", name: "bash", text: "for"}]' "$work/waits.json" >"$work/conversation.json"
+  hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json" && judge_hung subagent-hangs "$work/run.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json"
+  says "a call of wait for the subagent was cancelled" "$(judge_hung slow-subagent "$work/run.json")"
+  jq -c '.[5].at = 1128 | .[6].at = 1128.5 | .[7].at = 1130' "$work/conversation.json" >"$work/short.json" && mv "$work/short.json" "$work/conversation.json"
   hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json"
-  says "a call of wait for the subagent was cancelled" "$(judge_hung subagent-hangs "$work/run.json")"
+  says "seconds, want 480 to 540" "$(judge_hung subagent-hangs "$work/run.json")"
+  printf '[]' >"$work/published.json"
   jq -c '.[5].at = 1120 | .[6].at = 1121 | .[7].at = 1240 | .[8].at = 1322' "$work/waits.json" >"$work/conversation.json"
   hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json"
   says "UNKNOWN no call of wait lasted longer than the limit of a tool call, 120 seconds" "$(judge_hung slow-subagent "$work/run.json")"
