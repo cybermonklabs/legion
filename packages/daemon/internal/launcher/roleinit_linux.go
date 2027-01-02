@@ -1165,7 +1165,7 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 }
 
 func containDockerd(cover RoleCover) error {
-	if err := containCovered(cover, procContainer, false); err != nil {
+	if err := containCovered(cover, procOwn, false); err != nil {
 		return err
 	}
 	return enterLockedMounts()
@@ -1183,29 +1183,60 @@ func enterLockedMounts() error {
 	defer func() { _ = write.Close() }()
 	holder := exec.Command(cat)
 	holder.Stdin = read
-	holder.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS}
+	pidfd := -1
+	holder.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS, PidFD: &pidfd}
 	err = holder.Start()
 	_ = read.Close()
 	if err != nil {
 		return fmt.Errorf("lock the covers: copy the mounts into a user namespace of their own: %w", err)
 	}
 	defer func() {
+		_ = unix.Close(pidfd)
 		_ = holder.Process.Kill()
 		_ = holder.Wait()
 	}()
-	mounts, err := unix.Open("/proc/"+strconv.Itoa(holder.Process.Pid)+"/ns/mnt", unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("lock the covers: open the copy of the mounts: %w", err)
-	}
-	defer func() { _ = unix.Close(mounts) }()
 	runtime.LockOSThread()
 	if err := unix.Unshare(unix.CLONE_FS); err != nil {
 		return fmt.Errorf("lock the covers: give this thread a root and directory of its own: %w", err)
 	}
-	if err := unix.Setns(mounts, unix.CLONE_NEWNS); err != nil {
+	if err := unix.Setns(pidfd, unix.CLONE_NEWNS); err != nil {
 		return fmt.Errorf("lock the covers: enter the copy of the mounts: %w", err)
 	}
 	return nil
+}
+
+func startDockerdInit(marker string) (int, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return 1, fmt.Errorf("%s: find this binary: %w", DockerdSubcommand, err)
+	}
+	runtime.LockOSThread()
+	init := exec.Command(self, os.Args[1:]...)
+	init.Env = append(os.Environ(), marker+"=1")
+	init.Stdin, init.Stdout, init.Stderr = os.Stdin, os.Stdout, os.Stderr
+	init.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS, Pdeathsig: syscall.SIGKILL}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Stop(signals)
+	if err := init.Start(); err != nil {
+		return 1, fmt.Errorf("%s: start dockerd in a PID namespace of its own: %w", DockerdSubcommand, err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- init.Wait() }()
+	for {
+		select {
+		case sig := <-signals:
+			_ = init.Process.Signal(sig)
+		case err := <-waited:
+			if init.ProcessState == nil {
+				return 1, fmt.Errorf("%s: wait for dockerd: %w", DockerdSubcommand, err)
+			}
+			if status, ok := init.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				return 128 + int(status.Signal()), nil
+			}
+			return init.ProcessState.ExitCode(), nil
+		}
+	}
 }
 
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {

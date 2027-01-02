@@ -554,8 +554,12 @@ func dockerdRootlesskitChild() {
 
 func dockerdCover() {
 	plan := readDockerdCoverPlan(dockerdCoverEnv)
-	fmt.Println(Dockerd(plan.Cover, plan.Argv))
-	os.Exit(1)
+	code, err := Dockerd(plan.Cover, plan.Argv)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	os.Exit(code)
 }
 
 func dockerdCoverProbe() {

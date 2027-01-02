@@ -55,6 +55,7 @@ const (
 	dockerContextVariable = "DOCKER_CONTEXT"
 	dockerdVariable       = "DOCKERD"
 	dockerChildVariable   = "_DOCKERD_ROOTLESS_CHILD"
+	dockerdInitVariable   = "_LEGION_DOCKERD_INIT"
 
 	dockerVolumePoll   = time.Second
 	dockerReadyBound   = 2 * time.Minute
@@ -84,24 +85,28 @@ func DockerdArgv(cover RoleCover) []string {
 	return slices.Concat([]string{"launcher", DockerdSubcommand}, cover.flags(), []string{"--", "--config-file", DockerConfigFile, "--data-root", DockerDataRoot})
 }
 
-// Dockerd runs in rootlesskit's child, whose mount namespace dockerd, containerd and every container
-// inherit: it covers there what every role's cover hides, and then execs dockerd with argv. It
-// returns only when it cannot.
-func Dockerd(cover RoleCover, argv []string) error {
+// Dockerd runs in rootlesskit's child. It starts itself again as the first process of a PID namespace
+// of its own, which covers what every role's cover hides, mounts that namespace's /proc, locks both
+// in a copy owned by a user namespace of its own, and execs dockerd with argv: no container sees a
+// process outside it. It returns dockerd's exit code, or an error when it cannot start it.
+func Dockerd(cover RoleCover, argv []string) (int, error) {
 	if err := cover.validate(DockerdSubcommand); err != nil {
-		return err
+		return 1, err
 	}
 	if os.Getenv(dockerChildVariable) != "1" {
-		return fmt.Errorf("%s: runs only in rootlesskit's child, which dockerd-rootless.sh starts for the launcher with %s=1", DockerdSubcommand, dockerChildVariable)
+		return 1, fmt.Errorf("%s: runs only in rootlesskit's child, which dockerd-rootless.sh starts for the launcher with %s=1", DockerdSubcommand, dockerChildVariable)
 	}
 	program, err := exec.LookPath("dockerd")
 	if err != nil {
-		return fmt.Errorf("%s: no dockerd on PATH (%s)", DockerdSubcommand, os.Getenv("PATH"))
+		return 1, fmt.Errorf("%s: no dockerd on PATH (%s)", DockerdSubcommand, os.Getenv("PATH"))
+	}
+	if os.Getenv(dockerdInitVariable) != "1" {
+		return startDockerdInit(dockerdInitVariable)
 	}
 	if err := containDockerd(cover); err != nil {
-		return fmt.Errorf("%s: cover what every role's cover hides: %w", DockerdSubcommand, err)
+		return 1, fmt.Errorf("%s: cover what every role's cover hides: %w", DockerdSubcommand, err)
 	}
-	return syscall.Exec(program, append([]string{program}, argv...), os.Environ())
+	return 1, syscall.Exec(program, append([]string{program}, argv...), shimwire.WithoutEnv(os.Environ(), dockerdInitVariable))
 }
 
 func serveDocker(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) <-chan struct{} {

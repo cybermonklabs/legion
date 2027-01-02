@@ -434,8 +434,12 @@ func newDockerdCommand(stderr io.Writer) *cobra.Command {
 			fmt.Fprintf(own, "legion launcher dockerd: %v\n%s\n", err, dockerdUsage)
 			return 1
 		}
-		fmt.Fprintln(own, launcher.Dockerd(cover(), argv))
-		return 1
+		code, err := launcher.Dockerd(cover(), argv)
+		if err != nil {
+			fmt.Fprintln(own, err)
+			return 1
+		}
+		return code
 	})
 	return cmd
 }
