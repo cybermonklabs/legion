@@ -14,10 +14,8 @@ import (
 // callersTriggers holds the reason of each trigger function that touches a table with row security, or
 // one that a request may not read, and yet runs with the rights of the request whose write fires it.
 var callersTriggers = map[string]string{
-	"refuse_reclaim_of_run_report_acceptance_key": "a request may not write request_keys: only the tables' owner does",
-	"refuse_reclaim_of_run_report_key":            "a request may not write request_keys: only the tables' owner does",
-	"artifact_versions_authors_shape":             "it reads no row: it names artifact_versions in the text of its error alone",
-	"issue_role_holders_revise":                   "it writes one row alone, the count of the saved row's issue, whose policy asks for the same project",
+	"artifact_versions_authors_shape": "it reads no row: it names artifact_versions in the text of its error alone",
+	"issue_role_holders_revise":       "it writes one row alone, the count of the saved row's issue, whose policy asks for the same project",
 	"legion_fence_activation": "only a server's registration writes server_processes, as the tables' owner. As its owner it could tell " +
 		"a request of a hidden project's fence in the text of its error",
 	"asks_normalize_approved_carries_version": "it copies a value of a review into the saved question, which names the document itself: " +
