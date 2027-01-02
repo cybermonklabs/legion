@@ -69,5 +69,5 @@ func keepResultsThatMayStand(check *displaymodel.CheckBlock) {
 }
 
 func qualificationLeftOut(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
-	return !ciResultRoleRefused(result) && (result.CIAbsent || ReadsTheLiveDeploy(*check))
+	return !ciResultRoleRefused(result) && (result.CIAbsent || docs.ReadsTheLiveDeploy(*check))
 }
