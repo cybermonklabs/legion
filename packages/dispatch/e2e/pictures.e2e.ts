@@ -14,8 +14,8 @@ import {
   createProject,
   dashboardOrigin,
   editArtifact,
-  getArtifact,
   getIssueArtifactText,
+  latestVersion,
   uploadIssueFile,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
@@ -243,12 +243,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
       },
       agentSession
     );
-    const newestVersion = async () =>
-      Math.max(
-        ...((await getArtifact(issue.primary_artifact_id)).versions ?? []).map(
-          ({ number }) => number
-        )
-      );
+    const newestVersion = () => latestVersion(issue.primary_artifact_id);
     await expect.poll(newestVersion).toBeGreaterThan(1);
     const pictured = await newestVersion();
 

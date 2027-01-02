@@ -16,6 +16,7 @@ import {
   createMessage,
   createProject,
   declineAsk,
+  documentBase,
   editArtifact,
   getIssue,
   getIssueDecisions,
@@ -999,6 +1000,7 @@ export async function seedAskToday(): Promise<AskTodaySeed> {
           type: "decision",
         },
       ],
+      precondition: await documentBase(seed.decisionsDocumentId),
     },
     asPlanner
   );

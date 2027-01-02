@@ -17,6 +17,7 @@ import {
   createPriority,
   createProject,
   createProjectDocument,
+  documentBase,
   editArtifact,
   getArtifact,
   getArtifactText,
@@ -577,7 +578,11 @@ test("a sentence typed on after somebody else deleted the cursor's paragraph is 
   const { artifactId, key, transport } = await openWithCaret(page);
   const paragraph = await blockId(artifactId, "Last line. Typed.");
   await loseTheEditor(page, transport);
-  await editArtifact(artifactId, { ops: [{ block: paragraph, op: "delete" }] }, { as: "agent" });
+  await editArtifact(
+    artifactId,
+    { ops: [{ block: paragraph, op: "delete" }], precondition: await documentBase(artifactId) },
+    { as: "agent" }
+  );
   await transport.release();
   await expect(documentEditor(page)).toContainText("First line.");
   await expect(connectedDot(page)).toHaveText("connected");
@@ -944,7 +949,10 @@ test("a sentence typed on after somebody else deleted the block of the row chang
     const row = nodeRow(page, blockNode(seeded.slug, "note"));
     await editArtifact(
       seeded.artifactId,
-      { ops: [{ block: "note", op: "delete" }] },
+      {
+        ops: [{ block: "note", op: "delete" }],
+        precondition: await documentBase(seeded.artifactId),
+      },
       { as: "agent" }
     );
     await expect(row).toHaveCount(0);
