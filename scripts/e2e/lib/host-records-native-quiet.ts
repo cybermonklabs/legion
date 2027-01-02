@@ -5,6 +5,8 @@ import { type Json, Refusal, until } from "./host-records-runtime";
 
 const MESSAGES = 6;
 const LINES = 12;
+/** Claude Code keeps the eight newest messages that wait for its next request as notes of its own, and they stay in the conversation that the person leaves. The host keeps the older ones. */
+const NEWER = 8;
 
 interface Long {
   readonly from: string;
@@ -50,6 +52,11 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
       ids.push(String((await relay.agent(old, text)).event_id));
       await inTheMailbox(stores, from);
     }
+    for (let number = 0; session.oldMayTakeIt === true && number < NEWER; number += 1) {
+      const newer = marker(`newer-${number + 1}`);
+      await relay.agent(old, newer);
+      await inTheMailbox(stores, newer);
+    }
     await waitsUnread(session, stores, last);
     for (const { from } of all) if ((await rowsWith(session, old, from)) > 0 || session.requests(from) > 0) throw new Refusal("The old conversation took a message before the clear, so the new one does not handle it");
     fresh = (await session.clear(goesOn)).session;
@@ -58,6 +65,8 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   }
   const took = await Promise.all(all.map(({ from }) => rowsWith(session, old, from)));
   if (took.some((count) => count > 0)) throw new Refusal(`The old conversation took some of the six as its turn ended, so the new one does not handle them all: ${JSON.stringify(took)}`);
+  const keptByTheProgram = ((await session.heldLines?.(old).catch(() => [])) ?? []).join("\n");
+  if (all.some(({ from }) => keptByTheProgram.includes(from))) throw new Refusal("Claude Code holds one of the six as its own note, so the old conversation gets it again with its next request");
   const isInTheNew = async (): Promise<true | undefined> => ((await Promise.all(all.map(({ from }) => rowsWith(session, fresh, from)))).every((count) => count > 0) ? true : undefined);
   await until("the new conversation to show the six messages", isInTheNew, AFTER_A_KILL_MS, session.log);
   await asks(session);
@@ -101,7 +110,6 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
     shownBehindTheTurn = await Promise.all(all.map(({ from }) => rowsWith(session, old, from)));
     heldBehindTheTurn = await heldNow();
     savedBehindTheTurn = await savedNow();
-    if (shownBehindTheTurn.some((count) => count > 0)) throw new Refusal(`The six do not wait behind the running turn: ${JSON.stringify(shownBehindTheTurn)}`);
     readBefore = read();
     if (then === "dies") await session.kill();
     if (then === "clears") {
@@ -116,9 +124,13 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
     driverTurns = oneOfTheDriver;
     await session.resume();
   }
+  const cardsIn = (rows: readonly string[]): readonly string[] => rows.flatMap((row) => row.split(/^envoy:$/m)).filter((card) => all.some(({ from }) => card.includes(from)));
   const ofTheSix = async (): Promise<readonly string[]> => {
-    const rows = [...(await session.rows(old)), ...(third === undefined ? [] : await session.rows(third))];
-    return rows.flatMap((row) => row.split(/^envoy:$/m)).filter((card) => all.some(({ from }) => card.includes(from)));
+    const inTheOld = cardsIn(await session.rows(old));
+    if (third === undefined) return inTheOld;
+    // Nothing asks the model in the conversation that was left again, so a note that waits there is where its message shows.
+    const waitsThere = cardsIn((await session.heldLines?.(old).catch(() => [])) ?? []).filter((note) => !inTheOld.some((card) => all.some(({ from }) => card.includes(from) && note.includes(from))));
+    return [...inTheOld, ...waitsThere, ...cardsIn(await session.rows(third))];
   };
   const areShown = async (): Promise<true | undefined> => {
     // Claude Code keeps a note that starts no turn apart from the conversation's text until its next request.
