@@ -1,5 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon	-	treatment	-	-
+fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1	TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterHistoricalReportDoesNotSettleAnotherReportAtTheSameHead	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestDaemonPlanRelayRequiresTheCurrentArchitectSession	-	treatment	-	-
