@@ -12,6 +12,7 @@ import (
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
 	"GET /api/v2/artifacts":                                  answerListed,
+	"POST /api/v2/artifacts":                                 answer410,
 	"GET /api/v2/artifacts/{id}":                             answer410,
 	"PATCH /api/v2/artifacts/{id}":                           answer410,
 	"GET /api/v2/artifacts/{id}/events":                      answerLive,
@@ -37,6 +38,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/artifacts":                                  sentAt(bothDocuments, artifactsOfItsOwner, nil),
+	"POST /api/v2/artifacts":                                 sentAt(bothDocuments, uploadsOfItsOwner, upload),
 	"GET /api/v2/artifacts/{id}":                             byID("v2", "", nil),
 	"PATCH /api/v2/artifacts/{id}":                           byID("v2", "", rename),
 	"GET /api/v2/artifacts/{id}/events":                      byID("v2", "/events", nil),
@@ -85,6 +87,8 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				f.replacement("/api/v2/issues/"+f.issueKey+"/artifacts", f.notes, "Notes, uploaded at v2.\n")},
 			{"POST /api/v2/projects/{key}/artifacts", f.projectNotes.ID, http.StatusCreated,
 				f.replacement("/api/v2/projects/TEST/artifacts", f.projectNotes, "Project notes at v2.\n")},
+			{"POST /api/v2/artifacts", f.notes.ID, http.StatusCreated,
+				f.replacement("/api/v2/artifacts?issue="+f.issueKey, f.notes, "Notes, uploaded at the one address.\n")},
 			{"POST /api/v2/artifacts/{id}/edits", f.spec, http.StatusOK,
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.spec+"/edits", f.insert("Added at v2."))},
 			{"POST /api/v2/artifacts/{id}/rebuilds", f.rebuiltV2, http.StatusOK,
@@ -115,4 +119,11 @@ func artifactsOfItsOwner(f *deletedFixture, s deletedSubject) string {
 		return "/api/v2/artifacts?issue=" + f.issue
 	}
 	return "/api/v2/artifacts?project=" + f.project
+}
+
+func uploadsOfItsOwner(f *deletedFixture, s deletedSubject) string {
+	if s.kind == deletedProjectDocument {
+		return "/api/v2/artifacts?project=" + f.project
+	}
+	return "/api/v2/artifacts?issue=" + f.issue
 }

@@ -2,9 +2,10 @@ package usecases
 
 import (
 	"context"
-
+	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -25,7 +26,7 @@ func (s *Server) GateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) 
 		return requestkit.Of(s.Server).RefusingGate(route, lateRefuses, next)
 	case facts.LateGate != nil:
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.LateGate(s.Server, route, next) }
-	case facts.OwnSession && (!route.Decoded() || route.Body.Kind == routing.BodyUpload):
+	case facts.OwnSession && !route.Decoded(), route.Body.Kind == routing.BodyUpload && (facts.OwnSession || route.HumaReads):
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return s.gateUploadActor(route, next) }
 	default:
 		return next
@@ -46,6 +47,12 @@ func (s *Server) GateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) 
 
 func (s *Server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	wildcards := routing.PatternWildcards(route.Pattern)
+	suppliedActor := func(r *http.Request) (*model.Actor, error) {
+		return documents.RepeatedUploadActor(r, documentkit.ArtifactUploadMediaType(r))
+	}
+	if route.HumaReads {
+		suppliedActor = MustV2Decoder(route).UploadActor
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -75,7 +82,11 @@ func (s *Server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 		}()
 		r, prepared, ready := requestkit.Of(s.Server).PrepareKeyedRequest(w, r, &route, wildcards, core.KeyedRoute{Refuse: route.Recovery.Keyed.Refuse}, func(r *http.Request, discarded bool) (bool, error) {
 			if route.Decoded() {
-				supplied, err := documents.RepeatedUploadActor(r.WithContext(r.Context()), media)
+				supplied, err := suppliedActor(r.WithContext(r.Context()))
+				var refused *apicode.Refused
+				if route.HumaReads && err != nil && !errors.As(err, &refused) {
+					return true, err
+				}
 				if err != nil {
 					// The route's own decoder refuses this body, in its own words.
 					return false, nil
