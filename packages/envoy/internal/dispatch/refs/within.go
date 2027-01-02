@@ -89,7 +89,7 @@ func edgesWithin(ctx context.Context, q BatchQueryer, who model.Actor, query Que
 	}
 	statement, args := edgesWithinStatement(who, argument, query)
 	var placed []placedRow
-	if err := sendEdgeRead(ctx, q, statement, args, func(rows pgx.Rows) error {
+	if err := sendEdgeRead(ctx, q, statement, args, false, func(rows pgx.Rows) error {
 		placed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (placedRow, error) {
 			var edge placedRow
 			err := row.Scan(&edge.kind, &edge.otherKind, &edge.otherID, &edge.createdAt, &edge.sourceSeq, &edge.atKind, &edge.atID)

@@ -146,6 +146,42 @@ func TestAPassKeepsMailOfAChainThatLeadsNowhereInItsSessionsMailbox(t *testing.T
 	}
 }
 
+// namesFrom is a record that names the sessions behind a session from the handover at a number on.
+type namesFrom struct {
+	before, after History
+	handed        uint64
+}
+
+func (n *namesFrom) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
+	if mark.LogSeq <= n.handed {
+		return n.before.At(ctx, session, mark)
+	}
+	return n.after.At(ctx, session, mark)
+}
+
+func TestAPassReadsTheNamesBehindAHandoverToItsSession(t *testing.T) {
+	old, middle, next := sessionOf(1, 0), sessionOf(2, 0), sessionOf(0, 0)
+	r := newPassRig(t, Config{})
+	listed := r.log.list(next)
+	r.log.list(old)
+	r.log.list(middle)
+	r.log.end(old, route.EntryHandover, middle)
+	want := []uint64{r.log.mail(next)}
+	handed := r.log.end(middle, route.EntryHandover, next)
+	want = append(want, r.log.mail(old), r.log.mail(middle), r.log.mail(next))
+	r.d.Lists = chainLists{}
+	r.d.History = &namesFrom{
+		before: NewWalker(logStores{r.log, nil}), after: NewWalker(logStores{r.log, map[string][]string{next: {middle, old}}}), handed: handed,
+	}
+	r.slice.applied = uint64(len(r.log.messages))
+	r.join(next, r.log.markAt(want[0], listed, native.FanoutBehindMailWaited), 1)
+	r.run()
+	r.until("the session to be live", r.isLive(next))
+	if got := r.slice.seqs(next); !slices.Equal(got, want) {
+		t.Errorf("the pass gave %s its messages %v, want %v", next, got, want)
+	}
+}
+
 func TestTheListsAtANumberFollowTheSessionsHandover(t *testing.T) {
 	const a, b, c, d = "session-a", "session-b", "session-c", "session-d"
 	handed := func(from string, seq, before uint64, to string) Listed {

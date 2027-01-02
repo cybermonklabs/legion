@@ -14,6 +14,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +67,8 @@ func TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched(t *testing.T) {
 
 func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
+	idle := clocktest.New(time.Now())
+	service, database := newRoomReleaseService(t, func(deps *Deps) { deps.RoomIdleClock = idle })
 	const fit = 10
 	ids := createDocuments(t, database, 2*fit+1)
 	service.roomSlots.limit = fit*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
@@ -83,8 +85,9 @@ func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 			t.Fatalf("warm read of document %s: %v", id, err)
 		}
 	}
+	idle.Advance(keptAfterEdit + time.Minute)
 	waitFor(t, 30*time.Second, "the rooms the API opened to go idle", func() bool {
-		service.closeIdleRooms(time.Now().Add(keptAfterEdit + time.Minute))
+		service.closeIdleRooms(idle.Now().Add(service.srv.RoomIdleTimeout))
 		return len(service.srv.Rooms()) == 0
 	})
 	connection, err := dialDocument(t, httpServer.URL, untouched)
@@ -93,7 +96,7 @@ func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 	}
 	leaveDocument(connection)
 	waitFor(t, 30*time.Second, "the untouched document's room to go idle", func() bool {
-		sweepIdleRoomsNow(service)
+		service.closeIdleRooms(idle.Now().Add(service.srv.RoomIdleTimeout))
 		return len(service.srv.Rooms()) == 0
 	})
 	waitForStateToFollowLiveRooms(t, service)
@@ -147,16 +150,20 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	waitForStateToFollowLiveRooms(t, service)
 }
 
-func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
+func newRoomReleaseService(t *testing.T, changes ...func(*Deps)) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
-	service := New(Deps{
+	deps := Deps{
 		Store:    database,
 		Events:   events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
-	})
+	}
+	for _, change := range changes {
+		change(&deps)
+	}
+	service := New(deps)
 	service.srv.RoomIdleTimeout = time.Second
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
