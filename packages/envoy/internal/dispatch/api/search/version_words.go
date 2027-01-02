@@ -130,5 +130,5 @@ func (b *versionWordsBuilder) warn(waiting store.VersionsWithoutWords) {
 	}
 	b.warned = now
 	slog.Warn("dispatch: too many document versions wait for their search words, so each save makes its own until they are made",
-		"versions", waiting.Versions, "bytes", waiting.Bytes, "oldest", waiting.Oldest)
+		"versions_at_least", waiting.Versions, "bytes_at_least", waiting.Bytes, "oldest", waiting.Oldest)
 }

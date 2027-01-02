@@ -368,6 +368,7 @@ The check reads what waits before the save, and a version holds at most 1 MiB of
 So one save can bring the waiting text to 4 MB, and of several saves at the same moment each can add its version.
 A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too many document versions wait for theirs`, with the document, the version and its bytes.
 While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+It counts the oldest thousand alone, so the number and the bytes are the least that waits (`versions_at_least`, `bytes_at_least`).
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.
 

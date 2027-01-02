@@ -19,9 +19,9 @@ type VersionWithoutWords struct {
 }
 
 // VersionsWithoutWords is what one read of the document versions without search words found. Others is how many of them
-// the caller did not ask to leave out. Of those it reads the oldest thousand alone, so where more wait, Versions, Others and
-// Bytes say how much waits at least. Oldest is the time of the oldest version that it read. Full is whether so many versions or so much text waits, or one for so long, that a
-// save makes its own words (document_version_words_may_wait).
+// the caller did not ask to leave out. Of those it reads the oldest thousand alone, so where more wait, Versions, Others
+// and Bytes say how much waits at least. Oldest is the time of the oldest version that it read. Full is whether so many
+// versions or so much text waits, or one for so long, that a save makes its own words (document_version_words_may_wait).
 type VersionsWithoutWords struct {
 	Versions, Others int
 	Bytes            int64

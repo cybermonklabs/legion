@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The count of the document versions that wait for their search words reads only those versions. PostgreSQL expected a fifth of the table there and could read every stored version, several times a second. The count stops after the oldest thousand, so its warning in the log then says how many wait at least.
+  The count of the document versions that wait for their search words reads only those versions. PostgreSQL expected a fifth of the table there and could read every stored version, several times a second. The count stops after the oldest thousand, so its warning in the log names them `versions_at_least` and `bytes_at_least`, where it said `versions` and `bytes`.
 time: 2027-01-02T10:40:00Z
 custom:
   Issue: INFRA-7377
