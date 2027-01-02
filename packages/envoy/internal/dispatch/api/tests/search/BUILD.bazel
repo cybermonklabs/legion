@@ -18,6 +18,7 @@ go_test(
     deadline = 300,  # keep
     embedsrcs = ["testdata/expert_press_baseline.json"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    exec_properties = {"test.memory": "cpu16"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep

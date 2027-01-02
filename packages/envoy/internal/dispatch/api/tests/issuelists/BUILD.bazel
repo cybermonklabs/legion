@@ -34,6 +34,7 @@ go_test(
         "testdata/priority-list-main-ef59383e.sql",
     ],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    exec_properties = {"test.memory": "cpu16"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
