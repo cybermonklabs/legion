@@ -53,6 +53,9 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerPlainHook("POST /api/v1/artifacts/_test/quiesce", nil),
 	callerWorkerPauseHook("PUT /api/v1/issues/_test/task-progress-worker/pause", http.MethodDelete, http.StatusNotFound),
 	callerWorkerPauseHook("DELETE /api/v1/issues/_test/task-progress-worker/pause", http.MethodPut, http.StatusConflict),
+	map[string]CallerWrite{http.MethodPost + " " + apitest.MarkdownRoundTripPattern: func(*testing.T, *testserver.RouteTour) CallerSend {
+		return CallerSend{Target: apitest.MarkdownRoundTripPattern, Body: map[string]any{"markdown": "1. one\n1. two\n"}}
+	}},
 )
 
 var _ = callerRequestRows.Add("callerRequestRows", map[string]CallerRequest{

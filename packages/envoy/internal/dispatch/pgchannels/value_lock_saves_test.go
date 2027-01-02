@@ -10,13 +10,13 @@ var storesAnIssueOrALink = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:public\.
 
 // TestOnlyKnownStatementsStoreAnIssueOrALink counts the statements that store an issue or a link. Each one of the server
 // runs after store.LimitSaveLocks in its transaction, and a test in api/tests/issues holds its lock. A statement that this
-// test finds beside them needs both. The other files fill the database of a test, of an evaluation and of the program that
-// counts writes, where no other write holds a lock.
+// test finds beside them needs both. The other files fill the database of a test and of an evaluation, where no other write
+// holds a lock.
 func TestOnlyKnownStatementsStoreAnIssueOrALink(t *testing.T) {
 	t.Parallel()
 	const saves = "packages/envoy/internal/dispatch/api/issues/issuekit/"
 	want := map[string]int{saves + "issue_create.go": 2, saves + "issue_patch.go": 1, "packages/envoy/going/eval/write.go": 1,
-		"packages/envoy/cmd/dispatch-write-counts-test/cases.go": 1, "packages/envoy/internal/dispatch/store/storetest/listseed/listseed.go": 1}
+		"packages/envoy/internal/dispatch/store/storetest/listseed/listseed.go": 1}
 	got := map[string]int{}
 	for name, text := range serverSources(t) {
 		if found := len(storesAnIssueOrALink.FindAll(text, -1)); found > 0 {

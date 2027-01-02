@@ -95,6 +95,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"notifications.dispatch.agent", "notifications.dispatch.agent.ses_a", "notifications.dispatch.agent.INFRA.ses_a.more",
 			"notifications.dispatch.unknown", "notifications.dispatch.unknown.a", "notifications.dispatch.unknown.a.b.c",
 		}, true, false},
+		{"dispatchs-lane-in-a-family-that-nobody-names-with-the-tokens-of-a-copy", []string{"notifications.dispatch.unknown.a.b"}, true, true},
 		{"githubs-lane", []string{"notifications.github.acme.widgets.ci.repair"}, true, false},
 		{"the-ci-lane", []string{"notifications.ci.acme.widgets.1"}, true, false},
 		{"dispatchs-voice-at-the-role-service", []string{
@@ -115,7 +116,8 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		), true, false},
 		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "INFO", "CREATE", "MSG.NEXT"), true, false},
 		{"the-webhook-redelivery-sweep", append(calls("KV_envoy_webhook_redelivery", "INFO", "CREATE", "UPDATE"), keys("envoy_webhook_redelivery")...), true, false},
-		{"the-reads-of-presence", append(calls("KV_envoy_presence", "INFO", "MSG.GET"), "$JS.API.DIRECT.GET.KV_envoy_presence"), true, false},
+		{"the-reads-of-presence", calls("KV_envoy_presence", "INFO", "MSG.GET"), true, true},
+		{"the-direct-read-of-presence", []string{"$JS.API.DIRECT.GET.KV_envoy_presence"}, true, false},
 		{"the-records-of-ci-and-merges", slices.Concat(keys("envoy_ci_state"), keys("envoy_merge_state")), true, false},
 		{"the-spent-proofs", keys("envoy_dpop_proofs"), true, false},
 		{"the-refusal-history", append(calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), "$KV.envoy_refusals.refusal.listener-example-dispatch.digest.ses_a"), true, false},

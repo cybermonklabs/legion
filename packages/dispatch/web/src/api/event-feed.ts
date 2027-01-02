@@ -12,15 +12,15 @@ import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
   accessChangeReads,
-  accessSensitiveReads,
   askThreadsIssue,
   eventRefreshTargets,
+  lostConnectionReads,
   unknownEventTargets,
 } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
-import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import { DispatchQueryClient, hearLiveEvent, signedInLogin } from "./query-client";
 import {
   type RefreshTarget,
   refreshOnFocus,
@@ -192,7 +192,7 @@ export function useEventFeed({
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       // The events missed in a gap may include a loss of access.
-      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
+      onGap: () => refreshQueries(queryClient, lostConnectionReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -208,7 +208,7 @@ export function useEventFeed({
           // reach. A read with no answer since then is sent again. A read that has one is not.
           refreshQueries(
             queryClient,
-            accessSensitiveReads.map((target) => ({
+            lostConnectionReads.map((target) => ({
               ...target,
               matchesKey: (key) =>
                 target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,
@@ -239,7 +239,7 @@ export function useEventFeed({
         if (event.type === "project.access_changed" || event.type === "access_group.changed") {
           accessChanged = true;
         }
-        const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+        const viewer = signedInLogin(queryClient);
         let targets: RefreshTarget[];
         try {
           targets = eventRefreshTargets(event, viewer);

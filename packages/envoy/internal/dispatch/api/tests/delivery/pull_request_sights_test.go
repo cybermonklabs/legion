@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,7 +40,7 @@ func requireSights(t *testing.T, database *store.Store, who string, viewer model
 
 func requireSightsIn(t *testing.T, database *store.Store, repository, who string, viewer model.Viewer, numbers []int, want map[int]core.PullRequestSight) {
 	t.Helper()
-	got, err := core.PullRequestSights(t.Context(), database.Pool, viewer, repository, numbers)
+	got, err := core.RepositoryPullRequestSights(t.Context(), database.Pool, viewer, repository, numbers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +123,8 @@ func TestAPullRequestIsJudgedUnderEveryNameOfItsRepository(t *testing.T) {
 		('VAULT-1', 'https://github.com/acme/site/pull/2', 'url'), ('VAULT-1', 'https://github.com/acme/web/pull/4/files', 'url'),
 		('HUB-1', 'https://github.com/Acme/Web.git/pull/7', 'url')`)
 	numbers := []int{headOfOld, linkOfOld, headOfNew, linkOfNew, hubOfOld, ofAnother, hubLinkOfNew}
+	var asked []delivery.PullRequestKey
+	together := map[delivery.PullRequestKey]core.PullRequestSight{}
 	for repository, held := range map[string][]int{"Acme/Web": {headOfNew, linkOfNew, hubLinkOfNew}, "acme/site": {headOfOld, linkOfOld, hubOfOld}} {
 		outside, inside := map[int]core.PullRequestSight{}, map[int]core.PullRequestSight{}
 		for _, number := range []int{headOfOld, linkOfOld, headOfNew, linkOfNew, hubOfOld, hubLinkOfNew} {
@@ -130,6 +133,20 @@ func TestAPullRequestIsJudgedUnderEveryNameOfItsRepository(t *testing.T) {
 		}
 		requireSightsIn(t, database, repository, "a viewer outside VAULT", outsideVault, numbers, outside)
 		requireSightsIn(t, database, repository, "a viewer who sees both", insideVault, numbers, inside)
+		for _, number := range numbers {
+			pull := delivery.PullRequestKey{Repo: repository, Number: number}
+			asked = append(asked, pull)
+			if sight, known := outside[number]; known {
+				together[pull] = sight
+			}
+		}
+	}
+	got, err := core.PullRequestSights(t.Context(), database.Pool, outsideVault, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got, together) {
+		t.Errorf("asked for by both names at once the pull requests are %+v, want %+v", got, together)
 	}
 
 	apitest.SeedExec(t, database, "the control", `create or replace function public.pull_request_repository_names(p_repos text[])

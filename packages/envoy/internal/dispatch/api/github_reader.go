@@ -72,7 +72,7 @@ func (g GitHubReader) Titled(ctx context.Context, title, branch string) (githuba
 }
 
 func (g GitHubReader) sightOf(ctx context.Context, repository string, numbers []int, own bool) (githubapi.Sight, error) {
-	sights, err := core.PullRequestSights(ctx, g.database.Pool, g.viewer, repository, numbers)
+	sights, err := core.RepositoryPullRequestSights(ctx, g.database.Pool, g.viewer, repository, numbers)
 	if err != nil {
 		return githubapi.Seen, err
 	}
