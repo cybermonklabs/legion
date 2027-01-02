@@ -717,13 +717,15 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
           if (!record) return undefined;
           const [listener, agents] = await Promise.all([
             fetch(`${rig.listener}/v1/sessions`, { signal }).then((response) => response.json()),
-            fetch(`${rig.url}/api/v1/agents`, {
+            fetch(`${rig.url}/api/v2/agents?limit=200`, {
               headers: { "X-Dispatch-User": rig.person },
               signal,
             }).then((response) => response.json()),
           ]);
           const listenerRows = blocks(listener).filter((row) => row.session_id === target.id);
-          const dispatchRows = blocks(agents).filter((row) => row.session_id === target.id);
+          const dispatchRows = blocks(fields(agents).items).filter(
+            (row) => row.session_id === target.id
+          );
           if (listenerRows.length !== 1 || dispatchRows.length !== 1) return undefined;
           if (listenerRows[0]?.plugin !== "@sjawhar/codex-envoy")
             throw new Error("Native thread registered the wrong plugin");

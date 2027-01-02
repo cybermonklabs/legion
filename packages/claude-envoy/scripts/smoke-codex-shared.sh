@@ -128,15 +128,16 @@ app_server() {
 }
 
 roster() {
-  dispatch api --path /api/v1/agents | jq -ce 'if type == "array" then . else error("expected agent rows") end'
+  dispatch api --path "/api/v2/agents?ids=$1" |
+    jq -ce 'if (.items | type) == "array" and .unread == null then .items else error("expected agent rows") end'
 }
 listed() {
-  jq -e --arg id "$1" 'any(.[]; .session_id == $id)' <<<"$2" >/dev/null
+  jq -e --arg id "$1" 'any(.[]; .session_id == $id and .state != "gone")' <<<"$2" >/dev/null
 }
 wait_listed() {
   local deadline=$((SECONDS + 10)) rows
   while (( SECONDS <= deadline )); do
-    rows="$(roster)" || return 2
+    rows="$(roster "$1")" || return 2
     listed "$1" "$rows" && return 0
     sleep 1
   done
@@ -288,7 +289,7 @@ if [[ -z "${CODEX_SMOKE_CONFIG+x}" ]] && ! codex login status >/dev/null 2>&1; t
   codex login || unknown "Could not sign in to Codex"
 fi
 
-roster >/dev/null || unknown "Could not read the Dispatch roster"
+dispatch api --path '/api/v2/agents?limit=0' >/dev/null || unknown "Could not read the Dispatch roster"
 mux new-session -d -s probe -n first -c "$work/first" codex -m "$model"
 mux new-window -t probe -n second -c "$work/second" codex -m "$model"
 printf 'Attach from another terminal with tmux -L %q attach -t probe\n' "$socket"
@@ -335,7 +336,7 @@ pass "L2 each thread replied to its own message"
 mux kill-window -t probe:first
 deadline=$((SECONDS + 70))
 while :; do
-  rows="$(roster)" || unknown "L3 could not read the Dispatch roster"
+  rows="$(roster "$first_id,$second_id")" || unknown "L3 could not read the Dispatch roster"
   listed "$second_id" "$rows" || fail "L3 the second thread disappeared"
   listed "$first_id" "$rows" || break
   (( SECONDS < deadline )) || fail "L3 the first thread still appeared after 70 seconds"
