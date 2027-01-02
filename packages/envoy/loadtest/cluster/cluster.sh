@@ -1556,7 +1556,9 @@
 #       (loadgen mix-agents), which no multiple or share takes above itself, each factor needs
 #       --headroom-mix F=FILE: the load of the same week and hour for F times --mix's -target, sent at
 #       that file's own multiple. It holds no merges, so the step takes --merges-per-day times F here
-#       too. Any other file is refused before the clone.
+#       too. Any other file is refused before the clone. A factor F-HH (F from 1 on), such as 1-07, is a step
+#       with the load of the hour that begins at HH:00Z on --mix's day: its --headroom-mix F-HH=FILE has --mix's
+#       week, and that hour.
 #       The measured step also records what one of Dispatch's database sessions takes of the instance's
 #       memory, and only looks: loadgen connection-memory-states counts Dispatch's sessions by pool once,
 #       as the drain starts, and connection-memory-states.json holds that count, the drain until the

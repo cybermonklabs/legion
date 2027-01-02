@@ -14387,9 +14387,10 @@ pass "shape refuses before its clone a neighbour start minute other than the sch
 
 part_shape_headroom_mix() {
 
-local bad flags image doc carried job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json run_mixes prev args a
+local bad flags image doc carried job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json hour_mix=$tmp/mix-agents-21.json run_mixes prev args a
 jq '.agents |= (.target = 27468 | .multiple = 15)' "$agents_mix_file" >"$step_mix"
 jq '.agents.hour = "2026-11-30T21:00:00Z"' "$step_mix" >"$other_hour"
+jq '.agents |= (.hour = "2026-11-30T21:00:00Z" | .hour_sha256 = "another" | .schedule_sha256 = "another" | .registered += 1)' "$agents_mix_file" >"$hour_mix"
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-headroom-mix
@@ -14398,6 +14399,10 @@ for bad in "$agents_mix_file|--headroom 1.2 --headroom-duration 1m|--headroom 1.
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$other_hour|has agents.hour \"2026-11-30T21:00:00Z\", and --mix \"2026-11-30T22:00:00Z\"" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$agents_mix_file|is a load of 22890 agents, and not of 27468" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$replay_mix_file|has schema 1, and not 2" \
+  "$agents_mix_file|--headroom 1-07 --headroom-duration 1m --headroom-mix 1-07=$hour_mix|is the load of the hour 2026-11-30T21:00:00Z, and not of 07:00Z" \
+  "$agents_mix_file|--headroom 1-21 --headroom-duration 1m --headroom-mix 1-21=$other_hour|is a load of 27468 agents, and not of 22890" \
+  "$agents_mix_file|--headroom 1-24 --headroom-duration 1m --headroom-mix 1-24=$hour_mix|--headroom '1-24' is not a list of factors|1-07" \
+  "$replay_mix_file|--headroom 1-21 --headroom-duration 1m|--headroom '1-21' names another hour|schema 1" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$tmp/mix-broken.json|is not the JSON of loadgen mix-agents" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$tmp/no-mix.json|is not a file" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix --headroom-mix 1.2=$step_mix|names the factor 1.2 twice" \
@@ -14417,6 +14422,13 @@ for bad in "$agents_mix_file|--headroom 1.2 --headroom-duration 1m|--headroom 1.
   { ((RC != 0)) && grep -F -- "$job" "$tmp/out" | grep -qF -- "$doc"; } || fail "shape with ${got##*/} took '${flags[*]}', or its refusal is not '$job' with '$doc': $(cat "$tmp/out")"
 done
 no_create && [ -z "$(scratch_verbs)" ] || fail "a refused load of a headroom step made something: $(scratch_verbs)"
+got=$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  CMD=shape OPT[mix]=$agents_mix_file OPT[headroom]=1.2,1-21 OPT[headroom-duration]=1m HEADROOM_MIX=([1.2]=$step_mix [1-21]=$hour_mix)
+  shape_headroom_opts && printf '%s\n' "${HEADROOM_LIST[@]}"
+) || fail "a step with the load of 21:00Z on the day of --mix was refused: $got"
+[ "$got" = $'1.2\n1-21' ] || fail "the steps after the hour are not those of --headroom: $got"
 got=$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"

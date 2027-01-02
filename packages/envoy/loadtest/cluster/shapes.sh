@@ -173,7 +173,7 @@ shape_hub_claim() {
     hub_claim_inputs
     HUB_W=$((HUB_W + SHAPE_CACHE_WARMUP_SECONDS - HUB_WU))
     for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
-      HUB_W=$((HUB_W + $(awk -v f="$f" -v s=$((HUB_WU + SHAPE_HEADROOM_SECONDS)) 'BEGIN { x = f * s; printf "%d", (x == int(x) ? x : int(x) + 1) }')))
+      HUB_W=$((HUB_W + $(awk -v f="${f%-*}" -v s=$((HUB_WU + SHAPE_HEADROOM_SECONDS)) 'BEGIN { x = f * s; printf "%d", (x == int(x) ? x : int(x) + 1) }')))
     done
     [ -z "${OPT[connection-memory-split]:-}" ] || HUB_W=$((HUB_W + HUB_WU + SHAPE_HEADROOM_SECONDS + 3 * CONNECTION_MEMORY_STATE_SECONDS))
     HUB_W=$((HUB_W + ${#PREWARM_LIST[@]} * (HUB_WU + SHAPE_PREWARM_SECONDS)))
@@ -240,7 +240,7 @@ headroom_mix_split() {
       shift
       continue
     fi
-    [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+(\.[0-9]+)?=. ]] ||
+    [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+(\.[0-9]+)?(-[0-2][0-9])?=. ]] ||
       die "shape: --headroom-mix '${2:-}' is not F=FILE: a factor of --headroom and the load by agents that its step sends"
     f=${2%%=*}
     [ -z "${HEADROOM_MIX[$f]+set}" ] || die "shape: --headroom-mix names the factor $f twice"
@@ -251,7 +251,8 @@ headroom_mix_split() {
 }
 
 # A load by agents is sent at its file's one multiple and at a share of at most 1, so a step above the
-# measured load needs a load of its own, made of the same week and hour for that many more agents.
+# measured load needs a load of its own, made of the same week and hour for that many more agents. A step F-HH
+# sends the load of the hour that begins at HH:00Z on the same day.
 shape_headroom_mixes() {
   local f file why
   for f in "${!HEADROOM_MIX[@]}"; do
@@ -261,6 +262,7 @@ shape_headroom_mixes() {
   if [ "$(mix_schema "${OPT[mix]}")" != 2 ]; then
     ((${#HEADROOM_MIX[@]} == 0)) ||
       die "shape: --headroom-mix is for a load by agents (schema 2), and --mix '${OPT[mix]}' is a day's capture (schema 1), whose headroom steps take its --rate-multiple times the factor"
+    [[ " ${HEADROOM_LIST[*]} " != *-* ]] || die "shape: --headroom '${OPT[headroom]}' names another hour, which only a load by agents (schema 2) has: --mix '${OPT[mix]}' is a day's capture (schema 1)"
     return 0
   fi
   for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
@@ -269,11 +271,12 @@ shape_headroom_mixes() {
       die "shape: --headroom $f needs --headroom-mix $f=FILE: --mix '${OPT[mix]}' is a load by agents, which no multiple or share takes above its own load; make FILE with loadgen mix-agents and the flags that made --mix, but -target $(headroom_target "$f")"
     [ -f "$file" ] || die "shape: --headroom-mix $f='$file' is not a file"
     # shellcheck disable=SC2016 # jq's variables
-    why=$(jq -rn --argjson want "$(headroom_target "$f")" --slurpfile a "${OPT[mix]}" --slurpfile b "$file" '
+    why=$(jq -rn --argjson want "$(headroom_target "$f")" --arg at "$(headroom_hour "$f")" --slurpfile a "${OPT[mix]}" --slurpfile b "$file" '
       $a[0].agents as $a | $b[0] as $file | ($file.agents // {}) as $b
       | if $file.schema != 2 then "has schema \($file.schema), and not 2, a load by agents"
         elif ($b.multiple | type) != "number" then "names no agents.multiple"
-        else first(("hour", "week_sha256", "hour_sha256", "capture_sha256", "schedule_sha256", "registered", "closes", "chosen_by")
+        elif $at != "" and $b.hour != ($a.hour | sub("T[0-9]{2}"; "T" + $at)) then "is the load of the hour \($b.hour), and not of \($at):00Z on the day of --mix"
+        else first((if $at == "" then "hour", "week_sha256", "hour_sha256", "capture_sha256", "schedule_sha256", "registered", "closes", "chosen_by" else "week_sha256", "capture_sha256" end)
             | select($a[.] != $b[.]) | "has agents.\(.) \($b[.] | tojson), and --mix \($a[.] | tojson): it is no load of the same week and hour"),
           (select($b.target != $want) | "is a load of \($b.target) agents, and not of \($want), the factor times those of --mix"),
           ""
@@ -283,7 +286,9 @@ shape_headroom_mixes() {
   done
 }
 
-headroom_target() { jq -r --argjson f "$1" '.agents.target * $f | round' "${OPT[mix]}"; }
+headroom_hour() { [[ $1 != *-* ]] || printf '%s' "${1#*-}"; }
+
+headroom_target() { jq -r --argjson f "${1%-*}" '.agents.target * $f | round' "${OPT[mix]}"; }
 
 shape_load_json() {
   local f loads phase=null
@@ -331,10 +336,11 @@ shape_headroom_opts() {
       return 0
     fi
   else
-    [[ $spec =~ ^[0-9]+(\.[0-9]+)?(,[0-9]+(\.[0-9]+)?)*$ ]] || die "shape: --headroom '$spec' is not a list of factors above 1 (for example 1.2,1.5), each at most once"
+    local factor='[0-9]+(\.[0-9]+)?(-([01][0-9]|2[0-3]))?'
+    [[ $spec =~ ^$factor(,$factor)*$ ]] || die "shape: --headroom '$spec' is not a list of factors above 1 (for example 1.2,1.5), or from 1 on with an hour of the day (1-07), each at most once"
     IFS=, read -r -a factors <<<"$spec"
     for f in "${factors[@]}"; do
-      awk -v n="$f" 'BEGIN { exit !(n > 1) }' && [[ $seen != *" $f "* ]] ||
+      awk -v n="${f%-*}" -v at="$(headroom_hour "$f")" 'BEGIN { exit !(n > 1 || n == 1 && at != "") }' && [[ $seen != *" $f "* ]] ||
         die "shape: --headroom '$spec' is not a list of factors above 1 (for example 1.2,1.5), each at most once"
       seen+="$f "
       HEADROOM_LIST+=("$f")
@@ -1357,7 +1363,7 @@ shape_headroom() {
       OPT[rate-multiple]=$(scaled "$rate" "$f") OPT[session-multiple]=$(scaled "$sess" "$f")
     fi
     # No load file holds the merges: loadgen run publishes them beside the mix, at a rate of their own.
-    [ -z "$merges" ] || OPT[merges-per-day]=$(scaled "$merges" "$f")
+    [ -z "$merges" ] || OPT[merges-per-day]=$(scaled "$merges" "${f%-*}")
     dispatch_start
     replay_mix_run "headroom-$f" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SHAPE_HEADROOM_DURATION" "${OPT[probe]:-}"
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || break

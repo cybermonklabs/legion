@@ -9,9 +9,11 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const headroomMixFlag = "--headroom-mix"
@@ -113,8 +115,22 @@ func (cfg *campaignConfig) readLoads() error {
 	return err
 }
 
-// readHeadroomMixes holds each headroom step's load to the same week and hour as the measured one,
-// for the factor times its agents: no multiple or share takes a load by agents above its own file.
+var headroomFactorForm = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)(?:-([01][0-9]|2[0-3]))?$`)
+
+// headroomFactor reads F or F-HH: how many times the measured load's agents a step after the hour has, and the
+// hour of the day, in UTC, whose load it sends where that is not the measured one.
+func headroomFactor(s string) (by float64, hour string, err error) {
+	m := headroomFactorForm.FindStringSubmatch(s)
+	if m == nil {
+		return 0, "", fmt.Errorf("the headroom factor %q is neither F nor F-HH", s)
+	}
+	by, err = strconv.ParseFloat(m[1], 64)
+	return by, m[2], err
+}
+
+// readHeadroomMixes holds each headroom step's load to the same week and hour as the measured one, or to the hour
+// of the same day that its factor names, for the factor times its agents: no multiple or share takes a load by
+// agents above its own file.
 func readHeadroomMixes(path string, a *mixAgents, factors, args []string) (map[string]string, error) {
 	files := map[string]string{}
 	for i := 1; i < len(args); i += 2 {
@@ -131,7 +147,7 @@ func readHeadroomMixes(path string, a *mixAgents, factors, args []string) (map[s
 	}
 	sums := map[string]string{}
 	for _, factor := range factors {
-		by, err := strconv.ParseFloat(factor, 64)
+		by, hour, err := headroomFactor(factor)
 		if err != nil {
 			return nil, err
 		}
@@ -148,13 +164,25 @@ func readHeadroomMixes(path string, a *mixAgents, factors, args []string) (map[s
 		if b == nil {
 			return nil, fmt.Errorf("%s %s=%s has schema %d, and not %d, a load by agents", headroomMixFlag, factor, file, step.Schema, mixAgentsSchema)
 		}
-		for _, part := range []struct {
+		type part struct {
 			name      string
 			mix, step any
-		}{{"hour", a.Hour.UTC(), b.Hour.UTC()}, {"week_sha256", a.WeekSHA256, b.WeekSHA256}, {"hour_sha256", a.HourSHA256, b.HourSHA256}, {"capture_sha256", a.CaptureSHA256, b.CaptureSHA256},
-			{"schedule_sha256", a.ScheduleSHA256, b.ScheduleSHA256}, {"registered", a.Registered, b.Registered}, {"closes", a.Closes, b.Closes}, {"chosen_by", a.ChosenBy, b.ChosenBy}} {
-			if !reflect.DeepEqual(part.mix, part.step) {
-				return nil, fmt.Errorf("%s %s=%s has another agents.%s than --mix %s: it is no load of the same week and hour", headroomMixFlag, factor, file, part.name, path)
+		}
+		at, same := a.Hour.UTC(), "the same week and hour"
+		parts := []part{{"week_sha256", a.WeekSHA256, b.WeekSHA256}, {"capture_sha256", a.CaptureSHA256, b.CaptureSHA256}}
+		if hour == "" {
+			parts = append(parts, part{"hour_sha256", a.HourSHA256, b.HourSHA256}, part{"schedule_sha256", a.ScheduleSHA256, b.ScheduleSHA256},
+				part{"registered", a.Registered, b.Registered}, part{"closes", a.Closes, b.Closes}, part{"chosen_by", a.ChosenBy, b.ChosenBy})
+		} else {
+			of, err := strconv.Atoi(hour)
+			if err != nil {
+				return nil, err
+			}
+			at, same = time.Date(at.Year(), at.Month(), at.Day(), of, 0, 0, 0, time.UTC), "the same week from "+hour+":00Z of the same day on"
+		}
+		for _, p := range append([]part{{"hour", at, b.Hour.UTC()}}, parts...) {
+			if !reflect.DeepEqual(p.mix, p.step) {
+				return nil, fmt.Errorf("%s %s=%s has another agents.%s than --mix %s: it is no load of %s", headroomMixFlag, factor, file, p.name, path, same)
 			}
 		}
 		if b.Target != want {
