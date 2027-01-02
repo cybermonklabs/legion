@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,14 +69,22 @@ func (g *snippetAuthorityGitHub) deny(token string, denied bool) {
 
 func (rig *snippetAuthorityRig) begin(t *testing.T, process int, person, ref, path string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
+	answered, _ := rig.beginOn(t, process, person, ref, path)
+	return answered
+}
+
+// beginOn is begin, which also answers the goroutine that serves the request.
+func (rig *snippetAuthorityRig) beginOn(t *testing.T, process int, person, ref, path string) (<-chan *httptest.ResponseRecorder, uint64) {
+	t.Helper()
 	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, ref, path, 10, 12), nil, person)
-	answered := make(chan *httptest.ResponseRecorder, 1)
+	answered, serving := make(chan *httptest.ResponseRecorder, 1), make(chan uint64, 1)
 	go func() {
+		serving <- goroutinetest.ID()
 		response := httptest.NewRecorder()
 		rig.handlers[process].ServeHTTP(response, request)
 		answered <- response
 	}()
-	return answered
+	return answered, <-serving
 }
 
 func (rig *snippetAuthorityRig) requireNoLinesForAnyone(t *testing.T, ref, path string) {

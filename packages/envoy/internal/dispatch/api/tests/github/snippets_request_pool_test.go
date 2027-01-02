@@ -5,6 +5,7 @@ package github_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
-	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -74,14 +74,15 @@ func TestSnippetsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	}
 }
 
-// TestASnippetAnswersByWhatItsCallerSeesAfterEachWait changes what bob sees while GitHub is asked for him: for a new token of his
-// account, for the file, and for who may see the repository. The repository is public at GitHub, and the process holds the file
-// in the first and the last case, so no other wait follows. In each state of row security, as a full member and as a limited
-// one, bob loses the private project that names the repository. He then gets the answer of somebody who never saw it. Where he
-// gets another project instead that names the repository too, he gets the lines.
+// TestASnippetAnswersByWhatItsCallerSeesAfterEachWait changes what a member sees while GitHub is asked for them: for a new token
+// of their account, which GitHub gives or refuses, for the file, also where they join the read of a member who stays, and for who
+// may see the repository. The repository is public at GitHub, and the process holds the file in each case but the two for the
+// file, so no other wait follows. In each state of row security, as a full member and as a limited one, they lose the private
+// project that names the repository. They then get the answer of somebody who never saw it. Where they get another project instead
+// that names the repository too, they get the lines.
 func TestASnippetAnswersByWhatItsCallerSeesAfterEachWait(t *testing.T) {
 	t.Parallel()
-	const reader, never = snippetMember, "carol@example.com"
+	const linked, joining, staying, never = snippetMember, "erin@example.com", "frank@example.com", "carol@example.com"
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := newSnippetAuthorityRigOn(t, "PUBLIC", [2]testserver.TestServerOptions{
@@ -94,34 +95,41 @@ func TestASnippetAnswersByWhatItsCallerSeesAfterEachWait(t *testing.T) {
 		testserver.MakeProjectPrivate(t, rig.database, deps, project)
 	}
 	testserver.SeedMember(t, rig.database, deps, never, "full", "")
-	testserver.SeedMember(t, rig.database, deps, reader, "full", "")
-	rig.linkExpired(t, reader, 20)
-	unlist := func(project string) {
+	testserver.SeedMember(t, rig.database, deps, staying, "full", "AUTH")
+	unlist := func(person, project string) {
 		t.Helper()
-		apitest.AccessWrite(t, rig.database, "take "+reader+" off "+project+"'s access list", func(tx pgx.Tx) error {
-			_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, project, access.PrincipalPerson, reader, model.Actor{Kind: "user", ID: "alice"})
+		apitest.AccessWrite(t, rig.database, "take "+person+" off "+project+"'s access list", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, project, access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
 			return err
 		})
 	}
 	hold := func(path string) {
 		t.Helper()
-		answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, reader, apitest.SnippetCommit, path))
+		answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, linked, apitest.SnippetCommit, path))
 		requireLines(t, answer, apitest.SnippetCommit, 10, 12)
+	}
+	expire := func(refused bool) func(path string) {
+		return func(path string) {
+			hold(path)
+			rig.linkExpired(t, linked, 20)
+			rig.github.mu.Lock()
+			defer rig.github.mu.Unlock()
+			rig.github.refreshRefused = refused
+		}
 	}
 	files := 0
 	waits := []struct {
-		name, held string
-		prepare    func(path string)
+		name, held, reader string
+		prepare            func(path string)
 	}{
-		{"for a new token", "refresh", func(path string) {
-			hold(path)
-			githubrows.ExpireAccessToken(t, rig.database.Pool, "https://issuer.example", reader)
-		}},
-		{"for the file", "*", func(string) {}},
-		{"for who may see the repository", "*", func(path string) {
+		{"for a new token", "refresh", linked, expire(false)},
+		{"for the file", "*", linked, func(string) {}},
+		{"for the file that another member asked for", "*", joining, func(string) {}},
+		{"for who may see the repository", "*", linked, func(path string) {
 			hold(path)
 			apitest.SeedExec(t, rig.database, "an expired visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
 		}},
+		{"for a new token that GitHub refuses", "refresh", linked, expire(true)},
 	}
 	limit := func() { testserver.SeedMember(t, rig.database, deps, "dave@example.com", "restricted", "") }
 	testserver.InEachRowSecurityState(t, rig.database, &roles, limit, func(state testserver.RowSecurityState) {
@@ -135,23 +143,43 @@ func TestASnippetAnswersByWhatItsCallerSeesAfterEachWait(t *testing.T) {
 					files++
 					path := fmt.Sprintf("file%d.go", files)
 					what := fmt.Sprintf("while %s, a %s member who loses the project during the wait %s and gets %q", state.Name, kind, wait.name, next)
-					testserver.SeedMember(t, rig.database, deps, reader, kind, "AUTH")
+					testserver.SeedMember(t, rig.database, deps, wait.reader, kind, "AUTH")
 					wait.prepare(path)
 					arrived, release := rig.github.Hold(wait.held)
-					answered := rig.begin(t, 0, reader, apitest.SnippetCommit, path)
+					asking := wait.reader
+					if asking == joining {
+						asking = staying
+					}
+					answered := rig.begin(t, 0, asking, apitest.SnippetCommit, path)
 					testwait.Receive(t, "GitHub to be asked, "+what, arrived)
-					unlist("AUTH")
+					var stayed <-chan *httptest.ResponseRecorder
+					if wait.reader == joining {
+						var joiner uint64
+						stayed = answered
+						answered, joiner = rig.beginOn(t, 0, joining, apitest.SnippetCommit, path)
+						apitest.AwaitParked(t, "the member who joins, "+what, joiner, "select", "(*GitHubSnippetFiles).Shared", func() string {
+							if len(stayed) > 0 || len(answered) > 0 {
+								return "a request was answered while GitHub held the file"
+							}
+							return ""
+						})
+					}
+					unlist(wait.reader, "AUTH")
 					if next != "" {
-						testserver.SeedMember(t, rig.database, deps, reader, kind, next)
+						testserver.SeedMember(t, rig.database, deps, wait.reader, kind, next)
 					}
 					release()
 					got := testwait.Receive(t, "the answer, "+what, answered)
+					if stayed != nil {
+						answer, _ := testserver.SnippetAnswer(t, testwait.Receive(t, "the answer of the member who stays, "+what, stayed))
+						requireLines(t, answer, apitest.SnippetCommit, 10, 12)
+					}
 					if next != "" {
 						answer, body := testserver.SnippetAnswer(t, got)
 						if answer.Snippet == nil {
 							t.Errorf("%s: %s, want the lines", what, body)
 						}
-						unlist(next)
+						unlist(wait.reader, next)
 						continue
 					}
 					want := rig.response(t, 0, never, apitest.SnippetCommit, path)
