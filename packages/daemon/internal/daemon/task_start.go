@@ -1002,9 +1002,36 @@ func (s *taskStart) endMismatch(ctx context.Context) error {
 	if err := s.w.bootStore.RecordTaskCheckoutMismatch(ctx, s.launch, s.m.View().Claim.Generation); err != nil {
 		return err
 	}
+	told := s.noticeMissingInputCommit(ctx)
 	retirement, err := s.w.endTaskCheckoutMismatch(ctx, s.launch)
 	if retirement.Receipt != nil {
 		s.w.readTaskIssueAgain(s.snapshot.Issue)
 	}
-	return err
+	return errors.Join(err, told)
+}
+
+func (s *taskStart) noticeMissingInputCommit(ctx context.Context) error {
+	placement := s.confirmed.Placement
+	var needed []dispatch.WorkflowInput
+	for _, input := range s.attempt.Inputs {
+		if !input.Attests {
+			needed = append(needed, input)
+		}
+	}
+	if placement == nil || placement.Revision == "" || len(needed) != 1 {
+		return nil
+	}
+	source, found := taskAttemptOf(s.snapshot, needed[0].Attempt)
+	if !found || source.Delivered || source.Report == nil || source.Report.Commit != placement.Revision {
+		return nil
+	}
+	task := cmp.Or(s.attempt.Task, s.attempt.Definition.ID, s.slot.Key)
+	reporter := cmp.Or(source.Task, source.Definition.ID, source.TaskKey, source.ID)
+	reason := fmt.Sprintf("Task %s of %s cannot start: it starts on commit %s, which task %s reported, and the origin of %s does not have that commit. "+
+		"Push commit %s to origin (the agent of task %s can do this), or change the plan so that task %s starts from another base. "+
+		"Legion tries the start again with its usual delay, and the task starts on that commit when origin has it.",
+		task, s.launch.Issue, placement.Revision, reporter, placement.Repository, placement.Revision, reporter, task)
+	key := fmt.Sprintf("%s/%s/%s", s.launch.Issue, task, placement.Revision)
+	return s.w.noticeTaskLaunchOnce(ctx, s.launch.Issue, "task-start-commit-missing", key,
+		record.Notice{Kind: "worker-died", Role: s.role, Reason: reason})
 }
