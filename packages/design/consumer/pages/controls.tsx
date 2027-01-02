@@ -173,6 +173,16 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Acts of a row">
+        <div className={`group ${CONTROL_ROW}`} data-row="row-acts">
+          <Button onClick={press} variant="row">
+            Edit
+          </Button>
+          <Button onClick={press} variant="row">
+            Revoke
+          </Button>
+        </div>
+      </Section>
       <Section heading="Small buttons">
         <div className={CONTROL_ROW} data-row="small">
           <Button onClick={press} variant="secondary-compact">
