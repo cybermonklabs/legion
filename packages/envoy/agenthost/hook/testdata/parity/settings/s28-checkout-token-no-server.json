@@ -1,0 +1,28 @@
+{
+  "name": "s28-checkout-token-no-server",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+    },
+    {
+      "path": "work/.envoy/envoy.json",
+      "text": "{\"dispatch\":{\"token\":\"repo-token-0001\"}}"
+    }
+  ],
+  "note": "S28: a checkout token without a server URL.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ${ROOT}/work/.envoy/envoy.json: dispatch.token requires dispatch.serverUrl in the same file\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "s20-missing-old-file-xdg",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "XDG_CONFIG_HOME": "${ROOT}/xdg"
+  },
+  "files": [
+    {
+      "path": "home/.config/opencode/envoy.json",
+      "text": "{}\n"
+    }
+  ],
+  "note": "S20: XDG_CONFIG_HOME names a directory without legion/envoy.json, the old user file present.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: no envoy.json at ${ROOT}/xdg/legion/envoy.json: Dispatch is off; ${ROOT}/home/.config/opencode/envoy.json is not read under XDG_CONFIG_HOME=${ROOT}/xdg\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

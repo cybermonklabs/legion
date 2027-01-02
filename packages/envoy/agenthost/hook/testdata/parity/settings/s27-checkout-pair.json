@@ -1,0 +1,50 @@
+{
+  "name": "s27-checkout-pair",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+    },
+    {
+      "path": "work/.envoy/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"${DISPATCH_URL}\",\"token\":\"repo-token-0001\"}}"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "note": "S27: the checkout's server URL goes with the checkout's own token.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Authorization": "Bearer repo-token-0001"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

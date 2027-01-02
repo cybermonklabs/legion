@@ -2,9 +2,9 @@ package hook
 
 import (
 	"context"
-	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/agenthost/dispatchhttp"
 	"github.com/sjawhar/envoy/agenthost/dispatchsettings"
 )
 
@@ -16,22 +16,57 @@ type OpenAsksRead struct {
 	Reason   string
 }
 
-// openAsksRead is session-hook's openAsksRead: the wait from CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS, then
-// the detached reader for a device login, else ReadOpenAsks.
+const (
+	openAsksTimeoutMs       = 3000
+	openAsksTimeoutVariable = "CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS"
+	claudeHooksUserAgent    = "claude-envoy-hooks/1.0.0"
+)
+
 func openAsksRead(ctx context.Context, run *Run, dispatch dispatchsettings.Settings, session, cwd string) OpenAsksRead {
-	return ReadOpenAsks(ctx, run, dispatch, session, 3*time.Second, "claude-envoy-hooks/1.0.0")
+	if dispatch.Broker != nil && dispatch.Broker.DeviceLogin {
+		return openAsksFromReader(ctx, run, dispatch.URL, session, cwd)
+	}
+	wait := time.Duration(run.ShorterInterval(openAsksTimeoutVariable, openAsksTimeoutMs)) * time.Millisecond
+	return ReadOpenAsks(ctx, run, dispatch, session, wait, claudeHooksUserAgent)
+}
+
+func openAsksFromReader(ctx context.Context, run *Run, dispatchURL, session, cwd string) OpenAsksRead {
+	since := time.Now()
+	wait := time.Duration(run.ShorterInterval(openAsksTimeoutVariable, openAsksTimeoutMs)) * time.Millisecond
+	outcome, reason := AwaitReader(ctx, run, ReaderRequest{
+		Session:     session,
+		Cwd:         cwd,
+		DispatchURL: dispatchURL,
+		What:        DeviceLoginRead,
+		DeviceLogin: true,
+		By:          run.SinceStart() + wait,
+		Since:       since,
+		OpenAsks:    true,
+	})
+	if outcome == nil {
+		return OpenAsksRead{Reason: reason}
+	}
+	read := outcome.OpenAsks
+	if read == nil {
+		return OpenAsksRead{Reason: "the process that reads with this machine's device login read no open asks"}
+	}
+	if read.Failure != nil {
+		return OpenAsksRead{Reason: *read.Failure}
+	}
+	return OpenAsksRead{Snapshot: read.Snapshot, AsOf: read.AsOf}
 }
 
 // ReadOpenAsks is readOpenAsks: one open-asks read within wait.
 func ReadOpenAsks(ctx context.Context, run *Run, dispatch dispatchsettings.Settings, session string, wait time.Duration, userAgent string) OpenAsksRead {
-	return OpenAsksRead{Reason: "the open-asks read is not ported yet"}
+	client := dispatchhttp.New(dispatch.URL, dispatch.Credential, dispatchhttp.Options{
+		Deadline:     wait,
+		UserAgent:    userAgent,
+		RetryNoRoute: true,
+		Held:         &run.Held,
+	})
+	answer, err := client.OpenAsks(ctx, session)
+	if err != nil {
+		return OpenAsksRead{Reason: run.Held.MessageFor(err)}
+	}
+	return OpenAsksRead{Snapshot: answer.Value, AsOf: answer.AsOf}
 }
-
-// FormatOpenAsksSummary is formatOpenAsksSummary(snapshot, linkBase, {asOf}). An error is one the
-// Bun hook crashes with, such as the TypeError of an ask with no owner.
-func FormatOpenAsksSummary(snapshot any, linkBase string, asOf *string) (string, error) {
-	return "", errors.New("the open-asks summary is not ported yet")
-}
-
-// LinkBaseOf is linkBaseOf(url): the base that the summary's links start with.
-func LinkBaseOf(url string) string { return url }

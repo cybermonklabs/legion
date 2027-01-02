@@ -1,0 +1,24 @@
+{
+  "name": "s47-codex-no-old-file-notice",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/opencode/envoy.json",
+      "text": "{}\n"
+    }
+  ],
+  "note": "S47: codex session-start prints no notice, not even the old user file's.",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -49,6 +49,10 @@ func IssueTab(segment string, reference bool) (page, ref string, ok bool) {
 	return "", "", false
 }
 
+// IsIssueDocumentSegment reports whether segment is one of the dashboard's document segments, the
+// path segment before a document's slug on an issue's page.
+func IsIssueDocumentSegment(segment string) bool { return issueDocumentSegments[segment] }
+
 // PagePatterns are the addresses of the dashboard's pages, with a placeholder for each value that an
 // address holds.
 func PagePatterns() []string { return slices.Clone(dashboardPages.Pages) }
