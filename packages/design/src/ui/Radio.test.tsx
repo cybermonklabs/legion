@@ -42,6 +42,16 @@ test("a radio group draws its label above its radios, and that label names it", 
   expect(label.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+test("a radio is the button of its label that carries the choice mark, as the theme's floor rule reads it", () => {
+  render(
+    <RadioGroup label="Urgency" value="low">
+      <Radio label="Low" value="low" />
+    </RadioGroup>
+  );
+  const radio = screen.getByRole("radio", { name: "Low" });
+  expect(radio.matches("label > button[data-design-choice]")).toBe(true);
+});
+
 test("Ctrl+Enter and Cmd+Enter on a radio reach the page around it; Enter alone does not", () => {
   const keys: [string, boolean][] = [];
   render(
@@ -184,6 +194,61 @@ test("a radio group held read-only keeps its choice, and its radios can take the
   expect(high.getAttribute("aria-disabled")).toBe("true");
   expect(changes).toEqual([]);
 });
+
+const HOLDS = {
+  "aria-disabled": { group: {}, own: { "aria-disabled": true } },
+  "its group's readOnly": { group: { readOnly: true }, own: {} },
+  "its own readOnly": { group: {}, own: { readOnly: true } },
+} as const;
+
+for (const [hold, { group, own }] of Object.entries(HOLDS)) {
+  const renderHeld = (calls: string[]) =>
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          calls.push("submit");
+        }}
+      >
+        <RadioGroup
+          {...group}
+          defaultValue="low"
+          label="Urgency"
+          onValueChange={(value) => calls.push(`chose ${value}`)}
+        >
+          {["Low", "High"].map((name) => (
+            <Radio
+              {...own}
+              key={name}
+              label={name}
+              onClick={() => calls.push(`pressed ${name}`)}
+              value={name.toLowerCase()}
+            />
+          ))}
+        </RadioGroup>
+        <button type="submit">Send</button>
+      </form>
+    );
+
+  test(`Enter on a radio held by ${hold} sends no form`, () => {
+    const calls: string[] = [];
+    renderHeld(calls);
+    for (const name of ["Low", "High"]) {
+      fireEvent.keyDown(screen.getByRole("radio", { name }), { key: "Enter" });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test(`a press on a radio held by ${hold} calls nothing and chooses nothing, on the chosen one too`, () => {
+    const calls: string[] = [];
+    renderHeld(calls);
+    for (const name of ["Low", "High"]) {
+      fireEvent.click(screen.getByRole("radio", { name }));
+    }
+    expect(calls).toEqual([]);
+    expect(screen.getByRole("radio", { name: "Low" }).getAttribute("aria-checked")).toBe("true");
+  });
+}
 
 test("an input method's Enter on a radio is left to the input method", () => {
   render(

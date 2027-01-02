@@ -258,7 +258,7 @@ func TestTheAuthServicesGrantDecidesWhichListenerTakesHandOvers(t *testing.T) {
 			t.Cleanup(client.Close)
 			deps := &listenerDeps{client: client, delivery: &listenerDeliveryHandlerConfig{}}
 			startRolePass(deps, environment, newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
-			testwait.Eventually(t, "the bus client to know whether the subscription stands", func() bool { return client.CoreSubOK() == row.granted })
+			testwait.Eventually(t, "the bus client to know whether the subscription stands", func() bool { return client.CoreSubOK(native.RolePassSubject) == row.granted })
 			lines := logLines(logs.String(), "role pass")
 			if ready, gauge := readyOf(t, client), subscribedGauge(met); len(lines) != 1 || ready != passServing || gauge != row.gauge {
 				t.Fatalf("%s logged %q, answers /readyz with %+v and shows %q; want one line, %+v and %q", row.service, lines, ready, gauge, passServing, row.gauge)
@@ -309,7 +309,8 @@ func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(
 			defer cancel()
 			answer, err := service.ask(asked, []byte(`{}`))
 			took := err == nil && answer.status == http.StatusBadRequest
-			return subscribedGauge(met) == gauge && took == granted && (granted || errors.Is(err, natsgo.ErrNoResponders))
+			return subscribedGauge(met) == gauge && took == granted && (granted || errors.Is(err, natsgo.ErrNoResponders)) &&
+				len(logLines(logs.String(), subscribed)) >= wantSubscribed && len(logLines(logs.String(), refused)) >= wantRefused
 		})
 		testwait.Eventually(t, "/readyz to serve", func() bool { return readyOf(t, client) == passServing })
 		if got, denied := len(logLines(logs.String(), subscribed)), len(logLines(logs.String(), refused)); got != wantSubscribed || denied != wantRefused {

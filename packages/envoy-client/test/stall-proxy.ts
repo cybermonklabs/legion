@@ -11,6 +11,7 @@ export interface StallProxy {
   readonly url: string;
   readonly connections: readonly ProxiedConnection[];
   freeze(): number;
+  cut(): void;
   stallNext(count: number): void;
   close(): Promise<void>;
 }
@@ -92,6 +93,9 @@ export async function startStallProxy(upstream: string): Promise<StallProxy> {
         path.target.pause();
       }
       return Date.now();
+    },
+    cut() {
+      for (const socket of sockets) socket.destroy();
     },
     stallNext(count) {
       stalls += count;

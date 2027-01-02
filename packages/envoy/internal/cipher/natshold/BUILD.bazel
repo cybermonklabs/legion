@@ -24,6 +24,7 @@ go_test(
         "export_test.go",
         "read_bound_test.go",
         "read_test.go",
+        "read_together_test.go",
         "snapshot_test.go",
     ],
     embed = [":natshold"],
@@ -31,7 +32,9 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

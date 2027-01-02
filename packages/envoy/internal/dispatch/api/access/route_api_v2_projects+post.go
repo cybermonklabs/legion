@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/projects", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Create a project, a bearer naming its session in "+
 			"actor. Every project names a default assignee, %s. default_assignee is the email of a person who has "+
 			"signed in, and a call that names none takes the person creating the project, else the person its "+
@@ -23,17 +24,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"holding a control character or a bidi embedding, override or isolate, or a name with no visible "+
 			"character is 400 INVALID_PROJECT; a name over %d characters is 400 CAP_EXCEEDED; a key that already "+
 			"exists is 409 "+
-			"PROJECT_EXISTS. A credential scoped to one project is refused, since a project belongs to the deployment. "+
+			"PROJECT_EXISTS. A repeat under the same Idempotency-Key is 404 PROJECT_NOT_FOUND once its caller no longer "+
+			"sees the project. A credential scoped to one project is refused, since a project belongs to the deployment. "+
 			"Answers 201 the project as GET /api/v2/projects lists it, with the default_assignee the create stored, "+
 			"and appends project.created.",
 			projectDefaultAssigneeText, contracts.ProjectNameMax),
 		Handler:  (&Server{Server: s}).createProjectV2,
-		Resource: "projects", Kind: core.KindCollectionForAPI, Key: "{key}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateProjectInput{}},
+		Resource: "projects", Kind: routing.KindCollection, Key: "{key}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateProjectInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: projectV2{}},
-		Scope: core.ScopeDeploymentForAPI,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectInputRefusal, defaultAssigneeRefusal,
-			core.ValuePastBoundRefusal, projectKeyHeldRefusal},
-		RefusalForm: core.RefusalProblem,
+		Scope: routing.ScopeDeployment,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectInputRefusal, defaultAssigneeRefusal,
+			core.ValuePastBoundRefusal, projectKeyHeldRefusal, core.ProjectMissingRefusal},
 	}
 })

@@ -33,10 +33,12 @@ import {
   type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
+  parseRoleClaimKey,
   perSessionForm,
   publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
+  roleSubject,
   type SessionAnswerRelation,
   SubscriptionRemovedEventPayloadSchema as SubscriptionRemovedPayloadSchema,
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
@@ -188,65 +190,14 @@ export async function postDeliveryReply(
   );
 }
 
-export interface Arrival<Message> {
-  readonly message: Message;
-  readonly receivedAt: number;
-}
-
-export async function* readArrivals<Message>(
-  subscription: AsyncIterable<Message>,
-  now: () => number = Date.now
-): AsyncGenerator<Arrival<Message>, void, undefined> {
-  const source = subscription[Symbol.asyncIterator]();
-  const arrived: Arrival<Message>[] = [];
-  let stopped: { readonly error?: unknown; readonly failed: boolean } | undefined;
-  let left = false;
-  let wake: (() => void) | undefined;
-  const signal = () => {
-    wake?.();
-    wake = undefined;
-  };
-  void (async () => {
-    try {
-      for (;;) {
-        const read = await source.next();
-        if (read.done === true || left) break;
-        arrived.push({ message: read.value, receivedAt: now() });
-        signal();
-      }
-      stopped = { failed: false };
-    } catch (error) {
-      stopped = { error, failed: true };
-    }
-    signal();
-  })();
-  try {
-    for (;;) {
-      const next = arrived.shift();
-      if (next !== undefined) {
-        yield next;
-        continue;
-      }
-      if (stopped?.failed === true) throw stopped.error;
-      if (stopped !== undefined) return;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      wake = resolve;
-      await promise;
-    }
-  } finally {
-    if (stopped === undefined) {
-      left = true;
-      void Promise.resolve(source.return?.()).catch(() => undefined);
-    }
-  }
-}
-
-export const DedupeIdentitySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  source: z.string().optional(),
-  source_event_id: z.string().optional(),
-});
+export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    source: z.string().optional(),
+    source_event_id: z.string().optional(),
+  })
+);
 
 export type DedupeIdentity = z.infer<typeof DedupeIdentitySchema>;
 
@@ -357,6 +308,31 @@ export type RenderInboundResult = {
   readonly cutItem?: CarriedItem;
   readonly payloadShownAsText?: string;
 };
+
+export function isUserTurnCandidate(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
+  return (
+    rendered.envelope?.source === "dispatch" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
+    delivery.issueKey === null &&
+    delivery.broadcastId === undefined &&
+    rendered.dispatchActor?.kind === "user" &&
+    (delivery.mode === "aside" || delivery.mode === "steer")
+  );
+}
+
+export function isPersonsTurn(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const isSideQuestion =
+    rendered.envelope?.source === "dispatch" && rendered.delivery?.mode === "btw";
+  return isSideQuestion || isUserTurnCandidate(rendered);
+}
 
 export function eventPictures(event: DispatchEvent): string[] {
   let text: string | null | undefined;
@@ -493,8 +469,20 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
-export function senderName(envelope: Pick<InboundEnvelope, "source" | "source_session">): string {
-  return envelope.source_session ?? (envelope.source || "agent");
+export function senderSession(
+  envelope: Pick<DeliveryEnvelope, "source_session" | "sender">
+): string | undefined {
+  const stamped = envelope.sender?.session_id;
+  return (
+    envelope.source_session ??
+    (stamped !== undefined && isLegionDaemonSession(stamped) ? stamped : undefined)
+  );
+}
+
+export function senderName(
+  envelope: Pick<DeliveryEnvelope, "source" | "source_session" | "sender">
+): string {
+  return senderSession(envelope) ?? (envelope.source || "agent");
 }
 
 export function senderLabel(envelope: DeliveryEnvelope): string {
@@ -1185,6 +1173,7 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
   readonly late?: boolean;
+  readonly namesRoleProject?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1269,11 +1258,16 @@ export type DispatchNotice =
   | { readonly kind: "skip" }
   | { readonly kind: "notice"; readonly content: string };
 
+function checkInChanged(type: string): boolean {
+  return type === "check_in.changed";
+}
+
 export function dispatchNotice(
   event: DispatchEvent,
   sessionID: string,
   topic: string | undefined
 ): DispatchNotice | undefined {
+  if (checkInChanged(event.type)) return { kind: "skip" };
   if (event.type === "subscription.removed") {
     const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
     if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
@@ -1308,7 +1302,7 @@ export function dispatchNotice(
       content:
         event.type === "thread.follower_added"
           ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
-          : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
+          : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, and so does every reply while you hold the issue's claim (dispatch claim --release ends that for later replies) or while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
     };
   }
   if (event.type === "node.changed") {
@@ -1499,13 +1493,14 @@ export type DispatchCardContext = {
   readonly toReader: boolean;
   readonly skipNothing: boolean;
   readonly late: boolean;
+  readonly namesRoleProject: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false, late = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false, namesRoleProject = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
   const topic = subject ?? envelope.topic;
   return {
@@ -1515,6 +1510,7 @@ export function dispatchCardContext(
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
     late,
+    namesRoleProject,
   };
 }
 
@@ -1602,6 +1598,7 @@ export function renderDispatchPayload(
   const frame = parseDispatchFrame(payload, wholeBody);
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
   const { sessionID, topic, skipNothing } = context;
+  if (checkInChanged(frame.event.type)) return { kind: "skip" };
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
   const notice = dispatchNotice(frame.event, sessionID, topic);
   if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;
@@ -1694,6 +1691,12 @@ export type InboundCardRecord = {
   readonly unrecognised?: string;
 };
 
+function roleAddress(claim: string, { namesRoleProject }: DispatchCardContext): string {
+  if (!namesRoleProject) return `${ROLE_TOPIC_PREFIX}${claim}`;
+  const { project, role } = parseRoleClaimKey(claim);
+  return roleSubject(project, role);
+}
+
 export function inboundCardRecord(
   envelope: InboundEnvelope,
   context: DispatchCardContext,
@@ -1745,7 +1748,7 @@ export function inboundCardRecord(
       : {
           reply_role: {
             tool: "envoy_publish",
-            args: { topic: `notifications.role.${role}`, message: "..." },
+            args: { topic: roleAddress(role, context), message: "..." },
           },
         }),
     ...(dispatch === undefined
@@ -1813,13 +1816,13 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  { skipNothing = false, late = false }: RenderInboundOptions = {}
+  options: RenderInboundOptions = {}
 ): RenderInboundResult {
-  const reading = readInboundEnvelope(raw, subject, { skipNothing });
+  const reading = readInboundEnvelope(raw, subject, options);
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
   if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
-  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
+  const context = dispatchCardContext(envelope, sessionID, subject, options);
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

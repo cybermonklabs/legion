@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,20 +49,20 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 						rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
 						sends = func() int { return len(rig.sender.requests()) }
 					} else {
-						listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-							"s-takes": {title: "takes", capabilities: []string{"steer"}},
+						listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+							"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 						}, nil)
-						queued := api.NewAgentPublishRecorder()
+						queued := conversations.NewAgentPublishRecorder()
 						options := testserver.TestServerOptions{Tracer: gate}
 						options.AgentPublisher = queued
-						rig := newIntentRig(t, "CLK", listener, nil, options)
-						database, served = rig.database, rig.served
+						rig := testserver.NewIntentRig(t, "CLK", listener, nil, options)
+						database, served = rig.Database, rig.Served
 						if kind == model.IntentPostComment {
 							post, _ = rig.Mention(t, t.Name(), "session:s-takes")
 						} else {
-							post = rig.issueMessage(t, t.Name(), "session:s-takes")
+							post = rig.IssueMessage(t, t.Name(), "session:s-takes")
 						}
-						sends = func() int { return len(rig.listened.sendsOf(t.Name())) + len(queued.Published()) }
+						sends = func() int { return len(rig.Listened.SendsOf(t.Name())) + len(queued.Published()) }
 					}
 					if row.tried {
 						if _, err := database.Pool.Exec(t.Context(),
@@ -92,14 +94,14 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 							}
 							return nil
 						},
-						OnAnswered: func() { answered++ },
+						FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 					})
 					t.Logf("the relay answered %+v, %v", outcome, err)
 					if !closed {
 						t.Fatal("the relay read no clock after its first-try write")
 					}
-					if route == "role sender" && atWrite.session != roleHolder {
-						t.Fatalf("at the first-try write the attempt is %+v, want the role's holder recorded", atWrite)
+					if route == "role sender" && atWrite.session != "" {
+						t.Fatalf("at the first-try write the attempt is %+v, want it to name nobody", atWrite)
 					}
 					if err == nil || outcome != (model.IntentOutcome{}) || errors.Is(err, model.ErrFencePassed) || errors.Is(err, lostHold) != row.holdLost {
 						t.Errorf("the relay answered %+v, %v; want the clock's own error, with the lost hold's only where it was lost", outcome, err)

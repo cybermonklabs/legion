@@ -383,6 +383,40 @@ test("each start takes in the cards that a release without records wrote, keeps 
   await start()
   expect(await readFile(f.recordsFile, "utf8")).toBe(written)
 })
+
+const LINE_AT = Date.parse("2026-12-24T00:00:00Z")
+const COMES_AGAIN_MS = (72 * 60 + 5) * 60_000
+test.each([
+  { where: "whose record file is gone", lostAt: LINE_AT + 1 },
+  { where: "whose record file is gone with its lock", isLockGone: true, lostAt: LINE_AT + 1 },
+  { where: "whose record is there", isKept: true },
+  { where: "of a fork", stamps: { forkedFrom: { sessionId: message } } },
+  { where: "older than any message that can come again", later: COMES_AGAIN_MS },
+])(
+  "a line of a host with records $where says whether the record is lost",
+  async ({ lostAt, isLockGone = false, isKept = false, stamps = {}, later = 1 }) => {
+    const f = await setup()
+    const start = async (now: number) => {
+      const opened = await takeOverClaudeRecords({ ...f, records: f.open(), now: () => now })
+      if (opened.kind !== "found") throw new Error(JSON.stringify(opened))
+      return opened.value
+    }
+    await start(LINE_AT - 1)
+    const card = await f.records.prepareCard(GITHUB_EVENT, GITHUB_CARD)
+    if (card.kind !== "found") throw new Error(JSON.stringify(card))
+    const timestamp = new Date(LINE_AT).toISOString()
+    const row = eventRow("card-1", card.value, { origin: PLUGIN, timestamp, ...stamps })
+    await writeFile(f.transcriptPath, row)
+    if (!isKept) await rm(f.recordsFile)
+    if (isLockGone) await rm(`${f.recordsFile}.lock`)
+
+    const { completions, native } = await start(LINE_AT + later)
+    expect(native.recordLostAt).toBe(lostAt)
+    expect(completions).toHaveLength(1)
+    expect((await start(LINE_AT + later + 1)).native.recordLostAt).toBe(lostAt)
+  },
+)
+
 const ROUTES = {
   "into a running turn of a terminal": { origin: PLUGIN, isMeta: true, entrypoint: "cli" },
   "through the pod's bridge": { promptSource: "sdk", entrypoint: "sdk-cli" },
@@ -723,6 +757,30 @@ test("a position saved in the replay file keeps its follow times, ends and owed 
   const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
   expect(claudeRecordReplay(result.value).consumer).toEqual(consumer)
+})
+
+test("an empty topic in the replay file of an earlier release is left out, and is said once", async () => {
+  const f = await setup()
+  const topic = "notifications.team.alpha"
+  const state = { topics: ["", topic], unfollowed: [""], unreleasedShortKeys: [""] }
+  const consumer = { follows: { "": 5, [topic]: 10 }, ended: { "": 6 } }
+  await writeFile(
+    replayStateFile(f.stateDirectory, sessionId),
+    JSON.stringify({ ledger: [], state, consumer }),
+  )
+  const said = spyOn(process.stderr, "write").mockReturnValue(true)
+  try {
+    const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    const replay = claudeRecordReplay(result.value)
+    expect({ topics: replay.state?.topics, follows: replay.consumer?.follows }).toEqual({
+      topics: [topic],
+      follows: { [topic]: 10 },
+    })
+    expect(said.mock.calls).toEqual([[expect.stringContaining("follows an empty topic")]])
+  } finally {
+    said.mockRestore()
+  }
 })
 
 const oldCards = (count: number): string =>

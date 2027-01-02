@@ -7,6 +7,7 @@ go_library(
     name = "legion",
     srcs = [
         "apply.go",
+        "batch_projects.go",
         "board_rules.go",
         "client.go",
         "crowded.go",
@@ -14,12 +15,14 @@ go_library(
         "fence.go",
         "intake.go",
         "issue.go",
+        "nohooks.go",
         "observations.go",
         "phase_work.go",
         "session_title.go",
         "state_message.go",
         "state_wire_generated.go",
         "store.go",
+        "testhooks.go",
         "tree.go",
         "waiting_line.go",
         "whole_read.go",
@@ -35,11 +38,16 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/redact",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -50,10 +58,12 @@ go_test(
     name = "legion_test",
     timeout = "eternal",  # keep
     srcs = [
+        "batch_projects_test.go",
         "board_rules_test.go",
         "client_test.go",
         "crowded_hooks_test.go",
         "crowded_test.go",
+        "current_writer_test.go",
         "daemon_state_contract_test.go",
         "durable_acks_test.go",
         "fence_lock_waits_test.go",
@@ -62,22 +72,27 @@ go_test(
         "golden_state_test.go",
         "hold_takeover_test.go",
         "intake_backoff_test.go",
+        "intake_hooks_test.go",
         "intake_starting_point_test.go",
         "intake_test.go",
         "issue_test.go",
         "lock_waits_test.go",
+        "main_test.go",
         "observations_lock_test.go",
         "phase_work_test.go",
         "projection_test.go",
         "read_rule_model_test.go",
         "released_hold_test.go",
+        "reported_tree_length_test.go",
         "session_title_test.go",
         "setting_write_test.go",
         "sqlstate_sites_test.go",
         "state_message_in_turn_test.go",
+        "state_message_rank_hooks_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
         "state_token_test.go",
+        "take_over_test.go",
         "tree_test.go",
         "waiting_line_test.go",
         "whole_read_hooks_test.go",
@@ -107,6 +122,7 @@ go_test(
         }]),
     },  # keep
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -120,10 +136,14 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
@@ -135,6 +155,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -166,6 +187,23 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+)
+
+# legion_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "legion_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(["TestATakeOverReadsTheDaemonWithNoWakeAndNoMessage"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )
 
 # keep

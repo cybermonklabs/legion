@@ -1,6 +1,10 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 var askStateTypes = []string{
 	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
@@ -32,7 +36,7 @@ func AskEventsAtCut(ids, cut string) string {
 // asked about or not, and past the memory a hash may take it is written to disk.
 func OpenAskCandidates(cut, scope string) string {
 	return askCandidates(cut, scope) + `
-			and (a.state = 'open'
+			and (` + model.AskRowOpenOf(`a`) + `
 				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
 }
 
@@ -217,8 +221,6 @@ func askFollowersShadow(cut string) string {
 }
 
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
-
-func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
 func commentCreatedEvent(comment, cut string) string {
 	bound := ""

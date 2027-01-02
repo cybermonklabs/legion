@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -132,18 +133,14 @@ func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context, func
 		f.held = false
 		f.mu.Unlock()
 	}()
-	return Unlocked(ctx, fn)
+	return fn(ctx, func(context.Context) error { return nil })
 }
 
-func startFake(t *testing.T, fake *fakeClickHouse) *Client {
+func startFake(t *testing.T, fake *fakeClickHouse) *eventstoreaccess.Client {
 	t.Helper()
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	client := NewClient(server.URL, Login{User: "legion_schema", Password: "secret"})
-	// A parallel test's server closes the default transport's idle connections on cleanup.
-	// Use this server's own transport so that cleanup cannot interrupt a migration POST here.
-	client.http.Transport = server.Client().Transport
-	return client
+	return eventstoreaccess.NewClient(server.URL, eventstoreaccess.Login{User: "legion_schema", Password: "secret"})
 }
 
 // Every statement of a run, the version table's own and the read of the recorded versions
@@ -233,46 +230,6 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	}
 }
 
-// MigrateBase's store holds every version of the base where the change adds a file, one older than
-// the base's newest included, so that file runs after the newer ones as a running store applies it;
-// where the change adds none, or no base is named, the store lacks the base's two newest, so that one
-// pass of the runner applies several. Control: a MigrateBase that left the base's newest out beside a
-// change's older file would apply the newest too, which the row of the older file fails on.
-func TestMigrateBaseHoldsTheBasesVersions(t *testing.T) {
-	t.Parallel()
-	migrations, err := embeddedSchema()
-	if err != nil || len(migrations) < 3 {
-		t.Fatalf("embeddedSchema = %d migrations, %v; want three or more", len(migrations), err)
-	}
-	names := make([]string, len(migrations))
-	versions := make([]int, len(migrations))
-	for index, migration := range migrations {
-		names[index] = migration.Name
-		versions[index] = migration.Version
-	}
-	newest := len(migrations) - 1
-	for _, row := range []struct {
-		name string
-		base []string
-		want []int
-	}{
-		{"no base named", nil, versions[:newest-1]},
-		{"the change adds none", names, versions[:newest-1]},
-		{"the change adds the newest", names[:newest], versions[:newest]},
-		{"the change adds a file older than the base's newest", slices.Delete(slices.Clone(names), newest-1, newest), slices.Delete(slices.Clone(versions), newest-1, newest)},
-		{"the change adds two", names[:newest-1], versions[:newest-1]},
-	} {
-		fake := &fakeClickHouse{}
-		applied, err := MigrateBase(context.Background(), startFake(t, fake), row.base)
-		if err != nil {
-			t.Fatalf("%s: MigrateBase = %v", row.name, err)
-		}
-		if !slices.Equal(applied, row.want) {
-			t.Errorf("%s: MigrateBase applied %d versions, want %d: lacked %v, want %v", row.name, len(applied), len(row.want), slices.DeleteFunc(slices.Clone(versions), func(version int) bool { return slices.Contains(applied, version) }), slices.DeleteFunc(slices.Clone(versions), func(version int) bool { return slices.Contains(row.want, version) }))
-		}
-	}
-}
-
 // Run tries again after each failed run, pausing retry between them, and returns once a run
 // applies every migration. Control: a Run that gave up after its first failure would return with
 // the store unmigrated, which the record check fails on.
@@ -285,7 +242,7 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clk, time.Hour)
+		Run(t.Context(), Config{URL: server.URL, Schema: eventstoreaccess.Login{User: "legion_schema"}}, fake.lock, clk, time.Hour)
 	}()
 	for range 2 {
 		due := clk.Now().Add(time.Hour)
@@ -316,7 +273,7 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, clk, time.Hour)
+		Run(ctx, Config{URL: server.URL, Schema: eventstoreaccess.Login{User: "legion_schema"}}, fake.lock, clk, time.Hour)
 	}()
 	clk.AwaitArmedAt(t, "the migration retry before cancellation", clk.Now().Add(time.Hour))
 	cancel()
@@ -333,8 +290,8 @@ func TestAClickHouseRefusalCarriesItsExceptionCode(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{failAt: "SELECT 1", failures: 1}
 	err := startFake(t, fake).Exec(context.Background(), "SELECT 1")
-	var refused *Error
-	if !errors.As(err, &refused) || refused.Code != 999 || !IsCode(err, 999) || IsCode(err, 1) {
+	var refused *eventstoreaccess.Error
+	if !errors.As(err, &refused) || refused.Code != 999 || !eventstoreaccess.IsCode(err, 999) || eventstoreaccess.IsCode(err, 1) {
 		t.Fatalf("Exec of a refused statement = %v, want an *Error with exception 999", err)
 	}
 }
@@ -355,7 +312,7 @@ func TestAClientAtAnAddressSendsEveryStatementThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "http://replica.example.invalid:" + port
-	client := NewClientAt(base, Login{User: "job"}, "127.0.0.1")
+	client := eventstoreaccess.NewClientAt(base, eventstoreaccess.Login{User: "job"}, "127.0.0.1")
 	for range 3 {
 		if answer, err := client.Query(context.Background(), "SELECT 1"); err != nil || answer != "1\n" {
 			t.Fatalf("Query through the client at 127.0.0.1 = %q, %v", answer, err)
@@ -364,7 +321,7 @@ func TestAClientAtAnAddressSendsEveryStatementThere(t *testing.T) {
 	if asked.Load() != 3 {
 		t.Fatalf("the server took %d statements, want 3", asked.Load())
 	}
-	if _, err := NewClient(base, Login{User: "job"}).Query(context.Background(), "SELECT 1"); err == nil {
+	if _, err := eventstoreaccess.NewClient(base, eventstoreaccess.Login{User: "job"}).Query(context.Background(), "SELECT 1"); err == nil {
 		t.Fatal("control: the plain client reached a server through a name that resolves to nothing")
 	}
 }
@@ -425,7 +382,7 @@ var readerVariables = map[string][]string{
 // deployment sets for that form.
 func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 	t.Parallel()
-	for name, config := range map[string][]byte{"ReaderConfig": ReaderConfig, "ReaderNkeyConfig": ReaderNkeyConfig} {
+	for name, config := range map[string][]byte{"ReaderConfig": eventstoreaccess.ReaderConfig, "ReaderNkeyConfig": eventstoreaccess.ReaderNkeyConfig} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var file readerFile
@@ -483,7 +440,7 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 		"ReaderNkeyConfig": {"nkey_file": "${LEGION_READER_NATS_NKEY_FILE}"},
 	}
 	rest := map[string]map[string]any{}
-	for name, config := range map[string][]byte{"ReaderConfig": ReaderConfig, "ReaderNkeyConfig": ReaderNkeyConfig} {
+	for name, config := range map[string][]byte{"ReaderConfig": eventstoreaccess.ReaderConfig, "ReaderNkeyConfig": eventstoreaccess.ReaderNkeyConfig} {
 		var file map[string]any
 		if err := yaml.Unmarshal(config, &file); err != nil {
 			t.Fatalf("%s is not YAML: %v", name, err)
@@ -505,7 +462,7 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 		t.Errorf("ReaderNkeyConfig differs from ReaderConfig outside the inputs' auth blocks:\nReaderConfig:     %v\nReaderNkeyConfig: %v", rest["ReaderConfig"], rest["ReaderNkeyConfig"])
 	}
 	for _, variable := range []string{"LEGION_READER_NATS_USER", "LEGION_READER_NATS_PASSWORD"} {
-		if strings.Contains(string(ReaderNkeyConfig), variable) {
+		if strings.Contains(string(eventstoreaccess.ReaderNkeyConfig), variable) {
 			t.Errorf("ReaderNkeyConfig names %s, which it does not read", variable)
 		}
 	}
@@ -527,15 +484,15 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events (?:ADD|MODIFY) SETTINGS\b`)
 	grant := regexp.MustCompile(`^GRANT ON CLUSTER events (.+?) ON (\S+) TO (.+?)( WITH GRANT OPTION)?$`)
 	namesRole := regexp.MustCompile(`\bROLE\b`)
-	namesBusWriter := regexp.MustCompile(`\b` + RoleBusWriter + `\b`)
+	namesBusWriter := regexp.MustCompile(`\b` + eventstoreaccess.RoleBusWriter + `\b`)
 	var alterable []string
-	for _, g := range SchemaGrants {
+	for _, g := range eventstoreaccess.SchemaGrants {
 		if g.Privileges == "ALTER ROLE" {
 			alterable = append(alterable, g.On)
 		}
 	}
 	var made []string
-	var busWriter []Grant
+	var busWriter []eventstoreaccess.Grant
 	for index, migration := range migrations {
 		statements, err := Statements(migration.SQL)
 		if err != nil {
@@ -565,18 +522,18 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 				continue
 			}
 			match := grant.FindStringSubmatch(code)
-			if match == nil || !slices.Contains(strings.Split(match[3], ", "), RoleBusWriter) {
-				t.Errorf("%s names %s in a statement that is no grant to it this test reads: %s", migration.Name, RoleBusWriter, code)
+			if match == nil || !slices.Contains(strings.Split(match[3], ", "), eventstoreaccess.RoleBusWriter) {
+				t.Errorf("%s names %s in a statement that is no grant to it this test reads: %s", migration.Name, eventstoreaccess.RoleBusWriter, code)
 				continue
 			}
-			busWriter = append(busWriter, Grant{Privileges: match[1], On: match[2], GrantOption: match[4] != ""})
+			busWriter = append(busWriter, eventstoreaccess.Grant{Privileges: match[1], On: match[2], GrantOption: match[4] != ""})
 		}
 	}
-	if want := []string{RoleReader, RoleDispatchReader, RoleBusWriter}; !slices.Equal(made, want) {
+	if want := []string{eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleBusWriter}; !slices.Equal(made, want) {
 		t.Errorf("the migrations make the roles %v, want %v", made, want)
 	}
-	if !slices.Equal(busWriter, BusWriterGrants) {
-		t.Errorf("the migrations grant %s %+v, want BusWriterGrants %+v", RoleBusWriter, busWriter, BusWriterGrants)
+	if !slices.Equal(busWriter, eventstoreaccess.BusWriterGrants) {
+		t.Errorf("the migrations grant %s %+v, want BusWriterGrants %+v", eventstoreaccess.RoleBusWriter, busWriter, eventstoreaccess.BusWriterGrants)
 	}
 }
 

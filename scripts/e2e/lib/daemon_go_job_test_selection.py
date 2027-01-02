@@ -16,8 +16,7 @@ POSTGRES_SERVICES = {
     "//bazel/postgres:server",
     "//bazel/postgres:server_bun",
     "//bazel/postgres:server_dispatch",
-    "//bazel/postgres:server_dispatch_disk",
-    "//bazel/postgres:server_pg_stat",
+    "//bazel/postgres:server_dispatch_large",
 }
 NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
 

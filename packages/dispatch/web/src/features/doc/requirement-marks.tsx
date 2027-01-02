@@ -1,10 +1,10 @@
+import type { RequirementCoverage } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-
-import type { RequirementCoverage } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { inlineWarningText } from "../../theme/classes";
 import { BlockReferences } from "../refs/ReferencedBy";
+import type { ItemReference } from "../refs/routes";
 import type { RequirementBlockHost } from "./ask-block";
 
 export function RequirementMarks({
@@ -41,7 +41,7 @@ export function RequirementMarks({
             `${host.key}:marks`
           ),
       createPortal(
-        <BlockReferences reference={row.ref} />,
+        <BlockReferences reference={row.ref as ItemReference} />,
         host.references,
         `${host.key}:references`
       ),

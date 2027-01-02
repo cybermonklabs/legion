@@ -6,13 +6,16 @@ import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
 import { agentKey, agentSend, request } from "../conversation/held-sends-fixture";
 import { KeptWrites } from "./KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
-import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
+import { defineWriteKind, plainWrite } from "./write-kind";
+import type { Writes } from "./write-store";
 
 function mountKept(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -130,9 +133,9 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
   const { client, unmount } = mountKept();
   const writes = writesOf(client);
   const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/agents/${sessionID}/comments` });
       return down();
     }
   );
@@ -141,7 +144,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     return down();
   });
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
     return down();
   });
   try {
@@ -174,7 +177,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     ]);
     expect(within(kept).queryByText(/Retry/)).toBeNull();
   } finally {
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
     createComment.mockRestore();
     createBroadcast.mockRestore();
     unmount();
@@ -282,6 +285,30 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
     ).toHaveFocus();
   } finally {
     view.unmount();
+  }
+});
+
+test("a second Enter on Discard drops no other change that the sign-in page keeps", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { client, writes } = await refusedWhileSignedOut([
+    "CORE-1 set to done",
+    "CORE-2 set to done",
+  ]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    act(() => screen.getAllByRole("button", { name: "Discard" })[0]?.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(writes.rows().map(({ label }) => label)).toEqual(["CORE-2 set to done"]);
+  } finally {
+    view.unmount();
+    realClock();
   }
 });
 

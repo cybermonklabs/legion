@@ -1,0 +1,14 @@
+# nats-mailrules-page-copy-before-record-gaps: after twelve of the second mailbox's twenty gaps, the full gap list permits its copy before the thirteenth gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPageKeepsTheFirstThirtyTwoRecordGapsBeforeCopies
+--- a/packages/envoy/internal/catchup/mailrules/page.go
++++ b/packages/envoy/internal/catchup/mailrules/page.go
+@@ -118,7 +118,7 @@
+ 				continue
+ 			}
+ 			if len(out.Gaps) == native.SessionMailPageMaxGaps || gap.AnswerBytes > AnswerMaxBytes-out.AnswerBytes {
+-				return cut()
++				break
+ 			}
+ 			out.AnswerBytes += gap.AnswerBytes
+ 			out.Gaps = append(out.Gaps, gap.Gap)

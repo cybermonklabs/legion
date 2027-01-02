@@ -8,7 +8,6 @@ import {
 } from "./envoy-native-records";
 import {
   count,
-  gapsFull,
   hexId,
   mailboxes,
   mapText,
@@ -41,8 +40,9 @@ export type HeartbeatMailRequest =
  * its copies that the host does not have yet. `list_write` is the id of the list in `list_seq`; both are
  * null when no list is in force. A number or id different from the library's own is a reason for `list`.
  * `list_read` says fan-out read that number and id; only with the library's own list and `gaps` false does
- * this heartbeat confirm the list stood when sent. `unknown.gaps_full` means the record has no room for
- * another gap, so the library can read and confirm its recorded gaps before its list is answered.
+ * this heartbeat confirm the list stood when sent. `given_again` says that a copy given again, or one that
+ * came late, is not confirmed. In one heartbeat about every ten minutes it also says that a copy told as
+ * missing can still come, or that what a move lost is not judged yet.
  */
 export type HeartbeatMail =
   | {
@@ -58,17 +58,20 @@ export type HeartbeatMail =
       readonly given_again: boolean;
       readonly replaces_wanted: boolean;
     }
-  | { readonly state: "unknown"; readonly retry_after_ms: number; readonly gaps_full?: true };
+  | { readonly state: "unknown"; readonly retry_after_ms: number };
 
 export const HEARTBEAT_PRESENCES = ["stands", "ended"] as const;
 export type HeartbeatPresence = (typeof HEARTBEAT_PRESENCES)[number];
 
 export const HEARTBEAT_REFUSAL_CODES = ["unavailable", "bad_request"] as const;
 
+const ORDERED_INSTANCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 export type HeartbeatRequest =
   | {
       readonly request_id: string;
       readonly presence: EnvoyPresence;
+      readonly newer_wanted?: true;
       readonly mail?: HeartbeatMailRequest;
       readonly mail_fault?: string;
     }
@@ -79,10 +82,14 @@ export interface HeartbeatRefusal {
   readonly retry_after_ms?: number;
 }
 
+export type HeartbeatNewer =
+  | { readonly newer?: false; readonly newer_id?: never }
+  | { readonly newer: true; readonly newer_id: string };
+
 export type HeartbeatAnswer =
   | {
       readonly request_id: string;
-      readonly result: {
+      readonly result: HeartbeatNewer & {
         readonly presence: HeartbeatPresence;
         readonly mail?: HeartbeatMail;
         readonly mail_fault?: string;
@@ -91,6 +98,7 @@ export type HeartbeatAnswer =
   | { readonly request_id: string; readonly refusal: HeartbeatRefusal };
 
 export const ENVOY_READ_SERVICE_KEY = "_read_service";
+export const ENVOY_LISTENERS_KEY = "_listeners";
 export const ENVOY_READ_SERVICE_PROTOCOL = 1;
 
 export interface ReadServiceRecord {
@@ -116,8 +124,7 @@ function readMailRequest(reader: RecordReader): HeartbeatMailRequest {
 
 function readMail(reader: RecordReader): HeartbeatMail {
   const state = word(reader, "state");
-  if (state === "unknown")
-    return { state, retry_after_ms: milliseconds(reader, "retry_after_ms"), ...gapsFull(reader) };
+  if (state === "unknown") return { state, retry_after_ms: milliseconds(reader, "retry_after_ms") };
   if (state !== "known") reader.fail(`state ${quoted(state)} is none of known, unknown`);
   const mailbox_id = storeId(reader, "mailbox_id");
   const log_id = storeId(reader, "log_id");
@@ -153,6 +160,21 @@ function mailPart<T>(
   }
 }
 
+function readNewer(reader: RecordReader): HeartbeatNewer {
+  if (!reader.has("newer")) return {};
+  try {
+    if (!reader.boolean("newer")) return { newer: false };
+    const newer_id = reader.matching(
+      "newer_id",
+      (id) => ORDERED_INSTANCE_ID.test(id),
+      "a UUID of version 7"
+    );
+    return { newer: true, newer_id };
+  } catch {
+    return {};
+  }
+}
+
 function mailRequestText(mail: HeartbeatMailRequest): string {
   RecordReader.of(`${HEARTBEAT_REQUEST} mail`, mail);
   if (mail.at_host !== undefined && typeof mail.at_host.size !== "number") {
@@ -179,7 +201,7 @@ function mailText(mail: HeartbeatMail): string {
   }
   const otherFields =
     mail.state === "known"
-      ? ["retry_after_ms", "gaps_full"]
+      ? ["retry_after_ms"]
       : [
           "mailbox_id",
           "log_id",
@@ -203,7 +225,6 @@ function mailText(mail: HeartbeatMail): string {
     ? objectText([
         ["state", quoted(mail.state)],
         ["retry_after_ms", number(mail.retry_after_ms)],
-        ...present("gaps_full", mail.gaps_full, String),
       ])
     : objectText([
         ["state", quoted(mail.state)],
@@ -231,13 +252,19 @@ export function decodeHeartbeatRequest(body: string | Uint8Array, sid: string): 
   if (presence.session_id !== sid) {
     nested.fail("session_id is not the session of the request's subject");
   }
-  return { request_id, presence, ...mailPart(reader, readMailRequest) };
+  const newerWanted = reader.has("newer_wanted") && reader.boolean("newer_wanted");
+  return {
+    request_id,
+    presence,
+    ...(newerWanted ? { newer_wanted: true as const } : {}),
+    ...mailPart(reader, readMailRequest),
+  };
 }
 
 export function encodeHeartbeatRequest(request: HeartbeatRequest): string {
   if (
     "mail_fault" in request ||
-    ("end" in request && ("mail" in request || "presence" in request))
+    ("end" in request && ("mail" in request || "presence" in request || "newer_wanted" in request))
   ) {
     throw new Error(`${HEARTBEAT_REQUEST}: mail fault or fields beside end`);
   }
@@ -251,6 +278,7 @@ export function encodeHeartbeatRequest(request: HeartbeatRequest): string {
     ...("presence" in request
       ? ([["presence", encodeEnvoyPresence(request.presence)]] as const)
       : []),
+    ...("presence" in request ? present("newer_wanted", request.newer_wanted, String) : []),
     ...("presence" in request ? present("mail", request.mail, mailRequestText) : []),
   ]);
   const decoded = decodeHeartbeatRequest(
@@ -276,7 +304,10 @@ export function decodeHeartbeatAnswer(body: string | Uint8Array): HeartbeatAnswe
   const result = reader.object("result");
   result.string("presence");
   const presence = result.oneOf("presence", HEARTBEAT_PRESENCES);
-  return { request_id, result: { presence, ...mailPart(result, readMail) } };
+  return {
+    request_id,
+    result: { presence, ...readNewer(result), ...mailPart(result, readMail) },
+  };
 }
 
 export function encodeHeartbeatAnswer(answer: HeartbeatAnswer): string {
@@ -302,6 +333,8 @@ export function encodeHeartbeatAnswer(answer: HeartbeatAnswer): string {
             "result",
             objectText([
               ["presence", quoted(answer.result.presence)],
+              ...present("newer", answer.result.newer, String),
+              ...present("newer_id", answer.result.newer_id, quoted),
               ...present("mail", answer.result.mail, mailText),
             ]),
           ],
@@ -322,6 +355,14 @@ export function encodeHeartbeatAnswer(answer: HeartbeatAnswer): string {
   const decoded = decodeHeartbeatAnswer(text);
   if ("result" in decoded && decoded.result.mail_fault !== undefined) {
     throw new Error(decoded.result.mail_fault);
+  }
+  if (
+    "result" in answer &&
+    "result" in decoded &&
+    (decoded.result.newer !== answer.result.newer ||
+      decoded.result.newer_id !== answer.result.newer_id)
+  ) {
+    throw new Error(`${HEARTBEAT_ANSWER}: newer_id is not a UUID of version 7 beside newer alone`);
   }
   return text;
 }

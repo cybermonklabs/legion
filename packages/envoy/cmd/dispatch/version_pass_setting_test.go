@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,7 @@ func seedVersionPassDocument(t *testing.T, database *store.Store, key string) {
 ')`, artifactID); err != nil {
 		t.Fatalf("seed %s's versions: %v", key, err)
 	}
+	storetest.MakeVersionWords(t, database)
 }
 
 func deltaVersions(t *testing.T, database *store.Store) []int {
@@ -86,6 +88,24 @@ func deltaVersions(t *testing.T, database *store.Store) []int {
 		t.Fatalf("read the delta rows: %v", err)
 	}
 	return numbers
+}
+
+func awaitAWholeVersionPass(t *testing.T, database *store.Store, process *dispatchProcess) {
+	t.Helper()
+	reading := func() []string {
+		return process.goroutinesIn(t, functionName(runVersionPass), functionName(processes.LackingVersionForms))
+	}
+	for _, call := range []string{"a call of the version pass", "the call after it"} {
+		gate := coverageHold(t, database, "server_process_version_forms")
+		testwait.Until(t, call+" to wait at its read of the live processes", func() (fmt.Stringer, bool) {
+			return process.Output, len(reading()) != 0
+		})
+		endHold(t, gate)
+		testwait.Until(t, call+" to end its read of the live processes", func() (string, bool) {
+			held := reading()
+			return strings.Join(held, "\n\n"), len(held) == 0
+		})
+	}
 }
 
 func heartbeatEarlierProcess(t *testing.T, database *store.Store) string {
@@ -124,19 +144,19 @@ func heartbeatEarlierProcess(t *testing.T, database *store.Store) string {
 // delta row as a file version, writes nothing.
 // Each case boots this build's binary on a database of its own, with
 // DISPATCH_TEST_VERSION_PASS_INTERVAL at 200 ms:
-//   - off: the process logs the deferral once, and for fifteen intervals after it serves writes no
-//     delta row of a document whose version 1 the rule makes a delta;
+//   - off: the process logs the deferral once, runs no goroutine of the pass, and by its exit has
+//     written no delta row of a document whose version 1 the rule makes a delta;
 //   - on: the pass makes that version a delta and logs its call;
 //   - with a live process of an earlier build in the registry, heartbeating each second: the pass
-//     logs that it waits for that process, naming its instance, and for fifteen intervals after
-//     that writes no delta row of a document written while it waits.
-//
-//nolint:paralleltest // two cases hold a quiet window, which the parallel tests' load could stretch past a pass that ran anyway, and so pass with the defect present.
+//     logs that it waits for that process, naming its instance, and its next call writes no delta
+//     row of a document written while it waits.
 func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
+	t.Parallel()
 	env := func(pass string) map[string]string {
-		return map[string]string{"DISPATCH_VERSION_PASS": pass, "DISPATCH_TEST_VERSION_PASS_INTERVAL": versionPassInterval.String()}
+		return map[string]string{
+			"DISPATCH_VERSION_PASS": pass, "DISPATCH_TEST_VERSION_PASS_INTERVAL": versionPassInterval.String(), "DISPATCH_PPROF_PORT": "0",
+		}
 	}
-	quiet := 15 * versionPassInterval
 
 	t.Run("off", func(t *testing.T) {
 		database := storetest.Open(t)
@@ -144,13 +164,17 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env("off")})
 		process.waitHealthy(t)
 		awaitRegistryAdmission(t, database, process)
-		testwait.Span(t, quiet, "No test state can show that the pass never started: the off path "+
-			"writes nothing a later action could read. A pass that started anyway makes its first call "+
-			"one interval after the boot, and writes the delta in that call, well inside this span.")
+		if started := process.startedJobs(t); slices.Contains(started, jobs[jobVersionPass].name) {
+			t.Errorf("with DISPATCH_VERSION_PASS=off the process started the pass: %q", started)
+		}
+		if passing := process.goroutinesIn(t, functionName(runVersionPass)); len(passing) != 0 {
+			t.Errorf("with DISPATCH_VERSION_PASS=off the process runs the pass:\n%s", strings.Join(passing, "\n\n"))
+		}
+		process.Terminate(t)
+		process.WaitExit(t, "SIGTERM")
 		if deltas := deltaVersions(t, database); len(deltas) != 0 {
 			t.Errorf("with the pass off the database holds delta rows of versions %v, want none", deltas)
 		}
-		process.awaitLinesQueuedSoFar(t)
 		if lines := process.linesMatching(versionPassDeferral); len(lines) != 1 {
 			t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), process.Output.String())
 		}
@@ -167,6 +191,12 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		testwait.Until(t, "the version pass to make version 1 a delta row and log its call", func() (fmt.Stringer, bool) {
 			return process.Output, slices.Equal(deltaVersions(t, database), []int{1}) && process.loggedLine(versionPassCall.with("changed", "1"))
 		})
+		if passing := process.goroutinesIn(t, functionName(runVersionPass)); len(passing) == 0 {
+			t.Error("the goroutines of a process that runs the pass name no pass, so the read of the process with the pass off shows nothing")
+		}
+		if started := process.startedJobs(t); !slices.Contains(started, jobs[jobVersionPass].name) {
+			t.Errorf("the jobs of a process that runs the pass name no pass, so the list of the process with the pass off shows nothing: %q", started)
+		}
 		if process.loggedLine(versionPassDeferral) {
 			t.Errorf("the process logged the deferral with DISPATCH_VERSION_PASS=on:\n%s", process.Output.String())
 		}
@@ -182,9 +212,7 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		testwait.Until(t, "the version pass to log that it waits for the process of the earlier build", func() (fmt.Stringer, bool) {
 			return process.Output, process.loggedLine(versionPassWaiting.holding("waiting", "instance "+earlier))
 		})
-		testwait.Span(t, quiet, "No test state can show that the pass keeps waiting: a waiting pass "+
-			"writes nothing a later action could read. A pass that wrote past the gate makes the delta at "+
-			"its next call, one interval later, well inside this span.")
+		awaitAWholeVersionPass(t, database, process)
 		if deltas := deltaVersions(t, database); len(deltas) != 0 {
 			t.Errorf("while a process of an earlier build is live the database holds delta rows of versions %v, want none:\n%s",
 				deltas, process.Output.String())
@@ -230,7 +258,7 @@ func TestAServersVersionPassWaitsForASlotPastTheRolesDefault(t *testing.T) {
 	}
 	setBound := func(statement string) uint32 {
 		t.Helper()
-		conn, err := one.Pool.Acquire(ctx)
+		conn, err := one.Pool.AcquireJudged(ctx)
 		if err != nil {
 			t.Fatalf("take the pass's connection: %v", err)
 		}
@@ -238,7 +266,11 @@ func TestAServersVersionPassWaitsForASlotPastTheRolesDefault(t *testing.T) {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
-		return conn.Conn().PgConn().PID()
+		var pid uint32
+		if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatalf("read the backend of the pass's connection: %v", err)
+		}
+		return pid
 	}
 
 	seedVersionPassDocument(t, database, "FREE")

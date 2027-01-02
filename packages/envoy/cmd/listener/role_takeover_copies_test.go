@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,7 +103,7 @@ func newCopiesRigOn(t *testing.T, url string, options ...bus.ConnectOption) *cop
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
 	relays.clock = newRelayBounds()
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	return &copiesRig{
 		relayRig:      &relayRig{sessionConsumerRig: consumers, relays: relays, url: url},
 		ctx:           testwait.Context(t),
@@ -164,8 +163,7 @@ func (rig *copiesRig) publish(t *testing.T, role, sender, message, holder string
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON("/v1/messages/publish", string(body)))
 	var answer struct {
 		EventID string `json:"event_id"`
 		Holder  string `json:"holder"`

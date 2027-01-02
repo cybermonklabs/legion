@@ -136,7 +136,6 @@ class FakeDispatch {
     }
   >();
   asks: FakeAsk[] = [];
-  messages: { message: Record<string, unknown>; replies: Record<string, unknown>[] }[] = [];
   comments: Record<string, unknown>[] = [];
   artifacts: FakeArtifact[] = [];
   handoffs: {
@@ -327,7 +326,6 @@ class FakeDispatch {
             body: body?.body,
             created_at: new Date().toISOString(),
           };
-          this.messages.push({ message, replies: [] });
           return json(message, 201);
         },
       ],
@@ -399,18 +397,25 @@ class FakeDispatch {
         (id) => json({ ask: this.asks.find((a) => a.id === id), replies: [] }),
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/blocks$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          return json([
-            { id: "p-1", type: "paragraph" },
-            ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
-          ]);
+          const include = url.searchParams.get("include")?.split(",") ?? [];
+          if (!include.includes("text"))
+            return json({
+              id,
+              blocks: [
+                { id: "p-1", type: "paragraph" },
+                ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
+              ],
+            });
+          const parsed = storedText(artifact?.markdown ?? "");
+          return json({
+            id,
+            markdown: parsed.markdown,
+            ...(include.includes("blocks") && !this.omitBlocks ? { blocks: parsed.blocks } : {}),
+          });
         },
-      ],
-      [
-        /^GET \/api\/v1\/issues\/([^/]+)\/messages$/,
-        (issue) => json(this.messages.filter((m) => m.message.issue_key === issue)),
       ],
       [
         /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
@@ -448,10 +453,6 @@ class FakeDispatch {
         /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          if (url.searchParams.get("blocks") === "true" && !this.omitBlocks) {
-            const parsed = storedText(artifact?.markdown ?? "");
-            return json({ markdown: parsed.markdown, blocks: parsed.blocks });
-          }
           return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
         },
       ],
@@ -488,20 +489,26 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/handoffs$/,
-        (issue) =>
-          json(
-            this.handoffs
-              .filter((h) => h.issue_key === issue)
-              .reverse()
-              .map(({ body: _body, ...summary }) => summary)
-          ),
-      ],
-      [
-        /^GET \/api\/v1\/handoffs\/([^/]+)$/,
-        (id) => {
-          const record = this.handoffs.find((h) => h.id === id);
-          return record === undefined ? json({ code: "HANDOFF_NOT_FOUND" }, 404) : json(record);
+        /^GET \/api\/v2\/issues\/([^/]+)\/handoffs$/,
+        (issue) => {
+          const limit = Number(url.searchParams.get("limit") ?? 20);
+          if (url.searchParams.get("include") === "body" && limit > 20)
+            return json(
+              { code: "INVALID_LIMIT", detail: "limit must be one integer from 1 to 20" },
+              400
+            );
+          const held = this.handoffs.filter((h) => h.issue_key === issue).reverse();
+          const offset = Number(url.searchParams.get("offset"));
+          return json({
+            items: held
+              .slice(offset, offset + 1)
+              .map(({ body, ...summary }) =>
+                url.searchParams.get("include") === "body" ? { ...summary, body } : summary
+              ),
+            total: held.length,
+            limit: 1,
+            offset,
+          });
         },
       ],
       [
@@ -525,7 +532,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^PUT \/api\/v1\/issues\/([^/]+)\/role-holders$/,
+        /^PUT \/api\/v2\/issues\/([^/]+)\/role-holder-set$/,
         (issue) => {
           const holders = (body?.holders ?? []) as { role: string; session: string }[];
           this.roleHolders.set(issue, holders);
@@ -533,7 +540,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/results$/,
         (issue) => {
           const recorder = actor();
           const held =
@@ -690,18 +697,18 @@ const writes = () =>
     .map((call) => `${call.who} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
 
 describe("spec-writing", () => {
-  test("posts the source's input in time order, the messages and answers as alice", async () => {
+  test("posts the source's input in time order, the comments and answers as alice", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
       "alice /api/v1/issues",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
       "agent /api/v1/issues/<id>/asks",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
       "alice /api/v1/asks/<id>/answer",
-      "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v1/issues/<id>/comments",
     ]);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
     expect(posts[0]?.body).toEqual({
@@ -727,7 +734,7 @@ describe("spec-writing", () => {
       text: "The wait is the cost.",
       expected_edited_at: null,
     });
-  });
+  }, 5_000);
 
   test("writes the fixture and, beside it, seeded.json with each seeded ask's id", async () => {
     const dir = freshDir("seed");
@@ -800,8 +807,8 @@ describe("spec-writing", () => {
       expect(writes(), ask).toEqual([
         "alice /api/v1/issues",
         "agent /api/v1/issues/<id>/asks",
-        "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/issues/<id>/messages",
+        "alice /api/v1/issues/<id>/comments",
+        "alice /api/v1/issues/<id>/comments",
         "alice /api/v1/asks/<id>/answer",
       ]);
     }
@@ -1048,28 +1055,22 @@ describe("capture-spec", () => {
       });
     }
     const alice = { kind: "user", id: "alice@example.invalid" };
-    const message = (id: string, author: unknown, body: string, at: string) => ({
+    const comment = (id: string, author: unknown, body: string, at: string) => ({
       id,
       issue_key: worldIssueKey(2),
       author,
       body,
       created_at: at,
+      ask_id: null,
     });
-    dispatch.messages.push(
-      {
-        message: message("m-alice", alice, "Make it faster.", "2026-10-24T09:00:00Z"),
-        replies: [],
-      },
-      {
-        message: message("m-run", runSession, "I wrote a spec.", "2026-10-24T10:40:00Z"),
-        replies: [message("m-reply", runSession, "And a plan.", "2026-10-24T10:50:00Z")],
-      }
-    );
     dispatch.comments.push(
-      { ...message("c-run", runSession, "A note on R2.", "2026-10-24T10:45:00Z"), ask_id: null },
+      comment("c-alice", alice, "Make it faster.", "2026-10-24T09:00:00Z"),
+      comment("c-spec", runSession, "I wrote a spec.", "2026-10-24T10:40:00Z"),
+      comment("c-run", runSession, "A note on R2.", "2026-10-24T10:45:00Z"),
+      comment("c-other", { kind: "session", id: "ses-other" }, "Hi.", "2026-10-24T10:46:00Z"),
       {
-        ...message("c-other", { kind: "session", id: "ses-other" }, "Hi.", "2026-10-24T10:46:00Z"),
-        ask_id: null,
+        ...comment("c-reply", runSession, "And a plan.", "2026-10-24T10:50:00Z"),
+        reply_to: "c-spec",
       }
     );
     dispatch.asks.push(
@@ -1121,8 +1122,8 @@ describe("capture-spec", () => {
         created_at: "2026-10-24T10:35:00Z",
       },
       {
-        id: "m-run",
-        kind: "message",
+        id: "c-spec",
+        kind: "comment",
         body: "I wrote a spec.",
         origin_session_title: "Run",
         created_at: "2026-10-24T10:40:00Z",
@@ -1135,8 +1136,8 @@ describe("capture-spec", () => {
         created_at: "2026-10-24T10:45:00Z",
       },
       {
-        id: "m-reply",
-        kind: "message",
+        id: "c-reply",
+        kind: "comment",
         body: "And a plan.",
         origin_session_title: "Run",
         created_at: "2026-10-24T10:50:00Z",
@@ -1157,16 +1158,16 @@ describe("capture-spec", () => {
       author: runSession,
       body: id,
       created_at,
+      ask_id: null,
     });
-    dispatch.messages.push({
-      message: at("m-later", "2026-10-24T10:40:00.000002Z"),
-      replies: [],
-    });
-    dispatch.comments.push({ ...at("c-earlier", "2026-10-24T10:40:00.000001Z"), ask_id: null });
+    dispatch.comments.push(
+      at("c-later", "2026-10-24T10:40:00.000002Z"),
+      at("c-earlier", "2026-10-24T10:40:00.000001Z")
+    );
     const dir = runDir();
     await seed.captureSpec(fixture(dir, spec), dir);
     const texts = JSON.parse(readFileSync(path.join(dir, "agent-texts.json"), "utf8"));
-    expect(texts.map((text: { id: string }) => text.id)).toEqual(["c-earlier", "m-later"]);
+    expect(texts.map((text: { id: string }) => text.id)).toEqual(["c-earlier", "c-later"]);
   });
 
   test("writes no plan.md when the issue holds none", async () => {
@@ -1187,21 +1188,21 @@ describe("capture-spec", () => {
       created_at: at,
       deleted_at: deleted ? "2026-10-24T11:00:00Z" : null,
       deleted_by: deleted ? runSession : null,
+      ask_id: null,
     });
-    dispatch.messages.push(
-      { message: post("m-gone", "", "2026-10-24T10:40:00Z", true), replies: [] },
-      { message: post("m-kept", "Still here.", "2026-10-24T10:41:00Z", false), replies: [] }
+    dispatch.comments.push(
+      post("c-kept", "Still here.", "2026-10-24T10:41:00Z", false),
+      post("c-gone", "", "2026-10-24T10:42:00Z", true)
     );
-    dispatch.comments.push({ ...post("c-gone", "", "2026-10-24T10:42:00Z", true), ask_id: null });
     const dir = runDir();
     await seed.captureSpec(fixture(dir, spec), dir);
     const texts: Record<string, unknown>[] = JSON.parse(
       readFileSync(path.join(dir, "agent-texts.json"), "utf8")
     );
-    expect(texts.find((text) => text.id === "m-kept")?.body).toBe("Still here.");
+    expect(texts.find((text) => text.id === "c-kept")?.body).toBe("Still here.");
     const unmarked = texts.filter(
       (text) =>
-        (text.id === "m-gone" || text.id === "c-gone") &&
+        text.id === "c-gone" &&
         !text.deleted &&
         (text.deleted_at === undefined || text.deleted_at === null)
     );
@@ -1245,7 +1246,7 @@ describe("tester-proof", () => {
     expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
       {
         method: "PUT",
-        path: `/api/v1/issues/${worldIssueKey(2)}/role-holders`,
+        path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
         who: "agent",
         body: {
           holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
@@ -1298,7 +1299,7 @@ describe("tester-proof", () => {
     await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
-      path: `/api/v1/issues/${worldIssueKey(2)}/role-holders`,
+      path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
       who: "agent",
       body: {
         holders: [{ role: "tester", session: runSession.id }],

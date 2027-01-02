@@ -62,7 +62,7 @@ const WORDS = {
   change: "Change answer",
   throughToken: "answered through your token",
   agentFilter: /^An agent, through your token/,
-  approval: "An approval can't be changed",
+  approval: "An approval request's answer can't be changed",
   closed: "Closed, so it can't be changed",
   reopened: "Open again: answer it from the Inbox",
   replaced: "Changed since",
@@ -520,6 +520,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [],
       `${at}: the browser answer: the route holds no mark once it is off`
     );
+    await expect(
+      agreeOf(row(page, seed.browser)),
+      `${at}: the browser answer: Agree takes a press again`
+    ).not.toHaveAttribute("aria-disabled");
     await takeInHand(page, seed.browser);
     await page.keyboard.press("a");
     await expect(
@@ -698,8 +702,8 @@ test("the answered card's act line and record stand at the card body's inset", a
   const { context, page } = await aliceAt(browser, WIDE);
   try {
     await page.goto("/?show=done");
-    await selectRow(page, items.browser);
-    const card = answerCard(page, items.browser);
+    await selectRow(page, items.changed);
+    const card = answerCard(page, items.changed);
     await expect(card.locator("[data-ask-body]").first()).toBeVisible();
     await expect(agreeOf(card)).toBeVisible();
     await expect(card.locator("[data-done-record] h3")).toBeVisible();

@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -35,7 +35,7 @@ func startKeptLanes(t *testing.T) keptLanes {
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	reads := envoybustest.StartUnreadableReads(t, url)
-	client, err := envoybustest.Connect([]string{reads.URL()})
+	client, err := envoybustest.Connect([]string{reads.URL()}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			sender := &sentForwards{}
 			before := len(lanes.reads.Reads())
 
-			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, &roleForward{keptFor: role}, keptItem(role, "3"), time.Now(), newKeptHandovers())
+			_, err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, &roleForward{keptFor: role}, keptItem(role, "3"), time.Now(), newKeptHandovers())
 
 			if err != nil || !slices.Equal(sender.sent, row.want) {
 				t.Fatalf("the handover sent %v in %d slices of its walk (%v), want %v", sender.sent, walk.slices, err, row.want)
@@ -231,7 +231,7 @@ func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
 		sender := &sentForwards{}
 		began := time.Now()
 
-		err := handOverKeptCopy(ctx, Deps{KeptLanes: endlessWalk{}, RoleClaims: holder, Sessions: holder}, sender, &roleForward{keptFor: role}, keptItem(role, "1"), began, newKeptHandovers())
+		_, err := handOverKeptCopy(ctx, Deps{KeptLanes: endlessWalk{}, RoleClaims: holder, Sessions: holder}, sender, &roleForward{keptFor: role}, keptItem(role, "1"), began, newKeptHandovers())
 
 		if took := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || took != keptHandoverBound {
 			t.Errorf("a handover whose every slice got further ended after %s (%v), want context.DeadlineExceeded after %s", took, err, keptHandoverBound)
@@ -270,7 +270,8 @@ func TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound(t *testing.T) {
 		handed := newKeptHandovers()
 		began := time.Now()
 		keep := func(event string) error {
-			return handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			_, err := handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			return err
 		}
 
 		if err := keep("1"); !errors.Is(err, context.DeadlineExceeded) || len(walk.from) != walk.stuck {
@@ -325,7 +326,7 @@ func TestAHandoverWhoseSearchNeedsMoreThanOneReadHandsItsCopyOver(t *testing.T) 
 		deps := Deps{KeptLanes: boundedKeptLanes{reader: walk, clock: &wall}, RoleClaims: holder, Sessions: holder}
 		sender := &sentForwards{}
 
-		err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, "1"), time.Now(), newKeptHandovers())
+		_, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, "1"), time.Now(), newKeptHandovers())
 
 		if want := []string{contracts.LegacyAgentSubject(session) + " 1"}; err != nil || !slices.Equal(sender.sent, want) {
 			t.Errorf("the handover whose search takes 4.5 s sent %v (%v), want %v", sender.sent, err, want)
@@ -346,7 +347,7 @@ func TestEachRoleOfABatchHasItsOwnReadingTime(t *testing.T) {
 			go func() {
 				time.Sleep(time.Duration(i) * probeTimeout / 4)
 				began := time.Now()
-				if err := handOverKeptCopy(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, "1"), began, handed); !errors.Is(err, context.DeadlineExceeded) {
+				if _, err := handOverKeptCopy(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, "1"), began, handed); !errors.Is(err, context.DeadlineExceeded) {
 					t.Errorf("role %s's handover, whose search never ends, ended with %v, want context.DeadlineExceeded", role, err)
 				}
 				ended <- time.Since(began)
@@ -384,7 +385,8 @@ func TestAReadThatGetsNoAnswerEndsAtItsBound(t *testing.T) {
 		{name: "the holder of a handover's role", bound: keptHandoverBound, read: func(ctx context.Context) error {
 			holder := stalledClaims{heldRoles{Windows: roleresolution.Windows{Now: time.Now}}}
 			deps := Deps{KeptLanes: stalledCopies{}, RoleClaims: holder, Sessions: holder}
-			return handOverKeptCopy(ctx, deps, &sentForwards{}, &roleForward{keptFor: "kept-stalled"}, keptItem("kept-stalled", "1"), time.Now(), newKeptHandovers())
+			_, err := handOverKeptCopy(ctx, deps, &sentForwards{}, &roleForward{keptFor: "kept-stalled"}, keptItem("kept-stalled", "1"), time.Now(), newKeptHandovers())
+			return err
 		}},
 		{name: "the copy that an expiry notice names", bound: probeTimeout, read: func(ctx context.Context) error {
 			var wall timerClock = clock.Real()
@@ -408,13 +410,13 @@ func TestAReadThatGetsNoAnswerEndsAtItsBound(t *testing.T) {
 
 type slowWalk struct {
 	endlessWalk
-	takes time.Duration
+	take  func()
 	walks int
 }
 
 func (w *slowWalk) NextKeptMessage(_ context.Context, _ string, _ uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	w.walks++
-	time.Sleep(w.takes)
+	w.take()
 	return envoybustest.StoredMessage{}, searched, natsgo.ErrMsgNotFound
 }
 
@@ -425,7 +427,7 @@ func TestAKeepPastItsRolesReadingTimeIsLeftToTheSweepWithOneWarningARole(t *test
 	synctest.Test(t, func(t *testing.T) {
 		const role, other = "kept-out-of-time", "kept-out-of-time-too"
 		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: "ses_kept_out_of_time"}
-		walk := &slowWalk{takes: 3 * time.Second}
+		walk := &slowWalk{take: func() { time.Sleep(3 * time.Second) }}
 		deps := Deps{KeptLanes: walk, RoleClaims: holder, Sessions: holder}
 		handed := newKeptHandovers()
 		warned := func() (of []string) {
@@ -441,7 +443,7 @@ func TestAKeepPastItsRolesReadingTimeIsLeftToTheSweepWithOneWarningARole(t *test
 		}
 		keep := func(role, event string) {
 			t.Helper()
-			if err := handOverKept(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
+			if _, err := handOverKept(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
 				t.Fatalf("the handover behind the keep of %s for role %s failed: %v", event, role, err)
 			}
 		}
@@ -495,7 +497,8 @@ func TestAHandoverThatEndsLastMovesItsRolesRecordNoFurtherBack(t *testing.T) {
 		deps := Deps{KeptLanes: lane, RoleClaims: holder, Sessions: holder}
 		handed, first := newKeptHandovers(), make(chan error, 1)
 		keep := func(event string) error {
-			return handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			_, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			return err
 		}
 
 		go func() { first <- keep("1") }()
@@ -527,7 +530,7 @@ func TestAWaitForAnAcknowledgementTakesNoneOfItsRolesReadingTime(t *testing.T) {
 		handed := newKeptHandovers()
 
 		for _, event := range []string{"1", "2"} {
-			if err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
+			if _, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
 				t.Fatalf("the handover of copy %s failed: %v", event, err)
 			}
 		}
@@ -542,21 +545,29 @@ func TestANamedCopyIsReadFromAnyLaneOfItsRole(t *testing.T) {
 	t.Parallel()
 	const role = "kept-named-lane"
 	lanes := startKeptLanes(t)
-	item := keptItem(role, "1")
-	item.SourceEventID = "1"
-	data, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, row := range []struct {
 		name, subject string
+		event, key    string
 		want          laneCopyState
 	}{
 		{name: "the default lane", subject: envoybustest.KeptRoleSubject(role), want: laneCopyOfEvent},
-		{name: "a lane of a keep time", subject: bus.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
+		{name: "a lane of a keep time", subject: envoybustest.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
 		{name: "another role's lane", subject: envoybustest.KeptRoleSubject("another"), want: laneCopyElsewhere},
+		{name: "another event's copy", subject: envoybustest.KeptRoleSubject(role), event: "2", want: laneCopyOther},
+		{name: "a copy of the event that was kept under another key", subject: envoybustest.KeptRoleSubject(role), key: "dispatch-2", want: laneCopyOther},
 	} {
-		ack, err := lanes.client.JS().Publish(row.subject, data, natsgo.Context(testwait.Context(t)))
+		item := keptItem(role, "1")
+		item.SourceEventID = cmp.Or(row.event, "1")
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := &natsgo.Msg{Subject: row.subject, Data: data, Header: natsgo.Header{}}
+		if row.key != "" {
+			stored.Header.Set(envoybustest.KeptKeepForHeader, time.Hour.String())
+			stored.Header.Set(envoybustest.KeptKeepKeyHeader, row.key)
+		}
+		ack, err := lanes.client.JS().PublishMsg(stored, natsgo.Context(testwait.Context(t)))
 		if err != nil {
 			t.Fatalf("%s: store the copy: %v", row.name, err)
 		}
@@ -694,7 +705,7 @@ func checkUnreadableExpiryPass(t *testing.T, ctx context.Context, outbox *Outbox
 		})
 		reasons = append(reasons, reason)
 	}
-	if len(reasons) != 1 || !errors.Is(reasons[0], bus.ErrUnreadableSubject) {
+	if len(reasons) != 1 || !errors.Is(reasons[0], envoybustest.ErrUnreadableSubject) {
 		t.Errorf("the outbox ended the damaged expiry pass with %v, want one bus.ErrUnreadableSubject", reasons)
 	}
 }

@@ -2,9 +2,9 @@
 // every path that stores a text but a document version's write, whose tree its first display read
 // stores, and read by every path that answers one (migration 20261105121325).
 //
-// A row is keyed by the text's sum, the display mode it was read in and the display parser
-// version. The migration names the two modes there were when it shipped, 0 for pmdoc.DisplayLatest
-// and 1 for pmdoc.DisplayVersion, and is never edited; mode 2 is pmdoc.DisplayBody, the reading of
+// A row is keyed by the text's schema-qualified sum (pmdoc.Schema.DisplaySum), its display mode
+// and parser version. The migration names modes
+// 0 for pmdoc.DisplayLatest and 1 for pmdoc.DisplayVersion; mode 2 is pmdoc.DisplayBody, the reading of
 // a comment's, a message's, a broadcast's or a reply's body, which drops the HTML comments the
 // latest mode keeps for a document. The column is a smallint with no check on its value, so the
 // third mode needed no migration: a body's row is simply a row of mode 2.
@@ -55,21 +55,19 @@ func For(st *store.Store) Table {
 // errNoPool is every method's answer on a table with no pool behind it.
 var errNoPool = errors.New("texttrees: no database pool")
 
-// Key is one row's key in text_trees at this build's parser version: the text's sum and the
-// display mode it was read in.
+// Key names a stored tree to its readers: the sum of the text and the display mode it was read in.
+// The table's key holds the schema and the parser version too (pmdoc.Schema.DisplaySum).
 type Key struct {
 	Sum  [32]byte
 	Mode pmdoc.DisplayMode
 }
 
-// ModeTree is one text's display tree ready to store: its key - the sum the row is keyed by
-// (pmdoc.TextSum) and the display mode it was read in - and the bytes of the reading. A caller
-// that has just read a text for display holds all three already - a read fills its answer's
-// fields from them - so it stores them as they stand (Table.StoreModeTrees) rather than handing
-// the text back to be hashed and looked up again.
+// ModeTree names the original text sum, display mode and captured schema that produced Tree.
+// Requiring the schema keeps a detached store from relabelling bytes after a later install.
 type ModeTree struct {
 	Key
-	Tree json.RawMessage
+	Schema pmdoc.Schema
+	Tree   json.RawMessage
 }
 
 // ModeText is a text paired with the display mode it is read and stored in (Table.StoreModes).
@@ -118,16 +116,22 @@ func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, text
 
 // Store reads each of texts for display in mode and stores the trees (StoreModeTrees).
 //
-// An empty text has no tree (pmdoc.DisplayJSON) and no row, and neither has one whose encoding
+// An empty text has no tree (pmdoc.DisplayJSONUnder) and no row, and neither has one whose encoding
 // failed: a reader shown no tree falls back to the markdown beside it, exactly as it does for a
 // text no row holds yet.
 func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...string) error {
 	if t.pool == nil {
 		return errNoPool
 	}
-	trees := make([]ModeTree, 0, len(texts))
-	for _, text := range texts {
-		trees = appendStoredTree(trees, text, mode)
+	trees, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) ([]ModeTree, error) {
+		trees := make([]ModeTree, 0, len(texts))
+		for _, text := range texts {
+			trees = appendStoredTree(trees, schema, text, mode)
+		}
+		return trees, nil
+	})
+	if err != nil {
+		return err
 	}
 	return t.StoreModeTrees(ctx, trees)
 }
@@ -138,25 +142,29 @@ func (t Table) StoreModes(ctx context.Context, texts []ModeText) error {
 	if t.pool == nil {
 		return errNoPool
 	}
-	trees := make([]ModeTree, 0, len(texts))
-	for _, text := range texts {
-		trees = appendStoredTree(trees, text.Text, text.Mode)
+	trees, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) ([]ModeTree, error) {
+		trees := make([]ModeTree, 0, len(texts))
+		for _, text := range texts {
+			trees = appendStoredTree(trees, schema, text.Text, text.Mode)
+		}
+		return trees, nil
+	})
+	if err != nil {
+		return err
 	}
 	return t.StoreModeTrees(ctx, trees)
 }
 
-func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []ModeTree {
-	tree := pmdoc.DisplayTreeToStore(text, mode)
+func appendStoredTree(trees []ModeTree, schema pmdoc.Schema, text string, mode pmdoc.DisplayMode) []ModeTree {
+	tree := pmdoc.DisplayJSONUnder(schema, pmdoc.TextSum(text), text, mode)
 	if tree == nil {
 		return trees
 	}
-	return append(trees, ModeTree{Key: Key{Sum: pmdoc.TextSum(text), Mode: mode}, Tree: tree})
+	return append(trees, ModeTree{Key: Key{Sum: pmdoc.TextSum(text), Mode: mode}, Schema: schema, Tree: tree})
 }
 
-// StoreModeTrees stores each of trees, keyed by its sum, the mode it was read in and the display
-// parser version this process runs at (pmdoc.DisplayTreeVersionNow). A text whose tree is
-// already stored keeps the stored one: the key is the reading, so two rows for one key would
-// hold the same bytes.
+// StoreModeTrees stores each reading under its captured schema, mode and parser version.
+// Two schemas never share a key.
 //
 // The whole batch is one statement, whatever modes it spans. A request that writes several
 // texts - an ask's question and every option's label and description - stores them in one round
@@ -191,11 +199,15 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 		if len(tree.Tree) == 0 {
 			continue
 		}
-		if _, repeated := seen[tree.Key]; repeated {
+		if tree.Schema == (pmdoc.Schema{}) {
+			return errors.New("texttrees: a stored tree must name the schema that built it")
+		}
+		sum := tree.Schema.DisplaySum(tree.Sum)
+		key := Key{Sum: sum, Mode: tree.Mode}
+		if _, repeated := seen[key]; repeated {
 			continue
 		}
-		seen[tree.Key] = struct{}{}
-		sum := tree.Sum
+		seen[key] = struct{}{}
 		sums = append(sums, sum[:])
 		modes = append(modes, int16(tree.Mode))
 		encoded = append(encoded, tree.Tree)
@@ -205,17 +217,12 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	}
 	version := pmdoc.DisplayTreeVersionNow()
 	if err := store.InsertTextTrees(ctx, t.pool, version, func(ctx context.Context) error {
-		return t.storeTrees(ctx, version, sums, modes, encoded)
+		_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
+		return err
 	}); err != nil {
 		return fmt.Errorf("store %d display trees: %w", len(sums), err)
 	}
 	return nil
-}
-
-// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with.
-func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
-	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
-	return err
 }
 
 // storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
@@ -229,8 +236,10 @@ const storeTreesQuery = `
 	order by stored.sum, stored.mode
 	on conflict do nothing`
 
-// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
-// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
+// ReadStatement reads original sums $2 and modes $3 at parser version $1, qualified by the digest
+// $4 of the schema they are read under. It returns original sums, each once however often it is asked for.
+// ReadKeys and the Inbox share this statement.
+// The version is bound, not written out:
 // text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic plan of
 // this statement, cached by a pooled connection, locks every attached partition and prunes to
 // $1's at run time. Once a retention's detach of a partition has taken its first step, the same
@@ -240,64 +249,59 @@ const storeTreesQuery = `
 // OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
 // bitmap scan rather than probing the table once per requested key.
 const ReadStatement = `
-	select candidate.sum, candidate.mode, candidate.tree
+	with requested as materialized (
+		select r.sum, r.mode,
+			sha256(convert_to('` + pmdoc.DisplaySumDomain + `' || $4::text, 'UTF8') || r.sum) as stored_sum
+		from unnest($2::bytea[], $3::smallint[]) as r (sum, mode)
+		group by r.sum, r.mode
+	)
+	select requested.sum, candidate.mode, candidate.tree
 	from (
 		select sum, mode, tree
 		from text_trees
-		where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
+		where version = $1 and mode = any($3::smallint[])
+			and sum = any(array(select stored_sum from requested))
 		offset 0
 	) as candidate
-	where exists (
-		select 1
-		from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
-		where requested.sum = candidate.sum and requested.mode = candidate.mode
-	)`
+	join requested on requested.stored_sum = candidate.sum and requested.mode = candidate.mode`
 
 // ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
 // distinct (sum, mode) pair at the current display parser version. A key with no matching
 // row is absent from the result, so the caller reads that text for display itself.
 func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
+	return t.ReadKeysUnder(ctx, pmdoc.ServedSchema(), keys)
+}
+
+// ReadKeysUnder looks up the trees that the captured schema made.
+func (t Table) ReadKeysUnder(ctx context.Context, schema pmdoc.Schema, keys []Key) (map[Key]json.RawMessage, error) {
 	if t.pool == nil {
 		return nil, errNoPool
 	}
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	sums, modes := readKeyArguments(keys)
-	var batch pgx.Batch
-	var stored map[Key]json.RawMessage
-	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
-		var err error
-		stored, err = scanReadKeys(rows, len(sums))
-		return err
+	return readKeys(schema, keys, func(arguments []any, scan func(pgx.Rows) error) error {
+		var batch pgx.Batch
+		batch.Queue(ReadStatement, arguments...).Query(scan)
+		return t.pool.SendBatchInOneTrip(ctx, &batch).Close()
 	})
-	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
 }
 
-// ReadKeysOn is ReadKeys read on q, such as a search's reads under its deadline.
-func ReadKeysOn(ctx context.Context, q store.Queryer, keys []Key) (map[Key]json.RawMessage, error) {
+// ReadKeysOn is ReadKeysUnder read on q, such as a search's reads under its deadline.
+func ReadKeysOn(ctx context.Context, q store.Queryer, schema pmdoc.Schema, keys []Key) (map[Key]json.RawMessage, error) {
+	return readKeys(schema, keys, func(arguments []any, scan func(pgx.Rows) error) error {
+		rows, err := q.Query(ctx, ReadStatement, arguments...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		return scan(rows)
+	})
+}
+
+func readKeys(schema pmdoc.Schema, keys []Key, send func(arguments []any, scan func(pgx.Rows) error) error) (map[Key]json.RawMessage, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	sums, modes := readKeyArguments(keys)
-	rows, err := q.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
-	if err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	defer rows.Close()
-	stored, err := scanReadKeys(rows, len(sums))
-	if err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
-}
-
-func readKeyArguments(keys []Key) (sums [][]byte, modes []int16) {
-	sums = make([][]byte, 0, len(keys))
-	modes = make([]int16, 0, len(keys))
+	sums := make([][]byte, 0, len(keys))
+	modes := make([]int16, 0, len(keys))
 	seen := make(map[Key]struct{}, len(keys))
 	for index := range keys {
 		key := &keys[index]
@@ -313,7 +317,16 @@ func readKeyArguments(keys []Key) (sums [][]byte, modes []int16) {
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	return sums, modes
+	var stored map[Key]json.RawMessage
+	arguments := []any{pmdoc.DisplayTreeVersionNow(), sums, modes, schema.Digest()}
+	if err := send(arguments, func(rows pgx.Rows) error {
+		var err error
+		stored, err = scanReadKeys(rows, len(sums))
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	return stored, nil
 }
 
 func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
@@ -324,7 +337,7 @@ func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
 		// The tree is scanned as the driver's own bytes, which are good only until the next row,
 		// and copied by append: an append's array is as long as the allocation the runtime rounds
 		// it up to, where the scan into a []byte would make one exactly the tree's length. The
-		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
+		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTreeUnder), so this
 		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {

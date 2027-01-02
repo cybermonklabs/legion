@@ -64,7 +64,11 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 		return err
 	}
 	centres := newEmbeddingCentres()
-	kinds, ids, err := r.embeddedRows(ctx)
+	model, rowsToEmbed := embeddingModel, r.embeddedRows
+	if r.sizes.embedder != "" {
+		model, rowsToEmbed = r.sizes.embedder, r.everyWaitingRow
+	}
+	kinds, ids, err := rowsToEmbed(ctx)
 	if err != nil {
 		return err
 	}
@@ -98,7 +102,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				       embedded_hash = excluded.embedded_hash, covers = excluded.covers,
 				       project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
 				       embedded_at = excluded.embedded_at, pending_since = excluded.pending_since
-			`, embeddingModel, at, kinds[from:to], ids[from:to], literal); err != nil {
+			`, model, at, kinds[from:to], ids[from:to], literal); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
@@ -142,7 +146,12 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	if err := r.rebuildWindowAges(ctx); err != nil {
 		return err
 	}
-	r.subject.Model = embeddingModel
+	if r.sizes.embedder != "" {
+		if _, err := r.database.Pool.Exec(ctx, `update public.meaning_vectors_fill set paused = true`); err != nil {
+			return fmt.Errorf("pause the build of the per-project vector graphs: %w", err)
+		}
+	}
+	r.subject.Model = model
 	r.subject.QueryVectorRow = fmt.Sprintf("%s %s", kinds[0], ids[0])
 	return nil
 }
@@ -179,6 +188,21 @@ func (r *seedRun) rebuildWindowAges(ctx context.Context) error {
 		}
 		lastKind, lastID = *nextKind, *nextID
 	}
+}
+
+func (r *seedRun) everyWaitingRow(ctx context.Context) (kinds, ids []string, err error) {
+	rows, err := r.database.Pool.Query(ctx, `select kind, id from embedding_queue order by kind, id`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the rows of embedding_queue: %w", err)
+	}
+	var kind, id string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+		kinds, ids = append(kinds, kind), append(ids, id)
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("read the rows of embedding_queue: %w", err)
+	}
+	return kinds, ids, nil
 }
 
 type hnswIndex struct{ name, create string }
@@ -263,10 +287,10 @@ var windowedKinds = []struct {
 		},
 	},
 	{
-		refs.ItemMessage.WindowKind(),
+		refs.ItemComment.WindowKind(),
 		func(plan *seedPlan) int { return len(plan.messages) },
 		func(plan *seedPlan, index int) string {
-			return refs.ItemMessage.WindowOwnerKey(plan.messages[index].ID)
+			return refs.ItemComment.WindowOwnerKey(plan.messages[index].ID)
 		},
 	},
 }

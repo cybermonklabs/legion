@@ -5,10 +5,11 @@ import {
   createAsk,
   createComment,
   createIssueArtifact,
+  createMessage,
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, inboxRow, openFootConversation, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import {
   expectReadsReferences,
@@ -60,7 +61,11 @@ test("ask-thread-reply: a reply under an ask draws every form of a stored refere
 
   await page.goto("/");
   const card = await askCard(page, ask.id);
-  const reply = card.getByTestId(`thread-${ask.id}`).locator("li[data-reply]");
+  await openFootConversation(card);
+  const reply = card
+    .locator("[data-held-foot]")
+    .getByTestId(`thread-${ask.id}`)
+    .locator("[data-foot-replies] li[data-reply]");
   await expect(reply).toHaveCount(1);
   await expectReadsReferences(reply, world, "link");
 });
@@ -121,4 +126,39 @@ test("inbox-thread-title: a thread row's title draws every form of a stored refe
     await expect(title).toHaveCount(1);
     await expectReadsReferences(title, world, "inert", forms);
   }
+});
+
+// SLOW(>=2s): the reading world and a stored message thread opened in the real Inbox
+test("inbox-thread-title: the Inbox localizes a session's subject and message body", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  const agent = await createMessage(
+    world.host.key,
+    { body: "The agent opens at 2026-03-08T06:30:00Z." },
+    readingAgent
+  );
+  const human = await createMessage(world.host.key, {
+    body: "The human opens at 2026-03-08T06:30:00Z.",
+    in_reply_to: agent.id,
+  });
+  const reply = await createMessage(
+    world.host.key,
+    { body: "The agent closes at 2026-03-08T06:30:00Z.", in_reply_to: human.id },
+    readingAgent
+  );
+
+  await page.goto("/");
+  const row = inboxRow(page, replyRowId(agent.id));
+  const stamp = 'time[datetime="2026-03-08T06:30:00Z"]';
+  await expect(row.locator("a[data-inbox-owner]").locator(stamp)).toBeVisible();
+  await selectRow(page, replyRowId(agent.id));
+  const pane = inboxPane(page);
+  const card = pane.locator(`article[data-inbox-thread-card="${agent.id}"]`);
+  const first = card.locator(`[data-inbox-thread-turn="${agent.id}"]`);
+  await expect(first.locator(stamp)).toBeVisible();
+  await expect(pane.locator(`[data-inbox-thread-turn="${reply.id}"]`).locator(stamp)).toBeVisible();
+  const humanTurn = pane.locator(`[data-inbox-thread-turn="${human.id}"]`);
+  await expect(humanTurn).toContainText("2026-03-08T06:30:00Z");
+  await expect(humanTurn.locator(stamp)).toHaveCount(0);
 });

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -86,14 +88,14 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	return rows
 }
 
-func repositoriesSeen(t *testing.T, eventStore *telemetrytest.Store, login telemetry.Login, table string) string {
+func repositoriesSeen(t *testing.T, eventStore *telemetrytest.Store, login eventstoreaccess.Login, table string) string {
 	t.Helper()
 	return eventStore.Query(t, login, "SELECT arraySort(groupUniqArray(repository)) FROM events."+table)
 }
 
 func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, lane, repositories string) (fresh, held int) {
 	t.Helper()
-	number := func(login telemetry.Login, query string) int {
+	number := func(login eventstoreaccess.Login, query string) int {
 		answer := eventStore.Query(t, login, query)
 		n, err := strconv.Atoi(answer)
 		if err != nil {
@@ -111,7 +113,9 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 }
 
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
@@ -155,7 +159,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 		if stored := repositoriesSeen(t, eventStore, telemetrytest.Admin, lane.table); stored != all {
 			t.Fatalf("events.%s holds rows of %s, want a row of each of %s, so a view's want of a row is its filter's doing", lane.table, stored, all)
 		}
-		if _, err := eventStore.Client(telemetrytest.Reader).Query(ctx, "SELECT count() FROM events."+lane.table); !telemetry.IsCode(err, accessDeniedCode) {
+		if _, err := eventStore.Client(telemetrytest.Reader).Query(ctx, "SELECT count() FROM events."+lane.table); !eventstoreaccess.IsCode(err, accessDeniedCode) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", lane.table, err)
 		}
 	}
@@ -198,7 +202,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	worker := func() *telemetry.Snapshot {
 		t.Helper()
 		cfg := telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}
-		if !telemetry.Run(ctx, cfg, telemetry.Unlocked, clock.Real(), time.Hour) {
+		if !telemetry.Run(ctx, cfg, telemetrytest.Unlocked, clock.Real(), time.Hour) {
 			t.Fatal("a worker's boot did not end its migrations")
 		}
 		return telemetry.NewSnapshot(cfg)
@@ -269,7 +273,9 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 
 func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	eventStore := telemetrytest.Start(t, options)
 	ctx := t.Context()
 	database := openEventStorePostgres(t)
 	databaseURL := database.Pool.Config().ConnString()
@@ -303,7 +309,7 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 	}
 	name := func(project, repository string) {
 		t.Helper()
-		if _, err := process.tryCall(http.MethodPut, "/api/v1/projects/"+project+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repository), http.StatusOK); err != nil {
+		if _, err := process.tryCall(http.MethodPatch, "/api/v2/projects/"+project, fmt.Sprintf(`{"default_repository":%q}`, repository), http.StatusOK); err != nil {
 			t.Fatalf("name %s %s's default repository: %v", repository, project, err)
 		}
 	}
@@ -317,7 +323,7 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 		t.Fatalf("insert the GitHub and CI rows: %v", err)
 	}
 	named := "'" + added + "', '" + public + "'"
-	seen := func(login telemetry.Login, view string) string {
+	seen := func(login eventstoreaccess.Login, view string) string {
 		t.Helper()
 		return repositoriesSeen(t, eventStore, login, view+" WHERE repository IN ("+named+")")
 	}
@@ -408,6 +414,7 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
+	options.Logger = envoybustest.Logger(t)
 	eventStore := telemetrytest.Start(t, options)
 	ctx, database := t.Context(), openEventStorePostgres(t)
 	private := uniqueProjectKey(t, "PV")

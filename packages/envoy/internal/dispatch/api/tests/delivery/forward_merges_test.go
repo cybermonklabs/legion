@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -251,7 +252,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			mintedToken: mintedToken,
 		})
 		var workerCalls atomic.Int32
-		transport := apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			attempt := workerCalls.Add(1)
 			var req conflicts.ForwardMergeRequest
 			if r.Body != nil {

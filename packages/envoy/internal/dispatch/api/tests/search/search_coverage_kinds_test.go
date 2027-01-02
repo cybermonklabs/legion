@@ -15,37 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func requireIndexed(t *testing.T, what string, found bool) {
-	t.Helper()
-	if !found {
-		t.Fatalf("%s was missing once its write and the block-index tick had returned, which index it", what)
-	}
-}
-
-func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
-	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-
-	corpus := seedSearchCorpus(t, handler)
-	testserver.WindowOwedOwners(t, deps)
-
-	for _, item := range []struct{ query, kind, id string }{
-		{"astrolabe", "document", corpus.primaryArtifactID},
-		{"sextant", "comment", corpus.commentID},
-		{"quadrant", "ask", corpus.askID},
-		{"compass", "message", corpus.messageID},
-		{"instruments", "issue", corpus.issueKey},
-	} {
-		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query,
-			apitest.SearchResultOf(apitest.SearchResponse(t, handler, "q="+item.query), item.kind, item.id) != nil)
-	}
-}
-
 func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
-	seedSearchCorpus(t, handler)
+	seedCoverageCorpus(t, handler, database)
 	testserver.WindowOwedOwners(t, deps)
 
 	ctx := context.Background()
@@ -171,7 +145,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	embedder := &apitest.FakeEmbedder{}
 	documentClock := clocktest.New(time.Now())
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, DocumentClock: documentClock})
-	corpus := seedSearchCorpus(t, handler)
+	corpus := seedCoverageCorpus(t, handler, database)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, embedder)
 
@@ -210,27 +184,5 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	}
 	if after.Kinds != before.Kinds {
 		t.Errorf("kinds = %+v, want the %+v they were", after.Kinds, before.Kinds)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestSearchCoverageNamesNoKindTwice(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-
-	report := apitest.SearchCoverageResponse(t, handler)
-	covered := coverageKinds(report)
-	seen := map[string]bool{}
-	for _, row := range report.NotIndexed {
-		if _, both := covered[row.Kind]; both {
-			t.Errorf("%q is both a covered kind and a kind the route says it does not index", row.Kind)
-		}
-		if seen[row.Kind] {
-			t.Errorf("not_indexed names %q twice: %+v", row.Kind, report.NotIndexed)
-		}
-		seen[row.Kind] = true
-	}
-	if len(seen) != len(notIndexedKindTables) {
-		t.Errorf("not_indexed named %d kinds, want the %d the route does not cover", len(seen), len(notIndexedKindTables))
 	}
 }

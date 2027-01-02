@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { type Actor, INBOX_THREAD_KINDS, type InboxRow } from "@legion/contracts";
 import { SQL } from "bun";
 
 import {
@@ -12,7 +12,6 @@ import {
   type Result,
   routeUrl,
 } from "../../../dispatch/web/src/api/paths";
-import type { Actor, InboxRow } from "../../../dispatch/web/src/api/types";
 import { sessionIssueKeys } from "../../../dispatch/web/src/features/agents/agent-search";
 import { tallyBySession } from "../../../dispatch/web/src/features/agents/ask-tally";
 import { waitingOnYou } from "../../../dispatch/web/src/features/inbox/BlockedOnYou";
@@ -204,7 +203,7 @@ async function fileIssue(project: string, title: string, assignee?: Person): Pro
   const issue = await seed(`file "${title}" in ${project}`, () =>
     call(
       "post",
-      "/api/v1/issues",
+      "/api/v2/issues",
       {
         params: {},
         body: { project, title, ...(assignee === undefined ? {} : { assignee: assignee.login }) },
@@ -268,7 +267,7 @@ await seed("a session hands an ask's turn to itself", () =>
 await seed(`close ${issues.closed}`, () =>
   call(
     "patch",
-    "/api/v1/issues/{key}",
+    "/api/v2/issues/{key}",
     { params: { key: issues.closed }, body: { status: "done" } },
     P
   )
@@ -494,7 +493,7 @@ async function readsOf(person: Person) {
       person,
       routeUrl("/api/v1/me/replies", {}, { kind: threadKinds, limit: 1 })
     ),
-    waitingCount: await read(person, routeUrl("/api/v1/me/asks/waiting-count", {})),
+    waitingCount: await read(person, routeUrl("/api/v2/me/asks/waiting-count", {})),
   };
 }
 
@@ -535,7 +534,7 @@ function bodyOf<T>(answer: Read, step: string, what: string): T {
 }
 
 type InboxAnswer = Result<"/api/v1/inbox", "get">;
-type CountAnswer = Result<"/api/v1/me/asks/waiting-count", "get">;
+type CountAnswer = Result<"/api/v2/me/asks/waiting-count", "get">;
 type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
 type RepliesAnswer = Result<"/api/v1/me/replies", "get">;
 

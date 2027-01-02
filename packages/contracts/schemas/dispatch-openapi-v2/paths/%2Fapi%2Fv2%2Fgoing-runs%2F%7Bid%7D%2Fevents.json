@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Stream the caller's run frames after Last-Event-ID. The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves.",
+    "description": "Stream the caller's run frames after Last-Event-ID. The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves or may no longer read the run (GET /api/v2/going-runs/{id}).",
     "operationId": "getApiV2GoingRunsByIdEvents",
     "parameters": [
       {
@@ -111,6 +111,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,

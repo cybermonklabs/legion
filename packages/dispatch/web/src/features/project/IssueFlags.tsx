@@ -1,31 +1,33 @@
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import { Chip } from "../../components/Chip";
-import type { ControlSize } from "../../components/control-names";
+import type { FieldMenuChoice, PickOneField } from "../../components/field-menu";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { useIssueFilters } from "./issue-filters";
 
-export function IssueFlagChips({ size = "comfortable" }: { size?: ControlSize }): ReactNode {
-  const filters = useIssueFilters();
-  return (
-    <>
-      <Chip
-        onClick={() => filters.setNeedsYou(!filters.needsYou)}
-        selected={filters.needsYou}
-        size={size}
-      >
-        Needs you
-      </Chip>
-      <Chip
-        onClick={() => filters.setUnread(!filters.unread)}
-        selected={filters.unread}
-        size={size}
-      >
-        Unread
-      </Chip>
-    </>
-  );
+const ANY = "any";
+
+const ONLY = "only";
+
+const FLAG_CHOICES: readonly FieldMenuChoice[] = [
+  { label: "Any", value: ANY },
+  { label: "Only", value: ONLY },
+];
+
+export function flagField(
+  id: string,
+  label: string,
+  on: boolean,
+  set: (next: boolean) => void
+): PickOneField {
+  return {
+    id,
+    kind: "one",
+    label,
+    name: `Filter by ${label.toLowerCase()}`,
+    onChange: (value) => set(value === ONLY),
+    options: FLAG_CHOICES,
+    value: on ? ONLY : ANY,
+  };
 }
 
 export function UnclaimedUnchecked({

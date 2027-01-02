@@ -8,12 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
 			"as an issue's spec (checked as the title, a "+
 			"newline and the text; either alone is enough), writing no issue, ask, suggestion or related_checks "+
@@ -32,16 +34,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 "+
 			"answered question asks of other projects the caller may read, each with its state, a link to the ask and its project, "+
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
-			"a project that does not exist, and for a private project the caller may not read, with one body for both. It answers for the forms of /api/v1/projects/{key}/related, so the Link of "+
-			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",
-			contracts.IssueTitleMax, relatedExcludeLimit, core.SearchOwnWindowBudgetDescription()),
-		Handler:  (&Server{Server: s}).postRelatedSearchV2,
-		Resource: "related-searches", Kind: core.KindComputationForAPI,
+			"a project that does not exist, and for a private project the caller may not read, with one body for both.",
+			contracts.IssueTitleMax, relatedExcludeLimit, SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead)),
+		Handler:    (&Server{Server: s}).postRelatedSearchV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		Resource:   "related-searches", Kind: routing.KindComputation, DelegationRead: true,
 		Query: relatedSearchV2Query{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.RelatedRequest{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: RelatedRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal, excludeIssueInvalidRefusal},
-		RefusalForm: core.RefusalProblem,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal, excludeIssueInvalidRefusal},
 	}
 })

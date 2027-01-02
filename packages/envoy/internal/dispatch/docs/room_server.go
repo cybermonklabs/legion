@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 	"golang.org/x/sync/semaphore"
@@ -20,7 +21,7 @@ type roomServer struct {
 	*websocket.Server
 	closeGateSeams
 	beforeClose func(room string)
-	afterClose  func(room string)
+	afterUse    func(room string)
 	gatesMu     sync.Mutex
 	gates       map[string]*closeGate
 }
@@ -46,8 +47,22 @@ func newRoomServer(server *websocket.Server) *roomServer {
 	return &roomServer{Server: server, gates: make(map[string]*closeGate)}
 }
 
-func (r *roomServer) CloseRoom(room string, force bool) error {
-	return r.closeRoom(context.Background(), room, force)
+// Apply, like Inject, keeps the room open until it returns. A close for the limit that meets it
+// gives way, so the limit is checked again then.
+func (r *roomServer) Apply(ctx context.Context, room string, fn func(doc *crdt.Doc, transact func(func(*crdt.Transaction)))) error {
+	defer r.used(room)
+	return r.Server.Apply(ctx, room, fn)
+}
+
+func (r *roomServer) Inject(ctx context.Context, in cluster.Inbound) error {
+	defer r.used(in.Room)
+	return r.Server.Inject(ctx, in)
+}
+
+func (r *roomServer) used(room string) {
+	if r.afterUse != nil {
+		r.afterUse(room)
+	}
 }
 
 func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) error {
@@ -97,11 +112,7 @@ func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	if r.beforeClose != nil {
 		r.beforeClose(room)
 	}
-	err := attempt()
-	if err == nil && r.afterClose != nil {
-		r.afterClose(room)
-	}
-	return err
+	return r.closeGateSeams.afterClose(room, attempt())
 }
 
 func (r *roomServer) closeInstance(ctx context.Context, room string, doc *crdt.Doc) (bool, error) {
@@ -125,11 +136,15 @@ func (r *roomServer) closeWithin(room string, doc *crdt.Doc) (bool, error) {
 	return err == nil, err
 }
 
-func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
+func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, tryGate bool, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	if err := gate.acquire(ctx); err != nil {
-		return false, err
+	if !tryGate {
+		if err := gate.acquire(ctx); err != nil {
+			return false, err
+		}
+	} else if !gate.TryAcquire(wholeCloseGate) {
+		return false, nil
 	}
 	defer gate.Release(wholeCloseGate)
 	if r.GetDoc(room) != doc || !unadopted() {

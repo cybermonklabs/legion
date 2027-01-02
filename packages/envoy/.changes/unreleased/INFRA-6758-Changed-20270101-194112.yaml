@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  An answered question's card in the Inbox, the Threads pane, the drawer and Done keeps the question
+  where it was before the answer and leads with one band that says who answered and what, such as
+  "You approved" beside the documents' versions, "You chose" with the chosen option as it was
+  written, its link or picture included, or "You chose 2 of 4" with the chosen options in a list.
+  The chosen option's instruction, the note, the time and Change answer stand in the band. Under the
+  band, "Not chosen" heads the other options with their instructions, so each option shows once.
+  While the card shows the answer, its head no longer says Approved, Changes requested or Answered.
+  The card leaves 32 px above Referenced by. Done now says "An approval request's answer can't be
+  changed" under an approval and under a request for changes alike.
+time: 2027-01-01T19:41:12Z
+custom:
+  Issue: INFRA-6758

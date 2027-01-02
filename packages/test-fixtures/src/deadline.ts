@@ -15,7 +15,7 @@ function uptimeMs(): number | undefined {
   }
 }
 
-function wallNow(): number {
+export function wallNow(): number {
   if (!jest.isFakeTimers()) return performance.timeOrigin + performance.now();
   realm ??= runInNewContext("() => Date.now()") as () => number;
   return realm();
@@ -120,16 +120,6 @@ export function restartRowGuard(ms: number): void {
   useRowGuard(ms);
 }
 
-interface Alarm {
-  readonly cell: Int32Array;
-  readonly at: number;
-  readonly source: string;
-  passed: boolean;
-  next: Alarm | undefined;
-  readonly reached: Promise<void>;
-  readonly reach: () => void;
-}
-
 type WaitAsyncResult =
   | { readonly async: false; readonly value: string }
   | { readonly async: true; readonly value: Promise<string> };
@@ -143,49 +133,66 @@ const atomics = Atomics as unknown as {
   ) => WaitAsyncResult;
 };
 
-function alarmAt(at: number, source: string): Alarm {
-  const cell = new Int32Array(new SharedArrayBuffer(4));
-  const reached = Promise.withResolvers<void>();
-  const alarm: Alarm = {
-    cell,
-    at,
-    source,
-    passed: false,
-    next: undefined,
-    reached: reached.promise,
-    reach: () => {
-      alarm.passed = true;
-      reached.resolve();
-    },
-  };
-  const waited = atomics.waitAsync(cell, 0, 0, Math.max(0, at - monotonicNow()));
-  if (!waited.async) {
-    if (waited.value === "timed-out") alarm.reach();
-    return alarm;
+class Alarm {
+  private readonly cell = new Int32Array(new SharedArrayBuffer(4));
+  private readonly done = Promise.withResolvers<void>();
+  private expired = false;
+  readonly reached = this.done.promise;
+
+  constructor(
+    private at: number,
+    private reason: string
+  ) {
+    this.wait();
   }
-  void waited.value.then((outcome) => {
-    if (outcome === "timed-out") alarm.reach();
-  });
-  return alarm;
+
+  get passed(): boolean {
+    return this.expired;
+  }
+
+  get source(): string {
+    return this.reason;
+  }
+
+  move(at: number, source: string): void {
+    this.at = at;
+    this.reason = source;
+    this.wait();
+  }
+
+  stop(): void {
+    const pending = Atomics.notify(this.cell, 0) > 0;
+    if (!pending || monotonicNow() >= this.at) this.reach();
+  }
+
+  private reach(): void {
+    this.expired = true;
+    this.done.resolve();
+  }
+
+  private wait(): void {
+    const waited = atomics.waitAsync(this.cell, 0, 0, Math.max(0, this.at - monotonicNow()));
+    if (!waited.async) {
+      if (waited.value === "timed-out") this.reach();
+      return;
+    }
+    void waited.value.then((outcome) => {
+      if (outcome === "timed-out") this.reach();
+    });
+  }
 }
 
 let markAlarm: Alarm | undefined;
 
 function rearm({ at, source }: Deadline, carry: boolean): void {
-  const replaced = markAlarm;
-  markAlarm = Number.isFinite(at) ? alarmAt(at, source) : undefined;
-  if (replaced === undefined) return;
-  Atomics.notify(replaced.cell, 0);
-  if (replaced.passed || monotonicNow() >= replaced.at) {
-    replaced.reach();
-  } else if (carry && markAlarm !== undefined) {
-    replaced.next = markAlarm;
-    void markAlarm.reached.then(replaced.reach);
+  if (markAlarm !== undefined) {
+    markAlarm.stop();
+    if (!markAlarm.passed && carry && Number.isFinite(at)) {
+      markAlarm.move(at, source);
+      return;
+    }
   }
-}
-
-function newest(alarm: Alarm): Alarm {
-  return alarm.next === undefined ? alarm : newest(alarm.next);
+  markAlarm = Number.isFinite(at) ? new Alarm(at, source) : undefined;
 }
 
 export function markRow(): void {
@@ -207,12 +214,12 @@ export function realTimeDeadline(caller: string): {
   const { at, source } = rowDeadline(newestMark ?? now, caller);
   const never = new Promise<void>(() => undefined);
   if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
-  const alarm = newestMark === undefined ? alarmAt(at, source) : markAlarm;
+  const alarm = newestMark === undefined ? new Alarm(at, source) : markAlarm;
   return {
     passed: () => alarm?.passed === true,
     reached: alarm?.reached ?? never,
     get source() {
-      return alarm === undefined ? source : newest(alarm).source;
+      return alarm?.source ?? source;
     },
   };
 }
@@ -238,18 +245,9 @@ export function useBazelDeadline(caller: string, marginMs = 0): void {
   process.env["LEGION_PROOF_DEADLINE_MS"] = String(end - marginMs);
 }
 
-export interface BudgetLeft {
-  readonly leftMs: number;
-  readonly source: string;
-}
-
-export function bazelBudgetLeft(start: number, caller: string): BudgetLeft | undefined {
+export function bazelBudgetLeftMs(start: number, caller: string): number | undefined {
   const end = bazelDeadlineEndMs(caller);
-  if (end === undefined) return undefined;
-  return {
-    leftMs: end - (start + monotonicNow() - performance.now()),
-    source: "the target's budget (LEGION_DEADLINE_END)",
-  };
+  return end === undefined ? undefined : end - (start + monotonicNow() - performance.now());
 }
 
 function rowDeadline(start: number, caller: string): Deadline {

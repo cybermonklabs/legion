@@ -1,16 +1,21 @@
 import { type CorpusWrites, guardCorpus } from "./corpus-guard";
 import { resetDatabase } from "./reset";
-import type { SeededReadMarks } from "./review-routes";
+import type { SeededReadMarks } from "./review-kit";
 import { expect, type Page, test } from "./test";
 
-export function seedOncePerBlock<T>(seed: () => Promise<T>): () => T {
-  test.describe.configure({ mode: "default" });
+/** Each row of the block it is called in finds the database as the row before it left it. */
+export function keepDatabase(): void {
   test.use({
     // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
     freshDatabase: async ({}, use) => {
       await use(undefined);
     },
   });
+}
+
+export function seedOncePerBlock<T>(seed: () => Promise<T>): () => T {
+  test.describe.configure({ mode: "default" });
+  keepDatabase();
   let seeded: { readonly value: T } | undefined;
   test.beforeAll(async () => {
     await resetDatabase();

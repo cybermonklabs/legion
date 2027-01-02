@@ -1,11 +1,13 @@
 package telemetry_test
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -108,11 +110,15 @@ func throws(parameters string, conditions ...string) (reads []derivedViewRead) {
 	return reads
 }
 
+var ruleHolders = map[string]string{"first_starts_public": "first_starts_public_of_snapshot",
+	"issue_blocked_by_edges_public": "issue_blocked_by_edges_public_of_snapshot"}
+
 func checkDerivedPublicViews(t *testing.T, store *telemetrytest.Store, views []derivedView) {
 	t.Helper()
 	for _, view := range views {
+		public := view.name + "_public"
 		comparePublicRows(t, store, view.name, view.shown, view.columns, view.rule)
-		checkReadsOfPublicRowsAlone(t, store, view.name+"_public", view.reads, view.name+"_public", view.open)
+		checkReadsOfPublicRowsAlone(t, store, public, view.reads, cmp.Or(ruleHolders[public], public), view.open)
 	}
 }
 
@@ -130,13 +136,13 @@ func checkReadsOfPublicRowsAlone(t *testing.T, store *telemetrytest.Store, publi
 				if settings == "" {
 					login = telemetrytest.Reader
 				}
-				if _, err := store.Client(login).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
+				if _, err := store.Client(login).Query(ctx, query); eventstoreaccess.IsCode(err, throwIfNonZero) {
 					failed = append(failed, query)
 					if firstOnly {
 						return failed
 					}
 				} else if err != nil {
-					if _, refused := store.Client(login).Query(ctx, shown+settings); refused == nil || settings == "" {
+					if _, refused := store.Client(login).Query(ctx, shown+settings); refused == nil || !strings.Contains(settings, "enable_analyzer = 0") {
 						t.Fatalf("%s: %v", query, err)
 					}
 				}
@@ -158,8 +164,8 @@ const derivedViewNoLimit = "\nLIMIT 18446744073709551615"
 
 // Migration 20261229030000_public_views_derived gives each view here and in the next test a form that
 // answers a read from its public rows alone. Each condition fails on rows that the view leaves out and on
-// no other. The reads run as Reader, and as ReaderPlans with planner settings; the old planner refuses some of
-// the views. Control: the view made again in its form before the migration fails at least one of the reads.
+// no other. The reads run as Reader, and as ReaderPlans with planner settings; only the old planner may refuse a
+// view, as it refuses the views that read a parameterized view. Control: the view made again in its form before the migration fails at least one of the reads.
 func TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone(t *testing.T) {
 	const (
 		issue  = "(project = '%s', issue_key = '%s')"

@@ -42,6 +42,8 @@ type Said struct {
 	// Root is the topmost issue over the ask's that the viewer reaches through issues that they read,
 	// which is the ask's own where they reach none. It is "" for an ask of no issue.
 	Root string
+	// Labels is what the issue of the ask, or of the ask's document, carries now; nil where it has none.
+	Labels []string
 }
 
 // SaidReply is a reply in the thread of an ask.
@@ -61,7 +63,8 @@ func saidItem(topIssue func(issue string) string) string {
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
 			       a.project_key, ` + topIssue("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
-			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end,
+			       labeled.labels`
 }
 
 // SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
@@ -69,11 +72,11 @@ func saidItem(topIssue func(issue string) string) string {
 // that it holds now. One that is gone, or that is another person's, then has none.
 func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
+	seen := ""
+	topIssue, under := refs.IssueWalks(viewer, "$5")
 	if !access.SeesEveryRow(viewer) {
 		args = append(args, access.VisibilityArgument(viewer))
 		seen = " and " + access.ProjectClause("mine.project_key", "$5")
-		under, topIssue = refs.IssuesUnderSeen("$5"), refs.TopIssueSeen("$5")
 	}
 	mine := `
 			from person_answers mine
@@ -82,7 +85,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
 	}, under)
 	matched := ""
-	if filters.NamesRoot() {
+	if filters.ByIssue() {
 		matched = `matched as materialized (
 			select mine.at, mine.event_id, mine.reply_id` + mine + `
 		), `
@@ -112,6 +115,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt,
 		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle,
 		rows.DocumentProject, rows.DocumentSlug, rows.DocumentName, rows.DocumentIssue)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
+			left join issues labeled on labeled.key = coalesce(a.issue_key, a.document_issue)
 			limit $2
 		) item on true
 		order by item.at desc, item.event_id desc nulls last, item.reply_id desc nulls last
@@ -140,7 +144,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		if err := found.Scan(
 			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
 			&said.Ref, &said.Question, &said.AskKind, &askState, &askAnswer, &nodeAnswer, &said.EditedAt,
-			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
+			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope, &said.Labels,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
 		}

@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/known-sessions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/known-sessions", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds any record of, so a page links a dispatch://agent/<session "+
@@ -20,19 +21,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in the order asked, each once, and no row for an id with no record. A record is the registry "+
 			"copy GET /api/v2/agents lists (whatever its age), an event the session wrote, a message targeted at it, "+
 			"a message or comment delivery to it, a file or image of its conversation, or an ask it follows; title "+
-			"is the registry copy's, null where that copy lists the session with none or does not list it. One "+
-			"statement answers the whole batch. limit 1 to %d (default %d, so one page holds the whole batch) and "+
+			"is the registry copy's, null where that copy lists the session with none or does not list it. "+
+			"limit 1 to %d (default %d, so one page holds the whole batch) and "+
 			"offset; {items, total, limit, offset}, total the sessions found. No id, more than %d, a value that is "+
 			"no session id, or one longer than %d bytes, the longest session id a reference in text names, is 400 "+
-			"INVALID_QUERY naming the parameter. Every authenticated caller reads it: a session's record belongs "+
-			"to no project.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
+			"INVALID_QUERY naming the parameter. Every authenticated caller reads it. A session the caller may not "+
+			"see gets no row, as one with no record.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
 		Handler:  (&Server{Server: s}).listKnownSessionsV2,
-		Resource: "known-sessions", Kind: core.KindCollectionForAPI,
-		Query:       knownSessionsV2Query{},
-		List:        core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.KnownSession]{}},
-		Refusals:    core.ListRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
-		RefusalForm: core.RefusalProblem,
+		Resource: "known-sessions", Kind: routing.KindCollection,
+		Query:    knownSessionsV2Query{},
+		List:     routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[KnownSession]{}},
+		Refusals: core.ListRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
 	}
 })

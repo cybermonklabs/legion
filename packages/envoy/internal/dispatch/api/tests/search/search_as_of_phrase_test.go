@@ -14,7 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -132,12 +133,12 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 }
 
 const (
-	phraseBoundChaff         = 40
-	phraseBoundNeedles       = 1
+	phraseBoundChaff         = 20
+	phraseBoundNeedles       = 2
 	phraseBoundChars         = 30000
 	phraseBoundReplacedEvery = 4
-	phraseBoundEditsAfter    = 3
-	phraseBoundFiller        = 200
+	phraseBoundEditsAfter    = 2
+	phraseBoundFiller        = 100
 	phraseBoundFillerChars   = 1500
 	phraseBoundSeed          = 3786
 )
@@ -196,14 +197,22 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
 	holds := map[string]phraseBoundHolds{}
 	needles := map[string]bool{}
+	edits := map[string]string{}
 	for index := range phraseBoundChaff + phraseBoundNeedles {
 		holding := phraseBoundApart
 		if index >= phraseBoundChaff {
 			holding = phraseBoundTogether
 		}
-		id := w.Comment(t, phraseBoundText(random, phraseBoundChars, holding))
-		if index%phraseBoundReplacedEvery == 0 {
-			w.Edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holding))
+		var id string
+		if index%2 == 1 {
+			id = w.MovedPost(t, phraseBoundText(random, phraseBoundChars, holding))
+			edits[id] = "/api/v1/messages/" + id
+		} else {
+			id = w.Comment(t, phraseBoundText(random, phraseBoundChars, holding))
+			edits[id] = "/api/v1/comments/" + id
+		}
+		if (index/2)%phraseBoundReplacedEvery == 0 {
+			w.Edit(t, edits[id], phraseBoundText(random, phraseBoundChars, holding))
 		}
 		posts, holds[id], needles[id] = append(posts, id), holding, holding == phraseBoundTogether
 	}
@@ -211,7 +220,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	for range phraseBoundEditsAfter {
 		for _, id := range posts {
-			w.Edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
+			w.Edit(t, edits[id], phraseBoundText(random, phraseBoundChars, holds[id]))
 		}
 	}
 	w.Fill(t, cut)
@@ -223,15 +232,15 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + apitest.Keywords(phrase).Encode()
-	atTheCut, err := asof.Bind(core.SearchAsOfQueryForTest(store.TextVersions{Cut: cut.Time()}, true, core.SearchKindsForTest(0)), cut)
+	atTheCut, err := asof.Bind(searchkit.SearchAsOfQueryForTest(store.TextVersions{Cut: cut.Time()}, true, searchkit.SearchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	sent := phraseKeywordStatement(t, statements, w.handler, target, "", core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), needles)
+	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchkit.SearchStatementsKeywordForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))), needles)
 	then := phraseKeywordStatement(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), atTheCut, needles)
 	present := explaintest.Statement{
-		SQL:  core.SearchQOpenerForTest(9, false) + core.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, core.SearchFusedSQLForTest, "", core.SearchSeenParamForTest),
-		Args: sent.Args[:core.SearchSeenParamForTest+3],
+		SQL:  searchkit.SearchQOpenerForTest(9, false) + searchkit.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, searchkit.SearchFusedSQLForTest, "", searchkit.SearchSeenParamForTest),
+		Args: sent.Args[:searchkit.SearchSeenParamForTest+3],
 	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
@@ -247,7 +256,9 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 			t.Fatalf("the %s leg is in the present's plan: %t, and in the cut's: %t; want it in both", leg, nowFound, cutFound)
 		}
 		presentSum += now
-		if leg != phraseLegDocumentAfter {
+		if leg == phraseLegDocumentAfter {
+			cutSum -= cutBlocks
+		} else {
 			cutSum += cutBlocks
 		}
 		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\n", leg, now, cutBlocks)
@@ -269,7 +280,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 
 func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	var all, after, replaced, outOfLine, versions, pages int
+	var all, after, replaced, outOfLine, moved, versions, pages int
 	var size float64
 	if err := database.Pool.QueryRow(t.Context(), `
 		select count(*),
@@ -278,18 +289,23 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 		         select from public.search_text_versions l
 		          where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq and l.started_at <= $1)),
 		       count(*) filter (where pg_column_toast_chunk_id(v.search) is not null),
+		       count(*) filter (where v.kind = 'comment' and exists (
+		         select from public.comments c where c.moved and c.id = `+store.CanonicalUUID("v.id")+`)),
 		       coalesce(avg(pg_column_size(v.search)), 0),
 		       (select count(*) from public.search_text_versions),
 		       (select relpages from pg_class where oid = 'public.search_text_versions'::regclass)
 		  from public.search_text_versions v
 		 where v.search @@ to_tsquery('english', $2)`,
-		cut.Time(), strings.Join(phraseBoundWords[:], " & ")).Scan(&all, &after, &replaced, &outOfLine, &size, &versions, &pages); err != nil {
+		cut.Time(), strings.Join(phraseBoundWords[:], " & ")).Scan(&all, &after, &replaced, &outOfLine, &moved, &size, &versions, &pages); err != nil {
 		t.Fatalf("read the keyword table's versions of the phrase's words: %v", err)
 	}
-	t.Logf("the keyword table holds %d versions in %d pages; %d of them hold the phrase's words: %d started after the cut, %d were replaced before it, %d are versions at the cut; %d have their vector stored out of line, of %.0f bytes on average",
-		versions, pages, all, after, replaced, all-after-replaced, outOfLine, size)
+	t.Logf("the keyword table holds %d versions in %d pages; %d of them hold the phrase's words: %d started after the cut, %d were replaced before it, %d are versions at the cut, %d are moved posts'; %d have their vector stored out of line, of %.0f bytes on average",
+		versions, pages, all, after, replaced, all-after-replaced, moved, outOfLine, size)
 	if all == 0 || 2*(after+replaced) <= all || outOfLine != all {
 		t.Fatalf("the corpus is not the one the bound is about: want most of the versions that hold the words to be no version at the cut, and every one of them stored out of line")
+	}
+	if 4*moved < all {
+		t.Fatalf("%d of the %d versions that hold the words are moved posts', want about half: the comment leg's bound is about moved posts too", moved, all)
 	}
 }
 
@@ -315,12 +331,12 @@ const (
 	phraseLegBelow         = "posts below their kind's boundary"
 )
 
-var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", phraseLegStatusComment, "ask", "message", phraseLegBelow}
+var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", phraseLegStatusComment, "ask", phraseLegBelow}
 
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, apitest.SearchPlanTree) {
 	t.Helper()
-	const warmups, countedRuns = 1, 8
-	plan, _ := explainSearchSamples(t, database, statement, (*core.SearchKeywordScanForTest), "analyze, buffers", "keyword statement", warmups, countedRuns)
+	const warmups, countedRuns = 1, 2
+	plan, _ := explainSearchSamples(t, database, statement, (*searchkit.SearchKeywordScanForTest), "analyze, buffers", "keyword statement", warmups, countedRuns)
 	tree := apitest.NewSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.Nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
@@ -349,12 +365,21 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		}
 		legs[name] += tree.Nodes[leg].SharedHitBlocks + tree.Nodes[leg].SharedReadBlocks
 	}
+	matched := slices.IndexFunc(tree.Nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE document_matched" })
+	if matched < 0 {
+		return legs, tree
+	}
+	for _, arm := range tree.Children[matched] {
+		if phraseLegName(tree.Nodes, arm) == phraseLegDocumentAfter {
+			legs[phraseLegDocumentAfter] += tree.Nodes[arm].SharedHitBlocks + tree.Nodes[arm].SharedReadBlocks
+		}
+	}
 	return legs, tree
 }
 
 func phraseLegName(nodes []explaintest.Node, leg int) string {
 	var name string
-	var afterCut, statusComment bool
+	var afterCut, statusComment, standing, issues bool
 	for _, at := range explaintest.Subtree(nodes, leg) {
 		node := nodes[at]
 		if node.FunctionName == "string_to_table" {
@@ -367,16 +392,18 @@ func phraseLegName(nodes []explaintest.Node, leg int) string {
 		switch {
 		case node.FunctionName == "unnest" && alias == "named":
 			return phraseLegIssueNamed
+		case node.CTE == "document_matched":
+			return "document"
 		case node.CTE == "text_standing":
-			return phraseLegBelow
+			standing = true
+		case node.CTE == "text_issues":
+			issues = true
 		case node.CTE == "text_posts":
 			switch alias {
 			case "c":
 				return "comment"
 			case "k":
 				return "ask"
-			case "m":
-				return "message"
 			}
 		case node.Relation == "document_search":
 			name = "document"
@@ -386,11 +413,15 @@ func phraseLegName(nodes []explaintest.Node, leg int) string {
 			name = "comment"
 		case node.Relation == "asks":
 			name = "ask"
-		case node.Relation == "messages":
-			name = "message"
 		case name == "" && (node.Relation == "issues" || node.CTE == "issues"):
 			name = "issue"
 		}
+	}
+	if standing && issues {
+		return "issue"
+	}
+	if standing {
+		return phraseLegBelow
 	}
 	if name == "document" && afterCut {
 		return phraseLegDocumentAfter

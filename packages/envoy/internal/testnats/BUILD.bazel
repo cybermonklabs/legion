@@ -67,6 +67,7 @@ go_library(
         "stream_delete_cleanup.go",
         "streams.go",
         "strip_commit_relay.go",
+        "three_copies.go",
         "timing.go",
         "unanswered_relay.go",
     ],
@@ -81,7 +82,7 @@ go_library(
         "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testport",
         "//packages/envoy/testcheckout",
-        "@com_github_docker_docker//api/types/container",
+        "@com_github_moby_moby_api//types/container",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
@@ -213,6 +214,7 @@ go_test(
         "shifted_times_test.go",
         "shutdown_ownership_live_test.go",
         "snapshot_test.go",
+        "socketqueues_test.go",
         "stamp_test.go",
         "stream_copies_test.go",
     ],
@@ -232,6 +234,7 @@ go_test(
         }],
     })},  # keep
     race = "on",  # keep
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
@@ -309,7 +312,10 @@ go_tagged_test(
     env = {"LEGION_TEST_NATS_HUB_IMAGE": IMAGE_TAGS[_HUB_IMAGE]},
     images = [_HUB_IMAGE],
     tag = "natslive",
-    tags = ["requires-docker"],
+    tags = [
+        "exclusive",
+        "requires-docker",
+    ],
 )
 
 # keep
@@ -322,4 +328,12 @@ go_tagged_test(
     env = {},
     services = ["nats"],
     tag = "bazel",
+)
+
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )

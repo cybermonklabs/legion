@@ -37,9 +37,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -70,7 +70,7 @@ const rulesNegativeControl = "Broke the check's command and watched its run fail
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeases = []string{
-	"architecture-import", "ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 var rulesInstallations = map[string]int64{
@@ -432,10 +432,11 @@ func (g *rulesGitHub) serveSuites(w http.ResponseWriter, r *http.Request, repo, 
 		id := fmt.Sprint(listed["id"])
 		suite, held := byID[id]
 		if !held {
-			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"]}
+			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"], "latest_check_runs_count": 0}
 			byID[id] = suite
 			suites = append(suites, suite)
 		}
+		suite["latest_check_runs_count"] = suite["latest_check_runs_count"].(int) + 1
 		switch {
 		case run["status"] != "completed":
 			suite["status"], suite["conclusion"] = "in_progress", nil
@@ -569,7 +570,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	listener := startRulesListener(t, natsURL)
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -584,7 +585,7 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	t.Helper()
 	passLine := logLine("ci reconcile pass")
 	before := len(s.process.linesMatching(passLine))
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("give back the lease ci-reconcile: %v", err)
 	}
 	testwait.Eventually(t, "the CI reconcile loop to take its lease", func() bool {
@@ -593,10 +594,10 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 		err := s.database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks
 			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
 			and database = (select oid from pg_database where datname = current_database()))`,
-			duty.LeaseNamespace, "ci-reconcile").Scan(&taken)
+			advisorystore.LeaseNamespace, "ci-reconcile").Scan(&taken)
 		return err == nil && taken || len(s.process.linesMatching(passLine)) > before
 	})
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("take the lease ci-reconcile again: %v", err)
 	}
 	var lines []dispatchlog.Line
@@ -941,7 +942,7 @@ func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	for _, name := range rulesBackgroundLeases {
 		var taken bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
 			t.Fatalf("take the lease %s: taken %v, %v", name, taken, err)
 		}
 	}
@@ -1009,7 +1010,7 @@ func (s *rulesServer) importFrom(t *testing.T, project string) {
 
 func (s *rulesServer) importRepo(t *testing.T, project, repo, branch string) {
 	t.Helper()
-	s.process.call(t, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
+	s.process.call(t, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
 }
 
 type rulesResult struct {
@@ -1150,7 +1151,7 @@ func (s *rulesServer) project(t *testing.T, key, repo string) {
 	t.Helper()
 	s.process.createProject(t, key, "Results rules "+key)
 	if repo != "" {
-		s.process.call(t, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", encodedBody(t, map[string]string{"repo": repo}), http.StatusOK)
+		s.process.call(t, http.MethodPatch, "/api/v2/projects/"+key, encodedBody(t, map[string]string{"default_repository": repo}), http.StatusOK)
 	}
 }
 

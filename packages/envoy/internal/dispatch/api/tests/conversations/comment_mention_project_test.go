@@ -98,7 +98,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	rows := map[string]mentionRow{
 		"a mention on a document of the session's own project carries that project": document("OWN"),
 		"a mention on a document of another project carries the other project":      document("OTHER"),
-		"a mention on an issue carries the issue's project":                         {project: "TASK", path: "/api/v1/issues/" + issue + "/comments", issue: issue},
+		"a mention on an issue carries the issue's project":                         {project: "TASK", path: "/api/v2/issues/" + issue + "/comments", issue: issue},
 	}
 	body := map[string]any{
 		"body": "@s1 is step one right?", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -135,7 +135,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	owed := map[string]string{}
 	for name, row := range rows {
 		owed[name] = apitest.DecodeMentionedComment(t, apitest.KeyedRequest(t, handler, http.MethodPost, row.path, body, "alice", "owed-"+row.project)).ID
-		asAnOlderBuildsAttempts(t, database, owed[name], 2*time.Minute)
+		apitest.AsAnOlderBuildsAttempts(t, database, owed[name], 2*time.Minute)
 	}
 
 	for name, row := range rows {
@@ -157,7 +157,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			}
 			testserver.SettledCommentDeliveries(t, database, comment.ID)
 
-			retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries",
+			retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/deliveries",
 				map[string]any{"delivery": "steer"}, "alice")
 			if retry.Code != http.StatusCreated {
 				t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())

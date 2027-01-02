@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,12 +15,392 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
+
+// TestGitHubSessionRenewalTriesAgainThirtySecondsAfterAFailure drives the session's renewal with
+// a fake clock and a fake broker. A request after the grant's half-life is served at once and
+// starts one successor try; after a failed successor try, and after a failed fresh try once the
+// grant has ended, no try of that kind starts until 30 s later, and requests after the end get no
+// route meanwhile. Requests that need a fresh grant wait for the one try that runs.
+func TestGitHubSessionRenewalTriesAgainThirtySecondsAfterAFailure(t *testing.T) {
+	f := newGitHubSessionRenewalFake(t, "grant-1", 0, 1000)
+	transient := errors.New("the broker is unreachable")
+
+	f.advance(499)
+	f.served("grant-1")
+	f.noTry()
+	f.advance(500)
+	f.served("grant-1")
+	next := f.nextTry()
+	if next.replaces != "grant-1" || !next.deadline.Equal(f.second(520)) {
+		t.Fatalf("the successor try named %q with deadline %s, want grant-1 and 20 s", next.replaces, next.deadline.Sub(f.start))
+	}
+	f.answer(next, f.grant("grant-early", 500, 400), nil)
+	if !strings.Contains(f.stderr.String(), "could not renew the pilot grant; keeping the current grant until its deadline") {
+		t.Fatalf("a successor that ends sooner was not reported as a failed renewal: %q", f.stderr.String())
+	}
+	f.advance(529)
+	f.served("grant-1")
+	f.noTry()
+	f.advance(530)
+	f.served("grant-1")
+	if next = f.nextTry(); next.replaces != "grant-1" {
+		t.Fatalf("the second successor try named %q, want grant-1", next.replaces)
+	}
+	f.answer(next, f.grant("grant-2", 530, 1000), nil)
+	f.served("grant-2")
+	if !f.routeClosed("grant-1") {
+		t.Fatal("the replaced grant's route stayed open")
+	}
+
+	f.advance(1530)
+	got := f.request()
+	if next = f.nextTry(); next.replaces != "" || !next.deadline.Equal(f.second(1550)) {
+		t.Fatalf("the try after the end named %q with deadline %s, want a fresh grant and 20 s", next.replaces, next.deadline.Sub(f.start))
+	}
+	f.answer(next, githubSessionGrant{}, transient)
+	if route := <-got; route != nil {
+		t.Fatal("a request got a route after the fresh try failed")
+	}
+	for _, second := range []int{1540, 1559} {
+		f.advance(second)
+		if route := f.renewal.current(context.Background()); route != nil {
+			t.Fatalf("a request %d s after the failed fresh try got a route", second-1530)
+		}
+		f.noTry()
+	}
+	f.advance(1560)
+	got = f.request()
+	if next = f.nextTry(); next.replaces != "" {
+		t.Fatalf("the fresh try 30 s after the failed one named %q", next.replaces)
+	}
+	gone, stop := context.WithCancel(context.Background())
+	stop()
+	if route := f.renewal.current(gone); route != nil || len(f.asked) != 0 {
+		t.Fatal("a request that came while the fresh try ran did not wait for it")
+	}
+	f.answer(next, f.grant("grant-3", 1560, 1000), nil)
+	if route := <-got; f.grantOf(route) != "grant-3" {
+		t.Fatalf("the waiting request was served with %q, want grant-3", f.grantOf(route))
+	}
+	f.served("grant-3")
+
+	f.advance(2060)
+	f.served("grant-3")
+	if next = f.nextTry(); next.replaces != "grant-3" {
+		t.Fatalf("the successor try named %q, want grant-3", next.replaces)
+	}
+	f.answer(next, githubSessionGrant{}, pilotGrantDecisionError("the broker denied the pilot grant"))
+	if err := f.refusal(); err == nil || !strings.Contains(err.Error(), "the broker refused the pilot grant successor") {
+		t.Fatalf("a successor refused for good did not stop the session: %v", err)
+	}
+
+	forever := f.renewalOf(githubSessionGrant{id: "grant-endless", issued: f.start})
+	f.advance(1 << 30)
+	if got := f.grantOf(forever.current(context.Background())); got != "grant-endless" || forever.renewing || len(f.asked) != 0 {
+		t.Fatal("a grant with no end was renewed")
+	}
+	forever.close()
+}
+
+// TestGitHubSessionRenewalTakesAnUnknownGrantNearItsEndAsItsEnd drives the session's renewal with
+// a fake clock and a fake broker that refuses successor tries as for a grant it does not know, the
+// answer the broker gives for a grant that has ended. A try begun more than githubSessionTry
+// before the grant's end stops the session. A try begun later counts as a failed try: the grant
+// serves until its end, and the first request after the end takes a fresh grant.
+func TestGitHubSessionRenewalTakesAnUnknownGrantNearItsEndAsItsEnd(t *testing.T) {
+	f := newGitHubSessionRenewalFake(t, "grant-1", 0, 1000)
+	unknown := &apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such grant"}
+
+	f.advance(979)
+	f.served("grant-1")
+	next := f.nextTry()
+	if next.replaces != "grant-1" || !next.deadline.Equal(f.second(999)) {
+		t.Fatalf("the successor try 21 s before the end named %q with deadline %s, want grant-1 and 20 s", next.replaces, next.deadline.Sub(f.start))
+	}
+	f.answer(next, githubSessionGrant{}, unknown)
+	if err := f.refusal(); err == nil || !strings.Contains(err.Error(), "the broker refused the pilot grant successor") {
+		t.Fatalf("a successor try begun 21 s before the grant's end and refused as unknown did not stop the session: %v", err)
+	}
+	f.advance(980)
+	f.served("grant-1")
+	if next = f.nextTry(); next.replaces != "grant-1" || !next.deadline.Equal(f.second(1000)) {
+		t.Fatalf("the successor try 20 s before the end named %q with deadline %s, want grant-1 and the grant's end", next.replaces, next.deadline.Sub(f.start))
+	}
+	f.answer(next, githubSessionGrant{}, unknown)
+	if err := f.refusal(); err != nil {
+		t.Fatalf("a successor try begun 20 s before the grant's end and refused as unknown stopped the session: %v", err)
+	}
+	if !strings.Contains(f.stderr.String(), "could not renew the pilot grant; keeping the current grant until its deadline") {
+		t.Fatalf("the refused try near the end was not reported as a failed renewal: %q", f.stderr.String())
+	}
+	f.advance(999)
+	f.served("grant-1")
+	f.noTry()
+	f.advance(1000)
+	got := f.request()
+	if next = f.nextTry(); next.replaces != "" {
+		t.Fatalf("the try after the end named %q, want a fresh grant", next.replaces)
+	}
+	f.answer(next, f.grant("grant-2", 1000, 1000), nil)
+	if route := <-got; f.grantOf(route) != "grant-2" {
+		t.Fatalf("the first request after the end was served with %q, want the fresh grant-2", f.grantOf(route))
+	}
+}
+
+// TestGitHubSessionRenewalDropsTheAnswerForAReplacedGrant drives the session's renewal with a fake
+// clock and a fake broker. A successor try of a grant answers after a fresh grant replaced the
+// grant at its end. A refusal of the grant and a transient failure are dropped: neither stops the
+// session or holds back the renewal of the fresh grant. A refusal of the enrollment holds for every
+// grant and stops the session.
+func TestGitHubSessionRenewalDropsTheAnswerForAReplacedGrant(t *testing.T) {
+	for _, late := range []struct {
+		name  string
+		err   error
+		stops bool
+	}{
+		{"unknown grant", &apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such grant"}, false},
+		{"transient failure", errors.New("the broker is unreachable"), false},
+		{"ended enrollment", &apiError{Status: http.StatusForbidden, Code: enrollmentEndedCode, Message: "the enrollment ended"}, true},
+	} {
+		t.Run(late.name, func(t *testing.T) {
+			f := newGitHubSessionRenewalFake(t, "grant-1", 0, 1000)
+			f.advance(900)
+			f.served("grant-1")
+			stale := f.nextTry()
+			f.advance(1000)
+			got := f.request()
+			fresh := f.nextTry()
+			if stale.replaces != "grant-1" || fresh.replaces != "" {
+				t.Fatalf("the tries named %q and %q, want a successor of grant-1 and a fresh grant", stale.replaces, fresh.replaces)
+			}
+			fresh.answer <- githubSessionFakeAnswer{grant: f.grant("grant-2", 1000, 1000)}
+			if route := <-got; f.grantOf(route) != "grant-2" {
+				t.Fatalf("the first request after the end was served with %q, want the fresh grant-2", f.grantOf(route))
+			}
+			f.answer(stale, githubSessionGrant{}, late.err)
+			err, held := f.refusal(), f.renewFailed()
+			if late.stops != (err != nil) || !held.IsZero() {
+				t.Fatalf("a late %s for the replaced grant: refusal %v, renewal of grant-2 held back %t; want a refusal %t and no hold", late.name, err, !held.IsZero(), late.stops)
+			}
+			f.served("grant-2")
+		})
+	}
+}
+
+// TestGitHubSessionRenewalStartsNoTryOnceClosed drives the session's renewal with a fake clock and
+// a fake broker: once close has begun, or the renewal's context has ended, a request after the
+// grant's half-life or after its end starts no try, so none starts while close waits for the tries
+// that run.
+func TestGitHubSessionRenewalStartsNoTryOnceClosed(t *testing.T) {
+	for _, stopped := range []struct {
+		name string
+		stop func(*githubSessionRenewalFake)
+	}{
+		{"closed", func(f *githubSessionRenewalFake) { f.renewal.close() }},
+		{"context ended", func(f *githubSessionRenewalFake) { f.cancel() }},
+	} {
+		t.Run(stopped.name, func(t *testing.T) {
+			f := newGitHubSessionRenewalFake(t, "grant-1", 0, 1000)
+			stopped.stop(f)
+			f.advance(500)
+			f.renewal.current(context.Background())
+			f.noTry()
+			f.advance(1000)
+			if route := f.renewal.current(context.Background()); route != nil {
+				t.Fatal("a request after the grant's end got a route once the renewal stopped")
+			}
+			f.noTry()
+		})
+	}
+}
+
+// githubSessionRenewalFake runs a githubSessionRenewal on a fake clock against a fake broker. Each
+// try for a grant waits until the test answers it, and each route records its grant and whether it
+// was closed.
+type githubSessionRenewalFake struct {
+	t       *testing.T
+	start   time.Time
+	ctx     context.Context
+	cancel  context.CancelFunc
+	renewal *githubSessionRenewal
+	stderr  bytes.Buffer
+	asked   chan githubSessionFakeTry
+
+	clockMu sync.Mutex
+	now     time.Time
+
+	routesMu sync.Mutex
+	routes   map[*githubSessionRoute]string
+	closed   map[string]bool
+}
+
+// githubSessionFakeTry is one try for a grant that reached the fake broker: the grant it replaces
+// ("" for a fresh grant), its deadline, and where the test sends its answer.
+type githubSessionFakeTry struct {
+	replaces string
+	deadline time.Time
+	answer   chan githubSessionFakeAnswer
+}
+
+// githubSessionFakeAnswer is the fake broker's answer to one try: a grant or an error.
+type githubSessionFakeAnswer struct {
+	grant githubSessionGrant
+	err   error
+}
+
+// newGitHubSessionRenewalFake starts the fake's clock and a renewal holding grant id, issued at
+// second issued of the clock, with life seconds to its end.
+func newGitHubSessionRenewalFake(t *testing.T, id string, issued, life int) *githubSessionRenewalFake {
+	start := time.Now()
+	f := &githubSessionRenewalFake{t: t, start: start, now: start, asked: make(chan githubSessionFakeTry, 4),
+		routes: make(map[*githubSessionRoute]string), closed: make(map[string]bool)}
+	f.ctx, f.cancel = context.WithCancel(context.Background())
+	f.renewal = f.renewalOf(f.grant(id, issued, life))
+	t.Cleanup(func() {
+		f.cancel()
+		f.renewal.close()
+	})
+	return f
+}
+
+// renewalOf answers a renewal holding g on the fake's clock, broker and routes.
+func (f *githubSessionRenewalFake) renewalOf(g githubSessionGrant) *githubSessionRenewal {
+	route, _ := f.open(g)
+	return newGitHubSessionRenewal(f.ctx, f.clock, g, route, f.acquire, f.open, &f.stderr)
+}
+
+// second is the time n seconds after the fake's clock started.
+func (f *githubSessionRenewalFake) second(n int) time.Time {
+	return f.start.Add(time.Duration(n) * time.Second)
+}
+
+// clock reads the fake's clock.
+func (f *githubSessionRenewalFake) clock() time.Time {
+	f.clockMu.Lock()
+	defer f.clockMu.Unlock()
+	return f.now
+}
+
+// advance sets the fake's clock to n seconds after its start.
+func (f *githubSessionRenewalFake) advance(n int) {
+	f.clockMu.Lock()
+	defer f.clockMu.Unlock()
+	f.now = f.second(n)
+}
+
+// grant answers a grant id issued at second issued of the clock, with life seconds to its end.
+func (f *githubSessionRenewalFake) grant(id string, issued, life int) githubSessionGrant {
+	expires := f.second(issued + life)
+	return githubSessionGrant{id: id, issued: f.second(issued), expires: &expires}
+}
+
+// acquire hands the try to the test and waits for its answer or for ctx to end.
+func (f *githubSessionRenewalFake) acquire(ctx context.Context, replaces string) (githubSessionGrant, error) {
+	deadline, _ := ctx.Deadline()
+	answer := make(chan githubSessionFakeAnswer, 1)
+	f.asked <- githubSessionFakeTry{replaces: replaces, deadline: deadline, answer: answer}
+	select {
+	case got := <-answer:
+		return got.grant, got.err
+	case <-ctx.Done():
+		return githubSessionGrant{}, ctx.Err()
+	}
+}
+
+// open answers a route that records g and, when closed, that g's route was closed.
+func (f *githubSessionRenewalFake) open(g githubSessionGrant) (*githubSessionRoute, error) {
+	route := &githubSessionRoute{Handler: http.NotFoundHandler(), close: func() {
+		f.routesMu.Lock()
+		defer f.routesMu.Unlock()
+		f.closed[g.id] = true
+	}}
+	f.routesMu.Lock()
+	defer f.routesMu.Unlock()
+	f.routes[route] = g.id
+	return route, nil
+}
+
+// grantOf is the id of the grant route serves, "" for no route.
+func (f *githubSessionRenewalFake) grantOf(route *githubSessionRoute) string {
+	f.routesMu.Lock()
+	defer f.routesMu.Unlock()
+	return f.routes[route]
+}
+
+// routeClosed reports whether the route of grant id was closed.
+func (f *githubSessionRenewalFake) routeClosed(id string) bool {
+	f.routesMu.Lock()
+	defer f.routesMu.Unlock()
+	return f.closed[id]
+}
+
+// served makes one request and fails the test unless it is served with grant want.
+func (f *githubSessionRenewalFake) served(want string) {
+	f.t.Helper()
+	if got := f.grantOf(f.renewal.current(context.Background())); got != want {
+		f.t.Fatalf("a request was served with %q, want %q", got, want)
+	}
+}
+
+// request makes one request in the background and answers where its route arrives.
+func (f *githubSessionRenewalFake) request() <-chan *githubSessionRoute {
+	got := make(chan *githubSessionRoute, 1)
+	go func() { got <- f.renewal.current(context.Background()) }()
+	return got
+}
+
+// noTry fails the test if a try for a grant runs or reached the fake broker.
+func (f *githubSessionRenewalFake) noTry() {
+	f.t.Helper()
+	f.renewal.mu.Lock()
+	running := f.renewal.renewing || f.renewal.fresh != nil
+	f.renewal.mu.Unlock()
+	if running || len(f.asked) != 0 {
+		f.t.Fatal("a request started a try for a grant")
+	}
+}
+
+// nextTry waits up to 5 s for the next try that reaches the fake broker.
+func (f *githubSessionRenewalFake) nextTry() githubSessionFakeTry {
+	f.t.Helper()
+	select {
+	case next := <-f.asked:
+		return next
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("no try for a grant started")
+		return githubSessionFakeTry{}
+	}
+}
+
+// answer answers next with g or err and waits until no try runs.
+func (f *githubSessionRenewalFake) answer(next githubSessionFakeTry, g githubSessionGrant, err error) {
+	next.answer <- githubSessionFakeAnswer{grant: g, err: err}
+	f.renewal.tries.Wait()
+}
+
+// refusal answers the refusal the renewal sent to stop the session, or nil for none.
+func (f *githubSessionRenewalFake) refusal() error {
+	select {
+	case err := <-f.renewal.refused:
+		return err
+	default:
+		return nil
+	}
+}
+
+// renewFailed answers when the renewal last counted a successor try of its grant as failed.
+func (f *githubSessionRenewalFake) renewFailed() time.Time {
+	f.renewal.mu.Lock()
+	defer f.renewal.mu.Unlock()
+	return f.renewal.renewFailed
+}
 
 func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 	var callCount atomic.Int32

@@ -1,9 +1,12 @@
 /** @stack real the Conversation outline: a question the reader asked draws no answer field and
  *  never waits on the reader, a child issue with an empty tree keeps today's Conversation, the
- *  outline takes the full width, and "you are here" shows on the selected row in both themes */
+ *  outline takes the full width, "you are here" shows on the selected row in both themes, and
+ *  while that row is folded away the drawn rows above it carry a lighter mark */
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { contrastOf } from "./contrast";
+import { viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -100,7 +103,7 @@ test("tree-child-issue: a child issue with an empty tree keeps today's Conversat
   await comment(held, `dispatch://${held}`, "A thought written in the child's tree.");
 
   await page.goto(`/issues/${empty}/conversation?conversation=tree`);
-  const panel = page.locator("#issue-conversation-panel");
+  const panel = viewPanel(page, "Conversation");
   await expect(panel.getByRole("form", { name: "Comment composer" })).toBeVisible();
   await expect(panel.getByTestId("tree-tab"), "no tree on the empty child").toHaveCount(0);
   await expect(
@@ -151,23 +154,6 @@ test("tree-full-width: the outline takes the width beside the map, with no cap",
   }
 });
 
-function luminance(colour: string): number {
-  const parts = colour
-    .match(/[\d.]+/g)
-    ?.slice(0, 3)
-    .map(Number) ?? [0, 0, 0];
-  const [r, g, b] = parts.map((value) => {
-    const each = value / 255;
-    return each <= 0.03928 ? each / 12.92 : ((each + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
-}
-
-function contrast(one: string, two: string): number {
-  const [light, dark] = [luminance(one), luminance(two)].sort((a, b) => b - a);
-  return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
-}
-
 // SLOW(>=2s): one page load in each colour scheme.
 test("tree-here-mark: the mark for 'you are here' stands out from the selected row in both themes", async ({
   page,
@@ -183,22 +169,84 @@ test("tree-here-mark: the mark for 'you are here' stands out from the selected r
     await expect(here).toHaveAttribute("data-tree-here", "");
     await here.getByText("Which first?").click();
     await expect(here).toHaveAttribute("aria-selected", "true");
-    const colours = await here.evaluate((element) => {
-      const mark = element.querySelector("[data-tree-here-mark]");
-      const shadow = mark === null ? "" : getComputedStyle(mark).boxShadow;
-      const drawn = (shadow.match(/rgba?\([^)]*\)/g) ?? []).filter(
-        (colour) => !/,\s*0\)$/.test(colour)
+    const mark = await here
+      .locator("[data-tree-here-mark]")
+      .evaluate(
+        (element) =>
+          (getComputedStyle(element).boxShadow.match(/rgba?\([^)]*\)/g) ?? [])
+            .filter((colour) => !/,\s*0\)$/.test(colour))
+            .at(-1) ?? ""
       );
-      return { background: getComputedStyle(element).backgroundColor, mark: drawn.at(-1) ?? "" };
-    });
-    expect(colours.mark, `${scheme}: the here mark draws no ring`).toMatch(/rgb/);
+    expect(mark, `${scheme}: the here mark draws no ring`).toMatch(/rgb/);
     expect(
-      contrast(colours.mark, colours.background),
-      `${scheme}: the here mark (${colours.mark}) is lost on the selected row (${colours.background})`
+      await contrastOf(here, mark),
+      `${scheme}: the here mark (${mark}) is lost on the selected row`
     ).toBeGreaterThanOrEqual(3);
     await expect(
-      page.locator(`[data-tree-map="ask/${waiting}"]`),
-      `${scheme}: the map marks where she is`
-    ).toHaveAttribute("aria-current", "true");
+      page.locator("[data-tree-here-mark]"),
+      `${scheme}: one bullet alone has the ring`
+    ).toHaveCount(1);
+    const current = page.locator(`[data-tree-map="ask/${waiting}"]`);
+    await expect(current, `${scheme}: the map marks where she is`).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    const paint = (entry: Locator) =>
+      entry.evaluate((element) => ({
+        ground: getComputedStyle(element).backgroundColor,
+        shadow: getComputedStyle(element).boxShadow,
+      }));
+    const marked = await paint(current);
+    const other = await paint(page.locator(`[data-tree-map="comment/${post}"]`));
+    expect(marked.shadow, `${scheme}: no bar stands at the left of the map's entry`).toBe("none");
+    expect(marked.ground, `${scheme}: the entry's ground marks it`).not.toBe(other.ground);
   }
 });
+
+for (const device of [
+  { name: "at 1440 px", touch: false, use: { viewport: { height: 900, width: 1440 } } },
+  {
+    name: "on a phone by touch",
+    touch: true,
+    use: { hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } },
+  },
+]) {
+  test.describe(device.name, () => {
+    test.use(device.use);
+
+    // SLOW(>=2s): one issue with a question under a post, a page load, a fold and an unfold.
+    test("tree-here-folded: the row where the conversation stands is named the current place, and while it is folded away the row above it carries a lighter mark", async ({
+      page,
+    }) => {
+      const key = await newIssue("See where the conversation stands");
+      const post = await comment(key, `dispatch://${key}`, "A store that keeps its order.");
+      const question = await ask(
+        key,
+        `dispatch://${key}/comment/${post}`,
+        "Which store keeps it?",
+        "session"
+      );
+      await comment(key, `dispatch://${key}`, "Another thought.");
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const tree = page.getByRole("tree", { name: "Conversation tree" });
+      const point = tree.locator('[aria-current="location"]');
+      const above = rowOf(page, `comment/${post}`);
+      const ring = above.locator("[data-tree-here-mark]");
+      const fold = above.locator("[data-fold-mark]");
+      await expect(point).toHaveCount(1);
+      await expect(point).toHaveAttribute("data-tree-row", `ask/${question}`);
+      await expect(ring, "the row above is unmarked while the point is drawn").toHaveCount(0);
+
+      await (device.touch ? fold.tap() : fold.click());
+      await expect(rowOf(page, `ask/${question}`)).toHaveCount(0);
+      await expect(point, "a row that is not the point is not named so").toHaveCount(0);
+      await expect(ring).toHaveCount(1);
+      await expect(ring, "the mark above is drawn").not.toHaveCSS("box-shadow", "none");
+      await expect(tree.locator("[data-tree-here-mark]")).toHaveCount(1);
+
+      await (device.touch ? fold.tap() : fold.click());
+      await expect(point).toHaveAttribute("data-tree-row", `ask/${question}`);
+      await expect(ring).toHaveCount(0);
+    });
+  });
+}

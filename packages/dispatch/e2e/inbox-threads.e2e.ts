@@ -6,7 +6,7 @@ import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./a
 import { indexedBlockAsk } from "./editor";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { drawnBox, expectNoteOverTheHead } from "./head-note";
-import { headControls, inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
+import { headControls, headMenu, inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   asSession,
@@ -49,7 +49,7 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     await expect(drawer).toHaveCount(0);
     await page.goto("/?type=reply");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
-    await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(0);
+    await expect(page.getByRole("button", { exact: true, name: "Filter · 1" })).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -156,9 +156,7 @@ test("an issue thread's expanded Inbox header can change its issue priority @pho
       await expect(more).toHaveCount(1);
       await expect(head.locator("[data-ask-more]")).toHaveCount(1);
       await more.click();
-      const copy = head
-        .locator("[data-ask-more-menu]")
-        .getByRole("menuitem", { name: /^Copy reference / });
+      const copy = headMenu(page).getByRole("menuitem", { name: /^Copy reference / });
       await expect(copy).toHaveCount(1);
       await expect(copy).toBeVisible();
     }
@@ -241,13 +239,13 @@ function wordsUnderRefusal(card: Locator): Promise<{ read: string[]; under: stri
       const words = node.textContent?.trim() ?? "";
       const parent = node.parentElement;
       if (words === "" || parent === null) continue;
-      if (parent.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) continue;
+      if (parent.closest("[data-ask-card-head]") !== null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       if ([...range.getClientRects()].some((rect) => rect.width > 0)) read.push(words);
     }
     const under = [...root.querySelectorAll("a, button, input, textarea")].flatMap((control) => {
-      if (control.closest("[data-ask-card-head], [data-ask-more-menu]") !== null) return [];
+      if (control.closest("[data-ask-card-head]") !== null) return [];
       const rect = control.getBoundingClientRect();
       const over =
         rect.width > 0 &&
@@ -302,6 +300,11 @@ for (const { host, lines, width } of [
       await openAgents(page);
       await pressOnceTheShellListens(page, "i");
       card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${id}"]`);
+      await expect(card.getByText(LONG_ROOT).first()).toBeVisible();
+      await expect(
+        card.getByRole("img", { name: "Unread", exact: true }),
+        "the drawer's automatic read mark has settled before measuring the refusal's layout"
+      ).toHaveCount(0);
     }
     const still = [];
     for (const [what, part] of [
@@ -365,17 +368,18 @@ for (const host of ["split pane", "drawer"] as const) {
     await expect(more).toHaveAccessibleName(
       new RegExp(`^More for ${issue.key}(, ask \\d of \\d)?: Which checkpoint should we keep\\?$`)
     );
-    const copy = card.getByRole("menuitem", { name: /^Copy reference / });
+    const copy = page.getByRole("menuitem", { name: /^Copy reference / });
     await expect(copy).toHaveCount(0);
     if (host === "split pane") await paneScroller(page).focus();
     else await card.focus();
     await more.evaluate((button) => (button as HTMLButtonElement).click());
-    await expect(more).toBeFocused();
+    const first = headMenu(page).getByRole("menuitem").first();
+    await expect(first).toBeFocused();
     const other = card.getByRole("radio", { name: "Other", exact: true });
     await expect(other).not.toBeChecked();
     await page.keyboard.press("0");
     await expect.soft(other).not.toBeChecked();
-    await expect.soft(more).toBeFocused();
+    await expect.soft(first).toBeFocused();
     await expect(copy).toHaveCount(1);
     await expect(copy).toBeVisible();
     await copy.focus();
@@ -403,7 +407,7 @@ for (const host of ["split pane", "drawer"] as const) {
     if (host === "split pane") await paneScroller(page).focus();
     else await card.focus();
     await page.keyboard.press("y");
-    const failure = card.locator('[data-copy-status="failed"]');
+    const failure = page.locator('[data-copy-status="failed"]');
     await expect(failure).toBeVisible();
     await expect(failure).toContainText(`dispatch://${issue.key}/ask/${ask.id}`);
     await expect(more).toHaveAttribute("aria-expanded", "false");
@@ -476,8 +480,8 @@ test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", 
   await pressOnceTheShellListens(page, "i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   const card = drawer.locator(`[data-inbox-row="${ask.id}"]`);
-  await page.route(`**/api/v1/me/asks/${ask.id}/snooze`, async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
+  await page.route(`**/api/v2/me/marks/ask/${ask.id}`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
     await route.fulfill({ status: 422, json: { code: "INVALID_SNOOZE", error: "Snooze refused" } });
   });
   await pickFromList(listTrigger(card, /^Snooze /), "Tomorrow");
@@ -485,7 +489,7 @@ test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", 
   await card
     .getByRole("button", { exact: true, name: `More for ${issue.key}: Which checkpoint?` })
     .click();
-  const copy = card.getByRole("menuitem", { name: /^Copy reference / });
+  const copy = page.getByRole("menuitem", { name: /^Copy reference / });
   await expect(copy).toBeVisible();
   const drawerBox = await drawer.boundingBox();
   const copyBox = await copy.boundingBox();
@@ -505,9 +509,9 @@ async function expectCopyFallbackFits(failure: Locator): Promise<void> {
   const fallback = failure.locator("code");
   await expect(fallback).toBeVisible();
   const visibleReference = await fallback.evaluate((element) => {
-    const host = element.closest("[data-ask-card-head], [data-ask-head-refusal]");
+    const host = element.closest('[data-ask-card-head], [data-ask-head-refusal], [role="menu"]');
     if (host === null)
-      throw new Error("Copy feedback is outside the card head and its refusal row");
+      throw new Error("Copy feedback is outside the card head, its refusal row and its More");
     const drawnFrames = (part: Element): Element[] =>
       getComputedStyle(part).display === "contents"
         ? [...part.children].flatMap(drawnFrames)
@@ -623,7 +627,7 @@ test("the opened reply to a question has one reference action", async ({ page })
   const card = inboxPane(page);
   await expect(card.getByText("Keep the morning checkpoint.")).toBeVisible();
   const name = `Copy reference dispatch://${issue.key}/ask/${askId}`;
-  const copy = card.getByRole("menuitem", { exact: true, name });
+  const copy = page.getByRole("menuitem", { exact: true, name });
   await expect(copy).toHaveCount(0);
   await card.getByRole("button", { exact: true, name: "More" }).click();
   await expect(copy).toHaveCount(1);

@@ -1,4 +1,4 @@
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { Artifact, IssueDetails } from "@legion/contracts";
 
 export function artifactsBySlug(issue: IssueDetails): ReadonlyMap<string, Artifact> {
   return new Map((issue.artifacts ?? []).map((artifact) => [artifact.slug, artifact]));

@@ -1,11 +1,12 @@
 /** @stack stub
- *  The Plan tab's own drawing of a plan and its review: what the page renders from one fixed
+ *  The Plan view's own drawing of a plan and its review: what the page renders from one fixed
  *  answer, so it runs against a recording (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer").
  */
 import { expect, type Response } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const spec = `:::requirement{#r1}
@@ -16,6 +17,12 @@ Every issue page shows a Plan tab.
 The Plan tab shows the plan review's approval.
 :::
 `;
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request: "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2FPLN-1%2Fsummary",
+  row: "the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
+});
 
 const test = stubbed(async () => {
   await createProject({ key: "PLN", name: "Planning" });
@@ -38,8 +45,10 @@ Draw the panel.
   return { issue: issue.key };
 });
 
-// SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
-test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({
+test.use({ abortsUnanswered });
+
+// SLOW(>=2s): 2.0 s on replay - one load of the Plan view, which opens the plan's live document
+test("the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({
   page,
   scene,
 }, testInfo) => {

@@ -2,14 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -23,14 +22,15 @@ import (
 
 type retryWaitAuthority struct {
 	*taskWaitAuthority
-	st    *store.Store
-	wait  report.TaskWait
-	ended []retryWaitEnd
+	st      *store.Store
+	wait    report.TaskWait
+	ended   []retryWaitEnd
+	refuses error
 }
 
 type retryWaitEnd struct {
 	id          string
-	proof       report.TaskWaitProof
+	end         report.TaskWaitEnd
 	launchEnded bool
 }
 
@@ -43,15 +43,18 @@ func (a *retryWaitAuthority) WorkflowSnapshot(ctx context.Context, issue string)
 	return snapshot, err
 }
 
-func (a *retryWaitAuthority) EndTaskWait(ctx context.Context, issue, id string, proof report.TaskWaitProof) (report.TaskWait, error) {
-	launches, err := a.st.TaskLaunches(ctx, issue, proof.Task)
+func (a *retryWaitAuthority) EndTaskWait(ctx context.Context, issue, id string, end report.TaskWaitEnd) (report.TaskWait, error) {
+	launches, err := a.st.TaskLaunches(ctx, issue, end.Task)
 	if err != nil {
 		return report.TaskWait{}, err
 	}
-	ended := slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool { return l.Launch == proof.Launch && l.EndedAt != nil })
+	ended := slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool { return l.Launch == end.Launch && l.EndedAt != nil })
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.ended = append(a.ended, retryWaitEnd{id: id, proof: proof, launchEnded: ended})
+	if a.refuses != nil {
+		return report.TaskWait{}, a.refuses
+	}
+	a.ended = append(a.ended, retryWaitEnd{id: id, end: end, launchEnded: ended})
 	a.wait.Current = false
 	now := time.Now()
 	a.wait.EndedAt = &now
@@ -99,19 +102,6 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 	if err := machineOf(t, worker).Handle(ctx, supervise.StreamTurnStart{Claim: worker.token, DeliveryID: saved.BindingID}); err != nil {
 		t.Fatal(err)
 	}
-	deadline, err := record.NewOutboxRow(issue, record.WaitDue{ID: waitID}, time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		if _, err := records.MarkProcessed(ctx, tx, "task-wait-deadline", waitID); err != nil {
-			return err
-		}
-		return records.Enqueue(ctx, tx, deadline)
-	}); err != nil {
-		t.Fatalf("record the deadline of the wait %s: %v", waitID, err)
-	}
 	claims := "/legion/v1/operator/claims/" + string(worker.token)
 	if recorder := h.operator(http.MethodPost, claims+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop of %s = %d; body %s", worker.token, recorder.Code, recorder.Body)
@@ -137,13 +127,31 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 		TaskRetryIssues:      h.store.TaskRetryIssues,
 		EndStoppedTaskLaunch: h.store.EndStoppedTaskLaunch,
 	})
+	authority.mu.Lock()
+	authority.refuses = errors.New("dispatch: the end of the wait timed out")
+	authority.mu.Unlock()
+	refused := h.operator(http.MethodPost, claims+"/retry", nil)
+	launches, err := h.store.TaskLaunches(ctx, issue, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing := slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool { return l.Launch == 1 && l.EndedAt == nil })
+	if after := machineOf(t, worker).Claim(); refused.Code != http.StatusServiceUnavailable || !after.StopHolds() || !standing ||
+		after.Session != worker.session || len(woken) != 0 {
+		t.Fatalf("the retry of %s while Dispatch does not end the wait %s = %d %s; after it %s stands %s, holding its stop: %t, in the session %q, "+
+			"launch 1 stands: %t, and the tasks of %v were read again; want 503, the stop held, launch 1 standing, the session %q and nothing read again",
+			worker.token, waitID, refused.Code, refused.Body, worker.token, after.State, after.StopHolds(), after.Session, standing, woken, worker.session)
+	}
+	authority.mu.Lock()
+	authority.refuses = nil
+	authority.mu.Unlock()
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	proof := saved.TaskWaitProof()
 	proof.Session = worker.session
-	want := []retryWaitEnd{{id: waitID, proof: proof}}
+	want := []retryWaitEnd{{id: waitID, end: report.TaskWaitEnd{TaskWaitProof: proof}}}
 	if got := authority.ends(); recorder.Code != http.StatusAccepted || !slices.Equal(got, want) || !slices.Equal(woken, []string{issue}) {
 		t.Fatalf("the retry of %s, whose launch 1 declared the wait %s, = %d %s; it ended the waits %+v and read the tasks of %v again; "+
-			"want 202, the wait ended under launch 1's proof while that launch still stood, and %s read again",
+			"want 202, the wait ended under launch 1's proof and with no reason while that launch still stood, and %s read again",
 			worker.token, waitID, recorder.Code, recorder.Body, got, woken, issue)
 	}
 }

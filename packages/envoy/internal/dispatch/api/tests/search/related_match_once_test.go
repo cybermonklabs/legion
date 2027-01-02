@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 type relatedMatchSends struct {
@@ -23,7 +24,7 @@ type relatedMatchSends struct {
 }
 
 func (c *relatedMatchSends) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL != core.RelatedKeywordMatchesQueryForTest {
+	if data.SQL != searchkit.RelatedKeywordMatchesQueryForTest {
 		return ctx
 	}
 	c.sent.Add(1)
@@ -58,11 +59,11 @@ func TestARelatedCheckWhoseKeywordMatchFailsAnswersByMeaningAlone(t *testing.T) 
 	meaning := apitest.CreateSearchIssue(t, handler, "MALONE", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 	srv := onHeldClock(testserver.DirectServer(deps))
-	input := *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MALONE", Text: text, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
+	input := *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: "MALONE", Text: text, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
 	checked := core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer)
 
 	working, _ := api.ServerRunRelatedCheckForTest(srv, checked, input, api.ServerClockForTest(srv).Now())
-	if owners := apitest.RelatedOwnerKeys(working.Related); working.Search != core.RelatedMeaningAndKeywordsForTest ||
+	if owners := apitest.RelatedOwnerKeys(working.Related); working.Search != searchkit.RelatedMeaningAndKeywords ||
 		!slices.Contains(owners, keyword) || !slices.Contains(owners, meaning) {
 		t.Fatalf("with the match working the check = %+v (owners %v), want %s by its word and %s by its meaning, searched by meaning and keywords",
 			working, owners, keyword, meaning)
@@ -71,14 +72,14 @@ func TestARelatedCheckWhoseKeywordMatchFailsAnswersByMeaningAlone(t *testing.T) 
 	sends.failing.Store(true)
 	before := sends.sent.Load()
 	suggestions, record := api.ServerRunRelatedCheckForTest(srv, checked, input, api.ServerClockForTest(srv).Now())
-	if suggestions.Outcome != core.RelatedFoundForTest || suggestions.Search != core.RelatedMeaningAndKeywordsForTest {
+	if suggestions.Outcome != searchkit.RelatedFound || suggestions.Search != searchkit.RelatedMeaningAndKeywords {
 		t.Fatalf("with the match failing the check = %+v, want found from its meaning stage", suggestions)
 	}
 	if owners := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(owners, []string{meaning}) {
 		t.Fatalf("with the match failing the check offers %v, want %s alone, the item its meaning stage reaches without keyword rows", owners, meaning)
 	}
-	if reason := *core.RelatedRecordReasonForTest(&record); reason != core.RelatedReasonSearchFailed {
-		t.Fatalf("with the match failing the check records reason %q, want %q", reason, core.RelatedReasonSearchFailed)
+	if reason := *searchkit.RelatedRecordReasonForTest(&record); reason != searchkit.RelatedReasonSearchFailed {
+		t.Fatalf("with the match failing the check records reason %q, want %q", reason, searchkit.RelatedReasonSearchFailed)
 	}
 	if sent := sends.sent.Load() - before; sent != 1 {
 		t.Fatalf("the check sent its match %d times, want once", sent)
@@ -105,8 +106,8 @@ func TestARelatedCheckMatchesItsKeywordsOnceForBothStages(t *testing.T) {
 	before := sends.sent.Load()
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(testserver.DirectServer(deps)),
-		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "ONCE", Text: text, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
-	if suggestions.Outcome != core.RelatedFoundForTest || suggestions.Search != core.RelatedMeaningAndKeywordsForTest {
+		*searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: "ONCE", Text: text, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	if suggestions.Outcome != searchkit.RelatedFound || suggestions.Search != searchkit.RelatedMeaningAndKeywords {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords, so that both stages ran", suggestions)
 	}
 	if !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), keys[0]) {

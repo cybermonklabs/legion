@@ -71,9 +71,13 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
 	}
 	rows, err := q.Query(ctx, `
-		select t.block_id, t.text
+		select c.id, t.text
 		from unnest($2::text[], $3::integer[]) as c (id, version)
-		join document_block_history t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
+		cross join lateral (
+			select t.present, t.text from document_block_history t
+			where t.artifact_id = $1::uuid and t.block_id = c.id and t.version = c.version
+			limit 1
+		) t
 		where t.present
 	`, artifactID, ids, recordedAt)
 	if err != nil {

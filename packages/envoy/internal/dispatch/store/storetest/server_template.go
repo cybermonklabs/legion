@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"slices"
@@ -21,6 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,7 +99,7 @@ func BuildBazelTemplate(socketDir string) (string, error) {
 	return name, nil
 }
 
-var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{textTreePartitionStep}), "\n")
+var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{textTreePartitionStep, facts.HandWrittenRows}), "\n")
 
 var textTreePartitionStep = fmt.Sprintf("partition text_trees for version %d", pmdoc.DisplayTreeVersion)
 
@@ -119,7 +122,7 @@ func retiredIndexSteps() []string {
 func templateDigest() (string, error) { return digestOf(templateForm) }
 
 func digestOf(form string) (string, error) {
-	migrations, err := store.MigrationsDigest()
+	migrations, err := MigrationsDigest()
 	if err != nil {
 		return "", err
 	}
@@ -129,6 +132,27 @@ func digestOf(form string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(migrations + "\x00" + form + "\x00" + recorded))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// MigrationsDigest is one digest of the name and the text of each file of the embedded set.
+func MigrationsDigest() (string, error) {
+	h := sha256.New()
+	err := fs.WalkDir(store.Migrations(), "migrations", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(store.Migrations(), path)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", path, len(data))
+		h.Write(data)
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("digest the embedded migrations: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func recordedTexts() (string, error) {
@@ -204,6 +228,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 		}
 		closeWithin(c.conn)
 	}
+	advisorystore.ReportClosed(c.conn)
 	conn, err := connectTemplate(c.server, end, bounded)
 	if err != nil {
 		return err
@@ -222,7 +247,7 @@ func serverTemplate(c *templateConn, s scheme, digest, from string, migrate func
 	}
 	name = s.templateName(digest, login)
 	if !c.held[name] {
-		if _, err := c.conn.Exec(ctx, "select pg_advisory_lock_shared(hashtext($1), hashtext($2))", s.holdClass, name); err != nil {
+		if _, err := templateHold(s, name, advisorystore.Shared).Exec(ctx, c.conn); err != nil {
 			return "", false, nil, fmt.Errorf("take the hold on the template %s, pg_advisory_lock_shared(hashtext('%s'), hashtext('%s')): %w", name, s.holdClass, name, err)
 		}
 		c.held[name] = true
@@ -319,16 +344,19 @@ func (c *templateConn) buildUnderLock(s scheme, name, login, from string, migrat
 }
 
 func buildLock(s scheme) string {
-	return "pg_advisory_lock(hashtext('" + s.buildClass + "'), 0)"
+	return fmt.Sprintf("class %q", s.buildClass)
 }
 
-const (
-	buildLockTake    = "select pg_advisory_lock(hashtext($1), 0)"
-	buildLockRelease = "select pg_advisory_unlock(hashtext($1), 0)"
-)
+func templateBuild(s scheme) advisorystore.Take {
+	return advisorystore.TakeOf(&advisorystore.StoretestTemplateBuild, advisorystore.Exclusive, advisorystore.Session, s.buildClass)
+}
+
+func templateHold(s scheme, name string, mode advisorystore.Mode) advisorystore.Take {
+	return advisorystore.TakeOf(&advisorystore.StoretestTemplateHold, mode, advisorystore.Session, s.holdClass, name)
+}
 
 func (c *templateConn) releaseBuildLock(s scheme) error {
-	if _, err := c.conn.Exec(context.Background(), buildLockRelease, s.buildClass); err != nil {
+	if _, err := templateBuild(s).Unlock().Try(context.Background(), c.conn); err != nil {
 		return fmt.Errorf("release the template build lock %s: %w", buildLock(s), err)
 	}
 	return nil
@@ -345,7 +373,7 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 		}
 	}
 	began := time.Now()
-	_, err := c.conn.Exec(ctx, buildLockTake, s.buildClass)
+	_, err := templateBuild(s).Exec(ctx, c.conn)
 	waited := time.Since(began)
 	if bounded {
 		if _, resetErr := c.conn.Exec(ctx, "reset lock_timeout"); resetErr != nil && err == nil {
@@ -428,8 +456,9 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		if !s.namesTemplate(other, key) || c.held[other] {
 			continue
 		}
-		var free bool
-		if err := c.conn.QueryRow(ctx, "select pg_try_advisory_lock(hashtext($1), hashtext($2))", s.holdClass, other).Scan(&free); err != nil {
+		hold := templateHold(s, other, advisorystore.Tried)
+		free, err := hold.Try(ctx, c.conn)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: take its hold key: %v\n", other, err)
 			return swept
 		}
@@ -437,7 +466,7 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 			continue
 		}
 		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
-		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
+		_, unlockErr := hold.Unlock().Try(ctx, c.conn)
 		switch {
 		case store.ReadSQLState(dropErr).Is(pgerrcode.InvalidCatalogName):
 		case dropErr != nil:
@@ -479,7 +508,7 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
 	}
 	if record && made && err == nil {
-		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
+		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(DatabaseURLEnv)))
 	}
 	return name, err
 }
@@ -509,7 +538,7 @@ func connectionAndDigest(digestOf func() (string, error), end time.Time, bounded
 		return nil, "", "", err
 	}
 	if !set {
-		return nil, "", "", errors.New(serverVariable() + " is unset")
+		return nil, "", "", errors.New(DatabaseURLEnv + " is unset")
 	}
 	server, _ := url.Parse(raw)
 	if c, err = templateConnection(*server, end, bounded); err != nil {
@@ -536,6 +565,16 @@ type serverTemplateAsk struct {
 // connection and a sweep dropped it. A template that the first call could not make is not tried
 // again. prefix begins the names of this kind of template and of no other, and form names each step
 // of migrate that the embedded migrations do not show.
+//
+// The store package's template of the newest version is named dispatch_store_v1_<16 hex>_<12 hex>,
+// and each test process of that login copies the same one, also where each test runs in a process
+// of its own. Its name covers the migration files, form and the text recorded as applied for each
+// version, but follows neither the Go code of Store.Migrate and BuildSearchIndexes nor whether the
+// server loads pg_textsearch. After a change to those that leaves the migration files, form and
+// recorded texts as they are, a run on a server that outlives runs finds the template that an older
+// runner built, and uses it. On such a server, drop that template by hand
+// when no run is going: drop database <name> with (force), with the name in the binary's found
+// line. The next run then makes it again with the new runner.
 func ServerTemplate(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string {
 	t.Helper()
 	kept, _ := onServer.LoadOrStore(prefix, &serverTemplateAsk{digest: sync.OnceValues(func() (string, error) {

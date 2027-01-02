@@ -115,26 +115,14 @@ type holderTransport struct {
 	status  map[int]int
 }
 
+// newHolderTransport is a holderTransport over the transport on which the verifiers of Dispatch
+// (brokerTokenVerifier in cmd/dispatch) and of the listener (cmd/listener/brokerauth.go) introspect:
+// they pass ciphertoken no HTTP client, so each uses ciphertoken.NewTransport. Proxy is nil here, so no
+// proxy setting of the run's environment is in the path, and nothing else is changed, so tenfold mode
+// measures what those consumers do.
 func newHolderTransport() *holderTransport {
-	base := http.DefaultTransport.(*http.Transport).Clone()
+	base := ciphertoken.NewTransport()
 	base.Proxy = nil
-	base.MaxIdleConnsPerHost = 1024
-	return newHolderTransportOver(base)
-}
-
-// newProductionTransport is a holderTransport over the transport the production consumers'
-// verifiers introspect on. Dispatch's brokerTokenVerifier (cmd/dispatch) and the listener's
-// (cmd/listener/brokerauth.go) pass ciphertoken no HTTP client, so it uses one of
-// introspectTimeout on http.DefaultTransport: 2 idle connections per host and 100 in all. The
-// base is a clone of that transport with Proxy nil, so no proxy setting of the run's environment
-// is in the path, and nothing else changed, so tenfold mode measures what those consumers do.
-func newProductionTransport() *holderTransport {
-	base := http.DefaultTransport.(*http.Transport).Clone()
-	base.Proxy = nil
-	return newHolderTransportOver(base)
-}
-
-func newHolderTransportOver(base *http.Transport) *holderTransport {
 	return &holderTransport{base: base, tracked: map[[32]byte]bool{}, status: map[int]int{}}
 }
 
@@ -502,17 +490,21 @@ type decision struct {
 	why              string
 }
 
-// prober asks a holder to admit one credential every 100 ms and keeps each decision.
+// prober asks a holder to admit one credential every 100 ms and keeps each decision. After a refusal it
+// waits for afterRefusal, where that is set.
 type prober struct {
-	decide func(ctx context.Context) (bool, string)
-	mu     sync.Mutex
-	seen   []decision
+	decide       func(ctx context.Context) (bool, string)
+	afterRefusal time.Duration
+	mu           sync.Mutex
+	seen         []decision
 }
 
-// run probes every 100 ms until ctx ends.
+const probeEvery = 100 * time.Millisecond
+
+// run probes until ctx ends.
 func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 	defer done.Done()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(probeEvery)
 	defer ticker.Stop()
 	for {
 		started := time.Now()
@@ -523,6 +515,12 @@ func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 		p.mu.Lock()
 		p.seen = append(p.seen, decision{started: started, decided: time.Now(), admitted: admitted, why: why})
 		p.mu.Unlock()
+		if p.afterRefusal > 0 {
+			ticker.Reset(probeEvery)
+			if !admitted {
+				ticker.Reset(p.afterRefusal)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return

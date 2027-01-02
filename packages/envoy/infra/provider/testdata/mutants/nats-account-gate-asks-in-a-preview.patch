@@ -1,0 +1,14 @@
+# nats-account-gate-asks-in-a-preview: a preview reads the cluster and starts the comparison.
+# package: ./infra/provider/
+# must fail: TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview
+--- a/packages/envoy/infra/provider/account_gate.go
++++ b/packages/envoy/infra/provider/account_gate.go
+@@ -111,7 +111,7 @@
+ 
+ func askAccountGate(ctx context.Context, inputs AccountGateInputs, last AccountGateState, preview bool) (AccountGateState, error) {
+ 	state := AccountGateState{AccountGateInputs: inputs, PassedUID: last.PassedUID, PassedGeneration: last.PassedGeneration, PassedRun: last.PassedRun}
+-	if preview {
++	if preview && false {
+ 		return state, nil
+ 	}
+ 	before := accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration), Run: last.PassedRun}

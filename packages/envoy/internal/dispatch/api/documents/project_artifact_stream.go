@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -31,11 +34,14 @@ const (
 
 type projectArtifactStream struct {
 	ctx          context.Context
+	deadline     time.Time
 	w            http.ResponseWriter
 	controller   *http.ResponseController
 	line         accesslog.Stream
 	body         *bufio.Writer
+	origins      *core.StreamOrigins
 	artifactJSON bytes.Buffer
+	artifacts    *json.Encoder
 	versionJSON  bytes.Buffer
 	versionRows  []projectArtifactVersion
 	nextObject   byte
@@ -44,14 +50,16 @@ type projectArtifactStream struct {
 }
 
 func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, query, project string) {
+	httpanswer.DeclareReadBound(w, (&issues.Server{Server: s.Server}).IssueStreamReadBound())
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), (&issues.Server{Server: s.Server}).IssueStreamBound())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	stream := projectArtifactStream{
-		ctx: ctx, w: w, controller: http.NewResponseController(w),
+		ctx: ctx, deadline: deadline, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',
+		origins: s.StreamOriginsFor(ctx, w),
 	}
-	issues.SetListStreamDeadline(stream.controller, stream.line, deadline)
+	stream.artifacts = json.NewEncoder(&stream.artifactJSON)
 	stream.body = bufio.NewWriterSize(&stream, projectArtifactBuffer)
 	err := s.readProjectArtifactStream(&stream, query, project, texttrees.Wanted(r))
 	if err == nil {
@@ -80,7 +88,7 @@ func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) readProjectArtifactStream(stream *projectArtifactStream, query, project string, trees bool) error {
 	ctx := stream.ctx
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, core.ReadOneSnapshot)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("open the project artifact snapshot: %w", err)
 	}
@@ -107,7 +115,7 @@ func (s *Server) readProjectArtifactStream(stream *projectArtifactStream, query,
 		fetch := fmt.Sprintf("fetch forward %d from %s", blockSize, projectArtifactCursor)
 		batch.Queue(fetch).Query(func(rows pgx.Rows) error {
 			var err error
-			artifacts, err = core.CollectArtifacts(rows)
+			artifacts, err = documentkit.CollectArtifacts(rows)
 			return err
 		})
 		err := tx.SendBatch(ctx, batch).Close()
@@ -139,13 +147,13 @@ func (s *Server) readProjectArtifactStream(stream *projectArtifactStream, query,
 func (s *Server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx.Tx, artifacts []model.Artifact, trees, firstBlock bool) error {
 	ctx := stream.ctx
 	batch := &pgx.Batch{}
-	applyApprovals := core.QueueArtifactVersionStream(ctx, batch, artifacts, firstBlock)
+	applyApprovals := QueueArtifactVersionStream(ctx, batch, artifacts, firstBlock)
 	firstPage := projectVersionPage
 	if firstBlock {
 		firstPage = projectVersionFirstPage
 	}
 	var versions []projectArtifactVersion
-	batch.Queue(core.FetchArtifactVersionPage(firstPage)).Query(func(rows pgx.Rows) error {
+	batch.Queue(FetchArtifactVersionPage(firstPage)).Query(func(rows pgx.Rows) error {
 		var err error
 		versions, err = stream.collectVersions(rows, artifacts)
 		return err
@@ -156,20 +164,29 @@ func (s *Server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 	applyApprovals()
 
 	reader := s.ReadDisplayTrees(ctx, trees)
-	reads := core.ArtifactReads(ctx, artifacts, reader)
+	reads := ArtifactReads(ctx, artifacts, reader)
 	reader.ResolveInSnapshot(tx)
 
+	var shown [][]byte
+	if stream.origins != nil {
+		var err error
+		if shown, err = stream.hideOrigins(tx, reads, versions); err != nil {
+			return err
+		}
+	}
+
 	lastPage := len(versions) < firstPage
-	artifactEncoder := json.NewEncoder(&stream.artifactJSON)
 	for i := range reads {
 		read := &reads[i]
-		read.Versions = []model.Version{}
-		stream.artifactJSON.Reset()
-		if err := artifactEncoder.Encode(read); err != nil {
-			return fmt.Errorf("encode project artifact %s: %w", read.ID, err)
+		var encoded []byte
+		if stream.origins != nil {
+			encoded = shown[i]
+		} else {
+			var err error
+			if encoded, err = stream.encodeRead(read); err != nil {
+				return err
+			}
 		}
-		encoded := stream.artifactJSON.Bytes()
-		encoded = encoded[:len(encoded)-1]
 		start, end, found := core.TopLevelMember(encoded, "versions")
 		if !found || string(encoded[start:end]) != "[]" {
 			return fmt.Errorf("project artifact %s has no empty versions array to stream", read.ID)
@@ -205,7 +222,7 @@ func (s *Server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 			}
 			first = false
 			version := versions[0]
-			if _, err := stream.body.Write(stream.versionJSON.Bytes()[version.start:version.end]); err != nil {
+			if _, err := stream.body.Write(version.text); err != nil {
 				return err
 			}
 			versions = versions[1:]
@@ -217,16 +234,62 @@ func (s *Server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 	return nil
 }
 
+func (stream *projectArtifactStream) encodeRead(read *documentkit.ArtifactRead) ([]byte, error) {
+	read.Versions = []model.Version{}
+	stream.artifactJSON.Reset()
+	if err := stream.artifacts.Encode(read); err != nil {
+		return nil, fmt.Errorf("encode project artifact %s: %w", read.ID, err)
+	}
+	return stream.artifactJSON.Bytes()[:stream.artifactJSON.Len()-1], nil
+}
+
+func (stream *projectArtifactStream) hideOrigins(tx pgx.Tx, reads []documentkit.ArtifactRead, versions []projectArtifactVersion) ([][]byte, error) {
+	shown := make([][]byte, len(reads))
+	texts := versionTexts(versions)
+	for i := range reads {
+		encoded, err := stream.encodeRead(&reads[i])
+		if err != nil {
+			return nil, err
+		}
+		shown[i] = bytes.Clone(encoded)
+		texts = append(texts, &shown[i])
+	}
+	if err := stream.origins.Hide(stream.ctx, tx, texts); err != nil {
+		return nil, fmt.Errorf("hide the origins of agents in a project's artifacts: %w", err)
+	}
+	return shown, nil
+}
+
+func (stream *projectArtifactStream) hideVersions(tx pgx.Tx, versions []projectArtifactVersion) error {
+	if err := stream.origins.Hide(stream.ctx, tx, versionTexts(versions)); err != nil {
+		return fmt.Errorf("hide the origins of agents in a page of versions: %w", err)
+	}
+	return nil
+}
+
+func versionTexts(versions []projectArtifactVersion) []*[]byte {
+	texts := make([]*[]byte, len(versions))
+	for i := range versions {
+		texts[i] = &versions[i].text
+	}
+	return texts
+}
+
 type projectArtifactVersion struct {
 	artifact, start, end int
+	text                 []byte
 }
 
 func (stream *projectArtifactStream) fetchVersions(tx pgx.Tx, artifacts []model.Artifact) ([]projectArtifactVersion, error) {
-	rows, err := tx.Query(stream.ctx, core.FetchArtifactVersionPage(projectVersionPage), pgx.QueryExecModeExec)
+	rows, err := tx.Query(stream.ctx, FetchArtifactVersionPage(projectVersionPage), pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("fetch project artifact versions: %w", err)
 	}
-	return stream.collectVersions(rows, artifacts)
+	versions, err := stream.collectVersions(rows, artifacts)
+	if err != nil || stream.origins == nil {
+		return versions, err
+	}
+	return versions, stream.hideVersions(tx, versions)
 }
 
 func (stream *projectArtifactStream) collectVersions(rows pgx.Rows, artifacts []model.Artifact) ([]projectArtifactVersion, error) {
@@ -234,7 +297,7 @@ func (stream *projectArtifactStream) collectVersions(rows pgx.Rows, artifacts []
 	stream.versionJSON.Reset()
 	encoder := json.NewEncoder(&stream.versionJSON)
 	versions, err := pgx.AppendRows(stream.versionRows[:0], rows, func(row pgx.CollectableRow) (projectArtifactVersion, error) {
-		index, version, err := core.ScanStreamedArtifactVersion(stream.ctx, row, authors, artifacts)
+		index, version, err := ScanStreamedArtifactVersion(stream.ctx, row, authors, artifacts)
 		if err != nil {
 			return projectArtifactVersion{}, err
 		}
@@ -249,6 +312,10 @@ func (stream *projectArtifactStream) collectVersions(rows pgx.Rows, artifacts []
 	if err != nil {
 		return nil, fmt.Errorf("shape project artifact versions: %w", err)
 	}
+	encoded := stream.versionJSON.Bytes()
+	for i := range versions {
+		versions[i].text = encoded[versions[i].start:versions[i].end]
+	}
 	stream.versionRows = versions
 	if len(versions) > 0 {
 		stream.line.RowsAfterFirstByte()
@@ -261,8 +328,7 @@ func (stream *projectArtifactStream) Write(body []byte) (int, error) {
 		return 0, err
 	}
 	if !stream.began {
-		stream.w.Header().Set("Content-Type", "application/json")
-		stream.w.WriteHeader(http.StatusOK)
+		issues.BeginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
 	}
 	written, err := stream.w.Write(body)

@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type inboxReaderSizes struct {
@@ -39,9 +42,9 @@ func heavyInboxReader(login string) inboxReaderSizes {
 	}
 }
 
-func (s inboxReaderSizes) asks() int     { return 3*s.AsksOfEachType + s.Answered }
-func (s inboxReaderSizes) comments() int { return s.Threads + s.Dismissed }
-func (s inboxReaderSizes) messages() int { return 2 * s.Conversations }
+func (s inboxReaderSizes) asks() int        { return 3*s.AsksOfEachType + s.Answered }
+func (s inboxReaderSizes) comments() int    { return s.Threads + s.Dismissed }
+func (s inboxReaderSizes) directPosts() int { return 2 * s.Conversations }
 
 const (
 	inboxReaderReadSession   = "inbox-reader-read-session"
@@ -53,6 +56,7 @@ type readerPlan struct {
 	firstAsk, firstComment                    int
 	questions, decisions, approvals, answered []int
 	roots                                     []int
+	agentProject                              string
 }
 
 func (reader readerPlan) holdsAsk(index int) bool {
@@ -106,7 +110,8 @@ func (p *seedPlan) planInboxReader(sizes inboxReaderSizes) error {
 		return fmt.Errorf("--inbox-reader needs %d free paragraphs of public briefs and notes for its decisions, and this scale plans %d", sizes.AsksOfEachType, len(blocks))
 	}
 	total := len(p.asks) + sizes.asks()
-	p.reader = readerPlan{inboxReaderSizes: sizes, firstAsk: len(p.asks), firstComment: len(p.comments)}
+	p.reader = readerPlan{inboxReaderSizes: sizes, firstAsk: len(p.asks), firstComment: len(p.comments),
+		agentProject: p.projects[p.issues[open[0]].Project].Key}
 	for k := range sizes.asks() {
 		index := len(p.asks)
 		ask := askPlan{
@@ -236,35 +241,95 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 
 func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error {
 	reader := r.plan.reader
-	author, err := json.Marshal(map[string]string{"kind": "user", "id": reader.Login})
+	if err := r.writeReaderAgents(ctx, tx); err != nil {
+		return err
+	}
+	person := model.Actor{Kind: "user", ID: reader.Login}
+	author, err := json.Marshal(person)
 	if err != nil {
 		return err
 	}
+	nodes, tuples := reader.conversationNodes(person)
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		return fmt.Errorf("the reader's direct posts' nodes: %w", err)
+	}
 	var newest time.Time
 	for k := range reader.Conversations {
-		session := inboxReaderReadSession
-		if k < reader.UnreadConversations {
-			session = inboxReaderUnreadSession
-		}
-		at := timeAt(k, reader.Conversations)
-		root, reply := uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
-		replyAuthor, err := json.Marshal(map[string]string{"kind": "session", "id": session})
+		session, at, root, reply := reader.conversation(k)
+		replyAuthor, err := json.Marshal(model.Actor{Kind: "session", ID: session})
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into messages (id, author, body, created_at, target, in_reply_to)
-			values ($1, $2::jsonb, $3, $4, 'session:' || $5, null),
-			       ($6, $7::jsonb, $8, $9, 'session:' || $5, $1::uuid)
+			insert into comments (id, direct_session_id, author, body, created_at, reply_to, node_kind, node_address)
+			values ($1, $5, $2::jsonb, $3, $4, null, $10, $11),
+			       ($6, $5, $7::jsonb, $8, $9, $1::uuid, $10, $12)
 		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, session,
-			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute)); err != nil {
-			return fmt.Errorf("the reader's message %s and its reply: %w", root, err)
+			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute),
+			graphstore.KindComment, root, reply); err != nil {
+			return fmt.Errorf("the reader's direct post %s and its reply: %w", root, err)
 		}
 		newest = at.Add(time.Minute)
 	}
 	if _, err := tx.Exec(ctx, `insert into user_agent_read (login, session_id, read_through) values ($1, $2, $3)`,
 		reader.Login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
 		return fmt.Errorf("the reader's read mark: %w", err)
+	}
+	return nil
+}
+
+func (s inboxReaderSizes) conversation(k int) (session string, at time.Time, root, reply string) {
+	session = inboxReaderReadSession
+	if k < s.UnreadConversations {
+		session = inboxReaderUnreadSession
+	}
+	return session, timeAt(k, s.Conversations), uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
+}
+
+func (s inboxReaderSizes) conversationNodes(person model.Actor) ([]graphstore.Node, []graphstore.Tuple) {
+	nodes := make([]graphstore.Node, 0, s.directPosts()+3)
+	tuples := make([]graphstore.Tuple, 0, s.directPosts())
+	authors := map[string]bool{}
+	for k := range s.Conversations {
+		session, at, root, reply := s.conversation(k)
+		_, parties := graphstore.CommentScope("", "", session, person)
+		for _, post := range []struct {
+			id     string
+			author model.Actor
+			at     time.Time
+		}{{root, person, at}, {reply, model.Actor{Kind: "session", ID: session}, at.Add(time.Minute)}} {
+			var node graphstore.Node
+			node, tuples = graphstore.CommentFacts(tuples, post.id, post.author, post.at, graphstore.NoEvent, "", "", "", parties)
+			nodes = append(nodes, node)
+			made, facts, _ := graphstore.AuthorFacts(graphstore.KindComment, post.id, post.author, post.at, graphstore.NoEvent)
+			tuples = append(tuples, facts...)
+			for _, author := range made {
+				if address := author.Type.Kind() + "/" + author.ID; !authors[address] {
+					authors[address] = true
+					author.Restates = true
+					nodes = append(nodes, author)
+				}
+			}
+		}
+	}
+	return nodes, tuples
+}
+
+func (r *seedRun) writeReaderAgents(ctx context.Context, tx pgx.Tx) error {
+	reader := r.plan.reader
+	sessions := []string{inboxReaderReadSession, inboxReaderUnreadSession}
+	if _, err := tx.Exec(ctx, `
+		with placed as (
+			insert into session_projects (session_id, project_key, first_at)
+			select session, $2, $4 from unnest($1::text[]) session
+		), tied as (
+			insert into session_owners (session_id, login, first_at)
+			select session, $3, $4 from unnest($1::text[]) session
+		)
+		insert into session_projects_filled (filled_at)
+		select $4 where not exists (select from session_projects_filled)
+	`, sessions, reader.agentProject, reader.Login, baseTime); err != nil {
+		return fmt.Errorf("the project and the person of the reader's agents: %w", err)
 	}
 	return nil
 }

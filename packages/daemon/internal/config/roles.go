@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -50,7 +51,7 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 }
 
 func checkDeploymentRoleKeys(cfg Config) error {
-	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
+	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "a Legion role", claim.RolesByCommand); err != nil {
 		return err
 	}
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
@@ -70,16 +71,68 @@ func checkDeploymentRoleKeys(cfg Config) error {
 func checkDefaultSteps(cfg Config) error {
 	deployment := cfg.Deployment()
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		steps := cfg.Projects[key].DefaultSteps
-		if steps == nil {
-			continue
-		}
-		if refusals := plan.DefaultStepRefusals(steps, deployment); len(refusals) > 0 {
-			reasons := make([]string, len(refusals))
-			for i, refusal := range refusals {
-				reasons[i] = refusal.Reason
+		project := cfg.Projects[key]
+		field := projectField(key, project) + ".default_steps"
+		if project.DefaultSteps != nil {
+			if refusals := plan.DefaultStepRefusals(project.DefaultSteps, deployment); len(refusals) > 0 {
+				reasons := make([]string, len(refusals))
+				for i, refusal := range refusals {
+					reasons[i] = refusal.Reason
+				}
+				return fmt.Errorf("%s: %s", field, strings.Join(reasons, " "))
 			}
-			return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
+		}
+	}
+	return nil
+}
+
+func checkDefaultStepAttestations(cfg *Config, purpose loadPurpose) error {
+	if purpose != loadRuntime && purpose != loadConfigCheck {
+		return nil
+	}
+	deployment := cfg.Deployment()
+	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		project := cfg.Projects[key]
+		graph := taskgraph.DefaultGraph(project.DefaultTaskRoles(deployment), false, false)
+		if err := DefaultTaskAttestationError(graph); err != nil {
+			refusal := fmt.Errorf("%s.default_steps: %w", projectField(key, project), err)
+			if purpose == loadConfigCheck {
+				return refusal
+			}
+			cfg.Warnings = append(cfg.Warnings, refusal.Error())
+		}
+	}
+	return nil
+}
+
+// DefaultTaskRoles returns the roles for the project's generated default plan.
+func (p Project) DefaultTaskRoles(deployment plan.Deployment) []taskgraph.Role {
+	steps := p.RunsByDefault()
+	roles := make([]taskgraph.Role, 0, len(steps))
+	for _, step := range steps {
+		role := deployment.Roles[step.Role]
+		together := step.Together || p.DefaultSteps == nil && step.Role == "reviewer"
+		roles = append(roles, taskgraph.Role{
+			Name: step.Role, Agent: step.Key, Type: string(role.Type), Model: role.Model, Together: together,
+		})
+	}
+	return roles
+}
+
+// DefaultTaskAttestationError names the first production task without a check.
+func DefaultTaskAttestationError(graph []taskgraph.Task) error {
+	attested := make(map[string]bool)
+	for _, task := range graph {
+		for _, target := range task.Attests {
+			attested[target] = true
+		}
+	}
+	for _, task := range graph {
+		switch task.Role.Type {
+		case string(plan.TypeImplementation), "joining":
+			if !attested[task.ID] {
+				return fmt.Errorf("no task checks %s. Add a task whose attests names %s.", task.ID, task.ID)
+			}
 		}
 	}
 	return nil

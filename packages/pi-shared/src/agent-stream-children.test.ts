@@ -116,6 +116,22 @@ describe("a subagent's transcript", () => {
     expect(ids((await page(children, cursor)).frames)).toEqual(["a1", "a2", "a3"]);
   });
 
+  test("a call whose work runs on reads running while the child runs, and incomplete once the child ended with no end of that work", async () => {
+    let running = true;
+    const children = new AgentStreamChildren({
+      describeTools: () => ({ ...describing, work: () => ({ work: ["bg_1"] }) }),
+      ended: () => !running,
+    });
+    const cursor = children.cursor("/sessions/parent/Scout.jsonl", recorded(commandRun("make")));
+    const read = async () =>
+      (await page(children, cursor)).frames.flatMap((frame) =>
+        frame.kind === "tool-result" ? [frame.result.status] : []
+      );
+    expect(await read()).toEqual(["in_progress"]);
+    running = false;
+    expect(await read()).toEqual(["incomplete"]);
+  });
+
   test("a child read again after the stream's watch window has passed still answers", async () => {
     const children = new AgentStreamChildren();
     const cursor = children.cursor("/sessions/parent/Scout.jsonl", recorded(turns(2)));

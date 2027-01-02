@@ -1,7 +1,10 @@
+import { Chip } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
+import { PagePalette, usePageWords } from "../../components/tooltips";
 import type { ComposerKind } from "./composer-model";
+import type { OutlineKind } from "./MentionComposer";
 
 export function OutlineKindChips({
   kind,
@@ -9,21 +12,30 @@ export function OutlineKindChips({
   onKindChange,
 }: {
   readonly kind: ComposerKind;
-  readonly kinds: readonly {
-    readonly kind: Exclude<ComposerKind, "suggestion">;
-    readonly label: ReactNode;
-  }[];
+  readonly kinds: readonly OutlineKind[];
   readonly onKindChange?: (kind: ComposerKind) => void;
 }): ReactNode {
-  return kinds.map((choice) => (
-    <Chip
-      hooks={{ "data-composer-kind": choice.kind }}
-      key={choice.kind}
-      onClick={() => onKindChange?.(choice.kind)}
-      pageShape={{ composerKind: choice.kind }}
-      selected={kind === choice.kind}
-    >
-      {choice.label}
-    </Chip>
-  ));
+  const page = usePageWords();
+  return (
+    <PagePalette>
+      {kinds.map((choice) => (
+        <span
+          className="flex max-[761px]:hidden max-[761px]:group-focus-within:flex"
+          key={choice.kind}
+          {...page?.pageChrome}
+        >
+          <Chip
+            data-composer-kind={choice.kind}
+            data-control={CONTROL.chip}
+            label={choice.label.words}
+            onClick={() => onKindChange?.(choice.kind)}
+            selected={kind === choice.kind}
+            sign={choice.label.sign}
+            size="page"
+            tone={choice.kind === "ask" ? "question" : "neutral"}
+          />
+        </span>
+      ))}
+    </PagePalette>
+  );
 }

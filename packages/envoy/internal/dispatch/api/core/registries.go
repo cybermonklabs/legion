@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -14,22 +16,29 @@ const (
 )
 
 // RouteRef names one declaration of package api by its registry and its place there, since a row's
-// method and pattern exist only once a server builds it. It is comparable, so a going tool row
-// names its route by the value its route file's declaration answered, and the table resolves it to
-// the route served at the row's version when the server builds.
+// method and pattern exist only once a server builds it, and a module's operation by its module and
+// its own reference.
 type RouteRef struct {
-	Module string `json:"-" dispatch:"private"`
-	Row    bool   `json:"-" dispatch:"private"`
-	Index  int    `json:"-" dispatch:"private"`
+	Module    string               `json:"-" dispatch:"private"`
+	Row       bool                 `json:"-" dispatch:"private"`
+	Index     int                  `json:"-" dispatch:"private"`
+	Entry     bool                 `json:"-" dispatch:"private"`
+	Operation routing.OperationRef `json:"-" dispatch:"private"`
 }
 
-// HandlerKey names the handler of a v1legacy declaration whose handler a module serves: the
-// composition binds the key to that module's exported handler, so package api imports no module.
-type HandlerKey string
+// NamesOperation reports whether ref names a module's operation, and not a declaration of package
+// api.
+func (ref RouteRef) NamesOperation() bool { return ref.Operation != routing.OperationRef{} }
+
+// OperationRouteRef is the reference of a module's operation, which a going tool row names for a
+// route that the module serves.
+func OperationRouteRef(facts routing.OperationFacts) RouteRef {
+	return RouteRef{Module: facts.Module, Operation: facts.Ref}
+}
 
 type routeRegistry struct {
-	Module   string `json:"-" dispatch:"private"`
-	Defaults Policy `json:"-" dispatch:"private"`
+	Module   string         `json:"-" dispatch:"private"`
+	Defaults routing.Policy `json:"-" dispatch:"private"`
 
 	mu     sync.Mutex
 	sealed bool
@@ -76,10 +85,7 @@ func (pair RouteRegistries) declarations() []RouteDecl {
 }
 
 func DeclareRoute(route RouteDecl) RouteRef {
-	if route.TestHook {
-		return apiRegistry.declare(route)
-	}
-	return v1LegacyRegistry.declare(route)
+	return registryOf(route, v1LegacyRegistry).declare(route)
 }
 
 func DeclareRow(row func(*Server) RouteRow) RouteRef {

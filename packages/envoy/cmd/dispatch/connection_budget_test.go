@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -22,18 +24,21 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const budgetSampleEvery = 100 * time.Millisecond
 
 const budgetTakeOverWithin = 15 * time.Second
 
+const budgetHoldLapse = 2 * time.Second
+
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind the delivery durable), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which a surviving process must bind each intake durable that process 0 held), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	phase := time.Now()
 	ctx := context.Background()
@@ -93,10 +98,32 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	processes[0] = start(0, app)
 	phase = time.Now()
 	processes[0].waitHealthy(t)
-	for _, durable := range append(slices.Clone(deliveryDurables), envoybustest.DispatchLegionStateDurable) {
+	intakes := append(slices.Clone(deliveryDurables), envoybustest.DispatchLegionStateDurable)
+	for _, durable := range intakes {
 		processes[0].awaitLoggedLine(t, logLine(bound, "name", durable))
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
+	holds := make([]string, len(intakes))
+	for i, durable := range intakes {
+		holds[i] = "delivery-intake-" + durable
+	}
+	type intakeHold struct {
+		Name   string
+		Holder string
+	}
+	heldRows, err := database.Pool.Query(ctx, `select name, holder::text from duty_holds
+		where name = any($1) and expires_at > now() order by name`, holds)
+	if err != nil {
+		t.Fatalf("read process 0's intake holds: %v", err)
+	}
+	held, err := pgx.CollectRows(heldRows, pgx.RowToStructByPos[intakeHold])
+	if err != nil || len(held) != len(holds) {
+		t.Fatalf("process 0 held %v of the intake holds %v once it bound them (%v)", held, holds, err)
+	}
+	names, holders := make([]string, len(held)), make([]string, len(held))
+	for i, hold := range held {
+		names[i], holders[i] = hold.Name, hold.Holder
+	}
 	processes[1] = start(1, app)
 	for i := 2; i < len(processes); i++ {
 		processes[i] = start(i, nil)
@@ -196,46 +223,72 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	}
 	<-processes[0].Exited
 	holderExited := time.Now()
-	holds := make([]string, len(deliveryDurables))
-	for i, durable := range deliveryDurables {
-		holds[i] = "delivery-intake-" + durable
-	}
-	locker, err := database.Pool.Begin(ctx)
+	lapsed, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = statement_timestamp() + make_interval(secs => $3)
+		where (name, holder::text) in (select * from unnest($1::text[], $2::text[]))`, names, holders, budgetHoldLapse.Seconds())
 	if err != nil {
-		t.Fatalf("begin the transaction that holds the intakes' hold rows: %v", err)
+		t.Fatalf("set process 0's intake holds to lapse %v after its exit: %v", budgetHoldLapse, err)
 	}
-	t.Cleanup(func() { _ = locker.Rollback(context.Background()) })
-	rows, err := locker.Query(ctx, `select name from duty_holds where name = any($1) for update`, holds)
-	if err != nil {
-		t.Fatalf("lock the intakes' hold rows: %v", err)
+	if lapsed.RowsAffected() != int64(len(names)) {
+		t.Fatalf("set %d of process 0's intake holds %v to lapse, want %d: a standby had taken one before process 0 exited",
+			lapsed.RowsAffected(), names, len(names))
 	}
-	if locked, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) != len(holds) {
-		t.Fatalf("locked the hold rows %v (%v), want %v: process 0 held no hold to lapse", locked, err, holds)
-	}
-	t.Logf("holder exit took %v; hold rows locked %v after exit",
-		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
-	phase = time.Now()
-	storetest.WaitForLockWaiters(t, locker, len(holds))
-	t.Logf("the takeover attempt queued behind the hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
-	if err := locker.Rollback(ctx); err != nil {
-		t.Fatalf("let the standby's takings of the holds go: %v", err)
-	}
-	released := time.Now()
-	for _, durable := range deliveryDurables {
-		for !processes[1].loggedLine(logLine(bound, "name", durable)) {
-			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("the standby did not bind %s within %v of taking its hold\n%s",
-					durable, budgetTakeOverWithin, processes[1].Output.String())
-			}
-			time.Sleep(50 * time.Millisecond)
+	lockers := make([]pgx.Tx, len(names))
+	for i, name := range names {
+		locker, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that holds %s: %v", name, err)
 		}
+		t.Cleanup(func() { _ = locker.Rollback(context.Background()) })
+		rows, err := locker.Query(ctx, `select name from duty_holds where name = $1 and holder::text = $2
+			and expires_at <= statement_timestamp() + make_interval(secs => $3) for update`, name, holders[i], budgetHoldLapse.Seconds())
+		if err != nil {
+			t.Fatalf("lock %s: %v", name, err)
+		}
+		if locked, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) != 1 {
+			t.Fatalf("%s was not process 0's with at most %v left when the test locked it (%v): either the lapse did not reach it, "+
+				"so the standbys wait out a deployment's hold, or more than %v passed between the lapse and the lock, so a standby took it already",
+				name, budgetHoldLapse, err, budgetHoldLapse)
+		}
+		lockers[i] = locker
 	}
-	t.Logf("the standby bound the delivery durable %v after it took the hold", time.Since(released).Round(time.Millisecond))
+	t.Logf("holder exit took %v; hold rows %v set to lapse in %v and locked %v after exit",
+		holderExited.Sub(phase).Round(time.Millisecond), names, budgetHoldLapse, time.Since(holderExited).Round(time.Millisecond))
+	phase = time.Now()
+	for _, locker := range lockers {
+		storetest.WaitForLockWaiters(t, locker, 1)
+	}
+	t.Logf("a takeover attempt queued behind each hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
+	for i, locker := range lockers {
+		durable := strings.TrimPrefix(names[i], "delivery-intake-")
+		if err := locker.Rollback(ctx); err != nil {
+			t.Fatalf("let the standbys' takes of %s go: %v", names[i], err)
+		}
+		released := time.Now()
+		untilWithin(t, budgetTakeOverWithin, testwait.Poll, "a surviving process to bind "+durable+" once the test lets the takes of its hold go", func() (withOutput[[]int], bool) {
+			var binders []int
+			for survivor, process := range processes[1:] {
+				if process.loggedLine(logLine(bound, "name", durable)) {
+					binders = append(binders, survivor+1)
+				}
+			}
+			return readWith(binders, processes[1].Output), len(binders) > 0
+		})
+		t.Logf("a surviving process bound %s %v after the test let the takes of its hold go", durable, time.Since(released).Round(time.Millisecond))
+	}
 	phase = time.Now()
 	waitForEveryEventPublished(t, database)
 	outboxDrained := time.Now()
 
 	byProcess, total, samples := peaks()
+	var taken int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from duty_holds where name = any($1) and expires_at > now()
+		and (name, holder::text) not in (select * from unnest($1::text[], $2::text[]))`, names, holders).Scan(&taken); err != nil {
+		t.Fatalf("read the intake holds' holders when the count stopped: %v", err)
+	}
+	if taken != len(names) {
+		t.Fatalf("the count of connections stopped when %d of the intake holds %v process 0 held had a new holder: it missed a takeover",
+			taken, names)
+	}
 	t.Logf("outbox drained in %v after the takeover bind", outboxDrained.Sub(phase).Round(time.Millisecond))
 	failures.Range(func(request, failure any) bool {
 		t.Errorf("%s answered %s, want 200", request, failure)
@@ -265,7 +318,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 }
 
 func outOfConnections(output string) bool {
-	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
+	return sqlstatetest.InText(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
 func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {

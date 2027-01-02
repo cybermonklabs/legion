@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { Comment, CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,7 +9,6 @@ import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed
 import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import type { Comment } from "../../api/types";
 import { comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -352,6 +351,7 @@ test("an open thread keeps its reply field across a page boundary and a failed n
       nextPage.reject(new ApiError(400, { error: "The next page was refused" }));
     });
     await screen.findByText("Could not load 1 older comment thread.");
+    expect(screen.queryByText(/the comments\./)).toBeNull();
     expect(field.isConnected).toBe(true);
     expect(field.value).toBe("Half a boundary reply");
     expect(document.activeElement).toBe(field);
@@ -433,7 +433,7 @@ test("a carried-only thread receives corrections and loses deleted words even wh
     await act(async () => {
       await client.invalidateQueries({ queryKey: query.queryKey });
     });
-    await screen.findByText("Could not load the comments.");
+    await screen.findByText("Could not refresh the comments. Showing what was last loaded.");
     expect(card.isConnected).toBe(true);
     expect(card.textContent).not.toContain(root.body);
     expect(client.getQueryData(query.queryKey)?.pages[0]?.threads?.[0]?.comment.body).toBe("");

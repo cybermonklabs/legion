@@ -457,6 +457,8 @@ func TestRepositoryCacheBucketSettings(t *testing.T) {
 			want: key + `.service_account is an unfilled placeholder: put the ServiceAccount the cache pods run as in its place`},
 		{name: "a bucket's address rather than its name", body: cache("bucket: gs://example-legion-packs, service_account: legion-cache"),
 			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
+		{name: "an S3 bucket holding an underscore", body: cache("bucket: s3://example_legion_packs, service_account: legion-cache"),
+			want: key + `.bucket must be an Amazon S3 bucket in the form s3://<bucket>`},
 		{name: "a bucket in capitals", body: cache("bucket: Example-Legion-Packs, service_account: legion-cache"),
 			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
 		{name: "a bucket part past 63 between two dots", body: cache("bucket: example." + strings.Repeat("p", 64) + ", service_account: legion-cache"),
@@ -500,6 +502,26 @@ func TestRepositoryCacheBucketSettings(t *testing.T) {
 				t.Errorf("the repository cache settles to %+v, want the defaults with the pair %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestAnS3CacheUsesASeparateServiceAccount(t *testing.T) {
+	const bucket = "s3://example-legion-packs"
+	const account = "legion-cache"
+	body := kubernetesFile + "    pod: {service_account: legion-worker}\n" +
+		"    repository_cache: {bucket: " + bucket + ", service_account: " + account + "}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+	if err != nil {
+		t.Fatalf("load S3 cache settings: %v", err)
+	}
+	cache := cfg.Runtime.Kubernetes.RepositoryCache
+	if cache.Bucket != bucket || cache.ServiceAccount != account {
+		t.Fatalf("S3 cache read bucket %q and account %q, want %q and %q", cache.Bucket, cache.ServiceAccount, bucket, account)
+	}
+	sameAccount := strings.Replace(body, "service_account: "+account, "service_account: legion-worker", 1)
+	_, err = LoadForValidation(writeConfigFile(t, sameAccount), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.repository_cache.service_account") {
+		t.Fatalf("cache using the issue account returned %v, want a cache account refusal", err)
 	}
 }
 
@@ -892,7 +914,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "the removed gateway block",
 			body: kubernetesFile + "    gateway:\n      url: https://middleman.internal.example\n      audience: operator-audience\n      service_account: legion-worker\n      token_expiry_seconds: 600\n",
-			want: "runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)",
+			want: "runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod",
 		},
 		{
 			name: "a member named twice",
@@ -1173,12 +1195,12 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "skills_repository naming a repository",
 			body: kubernetesFile + "    skills_repository: acme/agent-skills\n",
-			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
+			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup; delete the key",
 		},
 		{
 			name: "skills_repository with no value",
 			body: kubernetesFile + "    skills_repository:\n",
-			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
+			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup; delete the key",
 		},
 		{
 			name: "session_store omitted",
@@ -1191,9 +1213,9 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: sessionStoreRefusal,
 		},
 		{
-			name: "session_store none of the two it takes, told neither pvc nor its own name",
+			name: "unknown session_store",
 			body: kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
-			want: "runtime.kubernetes.session_store must be 'postgres' or 'cloudsql-iam'",
+			want: `runtime.kubernetes.session_store "s3" must name a supported database store: 'postgres' or 'cloudsql-iam'`,
 		},
 		{
 			name: "session_store postgres without its key",
@@ -1385,6 +1407,11 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "nats_urls nats://127.0.0.2:4222 names a loopback host, which in a pod is the pod itself; name the host pods reach it at when runtime is kubernetes",
 		},
 		{
+			name: "a native_nats_urls entry on loopback",
+			body: kubernetesFile + "native_nats_urls: [wss://nats.example.com:443, wss://127.0.0.2:443]\n",
+			want: "native_nats_urls wss://127.0.0.2:443 names a loopback host, which in a pod is the pod itself; name the host pods reach it at when runtime is kubernetes",
+		},
+		{
 			name: "a nats_urls entry on loopback with a password",
 			body: kubernetesWith("nats_urls: [nats://nats.internal.example:4222]\n", withNATSPassword("madeUpNatsPassword", "127.0.0.2:4222")),
 			want: "nats_urls nats://127.0.0.2:4222 names a loopback host, which in a pod is the pod itself; name the host pods reach it at when runtime is kubernetes",
@@ -1509,8 +1536,8 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		},
 		{
 			name: "worker_stop_timeout_seconds under the stop the pod's lease release needs",
-			body: "worker_stop_timeout_seconds: 8\n" + kubernetesFile,
-			want: "worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: a role's stop gives its agent 5s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (5s + 1s + 3s = 9s)",
+			body: "worker_stop_timeout_seconds: 15\n" + kubernetesFile,
+			want: "worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: a role's stop gives its agent 12s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (12s + 1s + 3s = 16s)",
 		},
 		{
 			name: "the pod block is not a mapping",
@@ -1890,8 +1917,8 @@ func TestLoadForValidationAcceptsTheStopTimeoutFloorAndTmuxBelowIt(t *testing.T)
 		body string
 		want time.Duration
 	}{
-		{"kubernetes at the floor", "worker_stop_timeout_seconds: 9\n" + kubernetesFile, 9 * time.Second},
-		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 8\n", 8 * time.Second},
+		{"kubernetes at the floor", "worker_stop_timeout_seconds: 16\n" + kubernetesFile, 16 * time.Second},
+		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 15\n", 15 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -2289,6 +2316,8 @@ func TestPodURLHostMustBeASCII(t *testing.T) {
 			"envoy_url host" + notASCII},
 		"nats_urls with a Kelvin sign": {kubernetesWith("nats_urls: [nats://nats.internal.example:4222]", "nats_urls: [\"nats://\u212Aube.example:4222\"]"),
 			"nats_urls host" + notASCII},
+		"native_nats_urls with a Kelvin sign": {kubernetesFile + "native_nats_urls: [\"wss://\u212Aube.example:443\"]\n",
+			"native_nats_urls host" + notASCII},
 		"dispatch_url with a long s": {kubernetesWith("dispatch_url: https://dispatch.internal.example", "dispatch_url: https://localho\u017Ft"),
 			"dispatch_url host" + notASCII},
 		"bind with a Kelvin sign": {kubernetesWith("bind: 10.0.0.5", "bind: \"\u212Aube.example\""),

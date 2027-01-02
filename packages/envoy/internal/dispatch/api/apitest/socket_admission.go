@@ -39,14 +39,34 @@ func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type countedBatch struct{ next int }
+
+type countedBatchKey struct{}
+
+// TraceBatchStart records each statement of a batch as sent. The store traces a batch that it encodes
+// itself without its arguments, so TraceBatchQuery adds them.
 func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	batch := &countedBatch{next: len(c.Sent)}
 	for _, queued := range data.Batch.QueuedQueries {
-		c.Record(SentStatement{Sql: queued.SQL, Args: queued.Arguments})
+		c.Sent = append(c.Sent, SentStatement{Sql: queued.SQL, Args: queued.Arguments})
 	}
-	return ctx
+	return context.WithValue(ctx, countedBatchKey{}, batch)
 }
 
-func (c *StatementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (c *StatementCounter) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	batch, ok := ctx.Value(countedBatchKey{}).(*countedBatch)
+	if !ok {
+		return
+	}
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	if batch.next < len(c.Sent) && c.Sent[batch.next].Sql == data.SQL && c.Sent[batch.next].Args == nil {
+		c.Sent[batch.next].Args = data.Args
+	}
+	batch.next++
+}
 
 func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 

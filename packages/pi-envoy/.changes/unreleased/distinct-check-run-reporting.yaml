@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  The Envoy settlement reference explains distinct-run reporting, count derivation,
+  unresolved membership, and versioned unknown evidence without changing the
+  name-level ordering fence or required-check policy.

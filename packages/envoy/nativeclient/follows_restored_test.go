@@ -65,7 +65,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 		for _, isWhole := range []bool{true, false} {
 			for _, proof := range []string{"the saved list", "the mark", "the mark of an older wish", "nothing", "the service's own word", "a topic that the host has ended"} {
 				t.Run(fmt.Sprint(name, "/whole ", isWhole, "/", proof), func(t *testing.T) {
-					saved := followRecord{followed{topics: []string{}, at: base.at, cameBy: base.stay}, !isWhole}
+					saved := followRecord{followed: followed{topics: []string{}, at: base.at, cameBy: base.stay}, wasAsked: !isWhole}
 					c := followChange{topic: topicC, number: 40, id: "host-c", wasFollowed: proof == "the mark"}
 					answer := *base.answer
 					isBack := proof == "the mark" || proof == "the mark of an older wish"
@@ -73,7 +73,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 					case "the saved list":
 						saved.topics, isBack = []string{topicC}, base.isComparable
 					case "the mark of an older wish":
-						c.before = []followChange{{topic: topicC, number: 39, wasFollowed: true}}
+						c.before = []followChange{{topic: topicC, number: 38, wasFollowed: true}, {topic: topicC, ends: true, number: 39}}
 					case "the service's own word":
 						c.wasFollowed, answer.TakenOff = true, map[string][]string{closedWord: {topicC}}
 					}
@@ -155,7 +155,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 func TestFollows_FO6_OneLossIsToldOnce(t *testing.T) {
 	t.Parallel()
 	base := listIn("l1", 10, 0).SessionListBase
-	f := startsWith(t, followRecord{followed{at: &base, topics: []string{}}, true})
+	f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{}}, wasAsked: true})
 	marked := followChange{topic: topicC, number: 40, id: "host-c", wasFollowed: true}
 	f.hears(native.SessionListStatusChanged, listIn("l2", 20, 0))
 	f.hostList([]followChange{marked}, true, boxStart)
@@ -237,7 +237,7 @@ func TestFollows_FO6_WhatAddsNothingBack(t *testing.T) {
 		}, listIn("l1", 20, 0), true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
-			f := startsWith(t, followRecord{followed{at: &base, topics: []string{topicC}}, run.marked}, own)
+			f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{topicC}}, wasAsked: run.marked}, own)
 			if run.before != nil {
 				run.before(f)
 			}
@@ -266,7 +266,7 @@ func TestFollows_FO4_NotKnownAfterChangedKeepsTheServicesList(t *testing.T) {
 	for _, stay := range []uint64{0, 7} {
 		t.Run(fmt.Sprint("came by ", stay), func(t *testing.T) {
 			base := listIn("l1", 10, 0).SessionListBase
-			f := startsWith(t, followRecord{followed{at: &base, topics: []string{topicA, topicC}}, true})
+			f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{topicA, topicC}}, wasAsked: true})
 			answer := listIn("l2", 20, stay, topicA)
 			if d := f.hears(native.SessionListStatusChanged, answer); !d.asksHost || d.list != nil {
 				t.Fatalf("after another log %+v goes, want the question to the host", d)
@@ -288,7 +288,7 @@ func TestFollows_EN3_TheEndNamesTheListOfALateAnswer(t *testing.T) {
 	for name, answer := range map[string]*native.SessionList{"a lower number": listIn("l1", 20, 0), "another log": listIn("l2", 40, 0), "another stay": listIn("l1", 40, 7)} {
 		t.Run(name, func(t *testing.T) {
 			base := listIn("l1", 30, 0).SessionListBase
-			f := startsWith(t, followRecord{followed{at: &base, topics: []string{topicC}}, true})
+			f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{topicC}}, wasAsked: true})
 			f.end(boxStart.Add(10*time.Second), endPauseMost)
 			d := f.hears(native.SessionListStatusChanged, answer)
 			if d.asksHost || d.news != nil || d.list == nil || d.list.End != answer.ListID {
@@ -543,7 +543,7 @@ func TestFollows_FO24_ATryWithoutAnAnswerCountsToo(t *testing.T) {
 	changed()
 	f.renewed("ours", now)
 	f.next(now, false)
-	for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second} {
+	for i, pause := range []time.Duration{5 * time.Second, 20 * time.Second, 20 * time.Second, 30 * time.Second} {
 		if i%2 == 0 {
 			changed()
 		}
@@ -892,13 +892,38 @@ func TestFollows_MV2_TwoStartsBeforeTheWordIsSavedTellATopicOnce(t *testing.T) {
 	r.hears(added(6))
 	r.brings("save l2:6 [c a], on a move", "list saved c a, on l2:6")
 	r.beats("l2", 6, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l2:6")
 	r.hears(added(7))
 	r.saves()
 	r.f.next(r.now, false)
 	if n := r.f.news[0]; saveText(n) != "save l2:7 [c a]" {
 		t.Fatalf("the host is to %s, want the list alone", saveText(n))
+	}
+}
+
+func TestFollows_MV2_ASaveThatTellsTheMoveAndStandsAloneIsNotToldAgainByTheNext(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, savedList(10, topicC))
+	r.brings("list start, on l1:10")
+	r.hears(storedList("l1", 11, topicC))
+	r.brings("save l1:11 [c]")
+	for seq := uint64(12); seq < 14; seq++ {
+		r.beats("l1", seq-1, wantsNames)
+		r.now = r.now.Add(5 * time.Second)
+		r.brings(fmt.Sprintf("list start, on l1:%d", seq-1))
+		a := storedList("l1", seq, topicC, topicB)
+		a.Added, a.PathChangeSaved = []string{topicB}, "7.l1"
+		if seq == 12 {
+			a = withGap(a)
+		}
+		r.hears(a)
+	}
+	r.saves()
+	var told []string
+	r.nextList(&told)
+	if want := []string{"save l1:12 [c b], on b move, gap", "save l1:13 [c b]"}; !slices.Equal(told, want) {
+		t.Fatalf("the host hears %q, want %q", told, want)
 	}
 }
 
@@ -1085,7 +1110,7 @@ func TestFollows_FO21_WhatATimeAwayIsToldBesideAnOwnFollow(t *testing.T) {
 		t.Parallel()
 		r, _ := misses(t)
 		r.f.next(r.now, false)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.f.next(r.now, false)
 		r.hears(changedList("l1", 14, topicB, topicC))
 		r.saves()
@@ -1263,7 +1288,7 @@ func TestFollows_FO17_AnEndLeavesNoFollowOfTheLibrarysOwn(t *testing.T) {
 	}
 }
 
-func TestFollows_FO21_WhatAnOwnTryBroughtInSilenceMayGoInSilence(t *testing.T) {
+func TestFollows_FO21_WhatAnOwnTryBroughtInSilenceGoesInSilenceUntilItIsSaved(t *testing.T) {
 	t.Parallel()
 	for _, believes := range []bool{false, true} {
 		for _, isJoined := range []bool{false, true} {
@@ -1289,7 +1314,7 @@ func TestFollows_FO21_WhatAnOwnTryBroughtInSilenceMayGoInSilence(t *testing.T) {
 				if isJoined {
 					r.saves()
 				}
-				want := map[bool]string{false: "save l1:13 [d]", true: "save l1:13 [d], off c changed_elsewhere"}[believes]
+				want := map[bool]string{false: "save l1:13 [d]", true: "save l1:13 [d], off c changed_elsewhere"}[believes || !isJoined]
 				if due := r.f.next(r.now, false); due.news == nil || saveText(due.news) != want {
 					t.Fatalf("%+v comes, want %q", due.news, want)
 				}

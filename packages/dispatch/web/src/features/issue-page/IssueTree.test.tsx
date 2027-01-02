@@ -1,5 +1,15 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import {
+  type Artifact,
+  type Comment,
+  type Decision,
+  type DisplayTree,
+  ID_AMBIGUOUS,
+  type IDCandidate,
+  type IssueDecisions,
+  type IssueDetails,
+  type MessageRead,
+} from "@legion/contracts";
 import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
@@ -17,7 +27,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import {
@@ -34,9 +44,11 @@ import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
+import { movedThreads } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -50,20 +62,14 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
+  issueTimelineQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  Decision,
-  DisplayTree,
-  IDCandidate,
-  IssueDecisions,
-  IssueDetails,
-  MessageRead,
-} from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { useKeymapScope } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusPageMain } from "../../lib/roving";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -78,10 +84,7 @@ import {
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DetailsDrawerPane,
@@ -137,6 +140,7 @@ import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
+import { timelineRead } from "./timeline/timeline-fixture";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
@@ -510,8 +514,7 @@ function renderPageTree(
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
   client.setQueryData(["asks", KEY], []);
-  client.setQueryData(["comments", KEY], [...comments]);
-  client.setQueryData(["issue-messages", KEY], [...messages]);
+  client.setQueryData(["comments", KEY], [...comments, ...movedThreads(messages)]);
   const held: PageHold = {};
   const draw = (drawn: TreeNode) => (
     <MemoryRouter>
@@ -3884,6 +3887,27 @@ test("a references button of a block inside the node's block is a tab stop of th
   }
 });
 
+test("Retry of a refusal above the text is a tab stop of the row's editor, and one inside another block is not", () => {
+  const row = document.createElement("div");
+  const refusal = '<div role="alert"><button type="button">Retry</button></div>';
+  row.innerHTML = `<div ${EDITOR_BOX_ATTRIBUTE}>${refusal}<div contenteditable="true"><p data-block-id="r1">The statement.</p><section contenteditable="false" data-block-id="t2">${refusal}</section></div></div>`;
+  document.body.append(row);
+  try {
+    const editable = row.querySelector<HTMLElement>('[contenteditable="true"]');
+    const [above, beside] = row.querySelectorAll("button");
+    if (editable === null) throw new Error("the stand-in draws no editable");
+    const stops = (from: Element, back: boolean) =>
+      nodeCaret.tabStopsFrom(row, "r1", from, back) ?? [];
+    expect(stops(editable, true)[0] === above, "Shift+Tab from the text passed by Retry").toBe(
+      true
+    );
+    expect(stops(above, false)[0] === editable, "Tab from Retry passed by the text").toBe(true);
+    expect(stops(editable, false).includes(beside), "Tab stopped in the other block").toBe(false);
+  } finally {
+    row.remove();
+  }
+});
+
 test("a mermaid block's source toggle inside the node's block is a tab stop of the row's editor, and one beside it is not", () => {
   const row = document.createElement("div");
   const mermaid = `<div class="proof-code-block proof-mermaid-block"><div class="proof-mermaid-preview" contenteditable="false" hidden></div><div class="proof-mermaid-status" contenteditable="false" hidden></div><details class="proof-mermaid-source" open><summary class="proof-mermaid-source-summary" contenteditable="false">Mermaid source</summary><pre class="proof-code-block-pre" data-language="mermaid"><code>graph TD</code></pre></details></div>`;
@@ -5962,6 +5986,45 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
   expect(view.container.querySelector("[data-crumb]")).toBeNull();
 });
 
+test.each(["pointer", "key"] as const)(
+  "a branch's counted line opened by %s gives its focus to the first row it opens, not to a control in that row",
+  async (by) => {
+    setViewport(390);
+    const user = userEvent.setup();
+    const turn = (id: string, children: TreeNode[] = []) =>
+      node({
+        children,
+        held: children.reduce((total, child) => total + child.held + 1, 0),
+        id,
+        reference: buildDispatchReference({ id, key: KEY, kind: "comment" }),
+        text: `Turn ${id}.`,
+        type: "comment",
+      });
+    const view = renderTree(
+      node({
+        children: [turn("head", [turn("first", [turn("second", [turn("third")])])])],
+        id: KEY,
+        type: "issue",
+      })
+    );
+    await user.click(
+      within(rowsFor(view.container, "head")[0] as HTMLElement).getByRole("button", {
+        name: "Unfold",
+      })
+    );
+    const open = await waitFor(() => view.getByRole("button", { name: /more rows below$/ }));
+    if (by === "pointer") await user.click(open);
+    else {
+      await act(async () => open.focus());
+      await user.keyboard("{Enter}");
+    }
+    await afterFrameAndTasks();
+    expect(open.isConnected).toBe(false);
+    expect(rowsFor(view.container, "first")).toHaveLength(1);
+    expect(document.activeElement).toBe(rowsFor(view.container, "first")[0] ?? null);
+  }
+);
+
 test("a row keeps its key, and its pin, through a zoom in and back out", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -7811,6 +7874,34 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   expect(tree.writer()?.landing).toBeUndefined();
 });
 
+test("a write that lands after a live update drew its row gives that row the focus at once", async () => {
+  setViewport(1440);
+  const comment = (id: string) =>
+    node({ author: { id: "alice", kind: "user" }, id, text: id, type: "comment" });
+  const root = node({
+    children: [comment("comment-1"), comment("comment-2")],
+    id: KEY,
+    type: "issue",
+  });
+  const tree = renderPageTree(root, "alice");
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  tree.redraw({
+    ...root,
+    children: [...root.children, comment("comment-3"), comment("comment-4")],
+  });
+  await act(async () =>
+    tree.writer()?.land({
+      made: "comment-3",
+      to: "newest",
+      under: undefined,
+    })
+  );
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
+  expect(tree.writer()?.landing).toBeUndefined();
+});
+
 test("a write's landing leaves the focus where the reader moved before its new row was drawn", async () => {
   setViewport(1440);
   const comment = (id: string) =>
@@ -8441,7 +8532,7 @@ function seedBodyReads(
   client.setQueryData(["decisions", KEY], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
-  client.setQueryData(["issue-messages", KEY], []);
+  client.setQueryData(issueTimelineQuery(KEY).queryKey, timelineRead());
 }
 
 test("the outline says the issue holds nothing only once the reads its nodes come from have answered", async () => {
@@ -10135,16 +10226,16 @@ test("the line that names no row of a block, drawn in place of the outline after
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const answer = Promise.withResolvers<never[]>();
-  const messages = spyOn(api, "listIssueMessages").mockReturnValue(answer.promise as never);
+  const asks = spyOn(api, "listIssueAsks").mockReturnValue(answer.promise as never);
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}#b-no-such-block`,
       TWO_THREADS,
       BodySlot,
       undefined,
-      [["issue-messages", KEY]]
+      [["asks", KEY]]
     );
-    await waitFor(() => expect(messages).toHaveBeenCalled());
+    await waitFor(() => expect(asks).toHaveBeenCalled());
     await user.tab();
     await moveOnFromFirstRow(user, view.container);
 
@@ -10158,7 +10249,7 @@ test("the line that names no row of a block, drawn in place of the outline after
     view.unmount();
   } finally {
     names.mockRestore();
-    messages.mockRestore();
+    asks.mockRestore();
   }
 });
 
@@ -10388,7 +10479,7 @@ test("a failed names read draws its line over the tree with every row drawn, and
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   names.mockRejectedValueOnce(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS] as never);
   try {
     const { view } = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
     const { container } = view;
@@ -10413,11 +10504,11 @@ test("a failed names read draws its line over the tree with every row drawn, and
     await user.click(retry);
     await failedLinesGone(container, "names");
     expect(names.mock.calls.length, "the Retry did not ask the names again").toBe(2);
-    expect(messages.mock.calls.length, "the names' Retry asked another read again").toBe(0);
+    expect(comments.mock.calls.length, "the names' Retry asked another read again").toBe(0);
     expect(drawnRowIds(container), "the rows changed once the names answered").toEqual(drawn);
   } finally {
     names.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
   }
 });
 
@@ -10459,7 +10550,7 @@ test("a failed asks read draws its line over the tree and opens the page on its 
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   asks.mockRejectedValueOnce(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS] as never);
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10490,12 +10581,12 @@ test("a failed asks read draws its line over the tree and opens the page on its 
     await user.click(retry);
     await failedLinesGone(container, "asks");
     expect(asks.mock.calls.length, "the Retry did not ask the asks again").toBe(2);
-    expect(messages.mock.calls.length, "the asks' Retry asked another read again").toBe(0);
+    expect(comments.mock.calls.length, "the asks' Retry asked another read again").toBe(0);
     expect(rowsFor(container, WAITING_QUESTION.id).length, "the question drew no row").toBe(1);
     await focusOnTabStopRow(container, "asks");
   } finally {
     asks.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
     names.mockRestore();
   }
 });
@@ -10505,7 +10596,7 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
   const { control } = controlOutside();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
+  const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS] as never);
   let frames: ReturnType<typeof framesByHand> | undefined;
   try {
     frames = framesByHand();
@@ -10534,7 +10625,7 @@ test("the page's landing on a failed read's Retry gives way to a reader who took
   } finally {
     frames?.restore();
     asks.mockRestore();
-    messages.mockRestore();
+    comments.mockRestore();
     names.mockRestore();
   }
 });
@@ -10672,7 +10763,6 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   asks.mockRejectedValueOnce(serverDown());
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
     const { view } = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10750,7 +10840,6 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
     await focusOnTabStopRow(container, "asks");
   } finally {
     asks.mockRestore();
-    messages.mockRestore();
     names.mockRestore();
   }
 });
@@ -10759,7 +10848,6 @@ test("a read whose refresh failed while it holds its answer draws no line, and a
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
     const body = renderAddressedBody(
       `/issues/${KEY}/conversation`,
@@ -10811,7 +10899,6 @@ test("a read whose refresh failed while it holds its answer draws no line, and a
     ).toBe(0);
   } finally {
     asks.mockRestore();
-    messages.mockRestore();
     names.mockRestore();
   }
 });
@@ -13051,9 +13138,9 @@ test("a failed read of an id written short, of an ask and of a message draws a R
       read: spyOn(api, "getAsk"),
     },
     {
-      name: "a message",
+      name: "a message, read as the comment with its id",
       path: buildIssuePath({ id: GONE_MESSAGE, key: KEY, kind: "message" }),
-      read: spyOn(api, "getMessage"),
+      read: spyOn(api, "getComment"),
     },
   ];
   try {
