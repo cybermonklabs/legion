@@ -165,7 +165,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
 	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
-	form, apart := form.EligibilityApart(s.Deps.Store.Pool)
+	form, apart := form.EligibilityApart(ctx, s.Deps.Store.Pool)
 	first.Queue(issuekit.IssueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := form.Scan(row)
 		if errors.Is(err, pgx.ErrNoRows) {

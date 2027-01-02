@@ -248,27 +248,40 @@ func TestAQueryerOfAnUnknownKindMayRunAsARequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	server := WithSystemWork(ctx)
 	for _, asked := range []struct {
 		name string
+		ctx  context.Context
 		q    Queryer
 		want bool
 	}{
-		{"nothing", nil, false},
-		{"the owner's pool", system.Pool, false},
-		{"the request pool", request, true},
-		{"a transaction of a request", tx, true},
-		{"a queryer that this package does not know", struct{ Queryer }{system.Pool}, true},
+		{"nothing", ctx, nil, false},
+		{"the owner's pool", ctx, system.Pool, false},
+		{"the request pool", ctx, request, true},
+		{"the server's own work on the request pool", server, request, false},
+		{"a transaction of a request", ctx, tx, true},
+		{"the server's own work in a transaction of a request", server, tx, true},
+		{"a queryer that this package does not know", ctx, struct{ Queryer }{system.Pool}, true},
 	} {
-		if got := MayRunAsRequest(asked.q); got != asked.want {
+		if got := MayRunAsRequest(asked.ctx, asked.q); got != asked.want {
 			t.Errorf("%s may run as a request: %t, want %t", asked.name, got, asked.want)
 		}
 	}
 	if err := AsOwnerIn(ctx, tx, OwnerReadsIssueEligibility, func(owner Queryer) error {
-		if MayRunAsRequest(owner) {
+		if MayRunAsRequest(ctx, owner) {
 			t.Error("a read as the owner may run as a request, want not")
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheServersOwnWorkOnTheRequestPoolReadsEveryUnmetBlocker(t *testing.T) {
+	t.Parallel()
+	_, request := seedUnmetBlockers(t)
+	got, err := ReadUnmetBlockers(WithSystemWork(t.Context()), request, "PUB-13")
+	if want := (UnmetBlockers{Seen: []string{"PRIV-1", "PUB-2"}}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the server reads %+v (%v), want %+v", got, err, want)
 	}
 }

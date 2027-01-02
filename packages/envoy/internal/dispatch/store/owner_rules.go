@@ -171,16 +171,17 @@ func requestRoleOf(tx pgx.Tx) *txRole {
 // transaction.
 func RunsAsRequest(tx pgx.Tx) bool { return requestRoleOf(tx) != nil }
 
-// MayRunAsRequest reports whether a statement on q may run in a database role of requests, whose reader the row policies can
-// hide rows from. In doubt it says yes.
-func MayRunAsRequest(q Queryer) bool {
+// MayRunAsRequest reports whether a statement that ctx sends on q may run in a database role of requests, whose reader the
+// row policies can hide rows from. In doubt it says yes.
+func MayRunAsRequest(ctx context.Context, q Queryer) bool {
 	switch q := q.(type) {
 	case nil, ownerReads, ownerStatements:
 		return false
 	case pgx.Tx:
 		return RunsAsRequest(q)
 	case *Pool:
-		return q.IsRequest()
+		carried, _ := ctx.Value(scopeKey{}).(*scope)
+		return q.IsRequest() && (carried == nil || !carried.system)
 	}
 	return true
 }
@@ -221,7 +222,7 @@ func QueueReadAsOwner(ctx context.Context, q Queryer, b *pgx.Batch, rule ownerru
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
-	if !MayRunAsRequest(q) {
+	if !MayRunAsRequest(ctx, q) {
 		queue(b)
 		return nil
 	}

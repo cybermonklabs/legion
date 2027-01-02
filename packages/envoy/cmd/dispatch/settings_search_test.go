@@ -28,7 +28,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_MEANING_SLOTS": func(t *testing.T) {
-		for value, want := range map[string]int{"": 0, " ": 0, "2": 2, " 7 ": 7} {
+		for value, want := range map[string]int{"": 0, " ": 0, "2": 2, " 6 ": 6} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value})
 			if boot.MeaningSlots != want {
 				t.Errorf("DISPATCH_MEANING_SLOTS=%q: MeaningSlots = %d, want %d", value, boot.MeaningSlots, want)

@@ -61,7 +61,7 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	facts := report.WorkflowIssueFacts{Children: []report.WorkflowChildSnapshot{}, Admission: report.WorkflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
 	var unmet store.UnmetBlockers
-	apart, unmetTerm := store.MayRunAsRequest(tx), `null::text[]`
+	apart, unmetTerm := store.MayRunAsRequest(ctx, tx), `null::text[]`
 	if !apart {
 		unmetTerm = store.IssueUnmetBlockersOf("i.key")
 	}

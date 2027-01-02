@@ -381,9 +381,10 @@ func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 
 // EligibilityApart takes the eligibility out of the row where its statement on q may run in a database role of requests, and
 // reports whether it did. The caller then reads what holds the issue beside the row, on all of its blockers
-// (store.ReadUnmetBlockers).
-func (form IssueRowForm) EligibilityApart(q core.Queryer) (row IssueRowForm, apart bool) {
-	apart = form.Eligibility && store.MayRunAsRequest(q)
+// (store.ReadUnmetBlockers). On a pool the two reads are two statements with a snapshot each, so a write between them can
+// give the row's older last_seq beside the newer eligibility.
+func (form IssueRowForm) EligibilityApart(ctx context.Context, q core.Queryer) (row IssueRowForm, apart bool) {
+	apart = form.Eligibility && store.MayRunAsRequest(ctx, q)
 	form.Eligibility = form.Eligibility && !apart
 	return form, apart
 }
@@ -561,7 +562,7 @@ func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key 
 }
 
 func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm, visibility ...any) (model.Issue, model.IssueProgress, error) {
-	form, apart := form.EligibilityApart(q)
+	form, apart := form.EligibilityApart(ctx, q)
 	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], append([]any{key}, visibility...)...))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
