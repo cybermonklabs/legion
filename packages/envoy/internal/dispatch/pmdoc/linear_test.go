@@ -247,20 +247,46 @@ func runsAndLabelsShapes() []countedShape {
 		parseGrowthShape(`\~ and a run of ~`, "Parse", "byte", func(n int) string { return `\~` + strings.Repeat("~", n-2) }, false),
 		parseGrowthShape(`a\~~ repeated`, "ParseRendering", "repeat", func(n int) string { return strings.Repeat(`a\~~`, n) }, false),
 	)
+	shapes = append(shapes,
+		shortRunsShape("a paragraph of many short runs"),
+		shortRunsShape("a paragraph of many short code texts", Mark{Type: "inlineCode"}),
+	)
 	return withLinearReadings(shapes, runsAndLabelsReadings)
 }
 
+func shortRunsShape(description string, marks ...Mark) countedShape {
+	leaf := linearShape(description, "RenderWithLayout", "text")
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+		paragraph := &Node{Type: "paragraph"}
+		for i := range size {
+			inner := typedLink("", fmt.Sprintf("https://b%d.test", i%2), marks...).Marks
+			paragraph.Children = append(paragraph.Children, typedLink("*", "https://a.test", inner...))
+		}
+		doc := &Node{Type: "doc", Children: []*Node{paragraph}}
+		return size, size, func() countedResult {
+			markdown, _, _, err := RenderWithLayout(doc)
+			if err != nil {
+				t.Fatalf("RenderWithLayout of %d texts: %v", size, err)
+			}
+			return countedResult{text: markdown, rendered: true}
+		}
+	}
+	return leaf
+}
+
 var runsAndLabelsReadings = map[string]linearReading{
-	"[^a before one ] with a long label defined/Render":  {512, countedReading{past: 32.335379464285715, most: 46.060546875, searchedMost: 0.999755859375, pastMost: 129.34151785714286, bytesPastMost: 14, targetC: 0.5, bytesTargetC: 0.5}},
-	"[^a before one ] with a short label defined/Render": {32, countedReading{past: 32.36607142857143, most: 64.90625, searchedMost: 0.99609375, pastMost: 129.46428571428572, bytesPastMost: 16.857142857142858, targetC: 0.5, bytesTargetC: 0.5}},
-	"[^a before one ] with no footnote/Render":           {8, countedReading{past: 17.107142857142858, most: 96.625, searchedMost: 0.984375, pastMost: 49.50714285714286, bytesPastMost: 14.857142857142858, targetC: 0.5, bytesTargetC: 0.5}},
-	"\\~ and a run of ~/Parse":                           {512, countedReading{past: 184, most: 190.958984375, scanMost: 1.99951171875, pastMost: 232.73859296875, bytesPastMost: 7.523557142857144, targetC: 0.011752168443467883, bytesTargetC: 0.0009509819878472223}},
-	"a run of */Render":                                  {256, countedReading{past: 60, most: 78.1640625, scanMost: 2.00390625, pastMost: 64.35429970703125, bytesPastMost: 7.76055625, targetC: 0.003064380645751953, bytesTargetC: 0.0006838955349392361}},
-	"a run of _/Render":                                  {256, countedReading{past: 48, most: 66.35546875, scanMost: 2.00390625, pastMost: 51.059290234375, bytesPastMost: 7.760518750000001, targetC: 0.00243985833062066, bytesTargetC: 0.0006838751898871528}},
-	"a run of ~/Parse":                                   {512, countedReading{past: 182, most: 189.31640625, scanMost: 1.999755859375, pastMost: 230.10057910156252, bytesPastMost: 7.523557142857144, targetC: 0.011598326365152995, bytesTargetC: 0.0009509819878472223}},
-	"a run of ~/Render":                                  {512, countedReading{past: 509, most: 527.869140625, scanMost: 6.001953125, pastMost: 645.677413671875, bytesPastMost: 27.206875, targetC: 0.03295655229356554, bytesTargetC: 0.0020143296983506946}},
-	"a\\~~ repeated/ParseRendering":                      {128, countedReading{past: 668.015625, most: 695.859375, scanMost: 5, pastMost: 831.23026640625, bytesPastMost: 812.4658285714286, targetC: 0.15742152913411459, bytesTargetC: 0.15077788628472222}},
-	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
+	"[^a before one ] with a long label defined/Render":     {512, countedReading{past: 32.335379464285715, most: 46.060546875, searchedMost: 0.999755859375, pastMost: 129.34151785714286, bytesPastMost: 14, targetC: 0.5, bytesTargetC: 0.5}},
+	"[^a before one ] with a short label defined/Render":    {32, countedReading{past: 32.36607142857143, most: 64.90625, searchedMost: 0.99609375, pastMost: 129.46428571428572, bytesPastMost: 16.857142857142858, targetC: 0.5, bytesTargetC: 0.5}},
+	"[^a before one ] with no footnote/Render":              {8, countedReading{past: 17.107142857142858, most: 96.625, searchedMost: 0.984375, pastMost: 49.50714285714286, bytesPastMost: 14.857142857142858, targetC: 0.5, bytesTargetC: 0.5}},
+	"\\~ and a run of ~/Parse":                              {512, countedReading{past: 184, most: 190.958984375, scanMost: 1.99951171875, pastMost: 232.73859296875, bytesPastMost: 7.523557142857144, targetC: 0.011752168443467883, bytesTargetC: 0.0009509819878472223}},
+	"a run of */Render":                                     {256, countedReading{past: 60, most: 78.1640625, scanMost: 2.00390625, pastMost: 64.35429970703125, bytesPastMost: 7.76055625, targetC: 0.003064380645751953, bytesTargetC: 0.0006838955349392361}},
+	"a run of _/Render":                                     {256, countedReading{past: 48, most: 66.35546875, scanMost: 2.00390625, pastMost: 51.059290234375, bytesPastMost: 7.760518750000001, targetC: 0.00243985833062066, bytesTargetC: 0.0006838751898871528}},
+	"a run of ~/Parse":                                      {512, countedReading{past: 182, most: 189.31640625, scanMost: 1.999755859375, pastMost: 230.10057910156252, bytesPastMost: 7.523557142857144, targetC: 0.011598326365152995, bytesTargetC: 0.0009509819878472223}},
+	"a run of ~/Render":                                     {512, countedReading{past: 509, most: 527.869140625, scanMost: 6.001953125, pastMost: 645.677413671875, bytesPastMost: 27.206875, targetC: 0.03295655229356554, bytesTargetC: 0.0020143296983506946}},
+	"a\\~~ repeated/ParseRendering":                         {128, countedReading{past: 668.015625, most: 695.859375, scanMost: 5, pastMost: 831.23026640625, bytesPastMost: 812.4658285714286, targetC: 0.15742152913411459, bytesTargetC: 0.15077788628472222}},
+	"a paragraph of many short code texts/RenderWithLayout": {64, countedReading{past: 1780, most: 1784.734375, pastMost: 4372, bytesPastMost: 16964.107142857145, targetC: 5, bytesTargetC: 20}},
+	"a paragraph of many short runs/RenderWithLayout":       {64, countedReading{past: 18403.046875, most: 18524.578125, scanMost: 118.59375, pastMost: 28771.046875, bytesPastMost: 89771.07142857143, targetC: 20, bytesTargetC: 50}},
+	"line feeds/Render":                                     {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
 }
 
 // TestParseIsLinearInATableOfEscapedPipes guards against comparing every code span with every

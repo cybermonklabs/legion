@@ -128,11 +128,11 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		}
 		return r, nil
 	}
-	labels, size := definedFootnoteLabels(doc), bufferSize(doc)
-	r = renderBlocks(doc, labels, size, breakLineHTML, false, spanCells, recordLayout)
+	labels := definedFootnoteLabels(doc)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, size, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -144,9 +144,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, size int, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
-	r.b.Grow(size)
+	r.b.Grow(bufferSize(doc))
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -232,7 +232,7 @@ func bufferSize(doc *Node) int {
 }
 
 func textBytes(node *Node) int {
-	size := len(node.Text)
+	size := len(node.Text) + len(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
 	for _, child := range node.Children {
 		size += textBytes(child)
 	}
@@ -741,15 +741,13 @@ func escapeImageSource(src string, escapePipes bool) string {
 }
 
 func escapeDestination(href string, escapePipes bool, ampersand string) string {
-	if plainDestination(href) {
-		return href
-	}
 	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
-	written.Grow(len(href) + 4)
 	if angle {
+		written.Grow(len(href) + 4)
 		written.WriteByte('<')
 	}
+	copied := 0
 	for index := range len(href) {
 		char := href[index]
 		switch {
@@ -757,36 +755,29 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 			char == '|' && escapePipes,
 			char == '<' && (angle || index == 0),
 			char == '>' && angle:
+			written.WriteString(href[copied:index])
 			written.WriteByte('\\')
+			copied = index
 		case char == '&':
 			if _, _, ok := characterReferenceAt(href, index); ok {
+				written.WriteString(href[copied:index])
 				written.WriteString(ampersand)
-				continue
+				copied = index + 1
 			}
 		case asciiControl(rune(char)):
+			written.WriteString(href[copied:index])
 			written.WriteString(numericEntity(rune(char)))
-			continue
+			copied = index + 1
 		}
-		written.WriteByte(char)
 	}
+	if written.Len() == 0 {
+		return href
+	}
+	written.WriteString(href[copied:])
 	if angle {
 		written.WriteByte('>')
 	}
 	return written.String()
-}
-
-func plainDestination(href string) bool {
-	for index := range len(href) {
-		switch char := href[index]; char {
-		case ' ', '(', ')', '\\', '|', '<', '>', '&':
-			return false
-		default:
-			if asciiControl(rune(char)) {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func asciiControl(char rune) bool {
