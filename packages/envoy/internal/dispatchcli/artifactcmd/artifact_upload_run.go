@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatchcli/advice"
 	"github.com/sjawhar/envoy/internal/dispatchcli/docref"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
+	"github.com/sjawhar/envoy/internal/dispatchcli/subscribe"
 	"github.com/sjawhar/envoy/internal/dispatchcli/wholelist"
 )
 
@@ -590,6 +591,9 @@ func printUpload(ctx context.Context, x dispatchcli.Exec, args uploadArgs, owner
 	return x.Print(clikit.Resource, body, recipients.Append(strings.Join(lines, "\n"), raw))
 }
 
-func notSubscribed(context.Context, dispatchcli.Exec, uploadOwner, documents.ArtifactRow) string {
-	return ""
+func notSubscribed(ctx context.Context, x dispatchcli.Exec, owner uploadOwner, artifact documents.ArtifactRow) string {
+	if owner.project != "" {
+		return subscribe.NotSubscribed(ctx, x, subscribe.DocumentTopic(owner.project, artifact.Slug))
+	}
+	return subscribe.NotSubscribed(ctx, x, subscribe.IssueTopic(owner.issue))
 }

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "documents",
     srcs = [
+        "artifact_edits.go",
         "artifact_lookup.go",
         "artifact_writes.go",
         "documents.go",

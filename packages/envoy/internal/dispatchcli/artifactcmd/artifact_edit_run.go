@@ -180,7 +180,7 @@ func printEdit(ctx context.Context, x dispatchcli.Exec, target docref.Target, in
 	if target.Issue == "" {
 		owner.project, label = target.Project, target.Project+"/"+target.Slug
 	}
-	line := applied + notSubscribed(ctx, x, owner, documents.ArtifactRow{})
+	line := applied + notSubscribed(ctx, x, owner, documents.ArtifactRow{ArtifactAddress: documents.ArtifactAddress{ArtifactLookup: documents.ArtifactLookup{Slug: target.Slug}}})
 	x.Written(line)
 	var first *advice.Advice
 	if len(edited.Advice) > 0 && string(edited.Advice) != "null" {
