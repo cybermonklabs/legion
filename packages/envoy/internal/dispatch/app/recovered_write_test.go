@@ -403,6 +403,8 @@ func TestTheJudgeDecidesEachKeptSuccessWithNoPoint(t *testing.T) {
 	}
 }
 
+// TestARepeatOfAnotherAgentOfThePerson has a private project, since without one every agent reads every
+// row. A lost answer no longer names the agent that wrote, so the person alone gets that answer again.
 func TestARepeatOfAnotherAgentOfThePerson(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{byTheDecoder, byHuma} {
@@ -416,6 +418,7 @@ func TestARepeatOfAnotherAgentOfThePerson(t *testing.T) {
 							judgesRemarks(policy, hooks)
 						}
 					})
+					served.exec(t, `insert into projects (key, name, default_assignee, visibility, owner) values ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`)
 					writer := apitest.MintListingToken(t, served.server.Mux, "alice", "the writer", []string{"ACME"})
 					another := apitest.MintListingToken(t, served.server.Mux, "alice", "another agent", []string{"ACME"})
 					sendAs := func(token string) *httptest.ResponseRecorder {
@@ -438,8 +441,12 @@ func TestARepeatOfAnotherAgentOfThePerson(t *testing.T) {
 						t.Errorf("the replay ran %d times for another agent, want none", replays)
 					}
 					want := keptRemark{ID: written.ID, Text: "first"}
-					repeatAnswered(t, "the repeat of the writer", sendAs(writer), http.StatusCreated, want, true)
-					repeatAnswered(t, "the repeat of the person", served.text(t.Context(), "first"), http.StatusCreated, want, true)
+					if lost {
+						refusedAs(t, "the repeat of the writer", sendAs(writer), code)
+					} else {
+						repeatAnswered(t, "the repeat of the writer", sendAs(writer), http.StatusCreated, want, true)
+					}
+					repeatAnswered(t, "the repeat of the person", served.text(t.Context(), "first"), http.StatusCreated, want, !lost)
 					served.wroteOnce(t, "after the repeats")
 				})
 			}
