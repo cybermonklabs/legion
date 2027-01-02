@@ -118,25 +118,28 @@ func TestTheNamesThatAreNearAreThoseThatEncodingJSONTakes(t *testing.T) {
 	}
 }
 
-type choiceOfPaints struct{}
+type spelledChoice struct{}
 
-func (choiceOfPaints) Schema(registry huma.Registry) *huma.Schema {
+func (spelledChoice) Schema(registry huma.Registry) *huma.Schema {
 	return &huma.Schema{OneOf: []*huma.Schema{
-		registry.Schema(reflect.TypeFor[wetPaint](), true, ""),
+		registry.Schema(reflect.TypeFor[spelledOwner](), true, ""),
 		{Type: huma.TypeObject, Properties: map[string]*huma.Schema{
-			"coat": {AnyOf: []*huma.Schema{registry.Schema(reflect.TypeFor[dryPaint](), true, ""), {Type: huma.TypeNull}}},
+			"step": {AnyOf: []*huma.Schema{registry.Schema(reflect.TypeFor[spelledStep](), true, ""), {Type: huma.TypeNull}}},
 		}},
 	}}
 }
 
 func TestEachArmOfAStatedChoiceDeclaresItsMembers(t *testing.T) {
 	for sent, want := range map[string]string{
-		`{"Name":"red"}`: "body.Name: the member is named name, ", `{"Coat":null}`: "body.Coat: the member is named coat, ",
-		`{"coat":{"Hours":1}}`: "body.coat.Hours: the member is named hours, ", `{"name":"red","coat":{"hours":1,"Name":"blue"},"unstated":1}`: "", `{"coat":null}`: "",
-		`{"coat":`: "",
+		`{"Name":"a"}`:           "body.Name: the member is named name, ",
+		`{"Step":null}`:          "body.Step: the member is named step, ",
+		`{"step":{"Title":"a"}}`: "body.step.Title: the member is named title, ",
+		`{"name":"a","step":{"title":"b","Labels":{}},"unstated":1}`: "",
+		`{"step":null}`: "",
+		`{"step":`:      "",
 	} {
 		said := ""
-		if err := CheckLetterCase(reflect.TypeFor[choiceOfPaints](), []byte(sent)); err != nil {
+		if err := CheckLetterCase(reflect.TypeFor[spelledChoice](), []byte(sent)); err != nil {
 			said = RefuseBody(err).Error()
 		}
 		if said != want && (want == "" || !strings.HasPrefix(said, want)) {
