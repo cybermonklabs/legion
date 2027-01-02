@@ -62,6 +62,18 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 	return nil
 }
 
+const linksThatNameAnOpenHead = `
+		  select l.from_id as issue_key, l.to_id as url
+		  from stated_links l
+		  where l.from_kind = 'issue' and l.kind = 'has_address' and l.to_kind = 'url'
+		    and lower(l.to_id) = any(array(
+		      select 'https://github.com/' || spelling.repo || '/pull/' || h.number
+		      from pull_request_heads h
+		      cross join lateral unnest(check_states_repo_spellings(h.repo)) spelling(repo)
+		      where h.state = 'open' and split_part(spelling.repo, '/', 2) not in ('.', '..')
+		    ))
+`
+
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
@@ -70,20 +82,16 @@ type execer interface {
 // attributed (its head row's issue) or linked (a link of the issue names it, in any case of its
 // repository's name, matched by refs.PullRequestURLPattern), once each, in one statement. The
 // pattern costs far more than the comparison of a link with a head's own URL, so it judges only the
-// links that comparison leaves: in a plain condition Postgres may judge every link. It runs where
+// links that comparison leaves: in a plain condition Postgres may judge every link. The comparison
+// takes the heads' URLs as one array: Postgres keeps no statistics of values for a partial index, so
+// for a join it expects many times the rows that stand, and sorts every address. It runs where
 // the record's answer at every head may change with no fact of a head. A bind is such a place: the
 // holder before may have acknowledged a settlement with no mark, as a build before these marks
 // does. Its cost is one settle of each such issue; a settle that finds a state unchanged publishes
 // nothing.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 	if _, err := q.Exec(ctx, `
-		with named as materialized (
-		  select l.issue_key, l.url
-		  from pull_request_heads h
-		  cross join lateral unnest(check_states_repo_spellings(h.repo)) spelling(repo)
-		  join issue_external_links l on lower(l.url) = 'https://github.com/' || spelling.repo || '/pull/' || h.number
-		  where h.state = 'open' and split_part(spelling.repo, '/', 2) not in ('.', '..')
-		)
+		with named as materialized (`+linksThatNameAnOpenHead+`)
 		select check_states_owe(owed.issue_key)
 		from (
 		  select h.issue_key from pull_request_heads h

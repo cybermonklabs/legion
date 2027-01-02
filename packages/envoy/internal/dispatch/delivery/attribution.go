@@ -311,8 +311,8 @@ func attributionCandidates(c attributionColumns) string {
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
 		` + attributionBindings(c) + `
 		union all
-		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
+		select l.from_id as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
+			from stated_links l where l.kind = 'has_address' and lower(l.to_id) = any(array[lower(` + c.URL + `)])
 		union all
 		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
@@ -364,10 +364,10 @@ func attributionBindings(c attributionColumns) string {
 func attributionCitedHeld(c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
-			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.n, l.issue_key as key
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.n, l.from_id as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
 				cross join lateral unnest(array[lower(u.url)]) s(spelling)
-				join issue_external_links l on lower(l.url) = s.spelling
+				join stated_links l on l.kind = 'has_address' and lower(l.to_id) = s.spelling
 		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
 		select c.pr_repo, c.pr_number,
 			pg_catalog.array_agg(c.key order by c.n, c.key collate "C") as keys,
@@ -440,8 +440,8 @@ func issueUnidentified(repoID string) string {
 func storedIssueUnidentified(repo, repoID, storedID, narrowKeys, citedURLs string) string {
 	return `(` + issueUnidentified(repoID) + ` and not (` + attributionPublicCheckHides(repo) + ` and not ` + attributionHeld("", storedID) + `)
 		and (not ` + attributionProjectRecords(repoID) + ` or i.key = any(` + narrowKeys + `)
-			or exists (select from issue_external_links l where l.issue_key = i.key
-				and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
+			or exists (select from stated_links l where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'has_address'
+				and lower(l.to_id) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
 }
 
 var issueNamesRepository = `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null, false)`

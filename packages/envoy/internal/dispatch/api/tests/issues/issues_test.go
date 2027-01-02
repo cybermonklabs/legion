@@ -1346,7 +1346,7 @@ type linkInsertEnd struct {
 type linkInsertKey struct{}
 
 func (l *linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if l.armed.Load() && strings.Contains(data.SQL, "insert into issue_external_links") {
+	if l.armed.Load() && strings.Contains(data.SQL, "insert into graph_tuples") {
 		return context.WithValue(ctx, linkInsertKey{}, true)
 	}
 	return ctx
@@ -1364,8 +1364,20 @@ func (l *linkInsertEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 // patch answers.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, dropped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the winner drops the URL before the answer: %t", dropped), func(t *testing.T) {
+	const (
+		saveOfTheReleaseBefore = `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`
+		saveOfThisRelease      = `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('issue', $1, 'has_address', 'url', $2, now(), '{"kind":"user","id":"alice"}', 0)`
+	)
+	for _, race := range []struct {
+		name, raced, winner string
+		dropped             bool
+	}{
+		{"the release before links a pull request", "https://github.com/owner/repo/pull/9", saveOfTheReleaseBefore, false},
+		{"the release before links another address and drops it before the answer", "https://tracker.example/9", saveOfTheReleaseBefore, true},
+		{"this release links another address", "https://tracker.example/9", saveOfThisRelease, false},
+	} {
+		t.Run(race.name, func(t *testing.T) {
 			t.Parallel()
 			inserts := &linkInsertEnd{}
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: inserts})
@@ -1384,17 +1396,17 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 			}
 			first := create("First")
 			second := create("Second")
-			raced := "https://github.com/owner/repo/pull/9"
+			raced := race.raced
 			ctx := context.Background()
 			other, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the other issue's link: %v", err)
 			}
 			testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-			if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
+			if _, err := other.Exec(ctx, race.winner, first.Key, raced); err != nil {
 				t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
 			}
-			if dropped {
+			if race.dropped {
 				inserts.ended = func() {
 					if _, err := database.Pool.Exec(context.Background(),
 						`delete from issue_external_links where issue_key = $1 and url = $2`, first.Key, raced); err != nil {
@@ -1410,7 +1422,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 					"actor":          apitest.SessionActor(),
 				})
 			}()
-			apitest.WaitForLockWait(t, database, "%insert into issue_external_links%", answered)
+			apitest.WaitForLockWait(t, database, "%insert into graph_tuples%", answered)
 			if err := other.Commit(ctx); err != nil {
 				t.Fatalf("commit the other issue's link: %v", err)
 			}
@@ -1422,7 +1434,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 			if code, text := testserver.RefusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 				t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
 			}
-			if dropped && inserts.armed.Load() {
+			if race.dropped && inserts.armed.Load() {
 				t.Fatal("the patch's insert never ended, so the winner never dropped the URL")
 			}
 			read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")

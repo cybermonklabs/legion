@@ -44,10 +44,10 @@ select 'issue', i.key, null, i.status, i.assignee,
                                (select h.state from pull_request_heads h
                                  where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
                                  and ` + delivery.HeadWinsItsSpellings + `)
-                          from issue_external_links l
+                          from stated_links l
                           -- offset 0 keeps Postgres from inlining this lateral, which runs the pattern once per expression reading it
-                          cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
-                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p)
+                          cross join lateral (select regexp_match(l.to_id, '` + refs.PullRequestURLPattern + `') as part offset 0) m
+                         where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'has_address' and m.part is not null and m.part[2] not in ('.', '..')) q) p)
   from wanted w
   join issues i on i.key = w.id
   cross join lateral (

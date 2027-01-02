@@ -24,7 +24,7 @@ func linkedPullsTerm(urls, repoJoin, otherRepo string) string {
 	)`
 }
 
-const storedIssueLinkURLs = `select url from issue_external_links where issue_key = $1`
+const storedIssueLinkURLs = `select to_id as url from stated_links where from_kind = 'issue' and from_id = $1 and kind = 'has_address'`
 
 const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
 

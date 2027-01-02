@@ -38,10 +38,10 @@ var projectRepositoriesQuery = `
 	where i.project_key = $1 and h.read_via is null
 	union all
 	select '', lower(link.part[1] || '/' || link.part[2]), false
-	from issue_external_links l
-		join issues i on i.key = l.issue_key
-		cross join lateral (select regexp_match(l.url, '` + PullRequestURLPattern + `') as part) link
-	where i.project_key = $1 and link.part is not null and link.part[2] not in ('.', '..')`
+	from stated_links l
+		join issues i on i.key = l.from_id
+		cross join lateral (select regexp_match(l.to_id, '` + PullRequestURLPattern + `') as part) link
+	where l.from_kind = 'issue' and l.kind = 'has_address' and i.project_key = $1 and link.part is not null and link.part[2] not in ('.', '..')`
 
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those

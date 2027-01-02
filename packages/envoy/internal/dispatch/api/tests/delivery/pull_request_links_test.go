@@ -31,14 +31,15 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 			ctx := t.Context()
 			database := storetest.Open(t)
 			storetest.PastTheTriggers(t, database, "seed the links",
-				`alter table issue_external_links set (autovacuum_enabled = off)`,
+				`alter table stated_links set (autovacuum_enabled = off)`,
 				`insert into projects (key, name, default_assignee, owner, visibility) values ('ACME', 'Acme', 'alice', 'alice', 'private')
 					on conflict (key) do update set owner = excluded.owner, visibility = excluded.visibility`,
 				`insert into issues (key, project_key, number, title, status, created_by, rank)
 					values ('ACME-1', 'ACME', 1, 'A title', 'todo', '{"kind":"user","id":"alice"}', 'Z1')`,
-				fmt.Sprintf(`insert into issue_external_links (issue_key, url, kind)
-					select 'ACME-1', 'https://github.com/' || (array['acme/web/pull/', 'acme/web/issues/', 'acme/web.git/pull/', 'acme/web.git/issues/'])[1 + n %% 4]
-						|| n || '#issuecomment-' || n, 'url'
+				fmt.Sprintf(`insert into stated_links (from_kind, from_id, kind, to_kind, to_id, seq, at, project_key)
+					select 'issue', 'ACME-1', 'has_address', 'url', 'https://github.com/'
+						|| (array['acme/web/pull/', 'acme/web/issues/', 'acme/web.git/pull/', 'acme/web.git/issues/'])[1 + n %% 4]
+						|| n || '#issuecomment-' || n, n, now(), 'ACME'
 					from generate_series(1, %d) n`, stored.links))
 
 			var searches []explaintest.Statement
@@ -71,7 +72,7 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 			keys := explaintest.NewIndexKeys(database.Pool)
 			for _, statistics := range []bool{false, true} {
 				if statistics {
-					if _, err := database.Pool.Exec(ctx, `analyze issue_external_links`); err != nil {
+					if _, err := database.Pool.Exec(ctx, `analyze stated_links`); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -81,7 +82,7 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 							plan := explaintest.ExplainBuffered(t, ctx, database.Pool, search, mode, "json")
 							reads := 0.0
 							for _, node := range explaintest.Nodes(t, plan) {
-								if node.Relation == "issue_external_links" {
+								if node.Relation == "stated_links" {
 									reads += node.Loops
 								}
 							}
@@ -91,8 +92,8 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 							if stored.links == 100 {
 								return
 							}
-							keys.RequireIndexKeyed(t, plan, "issue_external_links_item", "the search", explaintest.CondRequired)
-							if explaintest.SeqScansRelation(t, plan, "issue_external_links") {
+							keys.RequireIndexKeyed(t, plan, "stated_links_github_item", "the search", explaintest.CondRequired)
+							if explaintest.SeqScansRelation(t, plan, "stated_links") {
 								t.Errorf("the search goes through every link:\n%s", explaintest.Outline(t, plan))
 							}
 						})

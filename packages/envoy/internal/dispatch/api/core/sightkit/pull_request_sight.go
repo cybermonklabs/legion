@@ -25,15 +25,15 @@ type PullRequestSight struct {
 }
 
 const (
-	gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
+	gitHubItemOfLink = `substring(lower(link.to_id) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
 
 	pullRequestIssuesSQL = `
 	with wanted as (select * from unnest($1::text[], $2::integer[]) as ref(repo, number))
 	select wanted.repo || '/pull/' || h.number, coalesce(h.issue_key, ''), h.title, upper(h.head_ref)
 	from wanted join pull_request_heads h on lower(h.repo) = wanted.repo and h.number = wanted.number
 	union
-	select ` + gitHubItemOfLink + `, link.issue_key, '', '' from issue_external_links link
-	where ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
+	select ` + gitHubItemOfLink + `, link.from_id, '', '' from stated_links link
+	where link.kind = 'has_address' and ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
 )
 
 // RepositoryPullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in

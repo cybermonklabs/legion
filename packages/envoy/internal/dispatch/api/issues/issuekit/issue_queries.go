@@ -371,16 +371,14 @@ func readIssueRows(ctx context.Context, q core.Queryer, statement string, keys [
 		return err
 	}
 	defer rows.Close()
-	var links []byte
-	columns := append([]any{&links}, extra...)
+	var addresses []string
+	columns := append([]any{&addresses}, extra...)
 	for rows.Next() {
 		issue, _, err := ScanIssueRow(rows, columns...)
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
-			return fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
-		}
+		issue.ExternalLinks = model.ExternalLinksAt(addresses)
 		each(issue)
 	}
 	return rows.Err()
@@ -444,8 +442,8 @@ var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`,
 		       `+IssueRowLinksColumn+`,
 		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, IssueAdvancesTerms, core.IssueComponentsTerms, IssueProgressLateral, false)
 
-const IssueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
-		                 from issue_external_links l where l.issue_key = i.key), '[]')`
+const IssueRowLinksColumn = `coalesce((select array_agg(l.to_id order by l.to_id)
+		                 from stated_links l where l.from_kind = 'issue' and l.from_id = i.key and l.kind = 'has_address'), '{}')`
 
 func issueRowSelect(subjects, extra, where, advances, components, progress string, atCut bool) string {
 	return IssueRowSelectForViewer(subjects, extra, where, advances, components, progress, atCut, "")
@@ -521,7 +519,7 @@ var IssueRowJoins = `
 		` + refs.IssuePriorityJoin + `
 		where `
 
-const IssueExternalLinksStatement = `select url, kind from issue_external_links where issue_key = $1 order by url`
+const IssueExternalLinksStatement = `select to_id from stated_links where from_kind = 'issue' and from_id = $1 and kind = 'has_address' order by to_id`
 
 func ScanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {
 	var issue model.Issue
@@ -570,18 +568,11 @@ func ScanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 }
 
 func ScanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
-	links := []model.ExternalLink{}
-	for rows.Next() {
-		var link model.ExternalLink
-		if err := rows.Scan(&link.URL, &link.Kind); err != nil {
-			return nil, err
-		}
-		links = append(links, link)
-	}
-	if err := rows.Err(); err != nil {
+	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return nil, err
 	}
-	return links, nil
+	return model.ExternalLinksAt(addresses), nil
 }
 
 func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key string) (model.Issue, model.IssueProgress, error) {

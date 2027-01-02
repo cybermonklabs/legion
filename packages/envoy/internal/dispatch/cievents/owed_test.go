@@ -191,3 +191,21 @@ func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T)
 		t.Errorf("the marks by link are %v, want %v", got, want)
 	}
 }
+
+func TestTheMarkingOfOpenHeadsFindsTheirLinksByAddress(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for number := range 20 {
+		w.openHead(testRepo, number+1, headSHA(number+1))
+	}
+	w.exec(`insert into stated_links (from_kind, from_id, kind, to_kind, to_id, seq, at)
+		select 'issue', 'GVUP-' || n, 'has_address', 'url', 'https://github.com/acme/other/pull/' || n, n, now() from generate_series(1, 17000) n`)
+	w.exec(`analyze stated_links`)
+	var plan string
+	if err := w.pool.QueryRow(t.Context(), `explain (format json) `+linksThatNameAnOpenHead).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, `"stated_links_address_folded"`) {
+		t.Errorf("among 17,000 addresses, the links that name an open pull request are found without the index of the addresses: %s", plan)
+	}
+}

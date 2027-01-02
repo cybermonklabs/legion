@@ -69,7 +69,7 @@ func IssueRefKeysOn(ctx context.Context, q core.Queryer, ref string) ([]string, 
 
 func externalLinkHolders(ctx context.Context, q core.Queryer, repo, number string) ([]string, error) {
 	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
+		select distinct from_id from stated_links where kind = 'has_address' and lower(to_id) = any($1) order by from_id
 	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
