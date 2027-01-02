@@ -123,6 +123,10 @@ async function withPage(
     reads: URL[]
   ) => Promise<void>
 ) {
+  // Each test starts with no detail open: an earlier test's detail stays in the shared history.
+  const start = new URL(location.href);
+  start.searchParams.delete("detail");
+  history.replaceState(null, "", start);
   const reads: URL[] = [];
   const fetchSpy = serve(reads);
   const chart = spyOn(minimapChunk, "load").mockImplementation(() =>
@@ -277,4 +281,19 @@ test("opening the addressed session again or an issue keeps the session address"
       expect(written).toEqual([]);
     }
   );
+});
+
+// Fails if the session address pushes its session over a detail the URL already names.
+test("a session address opens nothing over a detail the URL already names", async () => {
+  await withPage(address, async (page) => {
+    history.replaceState(null, "", `${location.pathname}${location.search}&detail=issue:DEMO-4`);
+    const pushes = spyOn(history, "pushState");
+    try {
+      await page.findByRole("button", { name: "Inspect Test the parser" });
+      expect(pushes).not.toHaveBeenCalled();
+      expect(detail()).toBe("issue:DEMO-4");
+    } finally {
+      pushes.mockRestore();
+    }
+  });
 });

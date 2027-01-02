@@ -29,7 +29,6 @@ function eventParams(target: Target, receipt: Receipt) {
   };
 }
 
-/** The events of one day of the window, newest first. The read gives them oldest first. */
 /** The UTC dates of the window, newest first: slice 0 runs from the last midnight to the end. */
 function daySlice(receipt: Receipt, day: number) {
   const end = Date.parse(receipt.window.to);
@@ -45,6 +44,7 @@ function sliceCount(receipt: Receipt) {
   return count;
 }
 
+/** The events of one day of the window, newest first. The read gives them oldest first. */
 function useDayEvents(target: Target, selection: Selection, receipt: Receipt, day: number) {
   const { from, to } = daySlice(receipt, day);
   const query = useActivityPages(
@@ -261,9 +261,10 @@ function EventDay({
 }) {
   const { query, newest, reading, first } = useDayEvents(target, selection, receipt, day);
   const top = newest[0] ?? null;
+  const failed = query.error !== null;
   useEffect(() => {
-    if (!reading) onNewest(day, top);
-  }, [reading, day, top, onNewest]);
+    if (!reading && !failed) onNewest(day, top);
+  }, [reading, failed, day, top, onNewest]);
   useEffect(() => {
     if (first && !reading) onEnd();
   }, [first, reading, onEnd]);

@@ -40,7 +40,7 @@ import {
   timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
-import { detailOfTarget } from "../../detail/address";
+import { detailOfTarget, detailParameter } from "../../detail/address";
 import { openDetail } from "../../detail/open";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
@@ -347,6 +347,8 @@ function TimelineRows({
           host: found.session.host,
           session: found.session.sessionId,
         });
+        // A detail the URL already names stays: the address only opens one when none is open.
+        if (new URLSearchParams(location.search).has(detailParameter)) return;
         openDetail(
           detailOfTarget({
             kind: "session",
