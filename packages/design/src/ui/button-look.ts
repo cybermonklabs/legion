@@ -27,7 +27,7 @@ const BARE = `${CONTROL_FACE} bg-transparent px-2 not-aria-disabled:hover:bg-sur
 
 const BARE_INK: Readonly<Record<BareButtonVariant, string>> = {
   plain: "text-text",
-  row: "text-text-muted group-hover:text-text group-focus-within:text-text",
+  row: "text-text-muted group-hover:text-text group-focus-within:text-text any-pointer-coarse:min-w-11",
 };
 
 export const CARD_HEAD_LOOK =

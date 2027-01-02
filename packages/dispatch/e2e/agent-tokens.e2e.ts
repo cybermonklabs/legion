@@ -1012,7 +1012,7 @@ test("search and the filter Permissions find a token among the live and among th
   await search.fill("");
 
   await tokenList(page).getByRole("button", { exact: true, name: "Filter Permissions" }).click();
-  await page.getByRole("checkbox", { name: /^Approve/ }).click();
+  await page.getByRole("option", { name: /^Approve\b/ }).click();
   await page.keyboard.press("Escape");
   await expect(pager).toContainText("1 of 3 tokens");
   expect(await namesDrawn(page)).toEqual(["Night watch"]);

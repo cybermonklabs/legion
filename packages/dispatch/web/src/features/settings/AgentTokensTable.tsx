@@ -67,9 +67,13 @@ function endOf({ now, person, token }: TokenLine, among: "cells" | "facts"): Rea
   return among === "cells" ? left : <>expires {left}</>;
 }
 
+const ACTS = 128;
+const END = 104;
+
 function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
+  const acts = end === "Ended" ? 0 : ACTS;
   return listTable<TokenLine>({
-    acts: 128,
+    acts,
     address: { prefix: "tokens", sorting: [{ desc: true, id: "used" }] },
     columns: [
       {
@@ -133,7 +137,7 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
         header: end,
         id: "expires",
         min: 100,
-        size: 104,
+        size: END + ACTS - acts,
         wrap: true,
       },
     ],
@@ -221,8 +225,12 @@ export function AgentTokensTable({
   return (
     <ListTable
       actions={[{ icon: PLUS_GLYPH, label: "New token", onPress: actions.make }]}
-      acts={({ token }) =>
-        ended ? null : <TokenActs actions={actions} link={kind.names.linkAttribute} token={token} />
+      acts={
+        ended
+          ? undefined
+          : ({ token }) => (
+              <TokenActs actions={actions} link={kind.names.linkAttribute} token={token} />
+            )
       }
       empty={rows?.length === 0 ? none : "No tokens match."}
       kind={kind}
