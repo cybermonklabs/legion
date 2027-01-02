@@ -256,7 +256,7 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
 			!PlanTask(other.Definition).Checking() {
 			continue
 		}
-		if latest := other.LatestLaunch(); latest != nil && latest.Session != "" && !latest.Retired &&
+		if latest := other.LatestLaunch(); latest != nil && latest.Session != "" && latest.ExecutionModel != nil && !latest.Retired &&
 			slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {
 				return in.Attests && slices.Contains(r.Inputs, in.Attempt)
 			}) {
