@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "signinlog",
-    srcs = ["signinlog.go"],
+    srcs = [
+        "compare.go",
+        "signinlog.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/signinlog",
     visibility = ["//packages/envoy:__subpackages__"],
 )
@@ -10,7 +13,10 @@ go_library(
 go_test(
     name = "signinlog_test",
     size = "small",
-    srcs = ["signinlog_test.go"],
+    srcs = [
+        "compare_test.go",
+        "signinlog_test.go",
+    ],
     deps = [
         ":signinlog",
         "@com_github_stretchr_testify//require",
