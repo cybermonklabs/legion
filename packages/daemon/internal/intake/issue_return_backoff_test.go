@@ -124,8 +124,8 @@ func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 }
 
 // TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce checks that a missing event is the
-// only failure before the intake acknowledges the notification. An old unconfirmed event is checked
-// by ID. Young notifications, stored events, failed reads and independent failures are retried.
+// only failure before the intake acknowledges the notification. An unconfirmed notification is
+// returned at any age without a read by the intake, as are failed reads and independent failures.
 func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) {
 	t.Parallel()
 	pair := readBackPair(t, "issue-updated")
@@ -165,11 +165,11 @@ func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) 
 		{name: "an old unconfirmed notification with an independent failure", age: time.Minute,
 			answer: func(hint IssueHint) error { return errors.Join(unconfirmed(hint), errClose) },
 			read:   func(IssueHint) (json.RawMessage, bool, error) { return nil, false, nil }},
-		{name: "an old unconfirmed notification whose event Dispatch does not store", answer: unconfirmed, age: time.Minute, dropped: true, reads: 1,
+		{name: "an old unconfirmed notification whose event Dispatch does not store", answer: unconfirmed, age: time.Minute,
 			read: func(IssueHint) (json.RawMessage, bool, error) { return nil, false, nil }},
-		{name: "an old unconfirmed notification whose event Dispatch stores", answer: unconfirmed, age: time.Minute, reads: 1, read: stores},
-		{name: "an old unconfirmed notification whose read fails", answer: unconfirmed, age: time.Minute, reads: 1,
-			read: func(IssueHint) (json.RawMessage, bool, error) { return nil, false, errUnavailable }},
+		{name: "an unconfirmed notification an hour old", answer: unconfirmed, age: time.Hour,
+			read: func(IssueHint) (json.RawMessage, bool, error) { return nil, false, nil }},
+		{name: "an old unconfirmed notification whose event Dispatch stores", answer: unconfirmed, age: time.Minute, read: stores},
 		{name: "a young unconfirmed notification", answer: unconfirmed, read: stores},
 		{name: "the worker's read of the event fails", answer: func(IssueHint) error { return errUnavailable }, age: time.Minute},
 		{name: "the worker answers about another notification's event", age: time.Minute, answer: func(hint IssueHint) error {

@@ -78,11 +78,10 @@ type ConsumerSpec struct {
 
 	DispatchGivenUp func(issue string)
 
-	DispatchGap    func()
-	HandoffIssue   func(context.Context, IssueHint, func(error)) bool
-	OweIssueNotice func(context.Context, IssueHint, string) error
-	ReplayIssue    func(context.Context, IssueHint, func() error, func(error)) bool
-	OutsideIssue   func(string) bool
+	DispatchGap  func()
+	HandoffIssue func(context.Context, IssueHint, func(error)) bool
+	ReplayIssue  func(context.Context, IssueHint, func() error, func(error)) bool
+	OutsideIssue func(string) bool
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
@@ -132,6 +131,9 @@ type Consumers struct {
 	openFailed     bool
 	positionMu     sync.Mutex
 	coverage       coverageBackoff
+
+	parkedMu sync.Mutex
+	parked   map[string]map[uint64]string
 }
 
 type intakeLane struct {
@@ -697,10 +699,11 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 		return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer %s info: %w", name, err)
 	}
 	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Source: dispatchSource(fence.selection, info)}
-	if info.NumAckPending == 0 {
+	settled := info.NumAckPending == 0 || c.onlyParkedPending(info)
+	if settled {
 		position.CoveredThrough = int64(info.Delivered.Stream)
 	}
-	if barrier.ReadThrough(position.Source) && !position.Reached(barrier) && info.NumPending == 0 && info.NumAckPending == 0 &&
+	if barrier.ReadThrough(position.Source) && !position.Reached(barrier) && info.NumPending == 0 && settled &&
 		c.dispatchCovers(ctx, info, fence, position, barrier) {
 		position.CoveredThrough = barrier.sequence
 	}
@@ -782,6 +785,10 @@ func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, recon
 	position, _, info, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, nil, err
+	}
+	if !position.Idle && info.NumPending == 0 && c.onlyParkedPending(info) {
+		position.CoveredThrough = int64(info.Delivered.Stream)
+		return position, info, nil
 	}
 	if !position.Idle {
 		position, err = c.busyLanePosition(ctx, position, info)
@@ -1193,10 +1200,6 @@ func (n *issueNames) legacyRead(now time.Time) (uint64, bool) {
 const DroppedSettlementsKept = 4096
 
 const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
-
-// DispatchNoticeOwedLine is the warning for a notice whose issue's workflow stays behind its revision
-// and whose event Dispatch does not store yet: the daemon keeps it for a read-back and acknowledges it.
-const DispatchNoticeOwedLine = "intake: a Dispatch notice ahead of its issue's workflow was kept for a read-back once the workflow reaches its revision"
 
 const OutdatedIssueFactLine = "intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it was"
 

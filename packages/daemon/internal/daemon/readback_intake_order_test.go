@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -282,9 +281,6 @@ func TestReadbackARetryingNoticeDoesNotDelayALaterGenuineNoticeOfTheSameIssue(t 
 		info.Delivered.Stream, info.AckFloor.Stream, info.NumAckPending)
 	if info.AckFloor.Stream >= forgedStream {
 		t.Errorf("the notice of absent event %d at stream message %d was acknowledged (ack floor %d) before the task started; want it still retrying", forged.ID, forgedStream, info.AckFloor.Stream)
-	}
-	if owed := r.lines(intake.DispatchNoticeOwedLine, map[string]any{"event_id": intake.DispatchEventID(forged.ID)}); len(owed) != 0 {
-		t.Errorf("the task started only after the notice of absent event %d was kept for a read-back: %+v", forged.ID, owed)
 	}
 	if reads := r.board.idReadsOf(genuine.ID); len(reads) == 0 || reads[0].Issue != issue {
 		t.Errorf("the reads of the genuine event %d = %+v, want a read under %s", genuine.ID, reads, issue)
