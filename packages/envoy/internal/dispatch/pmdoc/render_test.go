@@ -1322,7 +1322,7 @@ func TestRenderKeepsBlankCodeLinesInFootnoteDefinitions(t *testing.T) {
 	}
 }
 
-func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
+func TestRenderWritesAnEmptyTaskWithAnEmptyLink(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
@@ -1332,8 +1332,8 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "- \n- [x] b\n" {
-		t.Fatalf("Render() = %q, want %q", markdown, "- \n- [x] b\n")
+	if want := "- [ ] []()\n- [x] b\n"; markdown != want {
+		t.Fatalf("Render() = %q, want %q", markdown, want)
 	}
 	back, err := Parse(markdown)
 	if err != nil {

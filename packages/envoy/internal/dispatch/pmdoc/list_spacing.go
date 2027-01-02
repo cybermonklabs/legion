@@ -32,6 +32,48 @@ func spaceLists(root ast.Node, source []byte) sourceLines {
 	return lines
 }
 
+var errEndedOuterItem = fmt.Errorf("%w: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not", ErrSchema)
+
+func refuseListEndedByDefinition(root ast.Node, source []byte, spelled map[*ast.LinkReferenceDefinition]bool) error {
+	removed := func(block ast.Node) bool {
+		definition, ok := block.(*ast.LinkReferenceDefinition)
+		return ok && spelled[definition]
+	}
+	lines := newSourceLines(source)
+	lines.held = heldCodeLines(root, lines)
+	for node := root; node != nil; node = nextInTree(root, node) {
+		item, ok := node.(*ast.ListItem)
+		if !ok || item.FirstChild() != nil {
+			continue
+		}
+		next := nextBlock(item)
+		if !removed(next) {
+			continue
+		}
+		outer := itemEndedByEmptyItem(item, lines)
+		if outer == nil {
+			continue
+		}
+		parent := next.Parent()
+		for removed(next) {
+			next = nextBlock(next)
+		}
+		if next == nil || next.Parent() != parent {
+			continue
+		}
+		list, isList := next.(*ast.List)
+		if isList && list.Marker == outer.Parent().(*ast.List).Marker || lines.reachesContent(next, outer) {
+			return errEndedOuterItem
+		}
+	}
+	return nil
+}
+
+func (l sourceLines) reachesContent(block ast.Node, item *ast.ListItem) bool {
+	start := l.starts[l.lineOf(startOf(block))]
+	return l.textColumn(l.pastQuoteMarkers(start, quoteDepth(item))) >= l.itemContentColumn(item)
+}
+
 func refuseEndedOuterItem(root ast.Node, lines sourceLines) error {
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -42,7 +84,7 @@ func refuseEndedOuterItem(root ast.Node, lines sourceLines) error {
 			return ast.WalkSkipChildren, nil
 		case *ast.ListItem:
 			if itemEndedByEmptyItem(node, lines) != nil {
-				return ast.WalkStop, fmt.Errorf("%w: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not", ErrSchema)
+				return ast.WalkStop, errEndedOuterItem
 			}
 		}
 		return ast.WalkContinue, nil
@@ -68,7 +110,7 @@ func itemEndedByEmptyItem(item *ast.ListItem, lines sourceLines) *ast.ListItem {
 		if lines.blanksBefore(startOf(next), func(line []byte) bool { return markersOrWhitespace(line) && carries(line) }) < blanks || !carries(lines.text(line)) {
 			continue
 		}
-		if lines.textColumn(lines.pastQuoteMarkers(lines.starts[line], depth)) >= lines.itemContentColumn(outer) {
+		if lines.reachesContent(next, outer) {
 			return outer
 		}
 	}

@@ -177,8 +177,33 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		}
 	}
 	read.left = append(read.left, source[from:]...)
+	if err := refuseListEndedByDefinition(root, source, spelled); err != nil {
+		return read, err
+	}
+	root.SetAttribute(linesAfterTextAttr, linesAfterText(uses.definitions, source))
 	settleDefinitions(uses.definitions, source, func(definition *ast.LinkReferenceDefinition) bool { return spelled[definition] })
 	return read, nil
+}
+
+var linesAfterTextAttr = []byte("pmdoc-lines-after-text")
+
+func linesAfterText(definitions []*ast.LinkReferenceDefinition, source []byte) []int {
+	var starts []int
+	for _, definition := range definitions {
+		lines := definition.Lines()
+		for index := 1; index < lines.Len(); index++ {
+			starts = append(starts, lines.At(index).Start)
+		}
+		next := definition.NextSibling()
+		if next == nil || !continuesText(next) {
+			continue
+		}
+		start, end := lineStart(source, startOf(next)), lines.At(lines.Len()-1).Start
+		if start > end && bytes.Count(source[end:start], []byte("\n")) == 1 {
+			starts = append(starts, start)
+		}
+	}
+	return starts
 }
 
 type definitionUses struct {

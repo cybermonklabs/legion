@@ -120,6 +120,11 @@ func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 	for line := range lines.held {
 		machine.flowHeld[line] = true
 	}
+	if starts, ok := root.Attribute(linesAfterTextAttr); ok {
+		for _, start := range starts.([]int) {
+			machine.lazy[lines.lineOf(start)] = true
+		}
+	}
 	depth := 0
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		switch node := node.(type) {
@@ -210,6 +215,14 @@ func (m *lineMachine) markLazy(node ast.Node) {
 	for line := first; line <= m.lastLine(node); line++ {
 		m.lazy[line] = true
 	}
+}
+
+func continuesText(block ast.Node) bool {
+	switch block.(type) {
+	case *ast.Paragraph, *ast.TextBlock, *ast.Heading, *ast.LinkReferenceDefinition, *extensionast.Table:
+		return true
+	}
+	return false
 }
 
 func (m *lineMachine) endsText(block ast.Node, line int) bool {

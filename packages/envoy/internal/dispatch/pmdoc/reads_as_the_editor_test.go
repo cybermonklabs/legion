@@ -1,9 +1,29 @@
 package pmdoc
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestRefusesAListThatADefinitionWouldSplit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown string
+		refused        bool
+	}{
+		{"an item after the definition", "[b]\n\n- -\n\n  [b]: /u\n- c\n", true},
+		{"text of the outer item after the definition", "[b]\n\n- -\n\n  [b]: /u\n  c\n", true},
+		{"an item after two definitions in a quote", "[b] [c]\n\n> - a\n>   - x\n>   -\n>\n>   [b]: /u\n>   [c]: /v\n> - d\n", true},
+		{"nothing after the definition", "[b]\n\n- -\n\n  [b]: /u\n", false},
+		{"a paragraph after the list", "[b]\n\n- -\n\n  [b]: /u\n\nc\n", false},
+		{"a list of another kind", "[b]\n\n- -\n\n  [b]: /u\n\n1. c\n", false},
+	} {
+		if _, err := ParseForWrite(row.markdown, nil); errors.Is(err, errEndedOuterItem) != row.refused {
+			t.Errorf("%s: a write of %q gives the error %v, want refused %v", row.name, row.markdown, err, row.refused)
+		}
+	}
+}
 
 func TestReadsAsTheEditor(t *testing.T) {
 	t.Parallel()

@@ -62,6 +62,32 @@ func TestWritesReadBack(t *testing.T) {
 	}
 }
 
+func TestOnlyATaskKeepsAnEmptyFirstParagraphOverAnother(t *testing.T) {
+	t.Parallel()
+	spread := func(item *Node) *Node {
+		setListSpread(item, Some(true))
+		return synthDoc(bulletList(false, item))
+	}
+	item := synthDoc(bulletList(false, listItem(false, paragraph(""), paragraph("b"))))
+	open := spread(taskItem(false, paragraph(""), paragraph("b")))
+	done := spread(taskItem(true, paragraph(""), paragraph("b")))
+	for _, row := range []struct {
+		name     string
+		doc      *Node
+		markdown string
+		refused  bool
+	}{
+		{"an item", item, mustRender(t, item), false},
+		{"an open task", open, mustRender(t, open), false},
+		{"a done task", done, mustRender(t, done), false},
+		{"a task that loses the paragraph", open, "- [ ] b\n", true},
+	} {
+		if verdict, err := RefuseMisreadStored(nil, "", row.doc, row.markdown, nil); err != nil || (verdict.Refusal != nil) != row.refused {
+			t.Errorf("%s written as %q is judged %+v (%v), want refused %v", row.name, row.markdown, verdict, err, row.refused)
+		}
+	}
+}
+
 func TestCodeWhoseFenceOpensNoBlockKeepsIt(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
