@@ -83,6 +83,9 @@ const lineOf = (page: Page, what: string): Locator =>
     .getByRole("alert")
     .filter({ hasText: `Could not refresh ${what}. Showing what was last loaded.` });
 
+const retryOf = (line: Locator): Locator =>
+  line.locator("..").getByRole("button", { exact: true, name: "Retry" });
+
 async function pressFreeRetry(line: Locator, around: Locator, endOutage: () => void) {
   const retry = around.getByRole("button", { exact: true, name: "Retry" });
   await expect(retry).toBeEnabled();
@@ -114,7 +117,7 @@ async function approveRefusedThenTaken(
   expect(reviews, "Approve of a document that may be old sends nothing").toEqual([]);
   expect((await getArtifact(artifactId, { login: "alice" })).approval?.state).not.toBe("approved");
 
-  await line.getByRole("button", { exact: true, name: "Retry" }).focus();
+  await retryOf(line).focus();
   await page.keyboard.press("Enter");
   end();
   await expect(line).toHaveCount(0);
@@ -151,7 +154,7 @@ test("the issue page stays drawn, with the focus on the Priority picked, while t
 
   const line = lineOf(page, "this issue");
   await expect(line).toBeVisible();
-  await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+  await expect(retryOf(line)).toBeVisible();
   await expect(page.getByRole("heading", { level: 1, name: "Hang the lanterns" })).toBeVisible();
   await expectFocus(picker, { message: "the focus stays on the Priority picked", timeout: 1000 });
   await approveRefusedThenTaken(page, issue.primary_artifact_id, line, reads.end);
