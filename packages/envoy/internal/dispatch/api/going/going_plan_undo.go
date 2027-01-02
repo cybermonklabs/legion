@@ -519,7 +519,11 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			left, err := s.goingBesideLeft(ctx, tx, l.Effect, line)
+			current, err := s.GoingPlanReader(ctx, tx, person)
+			if err != nil {
+				return err
+			}
+			left, err := s.goingBesideLeft(ctx, tx, current, l.Effect, line)
 			if err != nil {
 				return err
 			}
@@ -528,10 +532,6 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return err
 			}
 			if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
-				return err
-			}
-			current, err := s.GoingPlanReader(ctx, tx, person)
-			if err != nil {
 				return err
 			}
 			if err := goingEffectVisible(ctx, current, l.Effect); err != nil {
