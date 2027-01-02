@@ -230,6 +230,10 @@ const DeleteVersionsOf = `
 	owed as (delete from public.artifact_version_pass_owed where artifact_id = $1)
 	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
+const AcceptedFromStatement = `update artifact_versions set accepted_from = $3 where artifact_id = $1 and number = $2`
+
+const RenamedByDeleteStatement = `update artifact_versions set summary = $3, renamed_by_delete = $4 where artifact_id = $1 and number = $2`
+
 type Stored struct {
 	Number          int
 	Text            string

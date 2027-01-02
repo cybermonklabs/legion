@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (s *Server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
@@ -805,9 +806,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := core.QueueExec(ledger, `
-			update artifact_versions set accepted_from = $3 where artifact_id = $1 and number = $2
-		`, comment.Anchor.ArtifactID, named.Version.Number, comment.ID); err != nil {
+		if err := core.QueueExec(ledger, versions.AcceptedFromStatement, comment.Anchor.ArtifactID, named.Version.Number, comment.ID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

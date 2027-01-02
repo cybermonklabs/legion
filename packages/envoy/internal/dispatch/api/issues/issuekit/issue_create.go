@@ -485,10 +485,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 	}
 
-	if _, err := tx.Exec(r.Context(), `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
-		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5)
-	`, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
+	if err := docs.InsertSpec(r.Context(), tx, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
