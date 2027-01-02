@@ -325,7 +325,6 @@ export interface RecordedHostOptions {
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
-  readonly serverAheadMs?: number;
   readonly sessionDirectory?: string;
 }
 
@@ -382,7 +381,7 @@ export async function bootRecordedHost(
   const { database, sessionDirectory = "/sessions" } = options;
   const dispatch = options.dispatch ?? new RecordedDispatch();
   const publishedTo: string[] = [];
-  const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
+  globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
     if (answered !== undefined) return answered;
@@ -412,14 +411,6 @@ export async function bootRecordedHost(
           });
     }
     return response({});
-  };
-  globalThis.fetch = standInFetch(async (input, init) => {
-    const answered = await answerCall(input, init);
-    const { serverAheadMs } = options;
-    if (serverAheadMs !== undefined) {
-      answered.headers.set("Date", new Date(Date.now() + serverAheadMs).toUTCString());
-    }
-    return answered;
   });
 
   const { default: envoyExtension }: EnvoyModule = await import(

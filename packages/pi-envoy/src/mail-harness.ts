@@ -25,6 +25,7 @@ import type { AcceptedUserTurnDelivery } from "@legion/pi-shared/accept-user-tur
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock, SideTurn } from "@legion/pi-shared/pi-types";
 import {
+  attemptShown,
   findAnswer,
   OMP_STOP_NOT_KNOWN,
   STOP_WITHDREW,
@@ -316,6 +317,10 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
     post: host.post,
     mayHaveSeen: (identity) => records.mayOwnLine(identity),
+    async mayHaveTaken(delivery, attempts) {
+      const shown = await attemptShown(host.dispatch, sessionId, delivery).catch(() => undefined);
+      return shown === undefined || attempts.some((attempt) => shown.accepted.includes(attempt));
+    },
     isUnread: async ({ row }) => host.isUnread(row),
     stillHandling: host.stillHandling,
   };

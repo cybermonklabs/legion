@@ -15,7 +15,6 @@ import {
 import {
   claimAgainReason,
   claimRoleAgainOnBusy,
-  claimStandsWithoutHandover,
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
@@ -251,10 +250,8 @@ export function createControllerSession(
     }
     const ui: SessionContext["ui"] = context.ui;
     let waitShown = false;
-    const showWaiting = (line: string, error: unknown): void => {
-      const shown = claimStandsWithoutHandover(error)
-        ? `legion: this controller holds its Envoy role; the handover of the session it replaces is not recorded yet, so it claims again: ${line}`
-        : `legion: this controller holds no Envoy role yet: ${line}`;
+    const showWaiting = (line: string): void => {
+      const shown = `legion: this controller holds no Envoy role yet: ${line}`;
       if (ui.setWidget === undefined) {
         ui.notify(shown, "warning");
         return;
@@ -280,20 +277,20 @@ export function createControllerSession(
         roleClaimWords(registration.claimToken),
         supervised && startedBy === "daemon"
           ? {
-              log: (line, error) => {
+              log: (line) => {
                 logger.warn(`[legion] ${line}`);
-                showWaiting(line, error);
+                showWaiting(line);
               },
               firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
           : {
-              log: (line, error) => {
+              log: (line) => {
                 logger.warn(`[legion] ${line}`);
                 const notice = `legion: ${line}`;
                 waitNotices.add(notice);
                 ui.notify(notice, "info");
-                if (ui.setWidget !== undefined) showWaiting(line, error);
+                if (ui.setWidget !== undefined) showWaiting(line);
               },
               maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
               firstDelayMs: retryFirstDelayMs,
@@ -306,14 +303,7 @@ export function createControllerSession(
         claimWidget = undefined;
       }
       if (error instanceof Error && claimAgainReason(error) !== undefined) {
-        const gaveUp = claimStandsWithoutHandover(error)
-          ? new Error(
-              `this controller holds its Envoy role ${registration.claimToken}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${messageFor(error)}`,
-              { cause: error }
-            )
-          : error;
-        roleClaimGaveUp.add(gaveUp);
-        throw gaveUp;
+        roleClaimGaveUp.add(error);
       }
       throw error;
     }

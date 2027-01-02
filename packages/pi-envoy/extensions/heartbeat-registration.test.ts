@@ -13,7 +13,12 @@ import {
   settle,
   useExtensionHarness,
 } from "../test/extension-harness";
-import { inRow, response, responseWithRegistration, standInFetch } from "../test/listener-stand-in";
+import {
+  inRow,
+  natsState,
+  responseWithRegistration,
+  standInFetch,
+} from "../test/listener-stand-in";
 import { managedTimersStandIn } from "../test/stand-in-host";
 
 useExtensionHarness();
@@ -58,25 +63,8 @@ describe("envoy OMP extension", () => {
       const binding = "00000000-0000-4000-8000-000000000192";
       const identity = [session, issue, run, 1, binding, null] as const;
       const store = new TaskReportStore(process.env, session);
-      let holder: string | undefined;
-      globalThis.fetch = standInFetch((input, init) => {
-        const path = new URL(input.toString()).pathname;
-        if (path === `/v1/roles/${role}`) {
-          return holder === undefined
-            ? Response.json({ error: `no holder for role ${role}` }, { status: 404 })
-            : response({ role, holder, last_seen: 1 });
-        }
-        if (path === "/v1/roles/set") {
-          holder = session;
-          return response({
-            session_id: session,
-            machine_id: "test",
-            dir: "/tmp/envoy-omp-test",
-            topics: [`notifications.role.${role}`],
-          });
-        }
-        return responseWithRegistration(input, init, {});
-      });
+      const { roles } = natsState;
+      globalThis.fetch = standInFetch((input, init) => responseWithRegistration(input, init, {}));
 
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?report-recovery");
       const fixture = createPi();
@@ -118,10 +106,9 @@ describe("envoy OMP extension", () => {
       try {
         await fixture.handlers.get("session_start")?.({}, context);
         await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
-        expect(holder).toBe(session);
+        expect(roles.holders.get(role)).toBe(session);
         expect(host.pendingWork().earliestWakeup).toBeNull();
         expect(plainIntervals()).toHaveLength(1);
-        holder = undefined;
         store.save(identity, "reports", "report input", {
           launch: 1,
           binding_id: binding,
@@ -132,19 +119,58 @@ describe("envoy OMP extension", () => {
         expect(host.pendingWork().earliestWakeup).not.toBeNull();
         expect(plainIntervals()).toHaveLength(0);
 
-        host.tick();
+        roles.lose(role);
         await settled("the role regain to submit the saved report", submitted.promise);
-        expect(holder).toBe(session);
+        expect(roles.holders.get(role)).toBe(session);
         expect(host.pendingWork().earliestWakeup).not.toBeNull();
         answer.resolve();
         expect(await settled("the saved report to replay", replayed.promise)).toEqual([]);
         expect(store.find(identity, "report input")?.settled).toBe(1);
-        expect(host.pendingWork().earliestWakeup).toBeNull();
+        host.runTimeouts();
+        await settle();
+        expect(host.live()).toEqual([]);
         expect(plainIntervals()).toHaveLength(1);
       } finally {
         answer.resolve();
         await stop();
       }
+    })
+  );
+
+  test(
+    "a role is regained once for each time that Envoy lost it, and never when Envoy says again that it is held",
+    inRow(async () => {
+      const role = "legion-controller";
+      const { roles } = natsState;
+      globalThis.fetch = standInFetch((input, init) => responseWithRegistration(input, init, {}));
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?regained-once");
+      const fixture = createPi();
+      const context = sessionContext("ses_regained_once");
+      const regained: string[] = [];
+      onEnvoyRoleRegained(async (name) => {
+        regained.push(name);
+      });
+      const beat = async (): Promise<void> => {
+        for (const tick of plainIntervals()) tick();
+        await settle();
+      };
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
+
+      roles.sayHeldAgain(role);
+      await settle();
+      await beat();
+      expect(regained).toEqual([]);
+
+      roles.lose(role);
+      await settle();
+      expect(regained).toEqual([role]);
+      roles.sayHeldAgain(role);
+      await settle();
+      await beat();
+      expect(regained).toEqual([role]);
+      await rowSessionShutdown(fixture, context)();
     })
   );
 });

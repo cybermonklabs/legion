@@ -52,7 +52,6 @@ const inherited = {
 
 const DAEMON_PANE_GUARD_MS = 1_215_000;
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "the phase command gives a merger merging with no handoff word",
   () => {
@@ -61,7 +60,6 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "the phase command gives an architect admitted with no handoff word",
   () => {
@@ -129,14 +127,20 @@ test.skipIf(skip)(
         envoy: {
           enabled: true,
           url: "http://rig-listener.internal.example:9020",
-          natsUrls: ["nats://rig-nats.internal.example:4222"],
+          nativeNatsUrls: ["nats://rig-nats.internal.example:4222"],
+          natsAuth: "broker",
         },
       })
     );
     const workerEnv = (
       await workerPane(
         { rig, port: 13399, profile: "rig-envoy-profile" },
-        inherited,
+        {
+          ...inherited,
+          AGENT_SECRETS_URL: "http://rig-broker.internal.example:8080",
+          AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+          AGENT_SECRETS_MACHINE_TOKEN_FILE: path.join(rig, "projected-token"),
+        },
         { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
@@ -146,14 +150,14 @@ test.skipIf(skip)(
       OMP_PROFILE: "rig-envoy-profile",
       PI_CODING_AGENT_DIR: agent,
       ENVOY_URL: "http://rig-listener.internal.example:9020",
-      ENVOY_NATS_URL: "nats://rig-nats.internal.example:4222",
+      ENVOY_NATIVE_NATS_URL: "nats://rig-nats.internal.example:4222",
     });
   },
   DAEMON_PANE_GUARD_MS
 );
 
 test.skipIf(skip)(
-  "refuses a profile envoy.json whose NATS seed Envoy refuses",
+  "refuses a profile envoy.json that has only the seed and servers of the old path",
   async () => {
     const agent = path.join(home, ".omp", "profiles", "rig-seed-profile", "agent");
     mkdirSync(agent, { recursive: true });
@@ -172,12 +176,12 @@ test.skipIf(skip)(
     await expect(
       workerPane(
         { rig, port: 13399, profile: "rig-seed-profile" },
-        { ...inherited, ENVOY_NATS_URL: "nats://other-nats.internal.example:4222" },
+        inherited,
         { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
     ).rejects.toThrow(
-      `envoy: ENVOY_NATS_URL names other servers than ${file}'s envoy.natsUrls; set NATS_NKEY_SEED_FILE for them`
+      `${file}: envoy.natsSeed signs in to no server of that path, so it is not read`
     );
   },
   DAEMON_PANE_GUARD_MS
@@ -200,7 +204,9 @@ test.skipIf(skip)(
         { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
-    ).rejects.toThrow("envoy: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)");
+    ).rejects.toThrow(
+      "envoy: this session has no server for Envoy's native path (envoy.nativeNatsUrls, ENVOY_NATIVE_NATS_URL)"
+    );
   },
   DAEMON_PANE_GUARD_MS
 );
@@ -227,7 +233,6 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "addresses the launched roles and gives the design gate only to the root architect",
   () => {
@@ -249,7 +254,6 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
   () => {
@@ -270,7 +274,6 @@ test.skipIf(skip)(
   600_000
 );
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "composes an owner's prompt with a plan guidance file after its addressing, and no other role's",
   () => {

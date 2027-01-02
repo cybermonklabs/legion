@@ -290,6 +290,18 @@ describe("one owner of a session's transport", () => {
     await desk.transport.close();
   });
 
+  test("the plugin hears that a role is regained once for each loss, and not for a second word that it is held", async () => {
+    const regained: (boolean | undefined)[] = [];
+    const desk = new Desk(new World(), {
+      roleAnswered: (_role, _isHeld, isRegained) => regained.push(isRegained),
+    });
+    await desk.start();
+    const { host } = desk.library.options;
+    for (const kind of ["held", "held", "lost", "held", "held"] as const) host.tell(ROLE, { kind });
+    expect(regained).toEqual([false, false, true, false]);
+    await desk.transport.close();
+  });
+
   test.each([
     ["grants it", { kind: "held" }],
     ["gives it to nobody", { kind: "lost" }],
@@ -829,9 +841,7 @@ describe("a session that another one replaces", () => {
     const next = new Desk(killed.world);
     await next.start();
     expect([first, killed].map(({ askedFor }) => askedFor)).toEqual([[SESSION], ["last"]]);
-    expect(next.requests).toEqual([
-      { paths: ["native"], replaces: ["between-a", SESSION] },
-    ]);
+    expect(next.requests).toEqual([{ paths: ["native"], replaces: ["between-a", SESSION] }]);
     expect(next.library.options.start.replaced).toEqual([
       { session: "between-a" },
       { session: SESSION },

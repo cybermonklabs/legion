@@ -947,11 +947,13 @@ const ROLE_ANSWER_WAIT_MS = 10_000;
 export function unansweredClaims(): () => Promise<"unanswered"> {
   stillOn(rowCheck(), "holding the wait for a role's answer");
   const endNewest = holdNewestWait(ROLE_ANSWER_WAIT_MS, "wait for a role's answer");
-  return async () => {
+  const unanswered = async (): Promise<"unanswered"> => {
     await Promise.resolve();
     endNewest();
     return "unanswered";
   };
+  natsState.roles.toldPending = () => void unanswered();
+  return unanswered;
 }
 
 export function sessionRoleLines(): { readonly lines: string[]; readonly stop: () => void } {

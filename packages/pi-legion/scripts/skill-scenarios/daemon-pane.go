@@ -186,6 +186,7 @@ type paneRequest struct {
 	DaemonURL     string   `json:"daemonUrl"`
 	EnvoyURL      string   `json:"envoyUrl"`
 	NATSURLs      []string `json:"natsUrls"`
+	NativeNATS    []string `json:"nativeNatsUrls"`
 	BootTokenFile string   `json:"bootTokenFile"`
 	GHToken       string   `json:"ghToken"`
 	Environ       []string `json:"environ"`
@@ -234,7 +235,7 @@ func pane() error {
 	spec := runtime.SpawnSpec{Claim: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: role, Generation: 1}
 	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{
 		StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL, EnvoyURL: req.EnvoyURL,
-		NATSURLs: req.NATSURLs, GHOwnersDir: ghRoot, GHDefault: owner, GH: gh,
+		NATSURLs: req.NATSURLs, NativeNATSURLs: req.NativeNATS, GHOwnersDir: ghRoot, GHDefault: owner, GH: gh,
 	}, []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: req.BootTokenFile}})
 	if err != nil {
 		return err

@@ -2290,6 +2290,41 @@ describe("the order before the agent", () => {
     expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
   });
 
+  test.each([
+    { ended: "was handed over and has no end", outcome: undefined, lines: [MAY_BE_A_REPEAT] },
+    { ended: "a Stop took back", outcome: "withdrawn", lines: [] },
+    { ended: "was refused", outcome: "refused", lines: [] },
+  ] as const)(
+    "a Retry of a message whose first attempt $ended says that it may be a repeat only where that may have run, and still counts as not run at a Stop",
+    async ({ outcome, lines }) => {
+      const world = new World();
+      world.isBusy = true;
+      (await world.start()).give(personsMessage("m-1", "look"));
+      await world.settle();
+      const [{ identity } = expect.unreachable()] = world.shown;
+      world.seed({ kind: "hand-over", payload: { identity } });
+      if (outcome !== undefined)
+        world.seed({
+          kind: "completion",
+          payload: {
+            identity,
+            confirmation: "confirmed",
+            outcome: { kind: outcome, shown: false, reason: "a test's end" },
+          },
+        });
+      const retry = (attempt: number) => personsMessage(`m-${attempt}`, "look", {}, { attempt });
+      world.isBusy = false;
+      await (await world.start()).handle(retry(2));
+      expect(world.read).toEqual([[...lines, "look"].join("\n")]);
+
+      world.isBusy = true;
+      const process = await world.start();
+      process.give(retry(3));
+      await world.settle();
+      expect((await process.mail.stop()).map(({ end }) => end)).toEqual(["not-run"]);
+    }
+  );
+
   test("a message that another session handled is a card, and one that it may have handled says so", async () => {
     const world = new World();
     const process = await world.start();

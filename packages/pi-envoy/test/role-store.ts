@@ -24,18 +24,23 @@ export class RoleStore {
   readonly releases: RoleRelease[] = [];
   readonly holders = new Map<string, string>();
   readonly processes = new Map<string, string>();
+  readonly #undecided = new Set<RoleAsk>();
   readonly #askers = new Map<string, { readonly ask: RoleAsk; readonly asker: Asker }>();
   readonly #waiting = new Map<string, { readonly ask: RoleAsk; readonly asker: Asker }>();
   before: (ask: RoleAsk) => Refusal | Promise<Refusal> = () => undefined;
   beforeRelease: (release: RoleRelease) => unknown = () => undefined;
+  toldPending: () => void = () => undefined;
 
   async ask(ask: RoleAsk, asker: Asker): Promise<void> {
     this.asks.push(ask);
     this.lastAsker = ask.process;
+    this.#undecided.add(ask);
     const refusal = await this.before(ask);
+    if (!this.#undecided.delete(ask)) return;
     if (refusal === "unanswered") return;
     const answer = refusal ?? this.#grant(ask, asker);
     if (!asker.isClosed) asker.tell(answer);
+    if (answer.kind === "pending") this.toldPending();
   }
 
   async release(release: RoleRelease): Promise<"taken" | "going-on"> {
@@ -43,20 +48,34 @@ export class RoleStore {
     this.releases.push(release);
     const { role, session, process } = release;
     this.#waiting.delete(role);
+    for (const ask of this.#undecided) {
+      if (ask.role === role && ask.process === process) this.#undecided.delete(ask);
+    }
     const isOurs = (this.processes.get(role) ?? process) === process;
     if (this.holders.get(role) === session && isOurs) this.#free(role);
     return "taken";
   }
 
-  lapse(process: string): void {
+  lapse(process: string, session?: string): void {
     for (const [role, holding] of [...this.processes]) {
       if (holding !== process) continue;
+      if (session !== undefined && this.holders.get(role) !== session) continue;
       this.#free(role);
       const waiting = this.#waiting.get(role);
       if (waiting === undefined) continue;
       this.#waiting.delete(role);
       waiting.asker.tell(this.#grant(waiting.ask, waiting.asker));
     }
+  }
+
+  lose(role: string): void {
+    const holder = this.#askers.get(role)?.asker;
+    this.#free(role);
+    holder?.tell({ kind: "lost" });
+  }
+
+  sayHeldAgain(role: string): void {
+    this.#askers.get(role)?.asker.tell({ kind: "held" });
   }
 
   lookup(url: URL): Response | undefined {

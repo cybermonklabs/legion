@@ -25,7 +25,6 @@ import {
 import { onPassClock, rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
-  commandWaits,
   dispatchReaching,
   HOUR,
   holdRequest,
@@ -37,6 +36,7 @@ import {
   runsIn,
   settlement,
   shownByEarlierBuild,
+  staysWaiting,
   typedRows,
   useRecordedRows,
   WORDS,
@@ -72,10 +72,7 @@ describe("a person's shell command runs at most once", () => {
         host.give(1, pictured("first-shot"));
         await until("the first picture to be asked for", rowProbe(one.isAsked));
         const first = relay(2, {});
-        await until(
-          "the command to wait behind it",
-          rowProbe(() => commandWaits(host.journal()))
-        );
+        await staysWaiting(host, first);
         host.give(3, pictured("second-shot"));
         const reads = dispatch.reads.length;
         const copy = relay(4, { event: "corrected", editedAt: new Date().toISOString() });
@@ -463,11 +460,7 @@ describe("a person's shell command runs at most once", () => {
         const picture = holdRequest(host.dispatch, "first-shot");
         host.give(1, pictured("first-shot"));
         await until("the picture to be asked for", rowProbe(picture.isAsked));
-        host.give(2, raw);
-        await until(
-          "the command to wait behind it",
-          rowProbe(() => commandWaits(host.journal()))
-        );
+        await staysWaiting(host, host.give(2, raw));
         const kept = host.journal().reopened();
         const dispatch = new RecordedDispatch(host.dispatch);
         host.journal().leave();
@@ -575,10 +568,7 @@ describe("a person's shell command runs at most once", () => {
         host.give(1, pictured("first-shot"));
         await until("the picture to be asked for", rowProbe(picture.isAsked));
         const inbox = host.give(2, personMail({ body }));
-        await until(
-          "the command to wait behind it",
-          rowProbe(() => commandWaits(journal))
-        );
+        await staysWaiting(host, inbox);
         journal.failReads(() => true);
         host.give(3, sessionMail("later"));
         await until(
@@ -605,10 +595,7 @@ describe("a person's shell command runs at most once", () => {
         host.give(1, pictured("first-shot"));
         await until("the picture to be asked for", rowProbe(picture.isAsked));
         const inbox = host.give(2, personMail({ body }));
-        await until(
-          "the command to wait behind it",
-          rowProbe(() => commandWaits(host.journal()))
-        );
+        await staysWaiting(host, inbox);
         let unavailable = true;
         let recovered = false;
         journal.failReads(() => {

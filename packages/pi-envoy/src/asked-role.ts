@@ -39,6 +39,7 @@ export interface AskedRole {
   readonly leaves: LeftRole | undefined;
   readonly sessionID: string;
   readonly askedBy: string;
+  readonly isOwn: boolean;
 }
 
 export interface OpenRoleNote {
@@ -57,18 +58,22 @@ export function openRoleNote(
     readonly lineage: readonly string[];
     readonly clientInstanceID: string;
     readonly holdsRole: boolean;
+    readonly unanswered?: Pick<AskedRole, "role" | "since"> | undefined;
   }
 ): OpenRoleNote | undefined {
   const note = lastRoleNote(branch);
   if (note === undefined || (note.asked === null && note.left.length === 0)) return undefined;
   const { asked, left, session_id: sessionID, client_instance_id: askedBy } = note;
   const isOwn = askedBy === reader.clientInstanceID;
-  if (isOwn && asked !== null) return undefined;
+  if (isOwn && asked !== null) {
+    const { unanswered } = reader;
+    if (asked.role !== unanswered?.role || asked.since !== unanswered.since) return undefined;
+  }
   if (!isOwn && !reader.lineage.includes(sessionID)) return undefined;
   if (!mayActOnRoleRecord(askedBy, reader.clientInstanceID, reader.holdsRole)) return undefined;
   if (asked === null) return { asked: undefined, left };
   const { role, since, leaves } = asked;
-  return { asked: { role, since, leaves, sessionID, askedBy }, left };
+  return { asked: { role, since, leaves, sessionID, askedBy, isOwn }, left };
 }
 
 const isSameRole = (role: string, other: string): boolean =>
@@ -82,8 +87,14 @@ export function rolesLeftBefore(
   if (note === undefined) return [];
   const superseded: LeftRole[] = [];
   if (note.asked !== undefined) {
-    const { role: asked, leaves: held, sessionID } = note.asked;
-    if (!isSameRole(asked, role)) superseded.push({ role: asked, session_id: sessionID });
+    const { role: asked, leaves: held, sessionID, askedBy, isOwn } = note.asked;
+    if (!isSameRole(asked, role)) {
+      superseded.push({
+        role: asked,
+        session_id: sessionID,
+        ...(isOwn ? { left_by: askedBy } : {}),
+      });
+    }
     if (held !== undefined && !isSameRole(held.role, role)) {
       superseded.push({ role: held.role, session_id: held.session_id });
     }

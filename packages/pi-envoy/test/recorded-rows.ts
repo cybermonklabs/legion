@@ -21,7 +21,7 @@ import {
   RECORDED_MESSAGE,
   RECORDED_SESSION,
 } from "./confirmed-host";
-import { rowProbe, useExtensionHarness } from "./extension-harness";
+import { rowProbe, settle, useExtensionHarness } from "./extension-harness";
 
 const STOP_SAVE_WAIT_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
 
@@ -155,9 +155,6 @@ export const pictured = (name: string): string =>
     event: `pictured-${name}`,
   });
 
-export const commandWaits = (journal: ConfirmedJournal): boolean =>
-  journal.rows.some((row) => names(row, '"state":"queued"'));
-
 export interface StoppedHost {
   readonly dispatch: RecordedDispatch;
   journal(): ConfirmedJournal;
@@ -178,6 +175,11 @@ export function recorded(journal: ConfirmedJournal, attempt = 1, id = RECORDED_M
   return [...view.value.completionByAttempt.values()].find(
     ({ identity: { person } }) => person?.id === id && person.attempt === attempt
   )?.outcome.kind;
+}
+
+export async function staysWaiting(host: StoppedHost, inbox: string): Promise<void> {
+  await settle();
+  expect(host.settled(inbox)).toEqual([]);
 }
 
 export type Place = "queued by Oh My Pi" | "not yet handed to Oh My Pi";
@@ -212,14 +214,7 @@ export const toldWithdrawn = (post = false) => ({
   body: expect.objectContaining({ attempt: 1, error: STOP_WITHDREW }),
 });
 
-export async function leftOut(host: StoppedHost, post = false): Promise<void> {
-  await until(
-    "the person to be told while the records are down",
-    rowProbe(() => {
-      passStopLimit();
-      return host.dispatch.replies.length > 0;
-    })
-  );
+export async function leftOut(host: StoppedHost): Promise<void> {
   await until(
     "the Stop's answer",
     rowProbe(() => {
@@ -227,8 +222,19 @@ export async function leftOut(host: StoppedHost, post = false): Promise<void> {
       return host.stopAnswers().length > 0;
     })
   );
-  expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, post)]);
   expect(host.stopAnswers()).toEqual([expect.objectContaining({ withdrawn: [] })]);
+  expect(host.dispatch.replies).toEqual([]);
+}
+
+export async function toldOnceSaved(
+  host: StoppedHost & Pick<ReturningHost, "beat">,
+  post = false
+): Promise<void> {
+  await until("the person to be told once the store answers", async () => {
+    await host.beat();
+    return host.dispatch.replies.length > 0;
+  });
+  expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, post)]);
 }
 
 export interface ReturningHost extends StoppedHost {
