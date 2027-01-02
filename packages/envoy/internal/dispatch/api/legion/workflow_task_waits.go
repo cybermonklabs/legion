@@ -110,6 +110,7 @@ func (s *Server) logTaskWaitDeclared(ctx context.Context, issue string, declared
 		s.Log().InfoContext(ctx, "a native task wait was recorded", "issue", issue, "attempt", wait.Attempt, "launch", wait.Launch,
 			"wait", wait.ID, "owner", wait.Session, "actor_kind", actor.Kind, "actor", actor.ID,
 			"declared_at", wait.DeclaredAt, "wake_at", wait.WakeAt)
+		s.logTaskWaitEnded(ctx, issue, wait, "", actor)
 	}
 	for _, replaced := range declared.Replaced {
 		s.logTaskWaitEnded(ctx, issue, replaced, wait.ID, actor)
