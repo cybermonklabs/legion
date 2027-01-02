@@ -32,7 +32,7 @@ var driverMain string
 //go:embed source-driver.go.txt
 var sourceDriverMain string
 
-var driverBuildMu sync.Mutex
+var driverBuilds sync.Map
 
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
 	return buildDriverMain(ctx, repo, commit, dir, driverMain)
@@ -43,8 +43,10 @@ func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, e
 }
 
 func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (string, error) {
-	driverBuildMu.Lock()
-	defer driverBuildMu.Unlock()
+	ofRepo, _ := driverBuilds.LoadOrStore(repo, new(sync.Mutex))
+	oneBuild := ofRepo.(*sync.Mutex)
+	oneBuild.Lock()
+	defer oneBuild.Unlock()
 	src := filepath.Join(dir, "src")
 	if err := extractArchive(ctx, repo, commit, []string{"packages/envoy"}, src); err != nil {
 		return "", err
