@@ -1362,6 +1362,11 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 				return fmt.Errorf("copy the delivery state of the older events: %w", err)
 			}
 		}
+		if migration.Version == textEditionsCopiedVersion {
+			if _, err := store.Pool.Exec(ctx, editionsCompared+"; "+linksCompared); err != nil {
+				return fmt.Errorf("end the copies as the release before does: %w", err)
+			}
+		}
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply %s: %w", migration.Name, err)
 		}

@@ -14,7 +14,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const evidenceVariable = "EVIDENCE_DIR"
@@ -79,6 +81,16 @@ func baseRelease(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return binary
+}
+
+func endTableCopiesAt(t *testing.T, databaseURL string) {
+	t.Helper()
+	database, err := store.Open(testwait.Context(t), databaseURL)
+	if err != nil {
+		t.Fatalf("open the base release's database: %v", err)
+	}
+	defer database.Pool.Close()
+	endTableCopies(t, database)
 }
 
 func releaseBinary(what, file, variable string) (string, error) {

@@ -239,6 +239,9 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			if seed != nil && i == 0 {
 				seed(t, p, dsn)
 			}
+			if i+1 < len(steps) && steps[i+1].step == "migrate" {
+				endTableCopies(t, db)
+			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
 			for _, hold := range endLiveHolds(t, db) {
@@ -447,6 +450,9 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 
 func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	if binary == b.executable {
+		endTableCopies(t, b.database)
+	}
 	page := lanePage(t)
 	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }

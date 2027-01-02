@@ -47,8 +47,8 @@ type partColumns struct {
 func presentEditionStatement(tables itemTables) string {
 	words := `i.body, (
 			select json_agg(json_build_object('id', h.id, 'words', h.body, 'by', h.edited_by, 'at', h.edited_at) order by h.edited_at, h.id)
-			from post_body_history h where h.comment_id = i.id and h.id > coalesce((
-				select c.correction_id from text_editions c where c.comment_id = i.id and c.correction_id is not null order by c.place desc limit 1), 0)
+			from post_body_history h where h.comment_id = i.id and h.id > (select coalesce((
+				select c.correction_id from text_editions c where c.comment_id = i.id and c.correction_id is not null order by c.place desc limit 1), 0))
 		), null::jsonb`
 	if tables.kind == ItemAsk {
 		words = `i.question, i.options, i.answer`
