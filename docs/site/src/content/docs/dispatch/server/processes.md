@@ -259,6 +259,7 @@ A write that has waited for 10 s keeps its place only at what is busy, in its pr
 Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 A write that waits in Postgres's line checks each second that its client is still connected, where its session has no check of its own (`client_connection_check_interval`).
 So a write that ends while it waits, and whose cancel does not reach Postgres, gives back the locks that it already took once its connection closes, at most about 16 seconds later: pgx waits up to 15 seconds for the server's answer before it closes the connection.
+Each lock wait that lifts the session's default statement timeout checks its client in the same way: those of the store's lock-wait helpers, and each take of the advisory-lock registry that waits.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
