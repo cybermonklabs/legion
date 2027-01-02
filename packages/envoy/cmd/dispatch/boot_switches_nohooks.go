@@ -6,7 +6,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -36,9 +35,6 @@ func (bootTestSettings) beforeDeliveryReconcile(context.Context, *delivery.Recon
 func (bootTestSettings) takeOptions() []delivery.IntakeOption { return nil }
 
 func (bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick { return tick }
-
-func (bootTestSettings) beforeArchitectureImport(context.Context, *architecture.Importer, duty.Leases, time.Duration) {
-}
 
 func (bootTestSettings) ciRepairWaits() cievents.Waits { return cievents.DefaultWaits }
 
