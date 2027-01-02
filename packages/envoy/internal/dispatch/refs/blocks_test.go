@@ -199,7 +199,7 @@ func TestATextThatNoIndexReadIsOwedItsBlocks(t *testing.T) {
 	`).Scan(&comment); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	if _, err := IndexItem(ctx, tx, ItemComment, comment, "Keep.", text.Origins{}, time.Now(), nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, "Keep.", text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
 	for _, write := range []string{
