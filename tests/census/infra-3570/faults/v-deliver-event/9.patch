@@ -1,0 +1,14 @@
+Fault: the hand-over of a lapsed session deletes the consumer that holds its unacknowledged message, so the event is dropped
+Expect: after the hand-over: bus: no session consumer: .*want it standing, which is what a lapse leaves and what holds the message the relay held
+diff --git a/packages/envoy/cmd/listener/session_relay.go b/packages/envoy/cmd/listener/session_relay.go
+index 836436e39902..3816a5dafff9 100644
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -3370,4 +3370,7 @@ func (m *sessionRelays) handOver(run *relayRun, pull relayHeldPull, reason relay
+ 	}
+ 	detached := pull.Detach(m.handOverCtx)
++	if reason == relayCancelSessionGone {
++		_, _ = m.delivery.consumers.Delete(m.handOverCtx, sessionID, nil)
++	}
+ 	m.readReplies(m.handOverCtx)
+ 	left := m.takeLeft(run)

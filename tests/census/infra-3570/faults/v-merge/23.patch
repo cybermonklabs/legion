@@ -1,0 +1,14 @@
+Fault: the merge gate requires an acceptance task also in a custom plan that has none, so acceptance never passes
+Expect: read the current gate at [0-9a-f]{40} with no acceptance task: results=\{Read:true [^}]*AcceptancePassed:false
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..ebe973c18e23 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -719,4 +719,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 	}
+ 	accepted := true
++	if !slices.ContainsFunc(w.Plan.Tasks, func(t PlanTask) bool { return t.Role == RoleAcceptance }) {
++		accepted = false
++	}
+ 	componentPass := make(map[string]bool, len(contributors)-1)
+ 	for _, task := range w.Plan.Tasks {
