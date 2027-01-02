@@ -377,7 +377,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	if attests {
-		addressing += " Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. Keep the tested revision when checking only whether the edit is neutral. When Dispatch selects the cleanup commit, follow “Manual checks” at that commit. Return behavior changes or uncertain or disputed edits to the implementer."
+		addressing += " Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you. Do not pass work you wrote. For a cleanup, follow “Neutral cleanup” in “In an issue's pod”."
 	}
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))

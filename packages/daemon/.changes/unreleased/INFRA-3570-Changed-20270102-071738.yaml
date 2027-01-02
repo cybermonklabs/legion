@@ -4,6 +4,8 @@ body: |-
   to its reviewer when no tester covers that work. The assigned checker runs every applicable
   manual check and its negative control on each ordinary commit Dispatch selects, even if the
   check's inputs are unchanged. Implementers record no manual results for their submitted work.
+  In an ordinary test handoff, `implementerProof` assesses the implementer's handoff evidence
+  separately from the checker's own results. Missing or insufficient handoff evidence is rejected.
 time: 2027-01-02T07:17:38Z
 custom:
     Issue: INFRA-3570

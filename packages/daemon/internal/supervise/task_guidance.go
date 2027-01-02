@@ -20,7 +20,7 @@ const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a fai
 const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the original head first. Keep cleanup in one commit and reviewer prose deletions in a separate commit. " +
 	"Give a fresh reader each diff and the applicable non-CI checks. Keep only hunks you know cannot affect behavior, safety, authorization or a check. " +
 	"Record the cleanup commit and the independent review of its diff. Read CI at the new head. " +
-	"When Dispatch selects the cleanup commit, the assigned checker runs every applicable manual check and its negative control again and records each fresh result at that commit, even when the check's inputs are unchanged."
+	"Before handing off the cleanup head, follow “Neutral cleanup” in “In an issue's pod”."
 
 // StepGuidance says how to do the step of the task, or "" where the task names none.
 func (d Delivery) StepGuidance() string {

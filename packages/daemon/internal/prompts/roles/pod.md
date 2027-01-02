@@ -49,10 +49,12 @@
   A `ci-ok` result that says `Not tested: the merge window holds this pull request`, a skipped check, or a draft run supplies no test evidence.
   Diagnose a failed required CI job, a conflict, or a staging failure the merge bot attributes to the change.
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
-- **Neutral cleanup.** Have an independent subagent review each behavior-neutral edit you make.
+- **Neutral cleanup.** When you check work and edit it, have an independent subagent review each behavior-neutral edit you make.
   Keep the original tested revision for any rerun that checks only whether the edit is neutral.
   Return behavior changes and uncertain or disputed edits to the implementer.
   Once Dispatch selects a cleanup commit, follow “Manual checks” at that commit.
+  In a retained round, wait for Legion to record the cleanup head on the assigned pull request and use the plan's existing checking assignment.
+  Hand off a cleanup head only once the assigned checker has recorded the fresh results that “Manual checks” requires at that head.
 - **Manual checks.** Manual checks are non-CI `before_merge` checks. Use the plan's checking assignment for the submitted work.
   Run these checks only when the assignment or the base-merge procedure below makes you the checker. Use this procedure also after a repeat test or review.
   If both a tester and a reviewer cover the work, only the tester decides.
@@ -72,6 +74,8 @@
   A base merge alone does not restart a task, so the role that sees the new head tells the role that decides, or the architect when no one holds that role.
   At a head that is a base merge, each applicable manual check needs its own result, and one role decides it.
   If the merger made the merge, the merger decides. Otherwise use the assignment for this work under “Manual checks”, including the retained plan's fallback to the independent architect.
+  The deciding role reads what the merge changed.
+  Before carrying a pass, read everything that changed from its commit to the merge head, including changes from the base and edits made in the merge, and compare those changes with the check's inputs.
   For each earlier result, classify its range from that result's source commit to the current head.
   Use `dispatch proxy` and its socket to GET `/api/v2/repositories/<owner>/<repo>/forward-merge?base=<destination branch>&from=<source commit>&to=<current head>`. URL-encode the destination branch.
   Carry a pass only if the reply has `read: true` and either `base_merges_only: true` or `forward_merge_only: true`. A pending, unreadable or refused answer cannot carry the result.

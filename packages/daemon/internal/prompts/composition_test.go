@@ -137,6 +137,7 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
 		})
 	}
+	checkJoins(t, source, composer.ComposeChecker().RolePromptPaths, nil, []string{"checker.md", "pod.md", "common.md"})
 }
 
 func TestTheControllerJoinsItsRoleTheCommonAndItsLaunchParts(t *testing.T) {

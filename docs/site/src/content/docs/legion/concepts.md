@@ -561,6 +561,8 @@ Each manual `before_merge` check needs a result at a base merge too.
 The merger decides each applicable manual check after a merge that it made.
 Otherwise, the tester assigned to the submitted work decides, or its assigned reviewer if no tester covers that work.
 If neither role covers work in a retained plan, use its original independent checker or the independent architect if its instructions name no checker.
+The deciding role reads what the merge changed.
+Before carrying a pass, the role reads what changed since that pass, including changes from the base and edits made in the merge, and compares those changes with the check's inputs.
 The deciding role runs the check and its negative control and records the result if the inputs changed or no earlier pass clearly applies.
 The role can carry a pass only after the conflict worker confirms that the range from that pass to the head holds only merges of the base.
 A pending, unreadable or refused answer requires a fresh result.

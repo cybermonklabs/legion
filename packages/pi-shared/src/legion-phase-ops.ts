@@ -511,9 +511,8 @@ export function legionToolDescription(host: {
     `Put the full commit ID you worked against in \`head\` (${COMMIT_ID_RULE_WORDS}). Add the fields your role asks for. ` +
     "In a tester's report, use the head where you tested and recorded results. Do not use a newer head you did not assess. " +
     "For a bound review or test task, use the revision bound to your launch.\n" +
-    "For a plan with ordered steps, report the cleanup head when your assignment authorizes it. Follow the task's instructions for independent review of the cleanup. " +
-    "At the selected cleanup commit, rerun each applicable manual check assigned to you and its negative control, even if the check's inputs are unchanged. " +
-    "Record each fresh result at that commit.\n" +
+    "For a plan with ordered steps, report the cleanup head when your assignment authorizes it. " +
+    "Before handing it off, follow “Neutral cleanup” in “In an issue's pod”.\n" +
     "In an ordinary test handoff, use `implementerProof` to judge the implementer's handoff evidence separately from your own check results. " +
     "Give `verified` or `rejected` in `verdict` and explain why in `how`. Use `rejected` if the handoff evidence is missing or insufficient. " +
     "Give `failures` as entries with `check` and `evidence`. If there is no check, name the requirement or test in `check`. Give the count as `failed`. " +
