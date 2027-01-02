@@ -57,8 +57,11 @@ git -C "$repo" cat-file -e "$commit:$QUERY_PATH/${ENTRY#/opt/codegraph-query/}" 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-# The code: the tree of $QUERY_PATH at $commit, as git archive writes it, gzip without a timestamp.
-git -C "$repo" archive --format=tar "$commit:$QUERY_PATH" | gzip -n -9 > "$work/code.tar.gz"
+# The code: the tree of $QUERY_PATH at a commit, as git archive writes it, with the commit's time on every entry (an
+# archive of a tree would carry the current time) and gzip without a timestamp, so one commit gives one SHA-256.
+# test/deploy.test.mjs runs this one-line function and live_pod from this file.
+code_archive() { git -C "$1" archive --format=tar --mtime="@$(git -C "$1" log -1 --format=%ct "$2")" "$2:$QUERY_PATH" | gzip -n -9; }
+code_archive "$repo" "$commit" > "$work/code.tar.gz"
 bytes=$(wc -c < "$work/code.tar.gz")
 # A ConfigMap holds at most 1 MiB, and binaryData is stored base64-encoded.
 [ $(( 4 * ((bytes + 2) / 3) )) -lt 1000000 ] || die "the code archive is $bytes bytes, too large for a ConfigMap"
@@ -76,8 +79,8 @@ sed -e "s|@IMAGE@|$IMAGE|g" -e "s|@ENTRY@|$ENTRY|g" "$here/server-job.yaml" > "$
 kc() { kubectl --context "$CONTEXT" --namespace "$NAMESPACE" "$@"; }
 apply() { kc apply --server-side --force-conflicts --field-manager="$FIELD_MANAGER" "$@"; }
 
-# The name of the live (Running) server pod, or nothing.
-live_pod() { kc get pods -l "$SELECTOR" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'; }
+# The name of the live (Running) server pod, or nothing (and success) while none runs.
+live_pod() { local names; names=$(kc get pods -l "$SELECTOR" --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'); echo "${names%% *}"; }
 
 # Waits up to 15 minutes until a live server pod is Ready (its /healthz probe passes) and runs the
 # code $sha; prints that pod's name.

@@ -130,13 +130,18 @@ export function createService(settings, deps = {}) {
 
   // ---- preparation: token phase inside the request, the rest in the background ----
 
-  function prepare(info, commit, token) {
+  // kind: the ref kind of the request ("default", "branch", "pr", "commit"). A preparation that only default-branch
+  // requests asked for is a catch-up build: a newer head replaces it in the queue, and explicit requests go first.
+  function prepare(info, commit, token, kind) {
     const key = `${info.repositoryId}/${commit}`;
     const previous = preps.get(key);
-    if (previous && previous.state !== "failed") return previous.fetched;
+    if (previous && previous.state !== "failed") {
+      if (kind !== "default") previous.explicit = true;
+      return previous.fetched;
+    }
     if (previous && previous.failures >= BUILD_ATTEMPTS && now() - previous.failedAt < FAILED_HOLD_MS)
       return Promise.resolve({ ok: false, status: 500, reason: "the index build of this commit failed" });
-    const prep = { key, info, commit, since: now(), state: "fetching", failures: previous?.failures ?? 0 };
+    const prep = { key, info, commit, since: now(), state: "fetching", failures: previous?.failures ?? 0, explicit: kind !== "default" };
     preps.set(key, prep);
     prep.fetched = trees.ensureCommit({ repo: info.repo, repositoryId: info.repositoryId, commit, token }).then(
       (result) => {
@@ -162,12 +167,32 @@ export function createService(settings, deps = {}) {
       prep.staging = store.newStaging(info.repositoryId, commit);
       await trees.makeCheckout({ repositoryId: info.repositoryId, commit, staging: prep.staging, name: info.name });
       if (await fromBucket(prep)) return;
-      prep.state = "queued";
-      queue.push(prep);
-      pump();
+      enqueue(prep);
     } catch {
       fail(prep, "checkout-failed");
     }
+  }
+
+  // The queue holds at most one catch-up build per repository: the default branch's current head.
+  function enqueue(prep) {
+    if (!prep.explicit && lastDefault.get(prep.info.repositoryId) !== prep.commit) return drop(prep, "superseded");
+    prep.state = "queued";
+    queue.push(prep);
+    pump();
+  }
+
+  // A queued catch-up build of a head that is no longer the default branch's leaves the queue. A running build stays.
+  function dropSuperseded(id) {
+    for (const prep of [...queue]) if (!prep.explicit && prep.info.repositoryId === id && lastDefault.get(id) !== prep.commit) drop(prep, "superseded");
+  }
+
+  function drop(prep, reason) {
+    const at = queue.indexOf(prep);
+    if (at >= 0) queue.splice(at, 1);
+    if (preps.get(prep.key) === prep) preps.delete(prep.key);
+    prep.state = "dropped";
+    if (prep.staging) fs.rm(prep.staging, { recursive: true, force: true }, () => {});
+    log({ event: "build", repositoryId: prep.info.repositoryId, commit: prep.commit, state: "dropped", reason });
   }
 
   function logRefusal(event, id, commit, error) {
@@ -219,9 +244,11 @@ export function createService(settings, deps = {}) {
 
   const activeBuilds = () => [...builds.values()].length;
 
+  // Explicit requests (a pull request, a branch, a commit) start before catch-up builds of the default branch.
   function pump() {
     while (queue.length && activeBuilds() < settings.maxBuilds) {
-      const prep = queue.shift();
+      const at = queue.findIndex((p) => p.explicit);
+      const [prep] = queue.splice(at >= 0 ? at : 0, 1);
       startBuild(prep).catch(() => fail(prep, "job-create-failed"));
     }
   }
@@ -379,7 +406,7 @@ export function createService(settings, deps = {}) {
     const resolveStarted = now();
     let commit = store.readReady(id, requested) ? requested : null;
     if (!commit) {
-      const prepared = await prepare(info, requested, token);
+      const prepared = await prepare(info, requested, token, checked.refKind);
       if (store.readReady(id, requested)) commit = requested;
       // Only a branch other than the default branch may answer from its newest ready ancestor while its head is
       // prepared (spec v41 R35); the default branch answers only at its head.
@@ -460,6 +487,7 @@ export function createService(settings, deps = {}) {
     if (lastDefault.get(id) === commit) return;
     lastDefault.set(id, commit);
     store.noteDefaultHead(id, commit);
+    dropSuperseded(id);
   }
 
   // ---- internal build endpoints (the Job's only contact) ----
@@ -586,7 +614,18 @@ export function createService(settings, deps = {}) {
       preparing: [...preps.values()]
         .filter((p) => p.state !== "failed")
         .map((p) => ({ repositoryId: p.info.repositoryId, commit: p.commit, state: p.state, since: new Date(p.since).toISOString() })),
-      builds: { running: activeBuilds(), max: settings.maxBuilds, queued: queue.length },
+      builds: {
+        running: activeBuilds(),
+        max: settings.maxBuilds,
+        queued: queue.length,
+        // Each queue in start order: explicit requests, then catch-up builds of the default branch's head.
+        queues: Object.fromEntries(
+          [["explicit", true], ["default", false]].map(([kind, explicit]) => [
+            kind,
+            queue.filter((p) => p.explicit === explicit).map((p) => ({ repositoryId: p.info.repositoryId, commit: p.commit, since: new Date(p.since).toISOString() })),
+          ]),
+        ),
+      },
       queries: { running, max: settings.maxQueries },
     };
   }
