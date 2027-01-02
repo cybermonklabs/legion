@@ -92,7 +92,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			return capCandidate{}, false
 		case Free:
 			i := h.members[m]
-			if w.draft(i) {
+			if w.draft(i) || !w.mayLandOnDefault(i) {
 				continue
 			}
 			c.subjects = append(c.subjects, i)
@@ -164,9 +164,18 @@ func headKind(h headJudgement) VerdictKind {
 // to the merge bot, whose own run is not established.
 func (w *window) admit(heads []headJudgement) []Admission {
 	admissions := w.admitHeads(heads)
+	var owned []headJudgement
+	for _, h := range heads {
+		if h.ownRun != nil {
+			owned = append(owned, h)
+		}
+	}
+	if len(owned) == 0 {
+		return admissions
+	}
 	return slices.DeleteFunc(admissions, func(a Admission) bool {
-		for _, h := range heads {
-			if h.head != a.Head || h.ownRun == nil {
+		for _, h := range owned {
+			if h.head != a.Head {
 				continue
 			}
 			for m, i := range h.members {
@@ -476,38 +485,115 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 }
 
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
-	left := slices.Clone(candidates)
-	order := make([]capCandidate, 0, len(left))
-	var scratch []capCandidate
-	for len(left) > 0 {
-		eligible := scratch[:0]
-		for _, c := range left {
-			if !slices.ContainsFunc(left, func(o capCandidate) bool {
-				return slices.ContainsFunc(o.subjects, func(i int) bool { return slices.Contains(c.below, i) })
-			}) {
-				eligible = append(eligible, c)
+	n := len(candidates)
+	order := make([]capCandidate, 0, n)
+	bySubject := map[int][]int{}
+	byHead := map[int][]int{}
+	for k, c := range candidates {
+		for _, i := range c.subjects {
+			bySubject[i] = append(bySubject[i], k)
+		}
+		byHead[c.head] = append(byHead[c.head], k)
+	}
+	blocks, blockers := make([][]int, n), make([]int, n)
+	stamp := make([]int, n)
+	for k, c := range candidates {
+		for _, i := range c.below {
+			for _, o := range bySubject[i] {
+				if stamp[o] != k+1 {
+					stamp[o] = k + 1
+					blocks[o] = append(blocks[o], k)
+					blockers[k]++
+				}
 			}
 		}
-		scratch = eligible
-		if len(eligible) == 0 {
-			eligible = left
+	}
+	pos, outrankable := w.capRanks(candidates)
+	left := make([]bool, n)
+	eligible := make([]bool, n)
+	leftCount, eligibleCount := n, 0
+	for k := range candidates {
+		left[k] = true
+		if blockers[k] == 0 {
+			eligible[k] = true
+			eligibleCount++
 		}
-		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
+	}
+	for leftCount > 0 {
+		from := eligible
+		if eligibleCount == 0 {
+			from = left
+		}
+		ready := false
+		for k, c := range candidates {
+			ready = ready || from[k] && c.ready
+		}
+		highest := -1
+		for k, c := range candidates {
+			if from[k] && c.ready == ready {
+				highest = max(highest, pos[k])
+			}
+		}
 		next := -1
-		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool {
-				return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank)
-			}) {
+		for k, c := range candidates {
+			if !from[k] || c.ready != ready || outrankable[k] && pos[k] < highest {
 				continue
 			}
-			if next < 0 || readyBefore(c, eligible[next]) {
+			if next < 0 || readyBefore(c, candidates[next]) {
 				next = k
 			}
 		}
-		order = append(order, eligible[next])
-		left = slices.DeleteFunc(left, func(c capCandidate) bool { return c.head == eligible[next].head })
+		order = append(order, candidates[next])
+		for _, k := range byHead[candidates[next].head] {
+			if !left[k] {
+				continue
+			}
+			left[k] = false
+			leftCount--
+			if eligible[k] {
+				eligible[k] = false
+				eligibleCount--
+			}
+			for _, j := range blocks[k] {
+				blockers[j]--
+				if blockers[j] == 0 && left[j] {
+					eligible[j] = true
+					eligibleCount++
+				}
+			}
+		}
 	}
 	return order
+}
+
+func (w *window) capRanks(candidates []capCandidate) (pos []int, outrankable []bool) {
+	n := len(candidates)
+	top := make([]int, n)
+	pos, outrankable = make([]int, n), make([]bool, n)
+	var ranked []int
+	for k, c := range candidates {
+		top[k], pos[k], outrankable[k] = -1, -1, true
+		for _, s := range c.sources {
+			if !w.prs[s].Rank.Known {
+				outrankable[k] = false
+			} else if top[k] < 0 || CompareRank(w.prs[s].Rank, w.prs[top[k]].Rank) == Above {
+				top[k] = s
+			}
+		}
+		if top[k] >= 0 {
+			ranked = append(ranked, k)
+		}
+	}
+	rankOf := func(k int) DeliveryRank { return w.prs[top[k]].Rank }
+	slices.SortFunc(ranked, func(a, b int) int { return -postOrder(rankOf(a), rankOf(b)) })
+	place := -1
+	for at, k := range ranked {
+		if at == 0 || CompareRank(rankOf(k), rankOf(ranked[at-1])) != Equal {
+			place++
+		}
+		pos[k] = place
+	}
+	return pos, outrankable
 }
 
 func readyBefore(a, b capCandidate) bool {

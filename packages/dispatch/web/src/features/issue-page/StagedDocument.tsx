@@ -1,3 +1,4 @@
+import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -8,9 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 import { KEPT_SCROLLER, overflows } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import { HOST_WRITES_ATTRIBUTE } from "../../lib/textarea-edit";
@@ -82,6 +81,7 @@ export function StagedDocument({
             artifact={artifact}
             highlight={undefined}
             highlightTerm={undefined}
+            insertions="files"
             isClosed={isClosed}
             key={artifact.id}
             onEditorConstructed={onEditorConstructed}

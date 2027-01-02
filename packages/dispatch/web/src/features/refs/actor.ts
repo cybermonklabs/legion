@@ -1,4 +1,4 @@
-import type { Actor, AskResolution } from "../../api/types";
+import type { Actor, AskResolution } from "@legion/contracts";
 
 export function isViewer(actor: Actor, viewerLogin: string | undefined): boolean {
   return (

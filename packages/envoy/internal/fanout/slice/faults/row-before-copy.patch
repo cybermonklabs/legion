@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -200,6 +200,10 @@
+ 		}
+ 		s.sent, o.flight = o, c.front.beginCopy()
+ 		c.r.holds.copyDue(s.name, o.m.Seq)
++		s.take(copywrite.Result{Answer: copywrite.Answer{Seq: s.row.Copy + 1}, Before: s.row.Copy, At: o.m.StoredAt, Header: native.CopyHeader{
++			MailboxID: c.mailboxID, MessageID: o.copy.MessageID, LogID: o.m.LogID, LogSeq: o.m.Seq, LogTime: o.m.StoredAt, Change: o.copy.Change,
++		}})
++		c.rowOwed(s, due{})
+ 		c.d.Writer.Send(o.copy, o.m, func(r copywrite.Result) {
+ 			c.r.holds.copyAnswered(s.name, o.m.Seq)
+ 			c.r.queue.put(func() { c.copied(s, o, r) })

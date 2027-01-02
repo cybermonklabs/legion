@@ -584,7 +584,6 @@ export async function seedLinkedChecks(): Promise<LinkedChecksSeed> {
       commit: HEAD_SHA,
       negative_control: "Dropped the check's links and the run failed.",
       observed: "1 passed",
-      role: "tester",
       run: "bun run e2e -- e2e/issue-page-v.e2e.ts",
       surface: "browser",
       verdict: "pass",

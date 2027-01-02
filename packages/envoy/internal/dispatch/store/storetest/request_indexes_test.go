@@ -18,7 +18,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,6 +115,13 @@ func requirePolicyOn(t *testing.T, q store.Queryer, table string) {
 	}
 	if !named {
 		t.Skipf("not applicable here: no policy on %s", table)
+	}
+}
+
+func requireJudgedProcesses(t *testing.T, q store.Queryer) {
+	t.Helper()
+	if server, loses := ServerLosesLeakyIndexConditions(t, q); !loses {
+		t.Skipf("not applicable here: the check at the end of a process judges nothing on PostgreSQL %s, which is older than 18.7", server)
 	}
 }
 
@@ -424,9 +430,8 @@ func TestTheIndexCheckNamesAStatementThatPostgresCannotPlan(t *testing.T) {
 	if len(faults) != 1 {
 		t.Fatalf("the check answered %v, want one fault", faults)
 	}
-	var refused *pgconn.PgError
-	if !errors.As(faults[0].Refused, &refused) || refused.Code != "22012" {
-		t.Errorf("the check answered %s, want Postgres's division by zero (22012)", faults[0])
+	if !store.ReadSQLState(faults[0].Refused).Is(pgerrcode.DivisionByZero) {
+		t.Errorf("the check answered %s, want Postgres's division by zero (%s)", faults[0], pgerrcode.DivisionByZero)
 	}
 	if !strings.Contains(faults[0].Place, "TestTheIndexCheckNamesAStatementThatPostgresCannotPlan (request_indexes_test.go:") {
 		t.Errorf("the place is %q, want this test", faults[0].Place)
@@ -534,8 +539,7 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 		t.Errorf("the check answered %v, want whole_probe searched without word", report.faults)
 	}
 	if !named(func(f IndexFault) bool {
-		var refused *pgconn.PgError
-		return f.Table == "empty_probe" && f.Place == "the empty read" && errors.As(f.Refused, &refused) && refused.Code == "22P02"
+		return f.Table == "empty_probe" && f.Place == "the empty read" && store.ReadSQLState(f.Refused).Is(pgerrcode.InvalidTextRepresentation)
 	}) {
 		t.Errorf("the check answered %v, want empty_probe not proved, with why it holds no row", report.faults)
 	}
@@ -882,6 +886,41 @@ func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
 	}
 }
 
+// TestTheCatalogueTellsAFunctionsOwnReadOfProjectsFromTheViewers: dispatch_viewer_projects reads every project, and a
+// function that asks for the list may read projects itself. One that finds its project by key passes, and one that reads each
+// project does not.
+func TestTheCatalogueTellsAFunctionsOwnReadOfProjectsFromTheViewers(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_finds_a_project(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_reads_each_project(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where lower(p.key) = lower(wanted) and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		grant execute on function public.probe_finds_a_project(text), public.probe_reads_each_project(text) to dispatch_app`)
+
+	proof := func(call string) OwnerFunctionProof {
+		return OwnerFunctionProof{Rows: []string{catalogueProject}, Calls: ownerCalls(call)}
+	}
+	faults, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{
+		"probe_finds_a_project":    proof(`select * from public.probe_finds_a_project('CAT')`),
+		"probe_reads_each_project": proof(`select * from public.probe_reads_each_project('CAT')`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ownerFaultsOf(faults, "probe_finds_a_project"); len(got) != 0 {
+		t.Errorf("a function that finds its project by key answers %v, want no fault", got)
+	}
+	if got := ownerFaultsOf(faults, "probe_reads_each_project"); len(got) != 1 || got[0].Table != "projects" || !got[0].Whole {
+		t.Errorf("a function that reads each project answers %v, want one whole read of projects", got)
+	}
+}
+
 func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
@@ -1159,7 +1198,9 @@ const (
 
 func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "issues")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, "issues")
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		control string
 		exits   int

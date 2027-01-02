@@ -18,8 +18,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -77,9 +78,9 @@ func TestACallerWhoHangsUpIsNotABrokenDependency(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				caller := ciphertokentest.NewCaller(t)
 				token, err := json.Marshal(ciphertoken.Introspection{
-					Active: true, Session: "session-of-the-caller", Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Active: true, Session: "session-of-the-caller", Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed,
 					Projects: []string{"TEST"}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-					ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+					ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 				})
 				if err != nil {
 					t.Fatal(err)

@@ -23,15 +23,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
 			"404 ARTIFACT_NOT_FOUND. " + core.BlockRangeAnchorDescription + core.CommentQuoteDescription(),
-		Handler:  (&Server{Server: s}).createArtifactCommentV2,
+		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createArtifactCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Delegation: routing.DelegationDocumentComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
-		IDs:         documentkit.V2DocumentIDs(),
-		Replay:      core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
-		Refusals:    conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
-		RefusalForm: routing.RefusalProblem,
+		IDs:      documentkit.V2DocumentIDs(),
+		Refusals: conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
 	}
 })

@@ -27,6 +27,7 @@ import { nextFrames } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { expectView, viewPanel } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -72,7 +73,7 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   try {
     const page = await context.newPage();
     const subscribers = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/subscribers`
+      (response) => new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/subscribers`
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
@@ -558,8 +559,7 @@ test("Back keeps a pending question visible while the previous document's ask re
       await expect(pendingCard).toBeVisible();
     });
 
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
     await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
     await answeredCard.getByRole("radio", { name: "Ship" }).check();

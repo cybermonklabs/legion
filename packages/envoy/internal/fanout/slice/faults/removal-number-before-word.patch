@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -447,6 +447,9 @@
+ 		if c.isNewer(s.row.List, list) {
+ 			state.ApplyList(&s.row, c.accepted(list))
+ 		}
++		if len(verdict.Copies) > 0 {
++			s.row.RemovalSeq = m.Seq
++		}
+ 		if missing := s.missing; missing != nil && missing.at == m.Seq {
+ 			s.missing = nil
+ 			gap := native.FanoutGap{Reason: native.FanoutGapListMissing, LastLostLogSeq: missing.last, Since: c.sincePlace()}

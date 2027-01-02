@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { ArtifactUploadResponse, Issue, Message } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -10,7 +11,6 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -244,6 +244,35 @@ test("the search catching up withdraws the row and leaves the line about the pre
     expect(screen.getByTestId("search-new-issue-said").textContent).toContain(
       "CORE-7 is made. No conversation was started"
     );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an offer that a refused create brings back is not marked, so Enter does not press it again", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const answer = Promise.withResolvers<Issue>();
+  bar.createIssue.mockImplementation(() => answer.promise);
+  try {
+    await offerFor(user);
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: `Make a new issue from “${words}”` }).id
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(`Make a new issue from “${words}”`)).toBeNull();
+
+    await act(async () =>
+      answer.reject(new ApiError(400, { code: "ISSUE_INPUT", error: "the title was refused" }))
+    );
+    await waitFor(() => screen.getByText(`Make a new issue from “${words}”`));
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+    await user.keyboard("{Enter}");
+    expect(bar.createIssue).toHaveBeenCalledTimes(1);
   } finally {
     bar.restore();
   }

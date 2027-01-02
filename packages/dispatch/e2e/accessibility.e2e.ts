@@ -4,11 +4,10 @@ import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
 import { expectSeedKept, guardBlockSeed, seedOncePerBlock } from "./block-seed";
+import type { ReviewedRoute, ReviewSeed } from "./review-kit";
 import {
   issueFileVideoRoute,
   listedRequests,
-  type ReviewedRoute,
-  type ReviewSeed,
   readOnlyRowRequests,
   scannedRoutes,
   waitForRouteSettled,

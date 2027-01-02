@@ -49,7 +49,6 @@ checkkit.CheckResultInput negative_control none
 checkkit.CheckResultInput observed none
 checkkit.CheckResultInput ran none
 checkkit.CheckResultInput request_id none
-checkkit.CheckResultInput role none
 checkkit.CheckResultInput run none
 checkkit.CheckResultInput run_branch none
 checkkit.CheckResultInput screenshots[] issue

@@ -20,7 +20,7 @@ groups:
         expr: time() - min(last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m]) > 0) > 1800
         for: 0s
         annotations:
-          summary: A session's move between the two paths has stood open, or its record unreadable, for more than 30 minutes.
+          summary: For more than 30 minutes, a session's move between the two paths has stood open, has owed the end of the session's list on the new path, or has had an unreadable record.
       - alert: envoy_session_move_went_back
         expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > 0) < 3600
         for: 0s
@@ -80,6 +80,12 @@ groups:
         annotations:
           owner: catchup
           summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
+      - alert: envoy_catchup_mail_waits
+        expr: max(envoy_catchup_oldest_owed_seconds) > 900
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A message has waited for more than 15 minutes for a session whose host could take it.
       - alert: envoy_catchup_heartbeats_refused
         expr: (sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19) > 0.05
         for: 0s
@@ -110,6 +116,12 @@ groups:
         annotations:
           owner: catchup
           summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - alert: envoy_catchup_reads_failed
+        expr: (sum(last_over_time(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19) > 0.05
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
       - alert: envoy_catchup_list_foreign
         expr: sum(last_over_time(envoy_catchup_cases_total{case="list_foreign"}[10m]) unless envoy_catchup_cases_total{case="list_foreign"} offset 10m or increase(envoy_catchup_cases_total{case="list_foreign"}[10m])) > 0
         for: 0s
@@ -212,3 +224,81 @@ groups:
         annotations:
           owner: catchup
           summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+      - alert: envoy_fanout_away
+        expr: sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < 1 and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        for: 2m
+        annotations:
+          owner: fanout
+          summary: For 2 minutes no replica of fan-out has been ready, so no message of the log reaches a mailbox.
+      - alert: envoy_fanout_replicas_short
+        expr: sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > 0
+        for: 10m
+        annotations:
+          owner: fanout
+          summary: For 10 minutes fan-out has had fewer ready replicas than its Deployment asks for.
+      - alert: envoy_fanout_hub_refused
+        expr: max by (login) (envoy_fanout_hub_refused) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute fan-out has refused the build of a NATS server, or could not read it, so it opens no new connection there.
+      - alert: envoy_fanout_hub_unlisted
+        expr: max by (servers) (envoy_fanout_hub_unlisted) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+      - alert: envoy_fanout_slice_untaken
+        expr: max by (partition) (envoy_fanout_slice_untaken) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
+      - alert: envoy_fanout_ownership_lost
+        expr: sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > 3
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
+      - alert: envoy_fanout_stopped
+        expr: max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m])) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+      - alert: envoy_fanout_late
+        expr: max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > 2
+        for: 2m
+        annotations:
+          owner: fanout
+          summary: For 2 minutes a slice of fan-out has missed a copy by more than 2 seconds, so mail of its sessions waits.
+      - alert: envoy_fanout_unreported
+        expr: (count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < 8 or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
+      - alert: envoy_fanout_lag
+        expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > 172800
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
+      - alert: envoy_fanout_lag_unreported
+        expr: (count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < 8 or absent_over_time(envoy_fanout_partition_lag_seconds[1d])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
+      - alert: envoy_fanout_fault
+        expr: sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m])) > 0
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+      - alert: envoy_fanout_quiet_copies_held_down
+        expr: max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit) > 0
+        for: 10m
+        annotations:
+          owner: fanout
+          summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.

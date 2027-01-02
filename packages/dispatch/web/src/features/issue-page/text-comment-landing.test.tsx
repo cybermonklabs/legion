@@ -1,10 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Comment } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { api } from "../../api/client";
-import type { Comment } from "../../api/types";
 import { comment, issue } from "../margin/margin-fixture";
 import { commentQuery } from "../refs/reference-target";
 import type { TreeNode } from "./issue-tree";

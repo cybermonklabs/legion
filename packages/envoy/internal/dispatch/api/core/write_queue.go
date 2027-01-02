@@ -15,18 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type WriteQueue interface {
-	Queue(step writequeue.Step) error
-	ReadContext(ctx context.Context) context.Context
-}
-
-func QueueExec(queue WriteQueue, sql string, args ...any) error {
-	return queue.Queue(func(b *store.WriteBatch) error {
-		b.Queue("", sql, args...)
-		return nil
-	})
-}
-
 func (s *Server) QueueEvent(queue WriteQueue, event model.Event) (*model.Event, error) {
 	return s.QueueStampedEvent(queue, event, "", "")
 }
@@ -74,7 +62,7 @@ func (s *Server) PlanItemWrite(
 	edited func(found []text.Ref) []refs.Target,
 	read *ItemReads,
 ) (model.ReferenceChanges, writequeue.Step, error) {
-	index, err := read.itemIndex(ctx, tx, kind, itemID)
+	index, err := read.ItemIndex(ctx, tx, kind, itemID)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -97,7 +85,7 @@ func (s *Server) PlanItemWrite(
 		if edited != nil {
 			moved = slices.Concat(moved, edited(found))
 		}
-		held, err := read.heldTargets(ctx, tx, string(kind), itemID)
+		held, err := read.HeldTargets(ctx, tx, string(kind), itemID)
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
@@ -113,40 +101,4 @@ func (s *Server) PlanItemWrite(
 		}
 		return nil
 	}, nil
-}
-
-type ItemReads struct {
-	Index refs.ItemIndex `json:"-" dispatch:"private"`
-	Held  []refs.Target  `json:"-" dispatch:"private"`
-}
-
-func (r *ItemReads) itemIndex(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID string) (refs.ItemIndex, error) {
-	if r != nil {
-		return r.Index, nil
-	}
-	return refs.ReadItemIndex(ctx, tx, kind, itemID)
-}
-
-func (r *ItemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID string) ([]refs.Target, error) {
-	if r != nil {
-		return r.Held, nil
-	}
-	return refs.HeldTargets(ctx, tx, fromKind, fromID)
-}
-
-func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
-	replacement := refs.PlanReplaceFrom(held, fromKind, fromID, found, nil)
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
-	if err != nil {
-		return refs.Replacement{}, model.ReferenceChanges{}, err
-	}
-	return replacement, changes, nil
-}
-
-func AppendedEvents(events ...*model.Event) []model.Event {
-	appended := make([]model.Event, len(events))
-	for index, event := range events {
-		appended[index] = *event
-	}
-	return appended
 }

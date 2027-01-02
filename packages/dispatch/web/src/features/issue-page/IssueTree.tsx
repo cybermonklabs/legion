@@ -1,3 +1,4 @@
+import type { Artifact, DisplayTree } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -11,9 +12,7 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
@@ -28,15 +27,15 @@ import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
-  FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
   inRoom,
+  KEEPS_FACTS,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { LineAct } from "./LineAct";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { DETAILS_OR_PHONE_THREAD } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
@@ -1213,19 +1212,28 @@ export function useReleaseFocus({
     function keep(tree: HTMLElement, to: EventTarget | null) {
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
-      if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
-      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
+      if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
+      const box = to instanceof Element ? to.closest<HTMLElement>(KEEPS_FACTS) : null;
       if (box === null) {
         setFocusedNode(undefined);
         return;
       }
       const watch = new AbortController();
       inBox.current = watch;
+      const inTheBox = (next: EventTarget | null) => next instanceof Node && box.contains(next);
       box.addEventListener(
         "focusout",
         (event) => {
           const next = event.relatedTarget;
-          if (!(next instanceof Node && box.contains(next))) keep(tree, next);
+          if (inTheBox(next)) return;
+          if (next !== null) {
+            keep(tree, next);
+            return;
+          }
+          queueMicrotask(() => {
+            const settled = document.activeElement;
+            if (!watch.signal.aborted && !inTheBox(settled)) keep(tree, settled);
+          });
         },
         { signal: watch.signal }
       );

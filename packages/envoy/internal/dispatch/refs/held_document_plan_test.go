@@ -40,16 +40,16 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 			document = longerRefKey
 		}
 		address := blockNodeAddress(document, fmt.Sprintf("b%05d", index))
-		node := blockNode(address, IndexedVersion{RefKey: document, Writer: who}, at, graphstore.StateLive, BlockSupertag, false)
+		node := blockNode(address, IndexedVersion{RefKey: document, Writer: who}, at, graphstore.StateLive, graphstore.TypeBlock, false)
 		node.SourceEvent = cause
 		nodes = append(nodes, node)
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: BlockNodeKind, FromID: address, Kind: "mentions", ToKind: "issue", ToID: "PLAN-2",
+			FromKind: BlockNodeKind, FromID: address, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "PLAN-2",
 			At: at, Who: who, SourceEvent: cause, Asserted: true,
 		})
 		if index%2 == 0 {
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: address, Kind: TupleInDocument, ToKind: "artifact", ToID: document,
+				FromKind: BlockNodeKind, FromID: address, Kind: graphstore.LinkInDocument, ToKind: "artifact", ToID: document,
 				At: at, Who: who, SourceEvent: cause, Asserted: true,
 			})
 		}
@@ -154,7 +154,7 @@ var (
 	heldDocumentFromMemberships = explaintest.Part{
 		Name: "the start from the in_document tuples", Opens: "select n.id from graph_nodes n", Closes: ") member",
 		Text: "select distinct t.from_id as id from graph_tuples t\n\t\t\twhere t.to_kind = 'artifact' and t.to_id = $1" +
-			" and t.kind = '" + TupleInDocument + "' and t.from_kind = '" + BlockNodeKind + "'\n\t\t",
+			" and t.kind = '" + graphstore.TupleInDocument + "' and t.from_kind = '" + BlockNodeKind + "'\n\t\t",
 	}
 	heldDocumentInDefaultCollation = explaintest.Part{
 		Name: "the owner's part of an address in the default collation", Opens: ` collate "C" = $1`, Closes: "\n", Text: " = $1",

@@ -1,0 +1,281 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# gazelle:build_tags natslive
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "fanout_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/fanout",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/serviceboot",
+    ],
+)
+
+go_binary(
+    name = "fanout",
+    embed = [":fanout_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# keep
+go_test(
+    name = "fanout_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "testmain_test.go",
+    ],
+    data = ["README.md"],
+    embed = [":fanout_lib"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
+# keep
+go_srcs(
+    name = "go_sources",
+    testonly = True,
+    visibility = ["//packages/envoy/cmd/architecture-check:__pkg__"],
+    deps = [
+        ":fanout",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/fanouttest/cmd/driver",
+        "//packages/envoy/internal/fanout/fanouttest/cmd/pace",
+        "//packages/envoy/internal/fanout/fanouttest/driver",
+        "//packages/envoy/internal/fanout/fanouttest/pace",
+        "//packages/envoy/internal/fanout/followers",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/metrics",
+        "//packages/envoy/internal/fanout/notice",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/owner",
+        "//packages/envoy/internal/fanout/quietlimit",
+        "//packages/envoy/internal/fanout/records",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/seededcases",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/fanout/unanswered",
+    ],
+)
+
+# keep
+go_test(
+    name = "fanout_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "copying_live_test.go",
+        "copying_rig_live_test.go",
+        "fanout_live_test.go",
+        "relay_live_test.go",
+        "rig_live_test.go",
+        "served_series_live_test.go",
+        "testmain_test.go",
+        "wakes_live_test.go",
+    ],
+    data = ["testdata/served-series.txt"],
+    deadline = 60,
+    embed = [":fanout_lib"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/followers",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/owner",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics/metricstest",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/presence",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test(
+    name = "hubcheck_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "hubcheck_live_test.go",
+        "relay_live_test.go",
+        "rig_live_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":fanout_lib"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/followers",
+        "//packages/envoy/internal/fanout/owner",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test(
+    name = "logins_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "logins_live_test.go",
+        "relay_live_test.go",
+        "rig_live_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":fanout_lib"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/followers",
+        "//packages/envoy/internal/fanout/owner",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/testnatscallout",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test(
+    name = "stop_report_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "relay_live_test.go",
+        "rig_live_test.go",
+        "stop_report_live_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,
+    embed = [":fanout_lib"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/followers",
+        "//packages/envoy/internal/fanout/owner",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+_SERVICE = "//packages/envoy/internal/fanout/service"
+
+_CONTROLS = [
+    ("accept-late-end", _SERVICE, "logins_live_test", "TestNoLoginServesPastTheCapOrItsToken/the_cap", "fan-out serves on a login past 10m0s"),
+    ("answer-outlives-storing-pair", _SERVICE, "hubcheck_live_test", "TestTheAnswersEndWithTheStoringConnections", "fan-out still answers after its storing connections ended:"),
+    ("copies-not-granted", "//packages/envoy/natsgrant", "fanout_live_test", "TestTheProgramCopiesOnTwoSetsOfServers", "a server refused the program as fanout: Permissions Violation for Publish to \"notifications.envoy.mailbox.session.ses_"),
+    ("counter-absent-before-its-first-event", _SERVICE, "fanout_live_test", "TestEveryCounterStandsAtZeroBeforeItsFirstEvent", "before its first event, want 0"),
+    ("drain-without-cap", _SERVICE, "fanout_live_test", "TestAStopWaitsTwentySecondsForAnAnswerAtMost", "the stop still waits for one answer 22 s after the signal"),
+    ("end-from-answer-arrival", _SERVICE, "hubcheck_live_test", "TestALateAnswerGivesNoExtraLife", "a late answer gave the login more life than the server named"),
+    ("hub-check-first-connection-only", _SERVICE, "hubcheck_live_test", "TestAReplacementOnARefusedBuildNeverServes", "the slices moved to a connection on a build that is not permitted"),
+    ("log-end-keeps-slices", _SERVICE, "hubcheck_live_test", "TestTheEndOfOneConnectionEndsThemAllAndMovesNoSlice", "the slices went on storing on the old connection to the mailboxes"),
+    ("second-set-unchecked", _SERVICE, "hubcheck_live_test", "TestARefusedBuildServesNothing/the_servers_of_the_mailboxes", "fan-out serves on a build that is not permitted:"),
+    ("serve-without-end", _SERVICE, "hubcheck_live_test", "TestALoginWithoutAKnownEndNeverServes/no_answer", "a slice runs on a login without a known end"),
+    ("stop-without-reason", _SERVICE, "stop_report_live_test", "TestASliceThatStandsStillForARefusedBuildSaysSinceWhen", "holds the stop <nil>, want"),
+    ("storing-refused-calls-succeed", "//packages/envoy/natsgrant", "logins_live_test", "TestEachLoginIsRefusedWhatIsNotItsOwn/deletes_a_copy", "the login fanout may publish on"),
+]
+
+# keep
+[go_control_run_test(
+    name = "control_" + fault.replace("-", "_"),
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = filter,
+    library = library,
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":" + test,
+) for fault, library, test, filter, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/cmd/fanout/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _, _, _ in _CONTROLS],
+)

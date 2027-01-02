@@ -122,11 +122,13 @@ function Deploys({
   layoutKey = "deploys",
   names = DEPLOY_NAMES,
   noun = DEPLOY_NOUN,
+  pageIndex = 0,
   pageSize = 25,
   pager = DEPLOY_PAGER,
   renderFilter,
   rowHeight,
   rows = DEPLOYS,
+  serverPage,
   size,
   stackColumns,
   trailingWidth,
@@ -144,11 +146,13 @@ function Deploys({
   layoutKey?: string;
   names?: DataTableNames;
   noun?: RowNoun;
+  pageIndex?: number;
   pageSize?: number;
   pager?: PagerOptions | null;
   renderFilter?: ColumnFilterRenderer<Deploy>;
   rowHeight?: number;
   rows?: Deploy[];
+  serverPage?: { readonly rowCount: number };
   size?: ControlSize;
   stackColumns?: readonly string[];
   trailingWidth?: number;
@@ -157,7 +161,7 @@ function Deploys({
   const [grouping, setGrouping] = useState<GroupingState>(initialGrouping);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [globalFilter, setGlobalFilter] = useState("");
-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize });
+  const [pagination, setPagination] = useState<PaginationState>({ pageIndex, pageSize });
   const [openFilter, setOpenFilter] = useState<string>();
   const [rolledBack, setRolledBack] = useState<ReadonlySet<string>>(new Set());
   const layout = useTableLayout(layoutKey, layoutColumns);
@@ -182,6 +186,7 @@ function Deploys({
     onSortingChange: setSorting,
     rowHeight,
     rows,
+    serverPage,
     state,
     viewKey: JSON.stringify(state),
   });
@@ -509,6 +514,63 @@ test("keeps its own columns' widths, order and visibility under the whole key it
     sizing: {},
     visibility: {},
   });
+});
+
+test("a table that changes its layout key draws the layout of the new key and keeps the one it leaves", async () => {
+  const open = { order: [], sizing: { minutes: 210 }, visibility: { state: false } };
+  const done = { order: ["region", "deploy"], sizing: {}, visibility: { minutes: false } };
+  localStorage.setItem("open", JSON.stringify(open));
+  localStorage.setItem("done", JSON.stringify(done));
+  const view = draw(<Deploys layoutKey="open" />);
+  const headings = (name: string) =>
+    within(screen.getByRole("table", { name }))
+      .getAllByRole("columnheader")
+      .map((header) => header.dataset.column);
+  expect(headings("Deploys open")).toEqual(["deploy", "service", "minutes", "region"]);
+
+  view.rerender(<Deploys layoutKey="done" />);
+
+  expect(headings("Deploys done")).toEqual(["region", "deploy", "service", "state"]);
+  expect(JSON.parse(localStorage.getItem("open") ?? "{}")).toEqual(open);
+  expect(JSON.parse(localStorage.getItem("done") ?? "{}")).toEqual(done);
+
+  view.rerender(<Deploys layoutKey="open" />);
+
+  expect(headings("Deploys open")).toEqual(["deploy", "service", "minutes", "region"]);
+  expect(JSON.parse(localStorage.getItem("done") ?? "{}")).toEqual(done);
+});
+
+test("on a phone the columns the caller names come first, whatever order the reader gave the others", async () => {
+  const layoutColumns: LayoutColumns = { ...PINNED_LAYOUT, phoneLead: ["minutes"] };
+  localStorage.setItem("led", JSON.stringify({ order: ["region", "deploy"] }));
+  const order = () => screen.getAllByRole("columnheader").map((header) => header.dataset.column);
+
+  draw(<Deploys layoutColumns={layoutColumns} layoutKey="led" />, 1400);
+  expect(order()).toEqual(["deploy", "service", "region", "state", "minutes"]);
+
+  for (const restore of restores.splice(0)) restore();
+  draw(<Deploys layoutColumns={layoutColumns} layoutKey="led" />, 390);
+  expect(order()).toEqual(["deploy", "service", "minutes", "region", "state"]);
+});
+
+test("a table whose server pages draws every row of the page it is given and counts its pages from the server's rows", async () => {
+  draw(
+    <Deploys
+      pageIndex={1}
+      pageSize={10}
+      pager={{ ...DEPLOY_PAGER, total: false }}
+      serverPage={{ rowCount: 23 }}
+    />
+  );
+
+  expect(listed(await screen.findByRole("table", { name: "Deploys deploys" }))).toEqual([
+    "d1",
+    "d2",
+    "d3",
+  ]);
+  expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
+  expect(screen.getByText("Rows 11–20")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Next ›" })).not.toHaveAttribute("aria-disabled");
 });
 
 test("a view change scrolls the box to its top and a data change keeps it where it was", async () => {

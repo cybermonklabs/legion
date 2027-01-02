@@ -77,7 +77,7 @@ func writeOwedShapes(t *testing.T, database *store.Store, document string) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	decision := func(block, state string) graphstore.Node {
 		return graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: address + "#" + block, Supertag: refs.DecisionSupertag,
+			Type: graphstore.TypeDecision, ID: address + "#" + block,
 			Visibility: graphstore.VisibilityProject, State: state, Project: "CORE",
 			MadeAt: now, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
@@ -86,7 +86,7 @@ func writeOwedShapes(t *testing.T, database *store.Store, document string) {
 		return graphstore.Write(ctx, tx,
 			[]graphstore.Node{decision("decided", graphstore.StateLive), decision("removed", graphstore.StateGone)},
 			[]graphstore.Tuple{{
-				FromKind: refs.BlockNodeKind, FromID: address + "#moved", Kind: graphstore.TupleMovedTo,
+				FromKind: refs.BlockNodeKind, FromID: address + "#moved", Kind: graphstore.LinkMovedTo,
 				ToKind: refs.BlockNodeKind, ToID: address + "#later",
 				At: now, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
 			}})

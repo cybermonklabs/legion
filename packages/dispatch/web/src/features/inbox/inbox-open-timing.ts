@@ -151,12 +151,13 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   };
 }
 
-export function useInboxAskRead(threadId: string) {
+export function useInboxAskRead(threadId: string, retryOnMount = true) {
   const options = askThreadQuery(threadId);
   const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
   const thread = useQuery({
     ...options,
     queryFn: () => read((press) => api.getAsk(threadId, press)),
+    retryOnMount,
   });
   return { open, thread };
 }

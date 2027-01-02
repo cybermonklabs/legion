@@ -45,7 +45,7 @@ import (
 )
 
 const (
-	keyedBodyInMemory = 1 << 20
+	KeyedBodyInMemory = 1 << 20
 
 	KeyedClaimTries   = 4
 	keyedLeaseRenewal = 20 * time.Second
@@ -166,20 +166,21 @@ type PreparedKeyedRequest struct {
 	RunRefused   bool                  `json:"-" dispatch:"private"`
 	InFlight     bool                  `json:"-" dispatch:"private"`
 	bodiless     bool
-	body         *core.KeyedBody
-	Digest       string           `json:"-" dispatch:"private"`
-	Size         int64            `json:"-" dispatch:"private"`
-	Err          error            `json:"-" dispatch:"private"`
-	InspectErr   error            `json:"-" dispatch:"private"`
-	StopCounting func()           `json:"-" dispatch:"private"`
-	Handler      http.HandlerFunc `json:"-" dispatch:"private"`
+	Body         *core.KeyedBody     `json:"-" dispatch:"private"`
+	Digest       string              `json:"-" dispatch:"private"`
+	Size         int64               `json:"-" dispatch:"private"`
+	Err          error               `json:"-" dispatch:"private"`
+	InspectErr   error               `json:"-" dispatch:"private"`
+	StopCounting func()              `json:"-" dispatch:"private"`
+	Attempts     *core.KeyedAttempts `json:"-" dispatch:"private"`
+	Handler      http.HandlerFunc    `json:"-" dispatch:"private"`
 }
 
 func (prepared *PreparedKeyedRequest) Close() {
 	if prepared == nil {
 		return
 	}
-	prepared.body.Close()
+	prepared.Body.Close()
 	prepared.StopCounting()
 }
 
@@ -278,17 +279,17 @@ func (s *Server) PrepareKeyedBody(
 		digest := sha256.New()
 		method, pattern := mounted.KeyedAddress()
 		writeRequestFields(digest, r, method, pattern, wildcards)
-		prepared.body, prepared.Err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
-		prepared.Digest, prepared.Size = hex.EncodeToString(digest.Sum(nil)), prepared.body.Size
+		prepared.Body, prepared.Err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
+		prepared.Digest, prepared.Size = hex.EncodeToString(digest.Sum(nil)), prepared.Body.Size
 		if prepared.Err != nil {
-			prepared.body.Close()
-			prepared.body = nil
+			prepared.Body.Close()
+			prepared.Body = nil
 		}
 	}
 	if inspect == nil || prepared.Err != nil || prepared.Size > mounted.BodyLimit.Bytes {
 		return r, prepared, true
 	}
-	if prepared.body != nil {
+	if prepared.Body != nil {
 		if err := prepared.RestoreBody(r); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return r, prepared, false
@@ -311,7 +312,7 @@ func (prepared *PreparedKeyedRequest) RestoreBody(r *http.Request) error {
 		r.Body = http.NoBody
 		return nil
 	}
-	body, err := prepared.body.Reader()
+	body, err := prepared.Body.Reader()
 	if err != nil {
 		return fmt.Errorf("reread a keyed request's body: %w", err)
 	}
@@ -375,7 +376,7 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 	read := &core.KeyedBody{}
 	target, flush := bodyDigest(digest, contentType)
 	source := io.TeeReader(io.LimitReader(body, limit+1), target)
-	inMemory := int64(keyedBodyInMemory)
+	inMemory := int64(KeyedBodyInMemory)
 	if limit <= inMemory {
 		inMemory = limit + 1
 	}
@@ -546,7 +547,7 @@ func (s *Server) requestKeyAnswersItself(ctx context.Context, login, key string)
 	var answers bool
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select status is not null or coalesce(leased_at >= now() - make_interval(secs => $3), false)
-		       or committed_at is not null or recovery is not null
+		       or committed_at is not null or `+recoveryPointStored+`
 		from request_keys
 		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
 	`, login, key, s.KeyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&answers)
@@ -877,11 +878,11 @@ func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyCla
 		with released as (
 			update request_keys set leased_at = null
 			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-			  and (recovery is not null or committed_at is not null)
+			  and (`+recoveryPointStored+` or committed_at is not null)
 		)
 		delete from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-		  and recovery is null and committed_at is null
+		  and `+core.RecoveryPointAbsent+` and committed_at is null
 	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt); err != nil {
 		slog.Error("dispatch: release a keyed request's key", "error", err)
 	}

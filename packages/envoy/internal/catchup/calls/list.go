@@ -66,15 +66,17 @@ func (c *Calls) List(ctx context.Context, conns stores.Conns, caller Caller, req
 // Queue comes before the List of a sign-in. It finds the group of the log's numbers in which the session's list lies, and
 // returns the wait for it, or nil where the server has those numbers in memory. The wait can be long and reads nothing for
 // this session alone, so the caller gives its place back meanwhile. ctx ends when the sign-in may wait no longer.
+//
+// A session whose copy is not found has no group to wait for. Whether it has no list is for List to settle.
 func (c *Calls) Queue(ctx context.Context, conns stores.Conns, session string) (awaitGroup func(context.Context) error, err error) {
 	store, err := stores.New(conns, c.settings.Places, stores.SignIn, new(bus.LeaderAsks))
 	if err != nil {
 		return nil, err
 	}
 	for {
-		_, copied, err := store.ReadListCopy(ctx, session)
+		copied, err := store.FindListCopy(ctx, session)
 		switch {
-		case err == nil && (copied.Newest == nil || c.settings.Keeper.GroupIsRead(copied.Newest.Seq)):
+		case errors.Is(err, bus.ErrNoMessage), err == nil && (copied.Newest == nil || c.settings.Keeper.GroupIsRead(copied.Newest.Seq)):
 			return nil, nil
 		case err == nil:
 			return func(ctx context.Context) error { return c.settings.Keeper.AwaitGroup(ctx, store, copied.Newest.Seq) }, nil
@@ -154,7 +156,7 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
 		private := c.settings.Private.List(ctx, c.conns)
-		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, private, named)
+		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{
 		Current: lastEntry(at, stated), LastWrite: mailrules.LastListWrite(at.Newest), LogID: at.Log.Name, NewListID: c.listID,

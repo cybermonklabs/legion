@@ -33,6 +33,7 @@ import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
 import { openView, viewPanel, viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -1169,8 +1170,7 @@ test("from an open document, the All artifacts link leads back to the list by a 
   await artifacts.focus();
   await page.keyboard.press("Enter");
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await theDocumentIsOpen();
   expect(await page.evaluate(() => history.length)).toBe(steps);
 });
@@ -1203,7 +1203,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   const detail = `/api/v1/issues/${issue.key}`;
   const traffic = watchApiRequests(page);
   const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
-  page.on("response", (response) => {
+  const readAnswer = (response: Response) => {
     const { pathname, search } = new URL(response.url());
     if (response.request().method() === "GET" && /^\/(api|auth)\//u.test(pathname)) {
       reads.push(
@@ -1214,7 +1214,8 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
         }))
       );
     }
-  });
+  };
+  page.on("response", readAnswer);
   const issueResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === detail
   );
@@ -1225,6 +1226,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   });
   const answer = await issueResponse;
   const payload = await answer.json();
+  page.off("response", readAnswer);
   const answers = await Promise.all(reads);
   console.log(
     JSON.stringify({
@@ -1536,7 +1538,7 @@ test("a live document refuses a rebuild", async ({ page }) => {
 
   await page.goto(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
   await expect(documentEditor(page)).toContainText("before");
-  const rebuilt = await postAsPage(page, `/api/v1/artifacts/${upload.artifact.id}/rebuild`, {});
+  const rebuilt = await postAsPage(page, `/api/v2/artifacts/${upload.artifact.id}/rebuilds`, {});
   expect(rebuilt.status()).toBe(409);
   await expect(rebuilt.text()).resolves.toContain(`"code":"DOCUMENT_LIVE"`);
   await expect(documentEditor(page)).toContainText("before");

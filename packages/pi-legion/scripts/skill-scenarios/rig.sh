@@ -668,15 +668,20 @@ fail() {
   exit 1
 }
 
+# Cut the last component in the shell: a dirname for each level is a process start for each level,
+# and each rig.sh run walks up from its work directory (judge-omp also from the judge's directory),
+# which a Bazel sandbox nests a dozen or more levels deep.
 omp_ancestor() {
   local dir=$1
+  [[ $dir == /* ]] || dir=$(realpath -m -- "$dir")
   while :; do
     if [ -e "$dir/.omp" ] || [ -L "$dir/.omp" ]; then
       printf '%s\n' "${dir%/}/.omp"
       return 0
     fi
     [ "$dir" != / ] || return 1
-    dir=$(dirname -- "$dir")
+    dir=${dir%/*}
+    dir=${dir:-/}
   done
 }
 

@@ -17,6 +17,7 @@ paths:
   - packages/envoy/internal/dispatch/access
   - packages/envoy/internal/dispatch/privateprojects
   - packages/envoy/internal/dispatch/model/projects_model.go
+  - packages/envoy/internal/dispatch/model/access_groups_testhooks.go
   - packages/envoy/internal/dispatch/api/apicode/projects_codes.go
   - packages/envoy/internal/dispatch/api/apicode/projects_conditions.go
   - packages/envoy/cmd/dispatch/settings_projects.go
@@ -27,7 +28,8 @@ paths:
   - packages/envoy/dispatchwire/projects
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_projects.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/projects.txt
-  - packages/envoy/internal/dispatch/api/tests/access/module_projects_test.go
+  - packages/envoy/internal/dispatch/api/tests/sight/module_projects_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_projects_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_projects_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_projects.go
 ---

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,47 +54,57 @@ const (
 	rollWaitWithin  = 20 * time.Second
 )
 
+const rollCommentIDFillMigration = 20270101061119
+
 const rollAboutAComment = `(type like 'comment.%' and type <> 'comment.delivery')`
 
 var rollMaintenancePassLine = logLine("dispatch duty: leased pass ran", "lease", usecases.MaintenanceLeaseForTest)
 
 const rollSeedPersonsComments = `
 	with said as (
-		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations,
+		insert into events (seq, type, actor, payload, notify, created_at,
 			owner, parties, target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties,
 			writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()), true, at, at,
-			array(select 'notifications.agent.seeded-' || (n + k) % $3 from generate_series(1, case when n <= $2 - $1 then 2 else 1 end) k),
+		select 0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()), true, at,
 			'person:alice', '{person:alice}', '{*}', false, '{}', '{}', false, '{}', 'alice', false, true, true, 'owner'
 		from generate_series(1, $1::int) n, lateral (select now() - interval '3 days' + n * interval '1 second' as at) times
 		order by n
-		returning id, created_at, published_at, published_destinations
+		returning id, created_at
+	), sent as (
+		select id, created_at, array(select 'notifications.agent.seeded-' || (n + k) % $3 from generate_series(1, case when n <= $2 - $1 then 2 else 1 end) k) as destinations
+		from (select id, created_at, row_number() over (order by id) as n from said) numbered
+	), delivered as (
+		insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, destinations from sent
 	), caught_up as (
 		insert into event_recipients_catch_up (published_at, event_id)
-		select published_at, id from said order by published_at desc, id desc limit 1
+		select created_at, id from said order by created_at desc, id desc limit 1
 		on conflict (one) do update set published_at = excluded.published_at, event_id = excluded.event_id
 	)
 	insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-	select said.id, 'session', substr(sent.subject, length('notifications.agent.') + 1), 'published', sent.place, true, false, said.created_at
-	from said, unnest(said.published_destinations) with ordinality as sent(subject, place)`
+	select sent.id, 'session', substr(copy.subject, length('notifications.agent.') + 1), 'published', copy.place, true, false, sent.created_at
+	from sent, unnest(sent.destinations) with ordinality as copy(subject, place)`
 
 const rollSeedAgentsComments = `
 	with said as (
-		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations,
+		insert into events (seq, type, actor, payload, notify, created_at,
 			target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties,
 			writer_recorded, writer_project_known, writer_origin)
-		select 0, 'comment.created', '{"kind":"session","id":"seeded-writer"}', jsonb_build_object('id', gen_random_uuid()), true, at, at,
-			array['notifications.agent.seeded-' || n % $2],
+		select 0, 'comment.created', '{"kind":"session","id":"seeded-writer"}', jsonb_build_object('id', gen_random_uuid()), true, at,
 			'{*}', false, '{}', '{}', false, '{}', false, true, 'conversation'
 		from generate_series(1, $1::int) n, lateral (select now() - interval '12 hours' + n * interval '1 second' as at) times
 		order by n
-		returning id, created_at, published_destinations
+		returning id, created_at
+	), sent as (
+		select id, created_at, 'seeded-' || row_number() over (order by id) % $2 as session from said
+	), delivered as (
+		insert into event_delivery_state (id, published_at, published_destinations)
+		select id, created_at, array['notifications.agent.' || session] from sent
 	)
 	insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-	select id, 'session', substr(published_destinations[1], length('notifications.agent.') + 1), 'route', 1, false, false, created_at
-	from said`
+	select id, 'session', session, 'route', 1, false, false, created_at
+	from sent`
 
 type rollListener struct {
 	intentListener
@@ -234,14 +245,27 @@ func (r *deliveryRoll) seedSentEvents(t *testing.T) {
 				return fmt.Errorf("%d recipients written, want %d", written.RowsAffected(), seed.rows)
 			}
 		}
-		return nil
+		return fillSeededCommentIDs(ctx, tx)
 	}); err != nil {
 		t.Fatalf("write the recipients of events that are sent already: %v", err)
 	}
-	if _, err := r.database.Pool.Exec(ctx, `analyze events, event_recipients`); err != nil {
+	if _, err := r.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_recipients`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 	r.counted(t, "seeded_recipients", rollPersonRecipients+rollAgentRecipients)
+}
+
+func fillSeededCommentIDs(ctx context.Context, tx pgx.Tx) error {
+	var ranBeforeTheSeed bool
+	if err := tx.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, rollCommentIDFillMigration).Scan(&ranBeforeTheSeed); err != nil || !ranBeforeTheSeed {
+		return err
+	}
+	fill, err := store.MigrationText(rollCommentIDFillMigration)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, fill)
+	return err
 }
 
 func (r *deliveryRoll) tellTroublesOnFailure(t *testing.T, process *dispatchProcess) {
@@ -281,7 +305,7 @@ func (r *deliveryRoll) awaitSent(t *testing.T) {
 	ctx := testwait.Context(t)
 	untilWithin(t, rollWaitWithin, testwait.Poll, "no event to be left unsent and no mention to be left owed", func() (string, bool) {
 		var unsent, owed int
-		if err := r.database.Pool.QueryRow(ctx, `select (select count(*) from events where `+unpublishedEventPredicate+`),
+		if err := r.database.Pool.QueryRow(ctx, `select (select count(*) from event_delivery where `+unpublishedEventPredicate+`),
 			(select count(*) from delivery_intents where state = 'pending')`).Scan(&unsent, &owed); err != nil {
 			t.Fatalf("count the unsent events and the owed mentions: %v", err)
 		}
@@ -589,22 +613,25 @@ func (r *deliveryRoll) rows(t *testing.T) []rollRow {
 }
 
 type rollEvent struct {
-	ID         int64
-	Type       string
-	ByPerson   bool
-	Comment    string
-	Sent       bool
-	BeforeKill bool
-	ByCurrent  bool
-	About      bool
-	Subjects   []string
+	ID          int64
+	Issue       string
+	Type        string
+	ByPerson    bool
+	Comment     string
+	Sent        bool
+	BeforeKill  bool
+	ByCurrent   bool
+	CurrentOnly bool
+	About       bool
+	Subjects    []string
 }
 
 func (r *deliveryRoll) events(t *testing.T, currentAlone, currentStops time.Time) []rollEvent {
 	t.Helper()
 	found, err := r.database.Pool.Query(testwait.Context(t), `
-		select id, type, coalesce(actor ->> 'kind' = 'user', false), coalesce(payload ->> 'id', ''), published_at is not null,
-			coalesce(published_at < $2, false), coalesce(published_at between $2 and $3, false), `+rollAboutAComment+`, published_destinations
+		select id, issue_key, type, coalesce(actor ->> 'kind' = 'user', false), coalesce(payload ->> 'id', ''), published_at is not null,
+			coalesce(published_at < $2, false), coalesce(published_at between $2 and $3, false),
+			coalesce(created_at >= $2 and published_at <= $3, false), `+rollAboutAComment+`, published_destinations
 		from event_delivery where issue_key = any($1) and (payload ->> 'pending') is distinct from 'true' order by id`,
 		r.load.issues(), currentAlone, currentStops)
 	if err != nil {
@@ -690,7 +717,7 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 	}
 	readers := r.load.readers()
 	var unsent, wrong []string
-	comments, copies := 0, 0
+	comments, copies, currentOnly := 0, 0, 0
 	for _, event := range events {
 		if !event.Sent {
 			unsent = append(unsent, fmt.Sprintf("event %d, %s of comment %s", event.ID, event.Type, event.Comment))
@@ -712,17 +739,25 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 			continue
 		}
 		comments++
+		project, _, _ := strings.Cut(event.Issue, "-")
+		onProject := subjects[contracts.DispatchIssueSubject(project, event.Issue, event.Type)]
+		onOld := subjects[contracts.LegacyDispatchIssueSubject(event.Issue, event.Type)]
+		if event.CurrentOnly {
+			currentOnly++
+		}
 		want := readers[event.Comment]
-		if topics != 2 || !slices.Equal(reached, want) || !slices.Equal(rollSessionsOf(event.Subjects), want) {
-			wrong = append(wrong, fmt.Sprintf("event %d, %s of comment %s, is in the stream on %v and recorded as sent on %v, want its issue's two subjects and the sessions %v",
-				event.ID, event.Type, event.Comment, slices.Sorted(maps.Keys(subjects)), event.Subjects, want))
+		if onProject != 1 || onOld > 1 || event.CurrentOnly && onOld != 0 || topics != onProject+onOld ||
+			!slices.Equal(reached, want) || !slices.Equal(rollSessionsOf(event.Subjects), want) {
+			wrong = append(wrong, fmt.Sprintf("event %d, %s of comment %s, sent by the current build alone %t, is in the stream on %v and recorded as sent on %v, want its issue's subject with the project, the one without it only from the previous build, and the sessions %v",
+				event.ID, event.Type, event.Comment, event.CurrentOnly, slices.Sorted(maps.Keys(subjects)), event.Subjects, want))
 		}
 	}
 	r.counted(t, "events", len(events))
 	r.counted(t, "comment_events", comments)
 	r.counted(t, "copies_in_the_stream", copies)
+	r.wantAtLeast(t, "comment_events_sent_by_the_current_build_alone", currentOnly, 1)
 	r.wantNone(t, "events_unsent", "each event is recorded as sent", unsent)
-	r.wantNone(t, "events_not_in_the_stream_once", "the stream holds each comment's event once on its issue's subjects and on those of the sessions that the load wrote it for", wrong)
+	r.wantNone(t, "events_not_in_the_stream_once", "the stream holds each comment's event once on its issue's subject with the project, at most once on the one without it and only from the previous build, and once for each session that the load wrote it for", wrong)
 }
 
 func rollSessionsOf(subjects []string) []string {
