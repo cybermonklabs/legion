@@ -34,7 +34,12 @@ export async function createWriter(blockSchema: BlockSchema) {
       return write(doc);
     } catch {
       write = await openPage();
+    }
+    try {
       return write(doc);
+    } catch (error) {
+      write = await openPage();
+      throw error;
     }
   };
 }

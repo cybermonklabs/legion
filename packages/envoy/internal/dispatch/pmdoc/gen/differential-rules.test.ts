@@ -128,16 +128,20 @@ export async function createWriter(blockSchema) {
   limit
 );
 
-test(
-  "the page's writer writes a document after one that leaves its page broken",
-  async () => {
-    const { createWriter } = await import(join(right, "gen", "page-writer.js"));
+test.each(["page-writer.js", "headless-writer.js"])(
+  "%s writes a document alone after one that breaks it and after one that it refuses",
+  async (module) => {
+    const { createWriter } = await import(join(right, "gen", module));
     const blocks = await Bun.file(join(right, "schema", "blocks.json")).json();
     const write = await createWriter(blocks);
-    const rule = { type: "doc", content: [{ type: "hr" }] };
-    const words = [{ type: "text", text: "a" }];
-    const paragraph = { type: "doc", content: [{ type: "paragraph", content: words }] };
-    expect([await write(rule), await write(paragraph)]).toEqual(["***\n", "a\n"]);
+    const doc = (...content: object[]) => ({ type: "doc", content });
+    const paragraph = { type: "paragraph", content: [{ type: "text", text: "a" }] };
+    const noId = { type: "callout", attrs: { blockId: "" }, content: [paragraph] };
+    const item = { type: "list_item", content: [paragraph, noId] };
+    expect(await write(doc({ type: "hr" }))).toBe("***\n");
+    expect(await write(doc(paragraph))).toBe("a\n");
+    expect(async () => write(doc({ type: "bullet_list", content: [item] }))).toThrow();
+    expect(await write(doc(paragraph))).toBe("a\n");
   },
   limit
 );

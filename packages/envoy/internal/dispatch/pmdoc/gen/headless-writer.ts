@@ -2,6 +2,13 @@ import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/docume
 import { type BlockSchema, createHeadlessProof } from "@legion/proof-editor/headless";
 
 export async function createWriter(blockSchema: BlockSchema) {
-  const { schema, serializeMarkdown } = await createHeadlessProof({ blockSchema });
-  return (doc: DocumentJSON) => serializeMarkdown(documentFromJSON(schema, doc));
+  let engine = await createHeadlessProof({ blockSchema });
+  return async (doc: DocumentJSON) => {
+    try {
+      return engine.serializeMarkdown(documentFromJSON(engine.schema, doc));
+    } catch (error) {
+      engine = await createHeadlessProof({ blockSchema });
+      throw error;
+    }
+  };
 }
