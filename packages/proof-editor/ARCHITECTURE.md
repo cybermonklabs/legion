@@ -34,7 +34,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The server's reader and writer (`src/server-text.ts`): `createServerText` builds one headless engine with the writing settings of the server (`src/server-writing.ts`) and answers in the engine's nodes.
   `writeRuns` writes blocks that stand one after the other, says at which byte each block stands, and reads its own text back to say whether that gives the same blocks (`src/read-back.ts`).
   Its writer leaves out a backslash in a word, and angle brackets around an address, that the text reads the same without (`src/bare-words.ts`), and writes a rule as `---`, because stored texts are spelled so.
-  The reading of each paragraph and heading in its place decides that, so the shared writer's settings stay as the page has them.
+  It first writes the whole run in its barest spelling, and the one reading back decides: a second writing, which reads each paragraph and heading in its place, follows only where the blocks read otherwise.
+  Text that gives back the very bytes that it was read from is not read again.
+  A paragraph, a heading or a table cell that has 4 KiB or more with every backslash keeps them all (`EVERY_ESCAPE_BYTES`), so a part of it reads alone as it reads in the whole.
+  All this stands in the server's settings alone, so the shared writer's settings stay as the page has them.
   `readPieces` reads a text or a piece of one, says at which byte each block stands, and counts what the server's limits count (`src/markdown-counts.ts`).
   It refuses each text that the server's Go code refuses (`src/server-refusals.ts`), because what Dispatch takes must not depend on which code reads it.
   A rule that the block schema states stays in Go: there the answer names the typed block and its attributes as written.

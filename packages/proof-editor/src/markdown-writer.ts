@@ -46,7 +46,7 @@ const PLAIN = {
   emphasis: plainAttention("emphasis", 1),
 };
 
-function plainly(state: State, write: () => string): string {
+export function plainly(state: State, write: () => string): string {
   const { text, strong, emphasis } = state.handlers;
   Object.assign(state.handlers, PLAIN);
   try {
