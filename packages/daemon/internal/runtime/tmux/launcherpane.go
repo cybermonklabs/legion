@@ -35,7 +35,7 @@ func launcherTokenFlag(path string) string { return " --token-file " + shellpref
 // program when the daemon orders it, and ends everything below it with the pane. It runs in the
 // workspace of the agent, by which VerifyTaskWorktree knows the pane.
 func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, stopGrace time.Duration) string {
-	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + " worker-shim launcher --connect " + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
+	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + " pane-host launcher --connect " + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
 		"--role " + shellprefix.Word(string(role)) + " --sandbox " + shellprefix.Word(c.socket) +
 		" --pod-uid " + shellprefix.Word(loc.LauncherID()) + " --" + shimwire.ReapOrphansFlag + " --stop-grace " + stopGrace.String()
 }

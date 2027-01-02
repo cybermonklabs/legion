@@ -26,7 +26,7 @@ import (
 // so an end that followed the leader's children rather than the session would take it too.
 const aTargetSessionWithTwoGroups = `echo "$$" >"$1"
 exec 3<>"$2"
-"$3" worker-shim host run <"$2" &
+"$3" pane-host run <"$2" &
 helper=$!
 printf '%s\n' "$4" >&3
 until [ -n "$(sed -n 2p "$1")" ]; do sleep 0.02; done
@@ -254,12 +254,12 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	where := paneDir(t, under, "row", 0o777)
 	pids := filepath.Join(where, "pids")
 	stopper := `me=$(id -u); until=$(($(date +%s) + 60)); while [ "$(date +%s)" -lt "$until" ]; do ` +
-		`kill -STOP "$1" 2>/dev/null; pkill -STOP -u "$me" -f "worker-shim host [e]nd"; sleep 0.02; done`
+		`kill -STOP "$1" 2>/dev/null; pkill -STOP -u "$me" -f "pane-host [e]nd"; sleep 0.02; done`
 	argv := []string{"sh", "-c", `echo "$PPID" >"$1"; echo "$$" >>"$1"; ` +
 		`setsid sh -c '` + stopper + `' stopper "$PPID" & ` +
 		`echo "$!" >>"$1"; trap '' TERM; exec sleep 86400`, "sh", pids}
 	t.Cleanup(func() {
-		kill := []string{"sh", "-c", `kill -KILL "$@" 2>/dev/null; pkill -KILL -u "$(id -u)" -f "worker-shim host [e]nd"; exit 0`, "sh"}
+		kill := []string{"sh", "-c", `kill -KILL "$@" 2>/dev/null; pkill -KILL -u "$(id -u)" -f "pane-host [e]nd"; exit 0`, "sh"}
 		for _, pid := range pidsIn(t, pids) {
 			kill = append(kill, strconv.Itoa(pid))
 		}
@@ -277,7 +277,7 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 		t.Errorf("the run answered %q, want it to say the helper could not be ended: its end failed at its bound", err)
 	}
 	testwait.Until(t, "the processes the act started to be continued, killed where they did not exit, and reaped (the last read lists those still there)", func() (string, bool) {
-		left := childrenOfThisProcess(t, "worker-shim")
+		left := childrenOfThisProcess(t, "pane-host")
 		return strings.Join(left, "; "), len(left) == 0
 	})
 }
