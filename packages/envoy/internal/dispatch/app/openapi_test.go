@@ -125,7 +125,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		for _, want := range stated {
 			raw, held := after.Paths[want.path][want.method]
 			if !held {
-				t.Errorf("%s states no %s %s", joined[index].Path, want.method, want.path)
+				t.Errorf("%s states no %s %s", joined[index].Name, want.method, want.path)
 				continue
 			}
 			var got statedOperation

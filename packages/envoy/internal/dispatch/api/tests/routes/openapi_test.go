@@ -60,7 +60,7 @@ func TestEachDocumentDescriptionSaysTheBuildWritesIt(t *testing.T) {
 			}
 		}
 		if file.Name == api.OpenAPIV2Document {
-			description := document.Paths[api.OpenAPIV2Path]["get"].Description
+			description := document.Paths["/api/v2/openapi"]["get"].Description
 			if !strings.HasPrefix(description, v2Opening+" ") || strings.Count(description, v2Opening) != 1 {
 				t.Error("GET /api/v2/openapi description does not begin with the build output wording exactly once")
 			}
