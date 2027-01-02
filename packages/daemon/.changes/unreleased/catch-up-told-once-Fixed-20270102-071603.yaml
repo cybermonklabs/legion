@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The architect of a child issue no longer gets the same catch-up twice for one launch, also not
+  after a relaunch. The outbox records what the last catch-up it published for a child issue told,
+  and a start that finds the architect ready queues none that tells the same. A changed tree, a new
+  launch and a new generation are still told. A catch-up that takes the place of an unsent one of
+  the same launch now keeps its words on why the architect was relaunched.
+time: 2027-01-02T07:16:03Z
+custom:
+    Issue: catch-up-told-once

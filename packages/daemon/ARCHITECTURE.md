@@ -1296,6 +1296,16 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
 
+- The ready of a child architect queues no catch-up that tells the architect what it was told already.
+  Two readies of one launch ask for one: the launch reports it, and a start row finds it.
+  The outbox records what the last catch-up that it published for a child issue told: its generation, its launch, its tree and its text (`record.KeepPublishedCatchUp`).
+  Where the catch-up of a ready would tell the same, the ready queues none and leaves the outbox as it is (`claimReady` in `internal/workflow/catch_up.go`).
+  A root architect's readies share one catch-up by their notice key instead.
+  After a process that ended, only the launch's own ready says why the architect was relaunched, and a catch-up that says so is always queued.
+  The record leaves those words out, so the start row's ready finds the tree told.
+  A publish that sent the text of an earlier attempt, and a stored notice that says nobody read a catch-up, forget the record, so the next ready tells the tree again.
+- A catch-up that takes the place of one still in the outbox keeps that one's words on why the architect was relaunched, where both are of one launch (`record.QueuedRelaunch`).
+
 - One side serves the roles of a stack for the daemon: the Envoy role service where `role_service` is set, else the Envoy listener.
   Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes to that side through `notify.Roles`.
   One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).
