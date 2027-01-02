@@ -151,6 +151,7 @@ The answer has these numbers:
 | `signed_in` | How often the read service has stored the first list of a session. One that ends on the day and comes again counts once more. It falls only with `forget`, so it tells you about the first `come` only |
 | `returning` | Those that began to come back and do not have all their waiting mail with its receipt yet. It goes by what the read service says is waiting, and leaves out mail that fan-out has not copied yet |
 | `got` | How often a session got a message |
+| `reached` | Each session that is here got a message that has this number in the log or a later one. It is 0 while one of them has got none |
 
 Where the answer also has `failed`, the driver could not write its record or read a clock, or the auth service refused a session that `play` let come. Its value says why. Do not trust the record then.
 
