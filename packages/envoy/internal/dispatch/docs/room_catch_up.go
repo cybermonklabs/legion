@@ -345,7 +345,7 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte, gu
 		return nil, false, nil
 	}
 	defer release()
-	countStoredDecode(len(batch) + len(guarded.update))
+	countStoredDecode(len(batch) + guarded.size())
 	slot := s.prepareSuppressedPersistence(room)
 	origin.slot = slot
 	defer origin.landed()

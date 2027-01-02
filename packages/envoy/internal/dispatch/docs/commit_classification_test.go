@@ -1416,7 +1416,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored history: %v", err)
 			}
 			history := reloaded.PendingStats()
-			if err := reloaded.ApplyGuardedUpdateV1(loaded.guarded.update); err != nil {
+			if err := applyGuardedUpdates(reloaded, loaded.guarded.updates); err != nil {
 				t.Fatalf("guard the stored history's guarded part: %v", err)
 			}
 			held := reloaded.PendingStats()
