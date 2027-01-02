@@ -426,6 +426,12 @@ func (f *nativeRetroProtectedFlow) readCloseEvent(r *nativeRetroFindingRig, ctx 
 		if err := json.Unmarshal(raw, &event); err != nil {
 			r.t.Fatal(err)
 		}
+		if result.ID != 0 && event.Seq > result.Seq {
+			status := event.status()
+			if event.Type == "issue.reopened" || event.Type == "issue.updated" && status != "" && status != "done" {
+				r.t.Fatalf("event %d reopened the verified Close %s", event.ID, requestID)
+			}
+		}
 		if event.Type != "issue.closed" {
 			continue
 		}
@@ -614,6 +620,11 @@ func (f *nativeRetroProtectedFlow) replayReplyAcrossRestart(r *nativeRetroFindin
 
 func runProtectedRetroFinding(t *testing.T, exitBeforeClose, keepWorking bool, rosterFirst *nativeRetroRosterFirst) {
 	t.Helper()
+	runProtectedRetroFindingWith(t, exitBeforeClose, keepWorking, rosterFirst, nil)
+}
+
+func runProtectedRetroFindingWith(t *testing.T, exitBeforeClose, keepWorking bool, rosterFirst *nativeRetroRosterFirst, afterReplay func(*nativeRetroFindingRig, nativeRetroFinding)) {
+	t.Helper()
 	flow := &nativeRetroProtectedFlow{rosterFirst: rosterFirst}
 	r := makeNativeRetroFindingRig(t, flow)
 	original := r.api.claim(r.token(r.architect))
@@ -661,6 +672,18 @@ func runProtectedRetroFinding(t *testing.T, exitBeforeClose, keepWorking bool, r
 	r.setFindingWakePaused(false)
 	r.awaitWakeAck(finding, finding.wake.Sequence)
 	r.requireQueuedFindingStarts(1)
+	if afterReplay != nil {
+		queued, generation := queuedNativeRetroStartAtClose(t, r, r.closedAt)
+		if flow.replyCount(r, finding) != 0 || !r.architectStopped() {
+			t.Fatal("the architect observed the finding before the queued start crossed restart")
+		}
+		r.restart()
+		restored, restoredGeneration := queuedNativeRetroStartAtClose(t, r, r.closedAt)
+		if restored != queued || restoredGeneration != generation {
+			t.Fatalf("restart changed retained start row %d generation %d to %d generation %d", queued, generation, restored, restoredGeneration)
+		}
+		t.Logf("restart retained queued architect start %d at generation %d", restored, restoredGeneration)
+	}
 	findings := []nativeRetroFinding{finding}
 	coalesce := func(detail string) {
 		if !keepWorking {
@@ -703,6 +726,10 @@ func runProtectedRetroFinding(t *testing.T, exitBeforeClose, keepWorking bool, r
 	}
 	if !exitBeforeClose && !keepWorking {
 		r.requireProcessStarts(2)
+	}
+	if afterReplay != nil {
+		afterReplay(r, finding)
+		return
 	}
 	if keepWorking {
 		r.requireLiveRetro()

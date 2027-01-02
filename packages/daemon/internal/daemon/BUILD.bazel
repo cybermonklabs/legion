@@ -203,13 +203,18 @@ _NATIVE_RETRO_FINDING_TESTS = [
     "TestTheRosterTakesVerifiedCloseBeforeTheRetrosFindingReachesTheOriginalArchitect",
 ]
 
+_NATIVE_RETRO_ROLLBACK_TESTS = [
+    "TestInstalledPredecessorBootsAfterNativeRetroWayBackAndReplayKeepsOneReply",
+    "TestPublishedDaemonBootsAfterNativeRetroWayBackAndReplayKeepsOneReply",
+]
+
 go_test(
     name = "daemon_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS + _NATIVE_RETRO_FINDING_TESTS),
+        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS + _NATIVE_RETRO_FINDING_TESTS + _NATIVE_RETRO_ROLLBACK_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
@@ -462,6 +467,73 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_NATIVE_RETRO_FINDING_TESTS),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "daemon_native_retro_published_rollback_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(_NATIVE_RETRO_ROLLBACK_TESTS),
+        "-test.v",
+    ],
+    data = [
+        "@native_retro_rollback_installed//file",
+        "@native_retro_rollback_published//file",
+    ],
+    deadline = 240,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        NATIVE_RETRO_INSTALLED_ARCHIVE = "$(rlocationpath @native_retro_rollback_installed//file)",
+        NATIVE_RETRO_PUBLISHED_ARCHIVE = "$(rlocationpath @native_retro_rollback_published//file)",
+    ),
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "daemon_native_retro_controls_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestARetroWakeTaskIsNotSentAtTheTreesReadmission",
+            "TestAStartOfARetiredRoleAfterARestartRetriesItsClaim",
+            "TestUnplannedIssueRunsTheDefaultTasksInOrder",
+        ]),
         "-test.v",
     ],
     data = _DAEMON_TEST_DATA,

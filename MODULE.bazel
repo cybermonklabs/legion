@@ -728,6 +728,22 @@ use_repo(
     "dispatch_upgrade_newer_writer_source",
 )
 
+legion_rollback_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+legion_rollback_archive(
+    name = "native_retro_rollback_published",
+    downloaded_file_path = "legion-linux-amd64.tar.gz",
+    sha256 = "e06bff995f5ef03a4bf751ffb1ca5dd24982a61d41a97e441112cd1fa2ac3d3c",
+    urls = ["https://github.com/cybermonklabs/legion/releases/download/legion-v61.5.1/legion-linux-amd64.tar.gz"],
+)
+
+legion_rollback_archive(
+    name = "native_retro_rollback_installed",
+    downloaded_file_path = "legion-linux-amd64.tar.gz",
+    sha256 = "9e4383b472909f81a075cf6c1f81b0ce09b4623013f8cfbdad9f223e92530951",
+    urls = ["https://github.com/cybermonklabs/legion/releases/download/legion-v61.2.2/legion-linux-amd64.tar.gz"],
+)
+
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 
 workspace_packages_repository(name = "legion_workspace_packages")
