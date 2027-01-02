@@ -172,6 +172,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dispatch",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/checknames",
@@ -195,6 +196,7 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/access/lossnotes",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/access",
@@ -1245,6 +1247,7 @@ go_test(
         "//packages/envoy/scripts:__pkg__",
     ],  # keep
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/agentloop",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -1279,6 +1282,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api",
