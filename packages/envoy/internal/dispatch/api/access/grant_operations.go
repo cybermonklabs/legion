@@ -50,7 +50,7 @@ func (h grantHandlers) list(ctx context.Context, in *grants.ListInput) (*grants.
 
 func (h grantHandlers) end(ctx context.Context, in *grants.EndInput) (*grants.EndAnswer, error) {
 	s := h.server()
-	kind, id, named := brokerGrant(in.ID)
+	kind, id := brokerGrant(in.ID)
 	if kind == grants.KindCredential {
 		viewer, err := in.Callers().Viewer(ctx)
 		if err != nil {
@@ -64,7 +64,12 @@ func (h grantHandlers) end(ctx context.Context, in *grants.EndInput) (*grants.En
 	if err != nil {
 		return nil, err
 	}
-	if !named {
+	if kind == "" {
+		return nil, apicode.RefuseInput("id", apicode.InvalidInput,
+			"the id names no kind of grant: put %s, %s or %s and a dot in front of it, as GET /api/v2/me/grants gives it",
+			grants.KindCredential, grants.KindMachineLogin, grants.KindSignIn)
+	}
+	if id == "" {
 		return nil, apicode.Refuse(apicode.CredentialGrantNotFound, "no grant has this id: take one from GET /api/v2/me/grants as it came")
 	}
 	if err := s.BeforeOutsideWrite(ctx); err != nil {
@@ -101,17 +106,20 @@ func brokerPerson(s *core.Server, callers routing.Callers) (string, *ciphercontr
 
 func grantID(kind, id string) string { return kind + "." + id }
 
-// brokerGrant is the kind and the broker's id that an id of the list names. The broker's ids are UUIDs, and
-// no other text goes to it.
-func brokerGrant(grant string) (kind, id string, named bool) {
+// brokerGrant is the kind and the broker's id that an id of the list names: no kind where none stands in front,
+// and no id where the rest is none of the broker's. Those are UUIDs, and no other text goes to it.
+func brokerGrant(grant string) (kind, id string) {
 	kind, id, _ = strings.Cut(grant, ".")
-	switch kind {
-	case grants.KindCredential, grants.KindMachineLogin, grants.KindSignIn:
-	default:
-		return kind, "", false
+	switch {
+	case kind == grant:
+		return "", ""
+	case kind != grants.KindCredential && kind != grants.KindMachineLogin && kind != grants.KindSignIn:
+		return "", ""
 	}
-	parsed, err := uuid.Parse(id)
-	return kind, id, err == nil && parsed.String() == id
+	if parsed, err := uuid.Parse(id); err != nil || parsed.String() != id {
+		return kind, ""
+	}
+	return kind, id
 }
 
 // grantsOf is the grants of kind that the broker lists for login, or those of every kind where it is empty.

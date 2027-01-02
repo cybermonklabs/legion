@@ -5,6 +5,7 @@ package access_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -196,17 +197,25 @@ func TestAnIDThatNoListOfGrantsGivesReachesNoBroker(t *testing.T) {
 	t.Parallel()
 	rig := newGrantsBroker(t, "")
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	remove := func(id string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/grants/"+url.PathEscape(id), nil, "alice")
+	}
+	for _, id := range []string{secretID, loginID, signInID, "secret." + secretID, "Credential." + secretID, "credential", "sign_in", "." + secretID, secretID + ".credential"} {
+		refused := apitest.RequireRefused(t, remove(id), http.StatusBadRequest, apicode.InvalidInput.Name())
+		for _, kind := range []string{"credential", "machine_login", "sign_in"} {
+			if !strings.Contains(refused.Error, kind) {
+				t.Errorf("the refusal of the id %q does not name the kind %s: %s", id, kind, refused.Error)
+			}
+		}
+	}
 	for _, id := range []string{
-		secretID, "secret." + secretID, "credential", "credential.", "credential.rec1", "." + secretID,
+		"credential.", "credential.rec1", "machine_login.rec1", "sign_in.rec1",
 		"credential." + secretID + ".", "credential." + secretID + "." + loginID, "credential.credential." + secretID,
 		"credential." + secretID + "/revoke", "credential.../" + secretID, "credential...", "credential.%2F" + secretID, "credential.%2e%2e%2f" + secretID,
 		"credential.{" + secretID + "}", "credential.urn:uuid:" + secretID, "credential." + strings.ReplaceAll(secretID, "-", ""),
 		"credential." + secretID + "?x=1", "credential." + secretID + "\n",
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/grants/"+url.PathEscape(id), nil, "alice")
-		if response.Code != http.StatusNotFound {
-			t.Errorf("DELETE of the id %q = %d %s, want 404", id, response.Code, response.Body)
-		}
+		apitest.RequireRefused(t, remove(id), http.StatusNotFound, apicode.CredentialGrantNotFound.Name())
 	}
 	if relays := rig.RelaysSince(0); len(relays) != 0 {
 		t.Errorf("the ids reached the broker: %+v", relays)
