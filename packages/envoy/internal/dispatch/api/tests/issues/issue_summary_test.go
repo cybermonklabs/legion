@@ -29,8 +29,8 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Summarised", "A spec")
-	apitest.UploadImage(t, handler, issue.Key, "diagram.png", "first pixels")
-	image := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "second pixels")
+	first := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "first pixels")
+	image := apitest.ReplaceImage(t, handler, issue.Key, "diagram.png", "second pixels", *first.Version.Token)
 	if image.Version.Number != 2 || image.Artifact.Kind != "image" {
 		t.Fatalf("second upload of the picture = %#v version %d, want its version 2", image.Artifact, image.Version.Number)
 	}

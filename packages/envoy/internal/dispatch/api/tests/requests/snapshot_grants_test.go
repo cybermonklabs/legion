@@ -145,7 +145,7 @@ func TestAListOfQuestionsHoldsItsOwnerToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 			apitest.SeedSnapshotReader(t, rig.Database)
 			owner := rig.Issue(t, apitest.PrivateTestProject, "Asked for beside the revoke", nil)
 			if strings.HasSuffix(list.owners, "/artifacts/") {
-				written := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+apitest.PrivateTestProject+"/artifacts",
+				written := rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?project="+apitest.PrivateTestProject,
 					map[string]any{"name": "design.md", "content": "# Design\n"})
 				apitest.RequireTaken(t, "a document of "+apitest.PrivateTestProject, written, http.StatusCreated)
 				owner = apitest.DecodeBody[struct {
@@ -187,7 +187,7 @@ func TestAListOfAnIssuesDocumentNamesNoIssueToAReaderWhoLostIt(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
 	apitest.SeedSnapshotReader(t, rig.Database)
 	issue := rig.Issue(t, apitest.PrivateTestProject, "Holds a document", nil)
-	written := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": "notes.md", "content": "# Notes\n"})
+	written := rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]any{"name": "notes.md", "content": "# Notes\n"})
 	apitest.RequireTaken(t, "a document of "+issue, written, http.StatusCreated)
 	path := "/api/v1/artifacts/" + apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`

@@ -42,7 +42,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	const requirement = ":::requirement{#target}\nA requirement.\n:::\n\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Read before writing", intro+requirement)
 	id := issue.PrimaryArtifactID
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	owner := "/api/v2/artifacts?issue=" + issue.Key
 	path := "/api/v2/artifacts/" + id
 	upload := func(markdown string) *httptest.ResponseRecorder {
 		return apitest.SessionRequest(t, handler, http.MethodPost, owner, map[string]any{

@@ -196,7 +196,7 @@ func (f *fixture) upload(t *testing.T, key, name, body string) {
 		must(t, err)
 		upload["precondition"] = map[string]string{"document": token}
 	}
-	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, http.StatusCreated)
+	f.request(t, http.MethodPost, "/api/v2/artifacts?issue="+key, upload, http.StatusCreated)
 }
 
 func (f *fixture) named(t *testing.T, issue model.Issue) {

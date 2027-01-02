@@ -33,7 +33,7 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(uploadBody), http.StatusCreated)
+	raw := process.call(t, http.MethodPost, "/api/v2/artifacts?issue="+key, string(uploadBody), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {
 			ID string `json:"id"`

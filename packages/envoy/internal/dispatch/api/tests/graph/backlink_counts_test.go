@@ -726,7 +726,7 @@ func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	apitest.RequireArtifactEventNames(t, handler, events, spec, nil)
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it today."}})
 	apitest.RequireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
-	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "ship_it"}})
+	testserver.EditSpecFrom(t, handler, issue.Key, apitest.UploadBase(t, handler, spec), []map[string]any{{"op": "delete", "block": "ship_it"}})
 	apitest.RequireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
 
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{"body": "Decided elsewhere."}, "alice"); response.Code != http.StatusOK {

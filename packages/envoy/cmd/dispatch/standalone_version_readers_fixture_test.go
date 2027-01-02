@@ -309,7 +309,7 @@ func (fixture *standaloneReaderFixture) uploadData(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/issues/" + fixture.specs[3].issue + "/artifacts"
+	path := "/api/v2/artifacts?issue=" + fixture.specs[3].issue
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, fixture.process.url(path), &body)
 	if err != nil {
 		t.Fatal(err)

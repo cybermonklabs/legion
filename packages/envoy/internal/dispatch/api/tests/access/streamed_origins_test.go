@@ -52,7 +52,7 @@ func (w *sentBlocks) FlushError() error {
 
 func (rig *originRig) fillStreamedLists(t *testing.T) {
 	t.Helper()
-	apitest.RequireTaken(t, "write the log", rig.as(t, agentOfOpen, http.MethodPost, streamedDocuments,
+	apitest.RequireTaken(t, "write the log", rig.as(t, agentOfOpen, http.MethodPost, "/api/v2/artifacts?project="+apitest.BrokerTestProject,
 		map[string]any{"name": "log.md", "content": "# The log\n"}), http.StatusCreated)
 	apitest.SeedExec(t, rig.Database, "the private project of the gauge's agent",
 		`insert into session_projects (session_id, project_key) values ($1, $2)`, agentOfGauge, apitest.PrivateTestProject)
@@ -64,7 +64,7 @@ func (rig *originRig) fillStreamedLists(t *testing.T) {
 	`, apitest.BrokerTestProject, agentOfGauge, gaugeTitle)
 	for index := range 56 {
 		session := pagedAgents[index%len(pagedAgents)]
-		apitest.RequireTaken(t, "write a document", rig.as(t, session, http.MethodPost, streamedDocuments,
+		apitest.RequireTaken(t, "write a document", rig.as(t, session, http.MethodPost, "/api/v2/artifacts?project="+apitest.BrokerTestProject,
 			map[string]any{"name": fmt.Sprintf("tide-%02d.md", index), "content": "# The tide\n"}), http.StatusCreated)
 		if index >= 8 {
 			session = agentOfBoth
@@ -162,7 +162,7 @@ func TestAStreamedListHidesAgentsOriginsInEachBlockItSends(t *testing.T) {
 	now := url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	for _, path := range []string{
 		streamedIssues + "&limit=100", streamedIssues + "&as_of=" + now, streamedDocuments + "?as_of=" + now,
-		"/api/v2/issues?project=" + apitest.BrokerTestProject, "/api/v2/projects/" + apitest.BrokerTestProject + "/artifacts",
+		"/api/v2/issues?project=" + apitest.BrokerTestProject, "/api/v2/artifacts?project=" + apitest.BrokerTestProject,
 	} {
 		what := "an outsider reads " + path
 		response := rig.readers()[0].send(t, path, "")

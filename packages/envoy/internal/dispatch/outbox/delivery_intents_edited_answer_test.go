@@ -35,7 +35,7 @@ func agentWrite(t *testing.T, rig *relayRig, method, path, session string, body 
 
 func projectDocument(t *testing.T, rig *relayRig) string {
 	t.Helper()
-	created := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/projects/TT/artifacts",
+	created := dispatchAs(t, rig.handler, http.MethodPost, "/api/v2/artifacts?project=TT",
 		map[string]any{"name": "Runbook", "content": "# Runbook\n\nStep one.\n"})
 	var answer struct {
 		Artifact struct {

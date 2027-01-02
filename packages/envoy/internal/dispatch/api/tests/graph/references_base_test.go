@@ -240,7 +240,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	write("the pinned notes' version that removes the note", func() {
 		blockIDs("pinned-notes-later")
 		defer pmdoc.SetBlockIDGenerator(nil)
-		testserver.EditIssueDocumentAs(t, handler, blocked, pinned.Slug, "alice", []map[string]any{{"op": "delete", "block": pinnedBlock}})
+		testserver.EditIssueDocumentFrom(t, handler, blocked, pinned.Slug, "alice", apitest.UploadBase(t, handler, pinned.ID), []map[string]any{{"op": "delete", "block": pinnedBlock}})
 	})
 	write("the risk on the removed note", func() { placedRisk("The removed note comes back.", pinnedNode) })
 	var goneFinding string

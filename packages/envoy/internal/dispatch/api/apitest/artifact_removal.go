@@ -77,14 +77,14 @@ func markHistory(t testing.TB, database *store.Store, artifactID, eventType, mar
 
 func EmptyDocument(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts",
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey,
 		map[string]any{"name": name}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("make %q with no content: status=%d body=%s", name, response.Code, response.Body.String())
 	}
 	made := DecodeBody[UploadedArtifact](t, response)
-	if made.Artifact.Kind != "doc" || len(made.Artifact.Versions) != 1 {
-		t.Fatalf("%q made = %#v, want one empty document of kind doc", name, made.Artifact)
+	if made.Artifact.Kind != "doc" || made.Version.Number != 1 {
+		t.Fatalf("%q made = %#v, want one empty document of kind doc", name, made)
 	}
 	return made.Artifact
 }

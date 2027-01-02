@@ -29,7 +29,7 @@ func TestHTTPAnswerRealArtifactVersionUsesSelectedBudget(t *testing.T) {
 	document := testserver.CreateIssueDocument(t, handler, issue, "large.md", markdown)
 	testserver.AwaitSettledDocuments(t, database)
 	fileBytes := apitest.PngBytes(strings.Repeat("x", 8<<20))
-	upload := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "large.png"}, "large.png", "image/png", fileBytes, "alice")
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "large.png"}, "large.png", "image/png", fileBytes, "alice")
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload = %d %s", upload.Code, upload.Body.String())
 	}

@@ -460,7 +460,7 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := testserver.FileIssue(t, handler)
 	image := apitest.PngBytes("the pixels a version read answers")
-	upload := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload shot.png: status=%d body=%s", upload.Code, upload.Body.String())
 	}

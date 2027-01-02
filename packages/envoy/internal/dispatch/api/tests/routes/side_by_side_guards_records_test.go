@@ -56,7 +56,7 @@ func guardedDocument(t *testing.T, g *guarding) {
 	if owner == "" {
 		t.Fatalf("%s: %s", g.built.Send.Target, noDocument)
 	}
-	named, document := besideDocument(t, g.mount, g.built, g.alice(t, http.MethodPost, owner+"/artifacts",
+	named, document := besideDocument(t, g.mount, g.built, g.alice(t, http.MethodPost, apitest.ArtifactsOf(owner),
 		map[string]string{"name": "guarded-" + uuid.NewString()[:8] + ".md", "content": guardedText}))
 	testserver.AwaitSettled(t, g.w.Database, document.ID)
 	g.built, g.record = named, document.ID
@@ -99,7 +99,7 @@ func guardedRebuild(t *testing.T, g *guarding) {
 func guardedBlockAsk(t *testing.T, g *guarding) {
 	t.Helper()
 	key := g.issueOfAsk(t)
-	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.alice(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.alice(t, http.MethodPost, "/api/v2/artifacts?issue="+key,
 		map[string]string{"name": "asking-" + uuid.NewString()[:8] + ".md", "content": apitest.TourQuestionBlock})).Artifact.ID
 	testserver.AwaitSettled(t, g.w.Database, g.record)
 	block, _, _ := strings.Cut(strings.TrimPrefix(apitest.TourQuestionBlock, ":::ask{#"), "}")

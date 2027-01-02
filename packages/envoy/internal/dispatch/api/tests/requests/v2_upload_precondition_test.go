@@ -19,7 +19,7 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	target := "/api/v2/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/artifacts?issue=" + issue.Key
 	upload := func(body map[string]any) (int, string, string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
@@ -80,7 +80,7 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	target := "/api/v2/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/artifacts?issue=" + issue.Key
 	versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
 
 	malformed := apitest.MultipartRequest(t, handler, target, map[string]string{"name": "notes.md", "precondition": "not json"},
@@ -123,7 +123,7 @@ func TestV2FileReplacementNamesTheTokenTheVersionsListAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateArtifactIssue(t, handler)
-	target := "/api/v2/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/artifacts?issue=" + issue.Key
 	newestVersion := func(t *testing.T, artifactID string) model.Version {
 		t.Helper()
 		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions?sort=-number&limit=1", nil, "alice")

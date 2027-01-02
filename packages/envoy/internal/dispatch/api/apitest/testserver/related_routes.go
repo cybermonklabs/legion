@@ -11,7 +11,7 @@ import (
 
 func UploadProjectDocument(t *testing.T, handler http.Handler, project, name, markdown string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project="+project, map[string]any{
 		"name": name, "content": markdown,
 	}, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
