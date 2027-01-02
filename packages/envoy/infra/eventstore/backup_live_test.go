@@ -37,7 +37,7 @@ const (
 )
 
 // This test restores the backup, not Keeper's log after a crash.
-const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync></coordination_settings>"
+const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync><min_time_between_fsyncs_ms>0</min_time_between_fsyncs_ms></coordination_settings>"
 
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")

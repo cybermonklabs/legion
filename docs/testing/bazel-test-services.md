@@ -191,8 +191,8 @@ The next such server to start removes it: the launcher and `run-clickhouse.sh` h
 In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
 The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
 The two replicas get `SIGTERM` after a test; a test that stops or kills one of them names the signal itself.
-The single-server services and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: at its default of 5, Keeper starts no flush sooner than 5 ms after the last one started, and creating a table or view makes several Keeper writes, one after the other.
-Each write still waits for its own flush, which does not sync the disk, because both Keeper configurations turn `force_sync` off.
+The single-server services, the replicas' own Keeper and the four Keepers of the event store's backup test (`backupTestKeeperSettings` in `packages/envoy/infra/eventstore/backup_live_test.go`) set Keeper's `min_time_between_fsyncs_ms` to 0: at its default of 5, Keeper starts no flush sooner than 5 ms after the last one started, and creating a table or view makes several Keeper writes, one after the other.
+Each write still waits for its own flush, which does not sync the disk, because all these Keeper configurations turn `force_sync` off.
 No ClickHouse service here merges `system.query_log`; `bazel/clickhouse/config.xml` says why.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
 The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
