@@ -4,9 +4,13 @@ body: |-
   draws. The editor keeps a box of fixed height for the diagram from the document's first paint
   (384 px, or 288 px on a screen 720 px wide or less). It draws the diagram in that box at its
   own width, or narrower to fit but never under 80% of it, and a diagram larger than the box
-  scrolls inside it. On a phone, a table in a document no longer moves 24 px to the right after
-  its first paint: the editor leaves the room for the table's Edit table button before it first
-  draws the table.
+  scrolls inside it. A diagram taller than its box shows `Show whole diagram` in a row of its own
+  at the top of the box, inside the box's height, which opens the diagram to its full height;
+  `Show less` puts it back in its box. The control covers no part of the drawing, however far the
+  reader scrolls the box. An opened diagram stays open through an edit, and through an edit that
+  breaks it, until the reader closes it. On a phone, a table in a document no longer moves 24 px
+  to the right after its first paint: the editor leaves the room for the table's Edit table
+  button before it first draws the table.
 time: 2027-01-02T10:02:45Z
 custom:
   Issue: INFRA-1253
