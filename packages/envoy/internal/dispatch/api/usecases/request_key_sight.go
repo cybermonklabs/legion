@@ -248,7 +248,6 @@ func (s *Server) refuseKeptAssistant(w http.ResponseWriter, r *http.Request, nam
 			return err
 		}
 	}
-	held.Response = kept.Question
 	err := s.refuseKept(w, r, routing.KeptQuestion, held)
 	// A withdrawal stands also where its caller has lost the project since, and a 404 would say that it does not.
 	if refused := (*apicode.Refused)(nil); ends && errors.As(err, &refused) && refused.Code == apicode.ProjectNotFound {
