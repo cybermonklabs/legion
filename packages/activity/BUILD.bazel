@@ -257,7 +257,10 @@ bun_test(
         name = "bun_test_" + lane,
         size = "small",
         srcs = paths,
-        data = _TEST_DATA + (["scripts/prepare-comparison-calibration.ts"] if lane == "scripts" else []),
+        data = _TEST_DATA + ([
+            "scripts/clickhouse-cases-check.py",
+            "scripts/prepare-comparison-calibration.ts",
+        ] if lane == "scripts" else []),
     )
     for lane, paths in _FOLDER_TESTS.items()
     if paths
