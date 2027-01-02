@@ -266,7 +266,7 @@ test("tree-touch-answer-refused: when the server refuses an answer, the question
   const field = question.locator("[data-ask-answer]");
   await field.fill("Only after lunch.");
   const below = `[data-tree-row="comment/${post}"]`;
-  const refusal = `[data-tree-row="ask/${id}"] [role="alert"]`;
+  const refusal = `[data-tree-row="ask/${id}"] :has(> [role="alert"])`;
   const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
   await watchRow(page, below, { mark: refusal });
   await question.locator("[data-ask-action]").tap();
