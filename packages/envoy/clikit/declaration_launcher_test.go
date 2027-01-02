@@ -1,10 +1,8 @@
-package clikit
+package clikit_test
 
 import (
 	"strings"
 	"testing"
-
-	"github.com/spf13/cobra"
 )
 
 func TestDispatchLauncherVerbs(t *testing.T) {
@@ -20,13 +18,7 @@ func TestDispatchLauncherVerbs(t *testing.T) {
 		{"wait", false}, {"take", false},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
-			cmd := &cobra.Command{Use: "dispatch"}
-			for _, word := range strings.Fields(tc.path) {
-				child := &cobra.Command{Use: word}
-				cmd.AddCommand(child)
-				cmd = child
-			}
-			err := validatePath(cmd)
+			err := named("dispatch", strings.Fields(tc.path), declaration()).Check()
 			if tc.valid && err != nil {
 				t.Fatal(err)
 			}
