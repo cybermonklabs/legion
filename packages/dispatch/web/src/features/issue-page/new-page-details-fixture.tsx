@@ -6,7 +6,8 @@ import { useLocation } from "react-router-dom";
 
 import { Margin } from "../margin/Margin";
 import { parseIssuePath } from "../refs/page-routes";
-import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
+import { useMarginDrawerState } from "./margin-drawer-state";
+import { MarginSlotProvider } from "./margin-slot";
 
 export function NewPageDetailsHost({ children }: { readonly children: ReactNode }): ReactNode {
   const drawer = useMarginDrawerState(parseIssuePath(useLocation().pathname)?.key);

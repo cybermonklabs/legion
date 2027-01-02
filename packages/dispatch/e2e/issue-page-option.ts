@@ -45,9 +45,8 @@ const TEXT_FIELD = [
 ].join(", ");
 
 async function pressShiftMOnceOutsideTextFields(page: Page, control: Locator): Promise<void> {
-  const inField = await page.evaluate(
-    (field) => document.activeElement?.matches(field) === true,
-    TEXT_FIELD
+  const inField = await page.evaluate<boolean>(
+    `document.activeElement?.matches(${JSON.stringify(TEXT_FIELD)}) === true`
   );
   if (inField) await control.focus();
   await page.keyboard.press("Shift+M");

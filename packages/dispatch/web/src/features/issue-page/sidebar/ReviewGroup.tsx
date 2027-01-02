@@ -27,12 +27,14 @@ export function ReviewGroup({
   issue,
   reading,
   settled,
+  specVersion,
 }: {
   documentArtifact: Artifact | undefined;
   fold: PropertyGroupFold;
   issue: IssueDetails;
   reading: boolean;
   settled: boolean;
+  specVersion?: number | undefined;
 }): ReactNode {
   const review = useRef<HTMLDivElement>(null);
   const [drawnFor, setDrawnFor] = useState<string | null>(null);
@@ -72,7 +74,11 @@ export function ReviewGroup({
         >
           {!reading ? null : shown ? (
             <div className="w-full min-w-0">
-              <ReviewRows documentArtifact={documentArtifact} issue={issue} />
+              <ReviewRows
+                documentArtifact={documentArtifact}
+                issue={issue}
+                specVersion={specVersion}
+              />
             </div>
           ) : (
             <LoadingLine className="text-xs" tone="quiet" {...pageChrome}>
@@ -88,9 +94,11 @@ export function ReviewGroup({
 function ReviewRows({
   documentArtifact,
   issue,
+  specVersion,
 }: {
   documentArtifact: Artifact | undefined;
   issue: IssueDetails;
+  specVersion: number | undefined;
 }): ReactNode {
   const waiting = useWaitingItems(issue.key, { trees: true }).items;
   const requested = waiting.flatMap((item) =>
@@ -111,6 +119,7 @@ function ReviewRows({
       actionsOn={actionsOn}
       entries={entries}
       primaryArtifactId={issue.primary_artifact_id}
+      primaryPageVersion={specVersion}
       reasons
       size="compact"
       testId="issue-details-approval-steps"
