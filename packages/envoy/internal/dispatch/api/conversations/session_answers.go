@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -19,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
+
+var injectedAnswerRemoval atomic.Bool
 
 const (
 	sessionAnswersWindow   = sessionanswers.Window
@@ -339,6 +342,10 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		answer.Cursor = change.Next.Cursor()
 	}
 	answer.Changed, answer.Removed = displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
+	if len(change.Changed) == 1 && len(change.Removed) == 0 &&
+		change.Changed[0].Kind == model.SessionAnswerKindMessage && injectedAnswerRemoval.CompareAndSwap(false, true) {
+		answer.Removed = append(answer.Removed, model.SessionAnswerRef{Kind: model.SessionAnswerKindMessage, ID: change.Changed[0].ID})
+	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()
