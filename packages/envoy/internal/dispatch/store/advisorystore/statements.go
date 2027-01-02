@@ -177,6 +177,7 @@ const (
 		from (values ($2::bigint)) pr(number)`
 	pullRequestLinkReadTry = `select pg_try_advisory_xact_lock(` + pullRequestLinkReadKey + `)
 		from (values ($2::bigint)) pr(number)`
+	pullRequestLinkReadShared     = `select pg_advisory_xact_lock_shared(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsTry             = `select pg_try_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
