@@ -420,6 +420,23 @@ class RunnerTest(unittest.TestCase):
                 self.output("fault", "FAILED", "", 3, xml=xml.format(finding))
                 self.verify("CONTROL_CRASH")
 
+    def test_bun_control_accepts_a_native_named_matcher_failure(self):
+        self.proof(test="completes")
+        self.expect("^named task return not counted$")
+        report = ('<testsuites name="bun test"><testsuite name="review.test.ts" file="review.test.ts">'
+                  '<testcase name="completes" file="review.test.ts" assertions="1">{}</testcase>'
+                  '</testsuite></testsuites>')
+        label = "named task return not counted"
+        diff = "&#10;&#10;-   &quot;own&quot;,&#10;&#10;- Expected  - 1&#10;+ Received  + 0&#10;"
+        failure = f'<failure type="Error" message="{label}{diff}">Error: {label}{diff}</failure>'
+        self.output("base", "PASSED", "", xml=report.format(""))
+        self.output("fault", "FAILED", "", 3, xml=report.format(failure))
+        self.assertEqual(self.verify()["faults"][0]["first_failing_line"], label)
+        ordinary_error = f'<failure type="Error" message="{label}">Error: {label}</failure>'
+        for unproved in (report.format(ordinary_error), report.format(failure).replace('assertions="1"', 'assertions="0"')):
+            self.output("fault", "FAILED", "", 3, xml=unproved)
+            self.verify("CONTROL_NO_OWN_FAILURE")
+
     def test_plan_admits_only_complete_maps_and_packs_runnable_treatments(self):
         self.proof()
         self.map(self.row(), self.row("control"), check="unfinished")
