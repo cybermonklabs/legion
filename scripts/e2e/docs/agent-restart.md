@@ -5,6 +5,7 @@ It judges what the store refused, what happened to the pod or to the call and wh
 
 Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure|frozen-pod|hung-call|daemon-restart --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
 Each run has its own `FILE`, `scripts/e2e/agent-restart-texts/RUN.md` for Claude Code, `RUN-omp.md` for Oh My Pi or `RUN-codex.md` for Codex, and the script takes it when `--spec-file` is missing.
+`cannot-start`, `no-controller`, `worker-fails`, `architect-fails` and `child-architect-fails` take the text of `paused`.
 
 In the case `save-failure`, the store that keeps the conversations outside their pods refuses the agents of an issue while they work.
 It has two runs, `save-fails` and `six-saves-fail`, and [`lib/agent-restart-save.md`](lib/agent-restart-save.md) says what each one wants.
@@ -35,9 +36,10 @@ They exist only on a copy of the system in a kind cluster, as [`lib/agent-restar
 The last two, `microvm-hypervisor` and `microvm-sandbox`, freeze a microVM, and exist only on such a copy whose agents run in microVMs, as [`lib/agent-restart-microvm.sh`](lib/agent-restart-microvm.md) says.
 
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
-It says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, when a message has no answer of Envoy yet, or when somebody else started the daemon.
+It says UNKNOWN when it saw nothing for more than a minute, or when no message about the issue came through the door of Envoy.
+In `paused`, `tool-call` and `no-daemon` it also says so when a message has no answer of Envoy yet, or when somebody else started the daemon.
 It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
-The case does not show two groups of the check `c-frozen-pod`: an agent that cannot start in a pod that answers, and a suspended pod.
+The case does not show one group of the check `c-frozen-pod`: a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
 Each run has an issue of its own, and `--run RUN` does that run alone; the head of the script lists them.
@@ -71,7 +73,7 @@ The case does not show the other groups of the check `c-daemon-restart`; [`agent
 
 Every case but `save-failure` needs `--program omp` or `--program claude-code`, because only their conversations can be read.
 `save-failure` also takes `--program codex`.
-On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-NAME.json` has the steps of each role in that run with `--program NAME`.
+On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-NAME.json` has the steps of each role in the run `RUN` of `frozen-pod` or `save-failure` with `--program NAME`.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets a plan when it is made, `agent-restart-texts/plan-RUN.md` where that file is there and `plan.md` in each other run, so its architect only registers it.

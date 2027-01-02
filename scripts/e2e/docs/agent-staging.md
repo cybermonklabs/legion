@@ -141,8 +141,6 @@ Times are in Unix seconds.
 
 - `barred`: each program that `bar` ended for the role, as the time `at` and the number `start` of its start.
 
-- `controller`: the daemon's record of the project's controller, in the form of `claims`.
-
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.

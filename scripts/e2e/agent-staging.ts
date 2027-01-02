@@ -1795,8 +1795,6 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         return line === "" ? [] : [{ at, start }];
       });
     }
-    case "controller":
-      return (await claimsOf()).filter((each) => each.role === "controller").map(claimSaid);
     case "agents": {
       const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       if (!pod) return [];

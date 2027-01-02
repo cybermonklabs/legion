@@ -15,8 +15,9 @@
 #   save-failure  the store that keeps the agent's conversation outside its pod refuses each write while the agent
 #                 works. It has one run for each entry of SAVES in lib/agent-restart-save.sh, each in DIR/RUN. --run RUN
 #                 does that run alone
-#   frozen-pod    the pod of the issue stops answering, or only seems to. It has one run for each entry of RUNS below,
-#                 each with an issue of its own in DIR/RUN. --run RUN does that run alone
+#   frozen-pod    the pod of the issue stops answering, or only seems to. It has one run for each entry of RUNS below
+#                 and of STOPS and BARS in lib/agent-restart-stop.sh and lib/agent-restart-bar.sh, each with an issue
+#                 of its own in DIR/RUN. --run RUN does that run alone
 #   hung-call     a call of an agent never ends, or only takes long. It has one run for each entry of CALLS below, each
 #                 with an issue of its own in DIR/RUN. The deployment has tool_call_limit_seconds 120,
 #                 model_call_limit_seconds 240 and wait_call_limit_seconds 480. --run RUN does that run alone
@@ -25,11 +26,12 @@
 #                 alone
 #
 # On pods, for each case FILE is scripts/e2e/agent-restart-texts/RUN.md for claude-code and RUN-NAME.md for each other
-# NAME, also when --spec-file is missing. They need claude-code or omp as NAME, since no other conversation can be read.
-# save-failure reads no conversation, so it takes codex too. Each needs AGENT_STAGING: the absolute path of
-# scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in, which causes each fault and reads what
-# happened. Its head has its calls. The runs daemon-down, daemon-stops, daemon-rollout and no-daemon end the daemon of
-# the whole project, so no other run may go on beside them.
+# NAME, also when --spec-file is missing, and the runs of STOPS and BARS take the text of paused. They need claude-code
+# or omp as NAME, since no other conversation can be read. save-failure reads no conversation, so it takes codex too.
+# Each needs AGENT_STAGING: the absolute path of scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in,
+# which causes each fault and reads what happened. Its head has its calls. The runs daemon-down, daemon-stops,
+# daemon-rollout, no-daemon and cannot-start end the daemon of the whole project, and cannot-start and no-controller
+# hold its controller, so no other run may go on beside them.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 # With --runtime tmux, AGENT_RESTART_FAULT is an absolute executable of the staging environment. It is called as
@@ -1224,7 +1226,7 @@ if [ -n "$each" ] && [ -z "$only" ]; then
     if [ "$said" = 1 ] || { [ "$said" != 0 ] && [ "$status" = 0 ]; }; then status=$said; fi
   done
   [ -n "$ran" ] || exit 3
-  [ "$case" != frozen-pod ] || echo 'not shown: a sandbox frozen from outside, a launcher that never releases its lock, a pod or an agent that cannot start, a node that does not report, a suspended pod'
+  [ "$case" != frozen-pod ] || echo 'not shown: a sandbox frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, a node that does not report, a suspended pod'
   exit "$status"
 fi
 what=$case
