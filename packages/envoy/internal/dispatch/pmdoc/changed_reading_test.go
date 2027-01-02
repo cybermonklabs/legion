@@ -225,7 +225,7 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 			operated := sharingUnchangedBlocks(doc, edited)
 
 			reading := before.ReadChanges(after, runs, nil)
-			byOperation := ReadBacksOf(doc, before).proven.prove(operated)
+			byOperation := ValidDocument{doc: doc}.ReadBacksOf(before).proven.prove(operated)
 
 			if reading.Known() != (test.want != nil) || byOperation != (test.want != nil) {
 				t.Fatalf("the changed blocks decide for the edit: %v, and for its operation: %v; want %v", reading.Known(), byOperation, test.want != nil)
@@ -233,20 +233,12 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 			if test.want == nil {
 				return
 			}
-			nextOf := func(windows []changedWindow) []blockSpan {
-				spans := make([]blockSpan, 0, len(windows))
-				for _, window := range windows {
-					spans = append(spans, window.next)
-				}
-				return spans
+			read := []blockSpan{}
+			for _, place := range placesChanged(doc.Children, operated.Children) {
+				read = append(read, place.next)
 			}
-			windows, _ := changedWindows(runs, laidOutOf(before), laidOutOf(after))
-			if got := nextOf(windows); !slices.Equal(got, test.want) {
-				t.Errorf("the edit reads back the blocks %v, want %v", got, test.want)
-			}
-			windows, _ = changedFrom(doc.Children, operated.Children)
-			if got := nextOf(windows); !slices.Equal(got, test.want) {
-				t.Errorf("its operation reads back the blocks %v, want %v", got, test.want)
+			if !slices.Equal(read, test.want) {
+				t.Errorf("the edit reads back the blocks %v, want %v", read, test.want)
 			}
 			if reading != after.Layout.reading {
 				t.Errorf("the changed blocks count %+v, the whole document %+v", reading.counts, after.Layout.reading.counts)

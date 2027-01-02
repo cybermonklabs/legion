@@ -120,11 +120,11 @@ func firstPlaces(blocks []*Node) map[string]int {
 
 const keptReach = 64
 
-func keptInOrder(before, after []*Node) (was, now []bool) {
+func keptInOrder(before, after []*Node, same func(was, now *Node) bool) (was, now []bool) {
 	was, now = make([]bool, len(before)), make([]bool, len(after))
 	old, next := 0, 0
 	for old < len(before) && next < len(after) {
-		skippedOld, skippedNext, found := nextKept(before[old:], after[next:])
+		skippedOld, skippedNext, found := nextKept(before[old:], after[next:], same)
 		if !found {
 			break
 		}
@@ -134,21 +134,21 @@ func keptInOrder(before, after []*Node) (was, now []bool) {
 	left, stays := before[old:], after[next:]
 	if len(left) == len(stays) {
 		for place := range left {
-			same := left[place].EqualWithBlockIDs(stays[place])
-			was[old+place], now[next+place] = same, same
+			kept := same(left[place], stays[place])
+			was[old+place], now[next+place] = kept, kept
 		}
 		return was, now
 	}
-	for end := 1; end <= min(len(left), len(stays)) && left[len(left)-end].EqualWithBlockIDs(stays[len(stays)-end]); end++ {
+	for end := 1; end <= min(len(left), len(stays)) && same(left[len(left)-end], stays[len(stays)-end]); end++ {
 		was[len(was)-end], now[len(now)-end] = true, true
 	}
 	return was, now
 }
 
-func nextKept(before, after []*Node) (skippedOld, skippedNext int, found bool) {
+func nextKept(before, after []*Node, same func(was, now *Node) bool) (skippedOld, skippedNext int, found bool) {
 	for distance := range keptReach + 1 {
 		for old := max(0, distance-len(after)+1); old <= min(distance, len(before)-1); old++ {
-			if before[old].EqualWithBlockIDs(after[distance-old]) {
+			if same(before[old], after[distance-old]) {
 				return old, distance - old, true
 			}
 		}
