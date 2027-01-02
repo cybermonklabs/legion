@@ -98,6 +98,7 @@ cleanup() {
   for child in "${children[@]}"; do wait "$child" 2>/dev/null; done
   kind_sandbox_teardown 0 "$evidence" || echo "the cluster was not removed" >&2
   kind_sandbox_remove_container "$database"
+  sudo -n umount "$work/storage" 2>/dev/null
   sudo -n rm -rf "$work" 2>/dev/null || rm -rf "$work" 2>/dev/null || echo "could not remove $work" >&2
   case $judged in
     0) verdict=PASS status=0 said=${said:-the case holds} ;;
@@ -159,6 +160,12 @@ docker pull --quiet "$image" >"$evidence/image-pull.log" 2>&1 &
 pull=$!
 children+=("$pull")
 
+if [ "$case" = disk-sizes ]; then
+  truncate -s 12G "$work/disk.img"
+  mkfs.ext4 -q -F -m 0 -N 2500000 "$work/disk.img"
+  sudo -n mount -o loop "$work/disk.img" "$work/storage"
+  sudo -n chmod 0777 "$work/storage"
+fi
 note "the cluster"
 kind_sandbox_install_kind "$work"
 kind_sandbox_create "kind-case-$$" "$work" "$work/storage"

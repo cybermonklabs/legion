@@ -89,7 +89,7 @@ spec:
       initContainers:
         - name: state-owner
           image: ${LEGION_E2E_IMAGE}
-          command: [chown, "1000:1000", /legion]
+          command: [install, -d, -o, "1000", -g, "1000", /legion, /legion/home, /legion/state]
           securityContext: {runAsNonRoot: false, runAsUser: 0}
           volumeMounts:
             - {name: state, mountPath: /legion}
