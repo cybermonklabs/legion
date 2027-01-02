@@ -18,15 +18,22 @@ env:
   CONTROLLER_PARTS: protected-park-refused,controller-event-withheld,former-controller-write
   TREE_PARTS: architect-deferral,unrelated-child-stop,managing-parent-park-resume,person-stop-undo-refused,reverse-delivery,replay-after-resume
   DISCONNECT_PARTS: write-cutoff-disconnected
+  SECOND_DAEMON_PARTS: second-daemon-grandchild
+  UNDO_PARTS: controller-stop-undo-refused
   SURVIVOR: 'fault:held-child-notice:marker with a surviving descendant'
-  BOTH_TESTS: '^TestVSessionParkTrial(Controller|Trees|Disconnected)?$'
+  BOTH_TESTS: '^TestVSessionParkTrial(Controller|ControllerUndo|Trees|Disconnected|SecondDaemon)?$'
+  QUEUED_START_TEST: '^TestARetryAskedAfterANativeStopLiftsItAndAQueuedRetryDoesNot$'
+  RETRY_TEST: '^TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch$'
+  WAIT_WAKE_TEST: '^TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried$'
+  FIRST_ASSIGNMENT_TEST: '^TestFirstTaskLaunchRespectsTheClaimStop$'
+  OUTSIDE_TEAM_TEST: '^TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch$'
   TRIAL: tests/census/infra-3570/v-session-park/trial.sh
 
 jobs:
   historical:
     name: infra-3570-trial/session-park-historical
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 300
     env:
       PARK_TRIAL_CONTROLLER_PREFIX: /api/v2/projects/
       PARK_TRIAL_CHILD_ADMISSION: task
@@ -115,7 +122,7 @@ jobs:
           bash "$TRIAL" daemon a-subject "$SUBJECT_COMMIT" "$RT/a-subject" full
           bash "$TRIAL" daemon a-native "$NATIVE_COMMIT" "$RT/a-native" common
       - name: Run the subject's daemon against Dispatch at the Dispatch commit
-        run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS,$DISCONNECT_PARTS" "$BOTH_TESTS"
+        run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS,$DISCONNECT_PARTS,$SECOND_DAEMON_PARTS,$UNDO_PARTS" "$BOTH_TESTS"
       - name: Run the control, the native daemon with the child notice held
         run: bash "$TRIAL" run a-control-native a-native a-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
       - name: Run planted fault 1 on the subject's daemon
@@ -123,9 +130,27 @@ jobs:
           set -euo pipefail
           bash "$TRIAL" daemon a-fault-1 "$SUBJECT_COMMIT" "$RT/a-fault-1" common "$PWD/tests/census/infra-3570/v-session-park/faults/1.patch"
           bash "$TRIAL" run a-fault-1 a-fault-1 a-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
+      - name: Run the subject's final authority checks and the outside team's launch at package level, with their planted faults
+        if: always()
+        run: |
+          set -uo pipefail
+          faults=$PWD/tests/census/infra-3570/v-session-park/faults
+          bash "$TRIAL" fixture a-final-queued-start "$SUBJECT_COMMIT" "$RT/a-subject" final-authority-queued-start ok daemon internal/supervise "$QUEUED_START_TEST"
+          bash "$TRIAL" fixture a-fault-4.1 "$SUBJECT_COMMIT" "$RT/a-fault-4.1" final-authority-queued-start fault daemon internal/supervise "$QUEUED_START_TEST" "$faults/4.1-a.patch"
+          bash "$TRIAL" fixture a-final-first-assignment "$SUBJECT_COMMIT" "$RT/a-subject" final-authority-first-assignment ok daemon internal/daemon "$FIRST_ASSIGNMENT_TEST"
+          bash "$TRIAL" fixture a-fault-4.4 "$SUBJECT_COMMIT" "$RT/a-fault-4.4" final-authority-first-assignment fault daemon internal/daemon "$FIRST_ASSIGNMENT_TEST" "$faults/4.4.patch"
+          FIXTURE_TAGS=testhooks bash "$TRIAL" fixture a-outside-team "$DISPATCH_COMMIT" "$RT/a-aae4" outside-team-launch ok envoy internal/dispatch/api/tests/issues "$OUTSIDE_TEAM_TEST"
+          FIXTURE_TAGS=testhooks bash "$TRIAL" fixture a-fault-5 "$DISPATCH_COMMIT" "$RT/a-fault-5" outside-team-launch fault envoy internal/dispatch/api/tests/issues "$OUTSIDE_TEAM_TEST" "$faults/5-aae4.patch"
+          {
+            printf 'check\tcode the fault removes at the job commit\tmatches at the subject commit\n'
+            printf 'retry (fault 4.2)\tfunc (m *Machine) taskRetryRefusal\t%s\n' "$(git grep -c 'func (m \*Machine) taskRetryRefusal' "$SUBJECT_COMMIT" -- packages/daemon/internal/supervise | wc -l)"
+            printf 'wait wake (fault 4.3)\tthe outbox under-stop check of a wait word\t%s\n' "$(git grep -c 'underStop && .*WaitID' "$SUBJECT_COMMIT" -- packages/daemon/internal/daemon/outbox.go | wc -l)"
+            printf 'retry test\t%s\t%s\n' "$RETRY_TEST" "$(git grep -c 'func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch' "$SUBJECT_COMMIT" -- packages/daemon | wc -l)"
+            printf 'wait wake test\t%s\t%s\n' "$WAIT_WAKE_TEST" "$(git grep -c 'func TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried' "$SUBJECT_COMMIT" -- packages/daemon | wc -l)"
+          } | tee "$EVIDENCE/absent-at-subject.tsv"
       - name: Judge
         if: always()
-        run: bash "$TRIAL" verdict a-treatment a-control-native a-fault-1
+        run: bash "$TRIAL" verdict a-treatment a-control-native a-fault-1 a-final-queued-start a-fault-4.1 a-final-first-assignment a-fault-4.4 a-outside-team a-fault-5
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -137,7 +162,7 @@ jobs:
   present:
     name: infra-3570-trial/session-park
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -156,7 +181,7 @@ jobs:
           bash "$TRIAL" daemon b-head "$GITHUB_SHA" "$RT/b-head" full
           bash "$TRIAL" dispatch b-dispatch "$GITHUB_SHA" "$RT/b-head"
       - name: Run the job's daemon against the job's Dispatch
-        run: bash "$TRIAL" run b-treatment b-head b-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS,$DISCONNECT_PARTS" "$BOTH_TESTS"
+        run: bash "$TRIAL" run b-treatment b-head b-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS,$DISCONNECT_PARTS,$SECOND_DAEMON_PARTS,$UNDO_PARTS" "$BOTH_TESTS"
       - name: Record every failed call of the job's daemon against Dispatch at the Dispatch commit
         run: |
           set -euo pipefail
@@ -189,9 +214,24 @@ jobs:
           bash "$TRIAL" daemon b-fault-9 "$GITHUB_SHA" "$RT/b-fault-9" common "$faults/9.patch"
           bash "$TRIAL" run b-fault-9 b-fault-9 b-dispatch 'fault:replay-after-resume:ended the new authorized launch' reverse-delivery,replay-after-resume '^TestVSessionParkTrialTrees$'
           PARK_TRIAL_PLANT_LATE_WRITE=1 bash "$TRIAL" run b-late-disconnected b-head b-dispatch 'fault:write-cutoff-disconnected:a write started after' "$DISCONNECT_PARTS" '^TestVSessionParkTrialDisconnected$'
+      - name: Run the final authority checks and the outside team's launch at package level, with their planted faults
+        if: always()
+        run: |
+          set -uo pipefail
+          faults=$PWD/tests/census/infra-3570/v-session-park/faults
+          bash "$TRIAL" fixture b-final-queued-start "$GITHUB_SHA" "$RT/b-head" final-authority-queued-start ok daemon internal/supervise "$QUEUED_START_TEST"
+          bash "$TRIAL" fixture b-fault-4.1 "$GITHUB_SHA" "$RT/b-fault-4.1" final-authority-queued-start fault daemon internal/supervise "$QUEUED_START_TEST" "$faults/4.1.patch"
+          bash "$TRIAL" fixture b-final-retry "$GITHUB_SHA" "$RT/b-head" final-authority-retry ok daemon internal/daemon "$RETRY_TEST"
+          bash "$TRIAL" fixture b-fault-4.2 "$GITHUB_SHA" "$RT/b-fault-4.2" final-authority-retry fault daemon internal/daemon "$RETRY_TEST" "$faults/4.2.patch"
+          bash "$TRIAL" fixture b-final-wait-wake "$GITHUB_SHA" "$RT/b-head" final-authority-wait-wake ok daemon internal/daemon "$WAIT_WAKE_TEST"
+          bash "$TRIAL" fixture b-fault-4.3 "$GITHUB_SHA" "$RT/b-fault-4.3" final-authority-wait-wake fault daemon internal/daemon "$WAIT_WAKE_TEST" "$faults/4.3.patch"
+          bash "$TRIAL" fixture b-final-first-assignment "$GITHUB_SHA" "$RT/b-head" final-authority-first-assignment ok daemon internal/daemon "$FIRST_ASSIGNMENT_TEST"
+          bash "$TRIAL" fixture b-fault-4.4 "$GITHUB_SHA" "$RT/b-fault-4.4" final-authority-first-assignment fault daemon internal/daemon "$FIRST_ASSIGNMENT_TEST" "$faults/4.4.patch"
+          FIXTURE_TAGS=testhooks bash "$TRIAL" fixture b-outside-team "$GITHUB_SHA" "$RT/b-head" outside-team-launch ok envoy internal/dispatch/api/tests/closes "$OUTSIDE_TEAM_TEST"
+          FIXTURE_TAGS=testhooks bash "$TRIAL" fixture b-fault-5 "$GITHUB_SHA" "$RT/b-fault-5" outside-team-launch fault envoy internal/dispatch/api/tests/closes "$OUTSIDE_TEAM_TEST" "$faults/5.patch"
       - name: Judge
         if: always()
-        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7 b-fault-9 b-late-disconnected
+        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7 b-fault-9 b-late-disconnected b-final-queued-start b-fault-4.1 b-final-retry b-fault-4.2 b-final-wait-wake b-fault-4.3 b-final-first-assignment b-fault-4.4 b-outside-team b-fault-5
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -5,6 +5,9 @@
 #   trial.sh run LABEL DAEMON DISPATCH EXPECT PARTS TESTS
 #        run the DAEMON trial binary against the DISPATCH build and judge it
 #        (EXPECT: all-ok, record, or fault:PART:REGEX)
+#   trial.sh fixture LABEL COMMIT DIR PART EXPECT MODULE PKG TESTS [PATCH...]
+#        run the named package tests of packages/MODULE/PKG at COMMIT (with PATCH applied) as one part
+#        (EXPECT: ok, the tests run and pass; or fault, a named test fails)
 #   trial.sh verdict LABEL...                            fail unless each LABEL was judged PASS
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -37,9 +40,9 @@ daemon)
   label=$1 commit=$2 dir=$3 files=$4
   shift 4
   checkout "$label" "$commit" "$dir" "$@"
-  cp "$here/vsession_park_trial_test.go" "$here/vsession_park_trial_parts_test.go" "$here/vsession_park_trial_tree_test.go" "$here/vsession_park_trial_disconnect_test.go" "$dir/packages/daemon/internal/daemon/"
+  cp "$here/vsession_park_trial_test.go" "$here/vsession_park_trial_parts_test.go" "$here/vsession_park_trial_tree_test.go" "$here/vsession_park_trial_disconnect_test.go" "$here/vsession_park_trial_second_daemon_test.go" "$dir/packages/daemon/internal/daemon/"
   if [[ $files == full ]]; then
-    cp "$here/vsession_park_trial_controller_test.go" "$dir/packages/daemon/internal/daemon/"
+    cp "$here/vsession_park_trial_controller_test.go" "$here/vsession_park_trial_controller_undo_test.go" "$dir/packages/daemon/internal/daemon/"
   fi
   mkdir -p "$BIN" "$dir/packages/dispatch/web/dist"
   (cd "$dir/packages/daemon" && go test -c -trimpath -tags vsessionparktrial -o "$BIN/$label.test" ./internal/daemon)
@@ -107,6 +110,40 @@ run)
       else print "FAIL\t" bad
     }' "$out/summary.tsv")
   printf '%s\t%s\t%s\n' "$label" "$expect" "$verdict" | tee -a "$EVIDENCE/verdicts.tsv"
+  ;;
+fixture)
+  label=$1 commit=$2 dir=$3 part=$4 expect=$5 module=$6 pkg=$7 tests=$8
+  shift 8
+  checkout "$label" "$commit" "$dir" "$@"
+  out="$EVIDENCE/$label"
+  mkdir -p "$out" "$dir/packages/dispatch/web/dist"
+  printf 'fixture\t%s\t%s\t%s/%s\t%s\n' "$label" "$(git -C "$dir" rev-parse HEAD)" "$module" "$pkg" "$tests" > "$out/pair.tsv"
+  status=0
+  (cd "$dir/packages/$module" && DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN \
+    go test -count=1 -trimpath ${FIXTURE_TAGS:+-tags "$FIXTURE_TAGS"} -timeout 25m -run "$tests" -v "./$pkg") > "$out/test.log" 2>&1 || status=$?
+  printf 'exit %s\n' "$status" > "$out/exit.txt"
+  results=$(awk '/^--- (PASS|FAIL|SKIP): / { printf "%s%s %s", (n++ ? "; " : ""), $2, $3 }' "$out/test.log")
+  failed=$(awk '/^--- FAIL: / { n++ } END { print n + 0 }' "$out/test.log")
+  passed=$(awk '/^--- PASS: / { n++ } END { print n + 0 }' "$out/test.log")
+  skipped=$(awk '/^--- SKIP: / { n++ } END { print n + 0 }' "$out/test.log")
+  first=$(awk '/_test\.go:[0-9]+: / { sub(/^[ \t]+/, ""); print substr($0, 1, 400); exit }' "$out/test.log")
+  built=$(awk '/\[build failed\]|\[setup failed\]|^# / { bad = 1 } END { print bad ? "no" : "yes" }' "$out/test.log")
+  if [[ $expect == ok ]]; then
+    if [[ $status == 0 && $passed -gt 0 && $failed == 0 && $skipped == 0 ]]; then
+      part_verdict=OK summary="at $(git -C "$dir" rev-parse --short=12 HEAD) the package tests $tests in packages/$module/$pkg pass: $results"
+    else
+      part_verdict=ERROR summary="test exit $status, built $built, results: ${results:-none}; first failure: ${first:-none}"
+    fi
+  else
+    if [[ $status != 0 && $failed -gt 0 && $built == yes ]]; then
+      part_verdict=FAULT summary="detected: ${first:-a named test failed} (results: $results)"
+    else
+      part_verdict=ERROR summary="the planted fault went undetected: test exit $status, built $built, results: ${results:-none}"
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$part" "$part_verdict" "$label" "$summary" > "$out/summary.tsv"
+  want=$([[ $expect == ok ]] && echo OK || echo FAULT)
+  printf '%s\t%s\t%s\t%s\n' "$label" "$expect:$part" "$([[ $part_verdict == "$want" ]] && echo PASS || echo FAIL)" "$summary" | tee -a "$EVIDENCE/verdicts.tsv"
   ;;
 verdict)
   failed=0

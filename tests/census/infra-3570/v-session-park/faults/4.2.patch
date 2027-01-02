@@ -1,0 +1,11 @@
+Fault: the task retry's final check no longer compares the stop it read with the stop that holds now, so a retry held across a later stop lifts that stop and starts the stopped work
+Expect: the retry that read the stop of mark [0-9]+ answered 202
+diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
+index b8304f6ac5dc..2b5867949b88 100644
+--- a/packages/daemon/internal/supervise/budgets.go
++++ b/packages/daemon/internal/supervise/budgets.go
+@@ -506,3 +506,3 @@ func (m *Machine) taskRetryRefusal(ctx context.Context, r TaskRetry, pass bool)
+ 	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
+-		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped || !m.holdsRetriedTask(r) {
++		!m.holdsRetriedTask(r) {
+ 		return 0, &RefusedError{State: m.claim.State, Request: "retry the task launch",
