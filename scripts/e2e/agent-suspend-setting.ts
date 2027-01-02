@@ -91,7 +91,12 @@ function selfTest() {
       throw new Error(`${what}: ${JSON.stringify(got)}, want ${exit} ${last}`);
   };
   const a = daemon("A", kubernetes);
-  want("no daemon can", [a, daemon("B"), daemon("C", { actors: {} })], 0, "ok no daemon can suspend a pod");
+  want(
+    "no daemon can",
+    [a, daemon("B"), daemon("C", { actors: {} })],
+    0,
+    "ok no daemon can suspend a pod"
+  );
   want("one daemon can", [a, daemon("B", { actors: {} })], 1, "B can suspend a pod");
   want("a daemon is missing", [a], 2, "UNKNOWN nobody can read B");
   want("a project has two", [a, a, daemon("B", "tmux")], 2, "UNKNOWN nobody can read A");
@@ -102,7 +107,10 @@ function selfTest() {
       template: {
         spec: {
           containers: [{}, { volumeMounts: [{ name: "v", mountPath: configDir }] }],
-          volumes: [{ name: "w", configMap: { name: "other" } }, { name: "v", configMap: { name: "own" } }],
+          volumes: [
+            { name: "w", configMap: { name: "other" } },
+            { name: "v", configMap: { name: "own" } },
+          ],
         },
       },
     },
