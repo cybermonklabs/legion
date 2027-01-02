@@ -71,7 +71,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
 		select h.repo, b.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, h.base_ref, b.xmin::text, h.number,
-		       b.default_branch = h.base_ref and exists (select from check_states_base_waits w join check_states_owed o on o.id = w.mark
+		       exists (select from check_states_base_waits w join check_states_owed o on o.id = w.mark
 		               where w.repo = b.repo and o.issue_key = h.issue_key and w.held_until > now()),
 		       coalesce((select m.moves from check_states_issue_moves m where m.issue_key = h.issue_key), 0)
 		from pull_request_heads h
