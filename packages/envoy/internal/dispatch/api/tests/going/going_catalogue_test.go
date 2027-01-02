@@ -6,6 +6,7 @@ package going_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -62,6 +63,28 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPackageAPIAloneHoldsTheToolsWhoseRoutesItServes(t *testing.T) {
+	t.Parallel()
+	const edits = "POST /api/v2/artifacts/{id}/edits"
+	named := func(method, pattern string) bool { return method+" "+pattern == edits }
+	routes := slices.DeleteFunc(servedRoutes(), func(route core.ApiRouteForTest) bool { return named(route.Method, route.Pattern) })
+	alone := &core.Server{}
+	going.RegisterGoingState(alone, routes)
+	for tool, rows := range goingtools.WritesV2() {
+		calls := slices.ContainsFunc(rows, func(row goingtools.Route) bool { return named(row.Method, row.Pattern) })
+		if _, held := alone.GoingV2.ByAction[tool]; held == calls {
+			t.Errorf("without %s the catalogue holds %s: %t, want %t", edits, tool, held, !calls)
+		}
+	}
+
+	defer func() {
+		if refusal := fmt.Sprint(recover()); !strings.Contains(refusal, "dispatch_doc_edit: "+edits+" is no row of the route table") {
+			t.Errorf("a composed server without the route answered %s, want its table refused", refusal)
+		}
+	}()
+	going.RegisterGoingState(&core.Server{Deps: core.Deps{Routes: []core.Route{}}}, routes)
 }
 
 // TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: the schema of each tool of the

@@ -56,7 +56,7 @@ function cannotBeMarked(refusal: unknown): boolean {
   return refusal instanceof ApiError && refusal.code === "INVALID_STATE";
 }
 
-const unaskedPinWrite = defineWriteKind<null>({
+export const unaskedPinWrite = defineWriteKind<null>({
   kept: (_value): _value is null => false,
   name: "unasked-pin",
 });
