@@ -904,29 +904,54 @@ func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyCla
 	}
 }
 
+const requestKeyCommitMarkSQL = `
+			with wrote as (
+				select txid_current_if_assigned() is not null as yes
+			), marked as (
+				update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)
+				returning 1
+			)
+			select (select yes from wrote), exists (select 1 from marked)
+		`
+
+const requestKeyCommitMarkAction = "mark an idempotency key committed"
+
+func scanRequestKeyCommitMark(row pgx.Row) error {
+	var wrote, marked bool
+	if err := row.Scan(&wrote, &marked); err != nil {
+		return err
+	}
+	if wrote && !marked {
+		return core.ErrRequestKeyTakenOver
+	}
+	return nil
+}
+
 func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, chargedSession func() string) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {
 			return nil
 		}
-		var wrote, marked bool
-		if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `
-				with wrote as (
-					select txid_current_if_assigned() is not null as yes
-				), marked as (
-					update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
-					where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)
-					returning 1
-				)
-				select (select yes from wrote), exists (select 1 from marked)
-			`, claim.Login, claim.Key, claim.Attempt, chargedSession(), claim.CreatedAt).Scan(&wrote, &marked)
-		}); err != nil {
-			return fmt.Errorf("mark an idempotency key committed: %w", err)
+		err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
+			return scanRequestKeyCommitMark(tx.QueryRow(ctx, requestKeyCommitMarkSQL, claim.Login, claim.Key, claim.Attempt, chargedSession(), claim.CreatedAt))
+		})
+		if err != nil && err != core.ErrRequestKeyTakenOver {
+			return fmt.Errorf("%s: %w", requestKeyCommitMarkAction, err)
 		}
-		if wrote && !marked {
-			return core.ErrRequestKeyTakenOver
+		return err
+	}
+}
+
+func QueueRequestKeyCommitMark(claim core.RequestKeyClaim, running *atomic.Bool, chargedSession func() string) func(*store.WriteBatch) bool {
+	return func(batch *store.WriteBatch) bool {
+		if !running.Load() {
+			return false
 		}
-		return nil
+		store.QueueAsOwner(batch, store.OwnerMaintainsRequestKeys, func(batch *store.WriteBatch) {
+			batch.Queue(requestKeyCommitMarkAction, requestKeyCommitMarkSQL, claim.Login, claim.Key, claim.Attempt, chargedSession(), claim.CreatedAt).
+				QueryRow(scanRequestKeyCommitMark)
+		})
+		return true
 	}
 }

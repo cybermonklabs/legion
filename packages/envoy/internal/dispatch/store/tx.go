@@ -24,7 +24,9 @@ import (
 // Idempotency-Key among them. The fence's and the request-write steps can wait for a lock, and the write
 // check judges what ended during those waits, so it follows them. The fence's step runs in each
 // transaction that did not begin read-only, whatever the record holds, since it asks PostgreSQL whether
-// the transaction wrote. The others run only where the record holds a write.
+// the transaction wrote. The others run only where the record holds a write. An ordinary step that a
+// write batch carried (WithBatchableBeforeCommit) ran before all of them, as the batch's last statement,
+// and runs again in its place where anything was sent after that batch, by the steps before it too.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
@@ -76,10 +78,15 @@ func CommitStoredNothing(err error) bool {
 }
 
 type beforeCommitKey struct{}
+type beforeCommitBatchKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	return stepsAround(ctx, ordinary)
+}
+
+func stepsAround(ctx context.Context, ordinary BeforeCommit) BeforeCommit {
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return observedSteps(ctx, chainBeforeCommit(requestWrite, chainBeforeCommit(writeCheckOf(ctx).commit, ordinary)))
 }
@@ -116,12 +123,40 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 // itself (api/core/requestkit/request_keys.go).
 //
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
-// a layer that installs its step inside another's keeps both. A transaction already failed when
-// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
-// it would without one.
+// a layer that installs its step inside another's keeps both. It takes off the queue that
+// WithBatchableBeforeCommit installed, so each of two ordinary steps runs at commit, in order. A
+// transaction already failed when its caller commits it skips the steps: pgx answers that commit
+// with its own rollback error, as it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	return context.WithValue(ctx, beforeCommitKey{}, chainBeforeCommit(earlier, step))
+	return context.WithValue(withoutBatchedStep(ctx), beforeCommitKey{}, chainBeforeCommit(earlier, step))
+}
+
+// WithBatchableBeforeCommit adds step as WithBeforeCommit does, with queue, which adds the statement
+// of step to a write batch and reports whether it did. Where step is the only ordinary step and no
+// request-write step (WithBeforeRequestWriteCommit) stands, the first write batch (WriteBatch.Send)
+// with which the record of a transaction that did not begin read-only holds a write ends with that
+// statement. Commit then skips step while that batch is the last thing the transaction sent: a
+// statement, a batch, a copy or a savepoint's begin, release or rollback after it makes Commit take
+// step again, so step must be one that can run twice. The steps of the fence and of the write check
+// (WithFenceStep, WithBeforeWrite) still run at commit, and Commit asks whether the batch was the last
+// thing sent only after them, in step's own place, so what they send counts too. A keyed write marks
+// its Idempotency-Key committed this way (api/core/requestkit/request_keys.go), in the round trip of
+// the write itself and not in one of its own while the write holds its locks.
+func WithBatchableBeforeCommit(ctx context.Context, step BeforeCommit, queue func(*WriteBatch) bool) context.Context {
+	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	ctx = WithBeforeCommit(ctx, step)
+	if earlier != nil || queue == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, beforeCommitBatchKey{}, queue)
+}
+
+func withoutBatchedStep(ctx context.Context) context.Context {
+	if queue, _ := ctx.Value(beforeCommitBatchKey{}).(func(*WriteBatch) bool); queue != nil {
+		return context.WithValue(ctx, beforeCommitBatchKey{}, (func(*WriteBatch) bool)(nil))
+	}
+	return ctx
 }
 
 type commitCheckKey struct{}
@@ -150,7 +185,7 @@ func AsideFromRequest(ctx context.Context) context.Context {
 
 func outsideRequest(ctx context.Context) context.Context {
 	ctx = context.WithValue(WithoutBeforeWrite(WithoutTurnRequest(ctx)), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(withoutBatchedStep(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
 // RefusedMethodError is a way to send SQL past the record of a transaction, refused before
@@ -178,6 +213,8 @@ type transactionState struct {
 	conflict      transactionConflict
 	fenceStep     BeforeCommit
 	beforeCommit  BeforeCommit
+	queueStep     func(*WriteBatch) bool
+	stepInBatch   bool
 	committed     func()
 	turnRequest   *turnRequest
 	forget        func()
@@ -239,6 +276,13 @@ func (s *transactionState) holdsWrite() bool {
 		}
 	}
 	return false
+}
+
+func (s *transactionState) writesWith(batch *pgx.Batch) bool {
+	return s.holdsWrite() || slices.ContainsFunc(batch.QueuedQueries, func(item *pgx.QueuedQuery) bool {
+		class, err := s.admittedClass(item.SQL, item.Arguments)
+		return err == nil && writesRows(class)
+	})
 }
 
 func (s *transactionState) send() (sent func()) {
@@ -368,6 +412,26 @@ func (t *classedTx) readyToCommit(ctx context.Context) error {
 		return ctx.Err()
 	}
 	return err
+}
+
+func (s *transactionState) takeSteps(ctx context.Context) {
+	s.fenceStep, s.beforeCommit = FenceStepOf(ctx), beforeCommitOf(ctx)
+	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	queue, _ := ctx.Value(beforeCommitBatchKey{}).(func(*WriteBatch) bool)
+	if s.readOnly || requestWrite != nil || queue == nil {
+		return
+	}
+	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	s.queueStep, s.beforeCommit = queue, stepsAround(ctx, s.unlessInBatch(ordinary))
+}
+
+func (s *transactionState) unlessInBatch(step BeforeCommit) BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if s.stepInBatch {
+			return nil
+		}
+		return step(ctx, tx)
+	}
 }
 
 func (s *transactionState) stepBefore(wrote bool) BeforeCommit {
@@ -550,6 +614,7 @@ func (s *transactionState) record(sql string, class Class) {
 	if writesRows(class) {
 		s.active.wrote = true
 	}
+	s.stepInBatch = false
 	watchRows(s.root.inner, sql)
 	s.oracle.add(sql, class)
 }
@@ -609,6 +674,7 @@ func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 }
 
 func (t *classedTx) control(ctx context.Context, sql string) error {
+	t.state.stepInBatch = false
 	_, err := t.inner.Exec(ctx, sql)
 	t.state.attempt.refused(err, AtStatement)
 	return err

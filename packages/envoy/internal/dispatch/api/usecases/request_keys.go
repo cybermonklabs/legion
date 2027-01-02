@@ -186,7 +186,8 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, RequestClientKey{}, r.Context())
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
-		runs = store.WithBeforeCommit(runs, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
+		chargedSession := func() string { return accesslog.ActingSession(r.Context()) }
+		runs = store.WithBatchableBeforeCommit(runs, requestkit.MarkRequestKeyCommitted(claim, &running, chargedSession), requestkit.QueueRequestKeyCommitMark(claim, &running, chargedSession))
 		prepared.Attempts = &core.KeyedAttempts{
 			Begin: func() {
 				dropsAnswer.Store(false)

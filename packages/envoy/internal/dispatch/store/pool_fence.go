@@ -16,10 +16,11 @@ var ErrFenceRefused = errors.New("the Legion fence refused the transaction")
 // pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), but one
 // that began read-only, ahead of the request-write steps and the commit mark
 // (WithBeforeRequestWriteCommit, WithBeforeCommit), so a transaction the fence refuses marks no key
-// committed. It runs also where the transaction's record holds no write, such as a request's own
-// books. The API puts the step of a Legion daemon's write here (legion.TransactionStep);
-// WithBeforeRequestWriteCommit, WithBeforeCommit and AsideFromRequest leave it as it is. A second call
-// replaces the step of the first.
+// committed: a mark that a write batch carried earlier (WithBatchableBeforeCommit) rolls back with
+// the refused transaction. It runs also where the transaction's record holds no write, such as a
+// request's own books. The API puts the step of a Legion daemon's write here (legion.TransactionStep);
+// WithBeforeRequestWriteCommit, WithBeforeCommit, WithBatchableBeforeCommit and AsideFromRequest leave
+// it as it is. A second call replaces the step of the first.
 func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, fenceStepKey{}, step)
 }

@@ -165,25 +165,29 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	return b.sendInTurn(ctx, tx, true)
+}
+
+func (b *WriteBatch) sendInTurn(ctx context.Context, tx pgx.Tx, takesStep bool) error {
 	owners, rows := b.owners, b.rows
 	b.owners, b.rows = nil, nil
 	turn := openingTurn(tx)
 	if turn == nil {
-		return b.send(ctx, tx)
+		return b.send(ctx, tx, takesStep)
 	}
 	if err := LockOwners(ctx, tx, owners...); err != nil {
 		return err
 	}
 	if len(rows) == 0 {
-		return b.send(ctx, tx)
+		return b.send(ctx, tx, takesStep)
 	}
 	for _, row := range rows {
 		row.SQL += onlyTried
 	}
-	return turn.tryRows(func() error { return b.send(ctx, tx) })
+	return turn.tryRows(func() error { return b.send(ctx, tx, takesStep) })
 }
 
-func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
+func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx, takesStep bool) error {
 	b.locks.sent(tx)
 	last := b.last
 	b.last = nil
@@ -195,6 +199,8 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 			b.Queue(what, sql, args...)
 		}
 	}
+	state := stateOf(tx)
+	stepQueued := takesStep && state.queueStepOn(b)
 	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
 	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
 	for _, rule := range rules {
@@ -249,7 +255,16 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 		}
 		start, lifted = end, nextLifted
 	}
+	state.stepInBatch = stepQueued
 	return nil
+}
+
+func (s *transactionState) queueStepOn(b *WriteBatch) bool {
+	if s.queueStep == nil || b.batch.Len() == 0 || !s.writesWith(&b.batch) || !s.queueStep(b) {
+		return false
+	}
+	s.queueStep = nil
+	return true
 }
 
 const sendBound = 16 << 20
@@ -331,7 +346,7 @@ func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) err
 
 func (b *WriteBatch) SendFailed(ctx context.Context, tx pgx.Tx, err error) error {
 	b.last = nil
-	if sendErr := b.Send(ctx, tx); sendErr != nil {
+	if sendErr := b.sendInTurn(ctx, tx, false); sendErr != nil {
 		return sendErr
 	}
 	return err
