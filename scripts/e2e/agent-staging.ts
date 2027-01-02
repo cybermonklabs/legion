@@ -727,6 +727,7 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
 
 type Workflow = {
   attempts: {
+    id?: string;
     definition: { role: string };
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
@@ -1389,6 +1390,17 @@ function turnsIn(files: [string, string][]) {
   });
 }
 
+// The journal in a place names the runs of its agent, and a daemon that is down tells nobody which agent has the place.
+function journalsOf(files: [string, string][], work: Workflow, role: string) {
+  const agents = agentsIn(work, role);
+  const runs = work.attempts.flatMap(
+    ({ id, definition }) => (definition.role === role && id) || []
+  );
+  return files.filter(
+    ([path, text]) => agents.includes(path.split("/")[1]) || runs.some((id) => text.includes(id))
+  );
+}
+
 function searchOf(sha: string, places: string[]): string {
   return `found=''
     for o in $(find ${places.join(" ")} -maxdepth 7 -name objects -type d -not -path '*/node_modules/*' 2>/dev/null); do
@@ -1906,8 +1918,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return commitOf(issue, role);
     case "turns": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
-      const paths = agentsIn(work, role).map((key) => `-path './${key}/agent/journal/state.json'`);
-      return turnsIn(await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`));
+      const dirs = [...agentsIn(work, role), "place-*"];
+      const paths = dirs.map((name) => `-path './${name}/agent/journal/state.json'`);
+      const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
+      return turnsIn(journalsOf(files, work, role));
     }
     default:
       throw new Error(`there is no reading ${what}`);
@@ -2628,6 +2642,26 @@ async function selfTest() {
       },
       { agent: "a-2", open: null, ends: [] },
     ]
+  );
+
+  const ofRun = (run: string) => JSON.stringify({ v: 1, ends: [{ launches: [{ attempt: run }] }] });
+  same(
+    "the journals of a role",
+    journalsOf(
+      [
+        ["./one/agent/journal/state.json", ofRun("r0")],
+        ["./place-1/agent/journal/state.json", ofRun("r2")],
+        ["./place-2/agent/journal/state.json", ofRun("r1")],
+      ],
+      {
+        attempts: [
+          { id: "r1", definition: { role: "implementer" }, launches: [{ agent_key: "one" }] },
+          { id: "r2", definition: { role: "planner" }, launches: [{ agent_key: "two" }] },
+        ],
+      },
+      "implementer"
+    ).map(([path]) => path.split("/")[1]),
+    ["one", "place-2"]
   );
 
   same(
