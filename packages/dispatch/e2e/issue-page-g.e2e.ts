@@ -26,6 +26,8 @@ import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
+test.use({ conversation: "rule" });
+
 declare global {
   interface Window {
     __firstViewFrames?: FirstViewFrame[];

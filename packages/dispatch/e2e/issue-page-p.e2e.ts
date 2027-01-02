@@ -98,6 +98,8 @@ import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
+test.use({ conversation: "rule" });
+
 async function waitingOnPersonOf(askId: string): Promise<string | undefined> {
   return (await getAsk(askId)).ask.waiting_on_person;
 }

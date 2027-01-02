@@ -207,8 +207,11 @@ import {
 } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { ask as placedAsk } from "./tree-arrivals";
+import { operate } from "./tree-store";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
+
+test.use({ conversation: "rule" });
 
 async function reader(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await asUser(browser, login);
@@ -909,7 +912,7 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   const alice = await reader(browser, "alice");
   try {
     const page = await alice.newPage();
-    const facts = await rowFacts(page, issue.key, comment.id);
+    const facts = await rowFacts(page, issue.key, `comment/${comment.id}`);
     const deliveries = facts.locator("[data-deliveries] li");
     await expect(deliveries).toHaveCount(1);
     await expect(deliveries).toContainText(DELIVERY_STATE_WORDS.failed);
@@ -991,7 +994,7 @@ for (const [name, write] of [
     try {
       const page = await alice.newPage();
       const traffic = watchApiRequests(page);
-      const facts = await rowFacts(page, issue.key, comment.id);
+      const facts = await rowFacts(page, issue.key, `comment/${comment.id}`);
       const pressed = facts.getByRole("button", { exact: true, name });
       await expectQueriesSettled(page, traffic, () => expect(pressed).toHaveCount(1));
       const answer = await holdRequests(
@@ -4883,36 +4886,35 @@ test("what references the focused row names each task that serves it by the task
     browser,
     async () => {
       await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({
-        project: "CORE",
-        spec: ":::requirement{#r-served}\nThe history is drawn in Details.\n:::\n",
-        title: "Two tasks serve a statement",
+      const issue = await createIssue({ project: "CORE", title: "Two tasks serve a statement" });
+      const post = await createComment(issue.key, { body: "Where the history is drawn." });
+      const { address } = await operate(issue.key, {
+        kind: "requirement",
+        op: "create",
+        text: "The history is drawn in Details.",
+        under: `dispatch://${issue.key}/comment/${post.id}`,
       });
-      const statement = `dispatch://${issue.key}/spec#b-r-served`;
       const plan = await createIssueArtifact(issue.key, {
         content:
           `How ${issue.key} is built.\n\n` +
-          `:::plan_task{#t-draw serves="${statement}"}\n` +
+          `:::plan_task{#t-draw serves="${address}"}\n` +
           `${SERVING_TASK_LINES[0]} Each entry keeps its day.\n:::\n\n` +
-          `:::plan_task{#t-read serves="${statement}"}\n` +
+          `:::plan_task{#t-read serves="${address}"}\n` +
           `${SERVING_TASK_LINES[1]} It pages two hundred at a time.\n:::\n`,
         name: "plan.md",
       });
       await expect
         .poll(
           async () =>
-            (await getIssueCoverage(issue.key)).requirements?.find(
-              (row) => row.block_id === "r-served"
-            )?.plan_tasks,
-          `the plan's two tasks never came to serve ${statement}`
+            ((await referencesTo(address)).edges ?? []).filter((edge) => edge.kind === "serves")
+              .length,
+          `the plan's two tasks never came to serve ${address}`
         )
         .toBe(2);
-      const spec = await primarySpec(issue.key);
       return {
         key: issue.key,
         planSlug: plan.artifact.slug,
-        specSlug: spec.slug,
-        statement: blockNode(spec.slug, "r-served"),
+        statement: address.replace("dispatch://", ""),
       };
     },
     async (page, seeded) => {
@@ -4936,7 +4938,7 @@ test("what references the focused row names each task that serves it by the task
         for (const name of [
           "dispatch://",
           seeded.planSlug,
-          seeded.specSlug,
+          seeded.statement,
           "#b-",
           "t-draw",
           "t-read",

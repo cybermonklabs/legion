@@ -115,6 +115,8 @@ import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
+test.use({ conversation: "rule" });
+
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
 const ROW_FROM = 1025;

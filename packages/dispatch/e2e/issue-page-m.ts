@@ -14,8 +14,7 @@ import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-mor
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
-import { expectOpeningLanded, focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
-import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
+import { expectOpeningLanded } from "./issue-page-g";
 import { settledState } from "./settled";
 
 export function historyPanel(page: Page): Locator {
@@ -171,25 +170,24 @@ export function focusedNodeFacts(page: Page): Locator {
   return marginShell(page).getByTestId("focused-node-facts");
 }
 
-export async function rowFacts(page: Page, issueKey: string, id: string): Promise<Locator> {
-  await gotoIssue(page, `/issues/${issueKey}/conversation`);
-  await expectOpeningLanded(page);
-  return focusedRowFacts(page, id);
+export function treeRow(page: Page, row: string): Locator {
+  return page.locator(`[role="tree"] [data-tree-row="${row}"]`);
 }
 
-export async function focusedRowFacts(page: Page, id: string): Promise<Locator> {
-  await expect
-    .poll(async () => {
-      await unfoldEveryBranch(page);
-      await openEveryDeeperBranch(page);
-      return nodeRow(page, id).count();
-    }, `${id} is never drawn as a row of the outline`)
-    .toBeGreaterThan(0);
-  await focusRow(page, id);
-  await expect.poll(() => focusedNodeId(page), `${id} did not take the focus`).toBe(id);
+export async function rowFacts(page: Page, issueKey: string, row: string): Promise<Locator> {
+  await gotoIssue(page, `/issues/${issueKey}/conversation?conversation=tree`);
+  await expectOpeningLanded(page);
+  return focusedRowFacts(page, row);
+}
+
+export async function focusedRowFacts(page: Page, row: string): Promise<Locator> {
+  const drawn = treeRow(page, row);
+  await expect(drawn, `${row} is never drawn as a row of the Conversation tree`).toBeAttached();
+  await drawn.focus();
+  await expect(drawn, `${row} did not take the focus`).toBeFocused();
   await openDetails(page);
   const facts = focusedNodeFacts(page);
-  await expect(facts).toHaveAttribute("data-focused-node", id);
+  await expect(facts).toHaveAttribute("data-focused-node", row.split("/")[1] ?? row);
   return facts;
 }
 

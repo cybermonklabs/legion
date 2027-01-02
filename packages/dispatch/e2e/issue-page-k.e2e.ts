@@ -38,6 +38,8 @@ import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
+test.use({ conversation: "rule" });
+
 const PHONE_K = { height: 664, width: 390 } as const;
 
 function planPath(key: string, rest = ""): string {

@@ -62,6 +62,7 @@ interface MovePlaces {
 }
 
 import { takesText } from "../../hooks/keymap";
+import { rowInWindow } from "./row-in-window";
 import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from "./steady-rows";
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
@@ -107,6 +108,7 @@ import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
 import { roomToScroll } from "./tree-room";
+import { useTreeRowFacts } from "./tree-row-facts";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
@@ -127,20 +129,6 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   if (box !== null) return box;
   const page = document.scrollingElement;
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
-}
-
-function rowInWindow(list: HTMLElement, chosen: string | null): string | undefined {
-  const rows = [...list.querySelectorAll(`[${ROW_ATTRIBUTE}]`)];
-  const startsInWindow = (row: Element) => {
-    const { top } = row.getBoundingClientRect();
-    return top >= 0 && top < window.innerHeight;
-  };
-  const held = rows.find((row) => row.getAttribute(ROW_ATTRIBUTE) === chosen);
-  const row =
-    held !== undefined && startsInWindow(held)
-      ? held
-      : (rows.find(startsInWindow) ?? rows.find((each) => each.getBoundingClientRect().bottom > 0));
-  return row?.getAttribute(ROW_ATTRIBUTE) ?? undefined;
 }
 
 interface TreeTabProps {
@@ -276,6 +264,7 @@ function ReadersTree({
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
   const [list, setList] = useState<HTMLDivElement | null>(null);
+  useTreeRowFacts(list, tree, issueKey);
   const near = useNearCards(list, { attribute: ROW_ATTRIBUTE, root: null });
   const [tab, setTab] = useState<HTMLDivElement | null>(null);
   useKeepTreePlace(tab);
