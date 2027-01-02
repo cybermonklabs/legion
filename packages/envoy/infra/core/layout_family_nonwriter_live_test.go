@@ -30,7 +30,6 @@ func (g clientsGrant) admits(subject string) bool {
 var rigStaticIdentities = map[string][]string{
 	rigListener:     {reviewed.IdentityListener},
 	rigListenerHost: {reviewed.IdentityListener},
-	rigHost:         nil,
 	rigWebhook:      {reviewed.IdentityWebhookListener},
 	rigDispatch:     {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
 	rigDaemon:       {reviewed.IdentityDaemon},
@@ -67,14 +66,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.Measure()
 	case natsgrant.KindJSRead:
 		grant = natsgrant.JSRead()
-	case natsgrant.KindProofFrontier:
-		grant, err = natsgrant.ProofFrontier([]string{"PROJ"})
 	case natsgrant.KindStepDown:
 		grant = natsgrant.StepDown()
-	case natsgrant.KindOSSVFind:
-		grant = natsgrant.OSSVFind()
-	case natsgrant.KindOSSVFindConsumers:
-		grant = natsgrant.OSSVFindConsumers()
 	case natsgrant.KindTopology:
 		grant = natsgrant.Topology()
 	case natsgrant.KindEdgeListener:

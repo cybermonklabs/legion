@@ -52,7 +52,6 @@ func realGrants(t *testing.T) []core.User {
 	return []core.User{
 		user("example-listener", core.KindListenerHost, "example-hub", natsgrant.SessionListenerOwner("example-hub")),
 		user("example-dispatch-user", core.KindDispatch, "example-dispatch", natsgrant.DispatchOwner("example-dispatch")),
-		user("example-host", core.KindHost, "example-host-a", natsgrant.ListenerPairOwner("example-host-a")),
 		sessions(user("example-session-user", core.KindSession, "", natsgrant.ConsumerOwner{})),
 		user("example-daemon-user", core.KindDaemon, "", natsgrant.DaemonOwner()),
 	}

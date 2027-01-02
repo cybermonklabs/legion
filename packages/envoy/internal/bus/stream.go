@@ -107,17 +107,6 @@ const (
 	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
 	// (natsgrant.LastSeen), and the keeper keeps it only once the listener has opened it.
 	LastSeenBucket = "envoy_last_seen"
-	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
-	// its grant permits only the machine's own record subjects.
-	RefusalsBucket = "envoy_refusals"
-	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
-	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
-	// so two listeners that each find the consumer past the end do not both delete it. It is
-	// created only, never updated, with a fixed age of one hour, one value per key and the
-	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
-	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
-	// narrower than KVWrite (natsgrant.ConsumerRepairs).
-	ConsumerRepairsBucket = "envoy_consumer_repairs"
 	// PrivateProjectsBucket holds one key for each Dispatch project that is private or turns
 	// private, the project's key, beside the writer's completion marker (PrivateProjectsSyncedKey).
 	// Each project key's value is the revision and the state of the switch it stands for in
@@ -255,11 +244,6 @@ func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
 }
 
-// RefusalPrefix starts a refusal record key with the listener's durable encoded as one token.
-func RefusalPrefix(durable string) string {
-	return "refusal." + listenerStateToken(durable) + "."
-}
-
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
 // that bind durable (ListenerDurable): a pod that stopped gracefully writes
 // `handback.<durable>.<revision>` to vouch for the lease record it released at that revision, and
@@ -359,9 +343,7 @@ const DeliveryExceptionDedupePrefix = "envoy.exception."
 // announcements. Only Dispatch's NATS user may publish directly under it, and the listener beside
 // Dispatch the copies for one session that Dispatch's sends ask of it, since the Legion daemon
 // trusts an event there as Dispatch's (packages/envoy/natsgrant: listenerGrant's publish deny, which
-// a hub's users and the auth service's answers both carry, and DispatchListener). A session on a
-// host user it shares with the host's listener can still have a message stored under it, by a stream
-// update that adds a subject transform, until the host's sessions connect through the auth service.
+// a hub's users and the auth service's answers both carry, and DispatchListener).
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
@@ -405,8 +387,7 @@ const (
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
-// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
 // under notifications.legion.>, which the stream already carries, so it is retained with no stream
 // change and no new grant. Only the listener sees these, and it does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
@@ -451,8 +432,7 @@ func PrivateLegionWakeSubjects() string {
 // notifications.legion.>, which the stream already carries. A shared listener's grant publishes
 // every project's report subject. An edge listener's grant publishes the report subjects of the
 // projects it serves (natsgrant.Edge). No session's grant publishes any (natsgrant.Session).
-// A host user its sessions share can also publish reports, as it can publish wakes. The listener's
-// publish route refuses report subjects to every caller (IsLegionReportSubject).
+// The listener's publish route refuses report subjects to every caller (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }

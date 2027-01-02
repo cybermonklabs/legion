@@ -350,7 +350,6 @@ var staticUserKinds = map[string]string{
 	"example-listener-host": natsgrant.KindListener,
 	"example-webhook":       natsgrant.KindWebhookListener,
 	"example-dispatch":      natsgrant.KindDispatch,
-	"example-host":          natsgrant.KindListener,
 	"example-daemon":        natsgrant.KindDaemon,
 	"example-edge":          natsgrant.KindEdgeListener,
 	"example-sessions":      natslayout.KindSession,
@@ -489,8 +488,8 @@ func TestALayoutNeedsACallout(t *testing.T) {
 // A layout step has no placement for a static clickHouse user: in the callout's account CLIENTS its
 // subscription of every reply inbox would receive every other client's replies, and the event
 // store's reader is a callout kind, which Cipher places. So at each step a hub with a keyed
-// clickHouse user after defaultRenderInput's nine users renders nothing, refused as an InputError
-// naming accountLayout, the step and the user by its input path, users[9], and never by its name.
+// clickHouse user after defaultRenderInput's eight users renders nothing, refused as an InputError
+// naming accountLayout, the step and the user by its input path, users[8], and never by its name.
 // Rows <step>-input: the same reader marked by the clickHouse input alone (core.User.ClickHouse),
 // with no rules and no kind of its own, is refused the same at each step.
 // default: with no step the same hub renders, the user's key among the rendered users.
@@ -509,7 +508,7 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 				require.NoError(t, a.Validate())
 				text, err := a.Render(hubHeader)
 				require.Empty(t, text, "a refused render wrote a text")
-				requireInputError(t, err, "accountLayout", "users[9]")
+				requireInputError(t, err, "accountLayout", "users[8]")
 				require.ErrorContains(t, err, `"`+string(step)+`"`)
 				require.NotContains(t, err.Error(), name)
 			})
@@ -535,8 +534,8 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 // privateProjects, and the held render's refusal of a user whose kind it does not know, come
 // before the step is read, so a step refuses what the single-account render refuses.
 // clickhouse-nkey, clickhouse-publish, clickhouse-subscribe: Validate's refusals of a user the
-// clickHouse input marks (core.User.ClickHouse), added as users[9] with no nkey, or with publish or
-// subscribe beside clickHouse, name that field of users[9]; a keyed clickHouse user is refused at
+// clickHouse input marks (core.User.ClickHouse), added as users[8] with no nkey, or with publish or
+// subscribe beside clickHouse, name that field of users[8]; a keyed clickHouse user is refused at
 // each step on its own, and the refusal of its field comes first. An edge machine id that holds a
 // wildcard, that the edge listener refuses for its escape character, or that is named twice is
 // named by its index, for a repeat its second mention's. unknown-step: a
@@ -596,9 +595,9 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 		{"private-service-user-wide", private, func(a *core.Authorization) { a.Users[0].Publish = &core.Rules{Allow: []string{">"}} }, "privateProjects"},
 		{"private-client-user", private, func(a *core.Authorization) { a.Users = append(a.Users, hubShaped().Users[1]) }, "privateProjects"},
 		{"held-unknown-kind", stepRenderInput, func(a *core.Authorization) { a.Held = true }, "heldRender"},
-		{"clickhouse-nkey", stepRenderInput, clickHouse(func(u *core.User) { u.NKey = "" }), "users[9].nkey"},
-		{"clickhouse-publish", stepRenderInput, clickHouse(func(u *core.User) { u.Publish = &core.Rules{Allow: []string{">"}} }), "users[9].publish"},
-		{"clickhouse-subscribe", stepRenderInput, clickHouse(func(u *core.User) { u.Subscribe = &core.Rules{Allow: []string{"_INBOX.>"}} }), "users[9].subscribe"},
+		{"clickhouse-nkey", stepRenderInput, clickHouse(func(u *core.User) { u.NKey = "" }), "users[8].nkey"},
+		{"clickhouse-publish", stepRenderInput, clickHouse(func(u *core.User) { u.Publish = &core.Rules{Allow: []string{">"}} }), "users[8].publish"},
+		{"clickhouse-subscribe", stepRenderInput, clickHouse(func(u *core.User) { u.Subscribe = &core.Rules{Allow: []string{"_INBOX.>"}} }), "users[8].subscribe"},
 		{"edge-wildcard", stepRenderInput, func(a *core.Authorization) { a.EdgeMachines = []string{"*", stepEdgeMachine} }, "accountLayoutEdgeMachines[0]"},
 		{"edge-listener-refused", stepRenderInput, func(a *core.Authorization) {
 			a.EdgeMachines = []string{stepEdgeMachine, "host%2Eexample"}

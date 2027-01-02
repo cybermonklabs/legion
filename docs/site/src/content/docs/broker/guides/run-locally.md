@@ -55,7 +55,7 @@ and configured listeners.
 Project keys are separated by spaces or commas.
 Machine ids use that form for service ids, or `json=` followed by a JSON string array for static ids with interior spaces.
 Every listener, webhook-listener, dispatch, dispatch-listener and edge-listener entry of `BROKER_NATS_SERVICES`
-must have its machine id in the second list, and every proof-frontier entry's project in the first.
+must have its machine id in the second list.
 
 ## Start the stack
 

@@ -18,7 +18,6 @@ func TestTheTestGrantFixturesAreTheRenderedGrants(t *testing.T) {
 		grant   natsgrant.Permissions
 	}{
 		{name: "listener", fixture: testnats.ListenerGrant(t, machineID), grant: natsgrant.Listener(machineID, storeWords)},
-		{name: "host", fixture: testnats.HostGrant(t, machineID), grant: natsgrant.Host(machineID)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

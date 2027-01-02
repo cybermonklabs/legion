@@ -25,24 +25,6 @@ import (
 
 const grantSnapshotVariable = "LAYOUTLIVE_GRANT_SNAPSHOT"
 
-var hostWithheld = []string{
-	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
-	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-s1",
-	"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.s-s1",
-	"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.s-s1",
-	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-s1",
-	"$JS.API.STREAM.PURGE.KV_envoy_merge_state",
-	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
-	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-	"$JS.API.STREAM.INFO.KV_envoy_presence",
-	"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
-	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
-	"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
-	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
-	"$JS.API.STREAM.INFO.KV_envoy_transfers",
-	"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-}
-
 func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []apiRequest {
 	t.Helper()
 	switch {
@@ -50,11 +32,6 @@ func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []ap
 		return staticRequestsOfKind(t, natsgrant.KindWebhookListener)
 	case kind == core.KindListenerHost, kind == core.KindListener:
 		return staticRequestsOfKind(t, natsgrant.KindListener)
-	case kind == core.KindHost:
-		listener := staticRequestsOfKind(t, natsgrant.KindListener)
-		host := slices.DeleteFunc(slices.Clone(listener), func(r apiRequest) bool { return slices.Contains(hostWithheld, r.subject) })
-		require.Len(t, host, len(listener)-len(hostWithheld), "a request hostWithheld names is no reviewed request of the listener's")
-		return host
 	case kind == core.KindDispatch:
 		return staticRequestsOfKind(t, natsgrant.KindDispatch)
 	case kind == core.KindDaemon:
@@ -100,7 +77,7 @@ type apiRequest struct {
 var apiVerbs = []string{
 	"INFO", "STREAM.NAMES", "STREAM.LIST",
 	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
-	"CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.",
+	"CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.",
 	"CONSUMER.LEADER.STEPDOWN.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "DIRECT.GET.",
 }
 
@@ -121,7 +98,7 @@ func parseAPIRequest(t *testing.T, subject string) apiRequest {
 		switch verb {
 		case "DIRECT.GET.":
 			r.rest = after
-		case "CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.", "CONSUMER.LEADER.STEPDOWN.":
+		case "CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.", "CONSUMER.LEADER.STEPDOWN.":
 			r.consumer, r.rest, _ = strings.Cut(after, ".")
 		}
 		return r

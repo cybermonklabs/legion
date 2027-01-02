@@ -74,7 +74,7 @@ func forgedCommit(count int) string {
 	return fmt.Sprintf(`{"stream":%q,"seq":9999,"batch":"forged","count":%d}`, testnatsstream.NotificationsStream, count)
 }
 
-func hostForger(url, seed, name string) func(t *testing.T, lane string) *forger {
+func listenerHostForger(url, seed, name string) func(t *testing.T, lane string) *forger {
 	return func(t *testing.T, _ string) *forger {
 		t.Helper()
 		f := connectForger(t, url, seed, name)
@@ -298,7 +298,7 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 // and has not answered the commit. A session then forges the stream's answers to
 // the batch: a native session's grant publishes a flow acknowledgement and then a whole-batch commit
 // answer under the outbox's inbox with its own session id (<the batch's inbox>.<session id>.<token>),
-// the inbox read from the admin's view of the batch's first message; a host's session, whose grant
+// the inbox read from the admin's view of the batch's first message; a listener host's user, whose grant
 // subscribes notifications.> and _INBOX.>, publishes a whole-batch commit answer on every reply
 // subject it has seen. The server refuses each forged answer on the batch's reply subjects, and no
 // event is counted published that the stream does not hold. Once the proxy lets the send go,
@@ -307,7 +307,7 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 // connection, and answered on the outbox's inbox (natsgrant.DispatchOutboxInbox) by the stream's
 // acknowledgement of the copy it stores: the forward names its reply there, the stream holds the
 // holder's copy once under the forward's Msg-Id, and the event is published. Each row's control is
-// a session of the same kind whose grant also publishes Dispatch's reply prefix (<prefix>.>): its
+// a user of the same kind whose grant also publishes Dispatch's reply prefix (<prefix>.>): its
 // forged answers are taken, and the outbox counts the last event of that window published while the
 // stream does not hold its send.
 func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
@@ -330,12 +330,12 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			forging: nativeSessionForger,
 		},
 		{
-			name: "a host's grant",
+			name: "a listener host's grant",
 			grant: func(*testing.T, string) natsgrant.Permissions {
-				return natsgrant.FamilyDeny(natsgrant.Host(host), natsgrant.FamilyGrantHost)
+				return natsgrant.FamilyDeny(natsgrant.ListenerHost(host, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 			},
 			forging: func(url, _, seed, sessionID string) func(t *testing.T, lane string) *forger {
-				return hostForger(url, seed, sessionID)
+				return listenerHostForger(url, seed, sessionID)
 			},
 		},
 	} {

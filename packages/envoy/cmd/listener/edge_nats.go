@@ -25,17 +25,11 @@ import (
 
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName(listenerConnectionName(instance, os.LookupEnv))
-	var reader streamReader
-	switch {
-	case edge != nil:
-		reader = edgeReader
-	case cfg.HostListener:
-		reader = hostReader
-	default:
+	if edge == nil {
 		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error {
-		if err := reader.present(client, start.clock, streamRead); err != nil {
+		if err := edgeStreamPresent(client, start.clock, streamRead); err != nil {
 			return streamReadFailed{err}
 		}
 		return nil
@@ -62,38 +56,25 @@ type streamReadFailed struct{ err error }
 func (e streamReadFailed) Error() string { return e.err.Error() }
 func (e streamReadFailed) Unwrap() error { return e.err }
 
-type streamReader struct{ mode, who string }
-
-var (
-	edgeReader = streamReader{mode: "edge mode", who: "an edge listener"}
-	hostReader = streamReader{mode: bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost, who: "a host's listener"}
-)
-
 const streamRead = 10 * time.Second
 
-type missingNotificationStream struct{ reader streamReader }
-
-func (e missingNotificationStream) Error() string {
-	return fmt.Sprintf("%s: the server holds no %s stream, and %s may not create it: a shared listener creates it", e.reader.mode, bus.Stream, e.reader.who)
-}
-
-var errEdgeStreamMissing = missingNotificationStream{edgeReader}
+var errEdgeStreamMissing = fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener creates it", bus.Stream)
 
 const edgeStreamMissingLine = "notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener creates it"
 
-func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time.Duration) error {
+func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Duration) error {
 	ctx, cancel := clock.WithShownTimeout(c, context.Background(), timeout)
 	defer cancel()
 	conn := client.Connection()
 	reconnected := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	defer conn.RemoveStatusListener(reconnected)
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
-	eventline.APIError("streamReader.present", "STREAM.INFO", err)
+	eventline.APIError("edgeStreamPresent", "STREAM.INFO", err)
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, nats.ErrStreamNotFound):
-		return missingNotificationStream{r}
+		return errEdgeStreamMissing
 	}
 	if errors.Is(err, bus.ErrRequestLostWithConnection) {
 		select {
@@ -102,9 +83,9 @@ func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time
 		}
 	}
 	if last := conn.LastError(); last != nil {
-		return fmt.Errorf("%s: read the %s stream: %w (the connection's last error: %w)", r.mode, bus.Stream, err, last)
+		return fmt.Errorf("edge mode: read the %s stream: %w (the connection's last error: %w)", bus.Stream, err, last)
 	}
-	return fmt.Errorf("%s: read the %s stream: %w", r.mode, bus.Stream, err)
+	return fmt.Errorf("edge mode: read the %s stream: %w", bus.Stream, err)
 }
 
 type edgeGrant struct {

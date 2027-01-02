@@ -313,8 +313,6 @@ func everyProgram() string {
 			head = "example-hub/*"
 		case config.NATSEdgeListener:
 			head = "fixture-listener/EXAMPLE"
-		case config.NATSProofFrontier:
-			head = "-/EXAMPLE"
 		}
 		entries = append(entries, string(kind)+"/"+head+"="+programAccount(kind))
 	}

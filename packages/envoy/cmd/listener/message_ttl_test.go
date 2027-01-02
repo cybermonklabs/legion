@@ -124,7 +124,6 @@ func TestTheListenerRefusesUnsupportedMessageTTLTopology(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"host", []string{flag, "ENVOY_LISTENER_ROLE=host"}, "requires a shared stream-owning listener"},
 		{"edge", []string{flag, "ENVOY_EDGE_PROJECTS=EXAMPLE"}, "requires a shared stream-owning listener"},
 		{"interest-setting", []string{flag, "ENVOY_NOTIFICATIONS_RETENTION=interest"}, "requires Limits retention"},
 		{"live-interest", []string{flag}, "requires Limits retention"},

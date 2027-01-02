@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +118,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
 	listener, daemon := natsgrant.Listener("hub-a", storeWords), natsgrant.Daemon()
+	wide := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
 	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})
 	require.NoError(t, err)
 	listenerSeed, listenerPublic := testnats.User(t)
@@ -126,12 +126,16 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	edgeSeed, edgePublic := testnats.User(t)
 	controlListenerSeed, controlListenerPublic := testnats.User(t)
 	controlDaemonSeed, controlDaemonPublic := testnats.User(t)
+	wideSeed, widePublic := testnats.User(t)
+	controlWideSeed, controlWidePublic := testnats.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: listenerPublic, Grant: intakeTestGrant(pc.Deny(listener, natsgrant.SessionListenerOwner("hub-a")))},
 		testnats.GrantedUser{Public: daemonPublic, Grant: intakeTestGrant(pc.Deny(daemon, natsgrant.DaemonOwner()))},
 		testnats.GrantedUser{Public: edgePublic, Grant: intakeTestGrant(pc.Deny(edge, natsgrant.ListenerPairOwner("hub-a")))},
 		testnats.GrantedUser{Public: controlListenerPublic, Grant: intakeTestGrant(listener)},
 		testnats.GrantedUser{Public: controlDaemonPublic, Grant: intakeTestGrant(daemon)},
+		testnats.GrantedUser{Public: widePublic, Grant: intakeTestGrant(pc.Deny(wide, natsgrant.SessionListenerOwner("hub-a")))},
+		testnats.GrantedUser{Public: controlWidePublic, Grant: intakeTestGrant(wide)},
 	)
 	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
 	admin := testnats.Connect(t, server.AdminURL)
@@ -140,8 +144,25 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	lc, listenerErrs := intakeSeedConnection(t, server.URL(), listenerSeed)
 	dc, daemonErrs := intakeSeedConnection(t, server.URL(), daemonSeed)
 	ec, _ := intakeSeedConnection(t, server.URL(), edgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
-	cl, _ := intakeSeedConnection(t, server.URL(), controlListenerSeed)
+	cl, controlListenerErrs := intakeSeedConnection(t, server.URL(), controlListenerSeed)
 	cd, _ := intakeSeedConnection(t, server.URL(), controlDaemonSeed)
+	wc, wideErrs := intakeSeedConnection(t, server.URL(), wideSeed)
+	cw, _ := intakeSeedConnection(t, server.URL(), controlWideSeed)
+	pausing, resetting := map[string]any{"pause_until": time.Now().Add(24 * time.Hour)}, map[string]any{"seq": 1}
+	refusedPauseAndReset := func(t *testing.T, conn *nats.Conn, errs <-chan error, name string) {
+		t.Helper()
+		protectedServerRefused(t, conn, errs, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, pausing)
+		protectedServerRefused(t, conn, errs, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+name, resetting)
+		require.False(t, protectedServerSnapshot(t, admin, name).Paused)
+	}
+	pausesAndResets := func(t *testing.T, conn *nats.Conn, name string) {
+		t.Helper()
+		protectedServerAPI(t, conn, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, pausing)
+		require.True(t, protectedServerSnapshot(t, admin, name).Paused)
+		protectedServerAPI(t, conn, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Time{}})
+		reset := protectedServerAPI(t, conn, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+name, resetting)
+		require.Equal(t, json.RawMessage("1"), reset["reset_seq"])
+	}
 	const wake = "notifications.legion.infra.wake"
 	names := []string{"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-INFRA-dispatch", "legion-go-INFRA-github", "delivery-events", "dispatch-ci", "listener-host%2Eexample", natsgrant.SessionWatchDurable}
 	for _, name := range names {
@@ -167,12 +188,13 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 				call string
 				body any
 			}{
-				{"PAUSE", map[string]any{"pause_until": time.Now().Add(24 * time.Hour)}},
-				{"RESET", map[string]any{"seq": 1}},
+				{"PAUSE", pausing},
+				{"RESET", resetting},
 				{"MSG.NEXT", map[string]any{"batch": 1, "no_wait": true}},
 				{"DELETE", nil},
 			} {
 				protectedServerRefused(t, lc, listenerErrs, "$JS.API.CONSUMER."+row.call+".ENVOY_NOTIFICATIONS."+name, row.body)
+				protectedServerRefused(t, wc, wideErrs, "$JS.API.CONSUMER."+row.call+".ENVOY_NOTIFICATIONS."+name, row.body)
 			}
 			protectedServerRefused(t, lc, listenerErrs, pending.Reply, "+ACK")
 			after, err := js.ConsumerInfo(bus.Stream, name, nats.Context(testnats.Context(t)))
@@ -196,11 +218,8 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 			require.Equal(t, 24*time.Hour, updated.Config.InactiveThreshold)
 			message := protectedServerPull(t, cl, name)
 			protectedServerAck(t, cl, message)
-			protectedServerAPI(t, cl, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-			require.True(t, protectedServerSnapshot(t, admin, name).Paused)
-			protectedServerAPI(t, cl, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Time{}})
-			reset := protectedServerAPI(t, cl, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+name, map[string]any{"seq": 1})
-			require.Equal(t, json.RawMessage("1"), reset["reset_seq"])
+			refusedPauseAndReset(t, cl, controlListenerErrs, name)
+			pausesAndResets(t, cw, name)
 			protectedServerAPI(t, cl, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+name, nil)
 			_, err = js.ConsumerInfo(bus.Stream, name, nats.Context(testnats.Context(t)))
 			require.ErrorIs(t, err, nats.ErrConsumerNotFound)
@@ -256,12 +275,8 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 			config := protectedServerConfig(name, wake)
 			protectedServerCreate(t, lc, config, false)
 			protectedServerAck(t, lc, protectedServerPull(t, lc, name))
-			protectedServerRefused(t, lc, listenerErrs, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-			protectedServerRefused(t, lc, listenerErrs, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+name, map[string]any{"seq": 1})
-			protectedServerAPI(t, cl, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-			protectedServerAPI(t, cl, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+name, map[string]any{"pause_until": time.Time{}})
-			reset := protectedServerAPI(t, cl, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+name, map[string]any{"seq": 1})
-			require.Equal(t, json.RawMessage("1"), reset["reset_seq"])
+			refusedPauseAndReset(t, wc, wideErrs, name)
+			pausesAndResets(t, cw, name)
 			protectedServerAPI(t, lc, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+name, nil)
 			protectedServerCreate(t, ec, config, false)
 			protectedServerAPI(t, ec, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS."+name, nil)
@@ -272,10 +287,8 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 		session := protectedServerConfig(sessionName, wake)
 		protectedServerCreate(t, lc, session, false)
 		protectedServerAck(t, lc, protectedServerPull(t, lc, session.Durable))
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+session.Durable, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS."+session.Durable, map[string]any{"pause_until": time.Time{}})
-		reset := protectedServerAPI(t, lc, "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS."+session.Durable, map[string]any{"seq": 1})
-		require.Equal(t, json.RawMessage("1"), reset["reset_seq"])
+		refusedPauseAndReset(t, lc, listenerErrs, session.Durable)
+		pausesAndResets(t, wc, session.Durable)
 		protectedServerAPI(t, lc, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+session.Durable, nil)
 		protectedServerCreate(t, lc, protectedServerConfig("clickhouse-notifications", wake), false)
 		for _, name := range []string{bus.RetentionDurable, bus.NextRetentionDurable, "keep-to-max-age-g5"} {
@@ -315,40 +328,5 @@ func publishAnswer(t *testing.T, conn *nats.Conn, errs <-chan error, subject, va
 		case <-give.Done():
 			t.Fatalf("%s publishes %s with no refusal and no answer: %v", value, subject, context.Cause(give))
 		}
-	}
-}
-
-func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
-	grant := natsgrant.Host("host-a")
-	control := grant
-	control.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(subject string) bool {
-		return subject == "notifications.legion.*.wake" || strings.HasPrefix(subject, "private.*.notifications.legion.")
-	})
-	control.Publish = append(slices.Clone(grant.Publish), bus.PrivateLegionWakeSubjects())
-	seed, public := testnats.User(t)
-	controlSeed, controlPublic := testnats.User(t)
-	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: public, Grant: intakeTestGrant(grant)},
-		testnats.GrantedUser{Public: controlPublic, Grant: intakeTestGrant(control)},
-	)
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
-	admin := testnats.Connect(t, server.AdminURL)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	host, errs := intakeSeedConnection(t, server.URL(), seed)
-	unprotected, _ := intakeSeedConnection(t, server.URL(), controlSeed)
-	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.wake"} {
-		require.Nil(t, publishAnswer(t, host, errs, subject, "Host"), "Host publishes %s", subject)
-		_, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
-		require.ErrorIs(t, err, nats.ErrMsgNotFound)
-	}
-	controlJS, err := unprotected.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.wake"} {
-		_, err = controlJS.Publish(subject, []byte("control"), nats.Context(testnats.Context(t)))
-		require.NoError(t, err)
-		stored, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
-		require.NoError(t, err)
-		require.Equal(t, "control", string(stored.Data))
 	}
 }

@@ -279,7 +279,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 			t.Setenv("NATS_URLS", testnats.URL(t))
 			t.Setenv(consumernames.ModeEnvVar, string(mode))
 			t.Setenv(config.EdgeProjectsEnvVar, edgeProject)
-			for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar, bus.ListenerRoleEnvVar} {
+			for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar} {
 				fixtureenv.Unset(t, name)
 			}
 			cfg, err := config.Load(9020)

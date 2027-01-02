@@ -19,7 +19,7 @@ import (
 
 // The hub lets the user of the listener that receives GitHub's webhook create its repairs durable
 // (bus.ListenerCIRepairsDurable) with the listener's own declaration, read it, pull Dispatch's
-// repair answers from it and acknowledge them. Control: a host's user (natsgrant.Host), which holds
+// repair answers from it and acknowledge them. Control: Dispatch's user (natsgrant.Dispatch), which holds
 // no call of the durable, is refused the create by name. A listener's own set holds the session
 // consumers' calls on every consumer of the stream (sessionConsumerCalls), so it is no control.
 func TestTheWebhookListenerPullsItsRepairsDurable(t *testing.T) {
@@ -29,7 +29,7 @@ func TestTheWebhookListenerPullsItsRepairsDurable(t *testing.T) {
 	plainSeed, plainPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: webhookPublic, Grant: streamNamesServerGrant(natsgrant.WebhookListener("example-hub", storeWords))},
-		testnats.GrantedUser{Public: plainPublic, Grant: streamNamesServerGrant(natsgrant.Host("example-host-a"))},
+		testnats.GrantedUser{Public: plainPublic, Grant: streamNamesServerGrant(natsgrant.Dispatch("example-dispatch", storeWords))},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
@@ -52,14 +52,14 @@ func TestTheWebhookListenerPullsItsRepairsDurable(t *testing.T) {
 	}
 	createSubject := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + durable
 
-	host, hostRefusals := streamNamesConnection(t, server.URL(), plainSeed, "a host's user")
-	if err := host.PublishRequest(createSubject, natsgo.NewInbox(), create); err != nil {
-		t.Fatalf("a host's user: create %s: %v", durable, err)
+	dispatch, dispatchRefusals := streamNamesConnection(t, server.URL(), plainSeed, "Dispatch's user")
+	if err := dispatch.PublishRequest(createSubject, natsgo.NewInbox(), create); err != nil {
+		t.Fatalf("Dispatch's user: create %s: %v", durable, err)
 	}
-	if err := host.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("a host's user: flush: %v", err)
+	if err := dispatch.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("Dispatch's user: flush: %v", err)
 	}
-	awaitRefused(t, hostRefusals, createSubject, "the create of "+durable+" by a host's user")
+	awaitRefused(t, dispatchRefusals, createSubject, "the create of "+durable+" by Dispatch's user")
 
 	conn, refusals := streamNamesConnection(t, server.URL(), webhookSeed, "the webhook listener")
 	var made dispatchCIConsumerAnswer

@@ -33,7 +33,6 @@ type NatsUser struct {
 	Publish           *core.Rules `json:"publish"`
 	Subscribe         *core.Rules `json:"subscribe"`
 	HasSeed           bool        `json:"hasSeed"`
-	MachineID         *string     `json:"machineId"`
 	ListenerMachineID *string     `json:"listenerMachineId"`
 	DispatchMachineID *string     `json:"dispatchMachineId"`
 	Daemon            bool        `json:"daemon"`
@@ -65,7 +64,7 @@ func (a *NatsAuthorization) Core() (*core.Authorization, error) {
 				Name: user.Name, NKey: user.NKey, Publish: user.Publish, Subscribe: user.Subscribe,
 				HasSeed: user.HasSeed, ClickHouse: user.ClickHouse,
 			},
-			MachineID: user.MachineID, ListenerMachineID: user.ListenerMachineID, DispatchMachineID: user.DispatchMachineID,
+			ListenerMachineID: user.ListenerMachineID, DispatchMachineID: user.DispatchMachineID,
 			Daemon: user.Daemon, GitHubWebhook: user.GitHubWebhook,
 		}
 	}
