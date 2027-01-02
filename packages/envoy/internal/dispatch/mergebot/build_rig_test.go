@@ -1469,3 +1469,70 @@ func TestBuildCapsThePartJobsOfEveryStagingTogether(t *testing.T) {
 		t.Fatalf("the second run after its parts ended: state %v (%s), want passed", got.State, got.Reason)
 	}
 }
+
+// TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads: a run that the cap holds back reads its plan
+// again when a slot frees, here end_grace and more after its plan Job ended. A refused read of the
+// plan there loses the run only end_grace after the first refused read since the last good one.
+// After one refused read the next read sends the part, and a bucket that never answers still loses
+// the run, at that limit.
+func TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the bucket refuses the read")
+	for _, answers := range []bool{true, false} {
+		name := map[bool]string{true: "one_refused_read", false: "the_bucket_never_answers"}[answers]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			withBuildCap(r, 2, 2)
+			first, firstPush := r.s, r.push
+			second := r.s
+			second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+			secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
+			on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
+			r.read()
+			on(second, secondPush)
+			r.read()
+			on(first, firstPush)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			r.read()
+			on(second, secondPush)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			if got := r.read(); got.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+				t.Fatalf("setup: the second run is not held: state %v (%s), %d parts", got.State, got.Reason, len(r.jobsOf(BuildRolePart)))
+			}
+			r.now = r.now.Add(r.tester.Settings.EndGrace + 5*time.Minute)
+			on(first, firstPush)
+			r.run(r.jobsOf(BuildRolePart)[0], jobRun{objects: r.partObjects(1, 0, nil)})
+			on(second, secondPush)
+			r.bkt.refuse(refused, "")
+			refusedAt := r.now
+			limit := refusedAt.Add(r.tester.Settings.EndGrace)
+			for _, at := range []time.Time{refusedAt, limit.Add(-time.Second)} {
+				if read, err := r.tester.Read(t.Context(), second, secondPush, at); !errors.Is(err, refused) {
+					t.Fatalf("a read of the held run's plan at %v: state %v (%s), err %v; want the bucket's refusal before %v", at, read.State, read.Reason, err, limit)
+				}
+				if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 {
+					t.Fatalf("a refused read at %v lost the held run: %+v", at, lost)
+				}
+				if answers {
+					break
+				}
+			}
+			if answers {
+				r.bkt.refuse(nil, "")
+				if read, err := r.tester.Read(t.Context(), second, secondPush, refusedAt.Add(time.Minute)); err != nil || read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 1 {
+					t.Fatalf("the read after one refused read: state %v (%s), err %v, %d parts; want the held part sent", read.State, read.Reason, err, len(r.jobsOf(BuildRolePart)))
+				}
+				return
+			}
+			read, err := r.tester.Read(t.Context(), second, secondPush, limit)
+			if err != nil {
+				t.Fatalf("read at the limit %v: %v", limit, err)
+			}
+			wantNoResult(t, read, refused.Error())
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 1 || !strings.Contains(lost[0].Reason, refused.Error()) {
+				t.Fatalf("lost events = %+v; want one that gives the bucket's refusal", lost)
+			}
+		})
+	}
+}
