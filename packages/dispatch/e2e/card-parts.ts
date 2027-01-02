@@ -1,4 +1,4 @@
-import { expect, type Page } from "./test";
+import { expect, type Page, test } from "./test";
 
 export const CARD_PARTS = {
   button: "[data-held-foot-box] button",
@@ -18,20 +18,28 @@ export type Drawn = Record<
   { readonly at: number[]; readonly boxes: { x: number; y: number }[] }
 >;
 
+const QUIET_MS = 1000;
+
 export async function watchParts(
   page: Page,
   parts: Readonly<Record<string, string>>
 ): Promise<void> {
-  await page.addInitScript((parts) => {
+  const observe = ({ selectors, quietMs }: { selectors: typeof parts; quietMs: number }) => {
     const drawn: Record<string, { at: number[]; boxes: { x: number; y: number }[] }> = {};
     let changed = 0;
     Reflect.set(window, "cardParts", () => ({ changed, drawn, now: performance.now() }));
+    const awaitingQuiet = new Set<(elapsed: number) => void>();
+    Reflect.set(
+      window,
+      "whenCardPartsSettle",
+      () => new Promise<number>((resolve) => awaitingQuiet.add(resolve))
+    );
     const read = () => {
       const root =
         document.querySelector('[data-testid="inbox-reading-view"]') ??
         document.querySelector('[data-testid="inbox-pane"]');
       if (root !== null) {
-        for (const [part, css] of Object.entries(parts)) {
+        for (const [part, css] of Object.entries(selectors)) {
           const seen = new Map<string, number>();
           for (const node of root.querySelectorAll<HTMLElement>(css)) {
             const box = node.getBoundingClientRect();
@@ -57,10 +65,18 @@ export async function watchParts(
           }
         }
       }
+      if (awaitingQuiet.size > 0) {
+        const elapsed = performance.now() - changed;
+        if (elapsed > quietMs) {
+          for (const resolve of awaitingQuiet) resolve(elapsed);
+          awaitingQuiet.clear();
+        }
+      }
       requestAnimationFrame(read);
     };
     requestAnimationFrame(read);
-  }, parts);
+  };
+  await page.addInitScript(observe, { selectors: parts, quietMs: QUIET_MS });
 }
 
 export function drawnParts(page: Page): Promise<Drawn> {
@@ -72,17 +88,18 @@ export function drawnParts(page: Page): Promise<Drawn> {
 
 export async function settledParts(page: Page, what: string): Promise<Drawn> {
   await page.waitForLoadState("networkidle");
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const read = Reflect.get(window, "cardParts") as () => { changed: number; now: number };
-          const { changed, now } = read();
-          return now - changed;
-        }),
-      { message: `${what}: a second with nothing redrawn`, timeout: 20_000 }
-    )
-    .toBeGreaterThan(1000);
+  const message = `${what}: a second with nothing redrawn`;
+  await test.step(
+    message,
+    async () => {
+      const elapsed = await page.evaluate(() => {
+        const wait = Reflect.get(window, "whenCardPartsSettle") as () => Promise<number>;
+        return wait();
+      });
+      expect(elapsed, message).toBeGreaterThan(QUIET_MS);
+    },
+    { timeout: 20_000 }
+  );
   return drawnParts(page);
 }
 
