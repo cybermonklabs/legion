@@ -113,6 +113,9 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 	if errors.Is(err, errRoleCallTooLarge) || answer.Reason == native.RoleSendRefusalTooLarge {
 		s.noteTooLarge(caller, roles.GroupService)
 	}
+	if errors.Is(err, errRoleServiceSilent) {
+		answer, err = native.RoleSendAnswer{PublicationID: send.PublicationID, Outcome: native.RoleSendOutcomeStored}, nil
+	}
 	if err != nil {
 		if errors.Is(err, errRoleServiceSilent) {
 			s.record.charge.stored()
