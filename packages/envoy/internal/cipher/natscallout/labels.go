@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -36,7 +37,7 @@ type record struct{ kind, id string }
 // connection, which says nothing about whether one stands.
 func IsLabelKind(kind string) bool {
 	switch kind {
-	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list":
+	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", signinlist.LabelKind:
 		return true
 	}
 	return false
@@ -80,6 +81,17 @@ func sessionRecords(answer oauthwire.Introspection, link string) []record {
 		{holder, name},
 		{"path", link},
 	}
+}
+
+// sessionLabels are the records by whose labels a session's connection is found: those of its right, and the sign-in
+// service's list of ends where the login rests on it, so that a stop of the list can have each such connection cut. A
+// platform's token does not rest on a confirmation of the list, so a service does not carry that label.
+func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) []record {
+	records := sessionRecords(answer, link)
+	if d.SignInList != nil {
+		records = append(records, record{signinlist.LabelKind, d.SignInSource})
+	}
+	return records
 }
 
 func serviceRecords(account, pod string) []record {

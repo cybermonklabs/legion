@@ -99,6 +99,6 @@ func (w *lookWaits) sleep(ctx context.Context, on clock.Clock, d time.Duration) 
 // follow has the sign-ins of deps rest on list, and the cut read it. Without a list it changes nothing.
 func (c *connectionCut) follow(list *signinlist.List, deps *natscallout.Deps) {
 	if list != nil {
-		c.list, deps.SignInList = list, list.Standing
+		c.list, deps.SignInList, deps.SignInSource = list, list.Standing, list.Source()
 	}
 }

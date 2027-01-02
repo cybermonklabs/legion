@@ -162,7 +162,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		longest, _ := deps.labelsWhereRead(records...)
 		return longest
 	}
-	session := labels(sessionRecords(measuredLogin, measuredID)...)
+	session := labels(deps.sessionLabels(measuredLogin, measuredID)...)
 	clients := []admittedClient{{answerSubject{kind: credentialSession}, session, func(layout natslayout.Layout) (Decision, bool, error) {
 		decision, err := sessionDecision(measuredSession, layout)
 		if err != nil {
@@ -173,7 +173,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		return decision, true, err
 	}}}
 	if deps.NativeGrant != nil {
-		native := labels(append(sessionRecords(measuredLogin, measuredID), record{"list", measuredID})...)
+		native := labels(append(deps.sessionLabels(measuredLogin, measuredID), record{"list", measuredID})...)
 		clients = append(clients, admittedClient{answerSubject{kind: credentialSession, path: sessionpath.Native}, native, func(layout natslayout.Layout) (Decision, bool, error) {
 			decision, err := sessionDecision(measuredSession, layout)
 			if err != nil {

@@ -60,7 +60,7 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 			return Decision{}, refused
 		}
 	}
-	labels, err := deps.labels(sessionRecords(valid.answer, admission.Link)...)
+	labels, err := deps.labels(deps.sessionLabels(valid.answer, admission.Link)...)
 	if err != nil {
 		return Decision{}, err
 	}

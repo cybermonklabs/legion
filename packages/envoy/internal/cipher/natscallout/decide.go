@@ -42,7 +42,8 @@ import (
 // issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
 // session's token was traded for. Without it neither is asked about.
 // SignInList says what the sign-in service's list of ends says of the records of a login
-// (signinlist.Store.StandingTogether); without it no login rests on that list.
+// (signinlist.Store.StandingTogether); without it no login rests on that list. SignInSource is the source of that list,
+// which the label of each session names that rests on it.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
@@ -55,6 +56,7 @@ type Deps struct {
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	SignInList     func(ctx context.Context, records []signinlist.Record) (signinlist.Standing, error)
+	SignInSource   string
 	Now            func() time.Time
 	LoginDraw      func() float64
 	Clock          clock.Clock

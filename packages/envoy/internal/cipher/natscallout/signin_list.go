@@ -23,9 +23,14 @@ func onTheSignInList(ctx context.Context, deps Deps, req Request, answer oauthwi
 	case standing.Left <= 0:
 		return Decision{}, refuse(labelSignInListOld, "sign-in unchecked: the sign-in service has not confirmed its list of ends in the last ten minutes, or the list does not go on from where it was applied")
 	}
-	if until := req.Received.Add(standing.Left); decision.Expires.After(until) {
-		decision.Expires = until
+	until := req.Received.Add(standing.Left)
+	if token := decision.Expires.Add(-signinlist.Margin); token.Before(until) {
+		until = token
 	}
+	if !until.After(req.Received) {
+		return Decision{}, refuse(labelTokenNotLive, "the login has no time left")
+	}
+	decision.Expires = until
 	return decision, nil
 }
 

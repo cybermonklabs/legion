@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,15 +27,15 @@ func TestASessionRestsOnTheSignInList(t *testing.T) {
 		standing signinlist.Standing
 		err      error
 		refused  string
-		lasts    time.Duration
+		byToken  bool
 		counted  map[string]string
 	}{
-		{"a_session_that_stands", signinlist.Standing{Left: 9 * time.Minute}, nil, "", 5 * time.Minute, map[string]string{"end ok": "1"}},
-		{"a_session_that_outlasts_the_list", signinlist.Standing{Left: 2 * time.Minute}, nil, "", 2 * time.Minute, map[string]string{"end ok": "1"}},
-		{"an_ended_sign_in", signinlist.Standing{Ended: true, Left: 9 * time.Minute}, nil, "signin_ended", 0, map[string]string{"end ok": "1"}},
-		{"an_ended_sign_in_on_an_old_list", signinlist.Standing{Ended: true}, nil, "signin_ended", 0, map[string]string{"end ok": "1"}},
-		{"a_list_that_nobody_confirms", signinlist.Standing{}, nil, "signin_list_not_current", 0, map[string]string{"end ok": "1"}},
-		{"a_list_that_cannot_be_read", signinlist.Standing{}, unread, "login_database_unread", 0, map[string]string{"end no_answer": "1"}},
+		{"a_session_that_stands", signinlist.Standing{Left: 9 * time.Minute}, nil, "", true, map[string]string{"end ok": "1"}},
+		{"a_session_that_outlasts_the_list", signinlist.Standing{Left: 2 * time.Minute}, nil, "", false, map[string]string{"end ok": "1"}},
+		{"an_ended_sign_in", signinlist.Standing{Ended: true, Left: 9 * time.Minute}, nil, "signin_ended", false, map[string]string{"end ok": "1"}},
+		{"an_ended_sign_in_on_an_old_list", signinlist.Standing{Ended: true}, nil, "signin_ended", false, map[string]string{"end ok": "1"}},
+		{"a_list_that_nobody_confirms", signinlist.Standing{}, nil, "signin_list_not_current", false, map[string]string{"end ok": "1"}},
+		{"a_list_that_cannot_be_read", signinlist.Standing{}, unread, "login_database_unread", false, map[string]string{"end no_answer": "1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,7 +62,11 @@ func TestASessionRestsOnTheSignInList(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, nil, request)
 			if row.refused == "" {
 				require.NoError(t, err)
-				require.WithinDuration(t, request.Received.Add(row.lasts), decision.Expires, 2*time.Second)
+				want := request.Received.Add(row.standing.Left)
+				if row.byToken {
+					want = time.Unix(s.answer.ExpiresAt, 0).Add(-5 * time.Second)
+				}
+				require.True(t, want.Equal(decision.Expires), "the login ends at %s, want %s", decision.Expires, want)
 			} else {
 				var refused *Refusal
 				require.ErrorAs(t, err, &refused)
@@ -118,4 +123,98 @@ func TestAServiceOnTheSignInListIsRefusedAndNeedsNoConfirmation(t *testing.T) {
 			require.Equal(t, row.refused, refused.Label)
 		})
 	}
+}
+
+func TestALoginByTheSignInListEndsFiveSecondsBeforeTheEarlierOfItsTwoEnds(t *testing.T) {
+	t.Parallel()
+	received := time.Now()
+	for name, row := range map[string]struct{ token, left, want time.Duration }{
+		"the_token_ends_first":   {4 * time.Minute, 9 * time.Minute, 4*time.Minute - 5*time.Second},
+		"the_contact_ends_first": {9 * time.Minute, 4 * time.Minute, 4 * time.Minute},
+		"six_seconds_left":       {6 * time.Second, 9 * time.Minute, time.Second},
+		"five_seconds_left":      {5 * time.Second, 9 * time.Minute, 0},
+		"four_seconds_left":      {4 * time.Second, 9 * time.Minute, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			decided, request := Decision{Expires: received.Add(row.token)}, Request{Received: received}
+			unlisted, err := onTheSignInList(t.Context(), Deps{}, request, oauthwire.Introspection{}, decided)
+			require.NoError(t, err)
+			require.Equal(t, decided, unlisted, "a login without the list")
+			deps := Deps{Metrics: NewMetrics(metrics.New()), SignInList: func(context.Context, []signinlist.Record) (signinlist.Standing, error) {
+				return signinlist.Standing{Left: row.left}, nil
+			}}
+			got, err := onTheSignInList(t.Context(), deps, request, oauthwire.Introspection{}, decided)
+			if row.want == 0 {
+				var refused *Refusal
+				require.ErrorAs(t, err, &refused)
+				require.Equal(t, "token_not_live", refused.Label)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, row.want, got.Expires.Sub(received))
+		})
+	}
+}
+
+// The hub ends a login as many seconds after its answer as lie between the written end and the start of the current
+// second, so the fraction of the second in which the answer comes is added.
+func TestNoLoginByTheSignInListOutlastsItsDeadlineAtTheHub(t *testing.T) {
+	t.Parallel()
+	const step = 50 * time.Millisecond
+	for began := time.Duration(0); began < time.Second; began += step {
+		for part := time.Duration(0); part < time.Second; part += step {
+			for took := time.Duration(0); took <= time.Second; took += step {
+				received := time.Unix(1_800_000_000, 0).Add(began)
+				deadline := received.Add(4*time.Minute + part)
+				end, live := loginEnd(received.Truncate(time.Second), received, Decision{Expires: deadline.Add(-signinlist.Margin)}, nil)
+				answered := received.Add(took)
+				atTheHub := end.Add(answered.Sub(answered.Truncate(time.Second)))
+				if latest := deadline.Add(-time.Second); !live || atTheHub.After(latest) {
+					t.Fatalf("a login received %s into a second, answered after %s, ends %s before its deadline, want a second at least", began, took, deadline.Sub(atTheHub))
+				}
+			}
+		}
+	}
+}
+
+func TestOnlyASessionCarriesTheLabelOfTheSignInList(t *testing.T) {
+	t.Parallel()
+	const source = "example-signin"
+	label := newLabel(t, labelKey(0))
+	stands := func(context.Context, []signinlist.Record) (signinlist.Standing, error) {
+		return signinlist.Standing{Left: 9 * time.Minute}, nil
+	}
+	require.True(t, IsLabelKind(signinlist.LabelKind))
+	for name, row := range map[string]struct{ service, listed bool }{
+		"a_persons_session": {false, true}, "an_agent_that_acts_for_a_service": {true, true}, "a_session_without_the_list": {false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, "ses_example", 5*time.Minute)
+			if row.service {
+				s.answer.Person, s.answer.Service = "", "Example-Fleet"
+			}
+			deps := Deps{Introspect: introspector(s), Metrics: NewMetrics(metrics.New()), Label: readLabel(label)}
+			if row.listed {
+				deps.SignInList, deps.SignInSource = stands, source
+			}
+			decision, err := Decide(t.Context(), deps, nil, s.request(t, "a nonce"))
+			require.NoError(t, err)
+			require.Equal(t, row.listed, slices.Contains(decision.Labels, label(signinlist.LabelKind, source)))
+		})
+	}
+	t.Run("a_platforms_service", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now()
+		caller := identity.Caller{Account: inCluster(jsreadAccount), IssuedAt: now.Add(-time.Minute), Expiry: now.Add(10 * time.Minute)}
+		deps := Deps{
+			ServiceToken: func(context.Context, string) (identity.Caller, error) { return caller, nil }, Metrics: NewMetrics(metrics.New()),
+			Label: readLabel(label), SignInList: stands, SignInSource: source,
+		}
+		decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest("a token"))
+		require.NoError(t, err)
+		require.NotEmpty(t, decision.Labels)
+		require.NotContains(t, decision.Labels, label(signinlist.LabelKind, source))
+	})
 }
