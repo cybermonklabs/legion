@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The credential reader behind Dispatch's check result lines and the broker's release records now
+  hides a curl value whatever number of quote layers hold the command. It reads each value two
+  ways: with an escaped quote (`\"`, `\'`, `\\\"`) as a quote that opens a part, and as a shell
+  reads it, with the escaped quote as a character of the word. It hides what either way reads. In
+  the first way a run of backslashes keeps the one character after it, so `-b a=1\\;\\ sid=…` in a
+  JSON string is hidden to its end, not only up to the escaped blank. In the second way a run of
+  even length keeps none, so in `-b a=1\\ -u joe:…` the value of `-u` is read and hidden. In four
+  fixed test corpora of quoted and escaped curl commands, with 60,000 credentials each, the reader
+  showed 7,878, 6,259, 8,884 and 6,277 credentials before this change and shows none now.
+time: 2027-01-02T02:29:05Z
+custom:
+  Issue: INFRA-7964
