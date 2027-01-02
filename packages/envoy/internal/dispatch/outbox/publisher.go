@@ -1741,10 +1741,10 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 	rows, err := db.Query(ctx, `
 		select distinct e.id, source.project_key, source.key
 		from events e
-		join pull_request_heads h on lower(h.repo) = lower(e.payload->>'repository') and h.base_ref = e.payload->>'base'
+		`+store.AttributedPullRequestMergeSourcesJoin("e.payload->>'repository'", "(e.payload->>'number')::int")+`
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		join issues source on source.key = h.issue_key
-		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged'
+		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged' and h.base_ref = e.payload->>'base'
 		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
 		  and lower(landed.repo) = lower(e.payload->>'repository')
 		  and landed.number::text = e.payload->>'number'

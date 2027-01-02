@@ -5,6 +5,7 @@ depends_on:
   clock: build
   contracts: build
   dispatch-agents: build
+  dispatch-agreements: build
   dispatch-api: build
   dispatch-architecture: build
   dispatch-asks: build
@@ -55,6 +56,7 @@ depends_on:
 paths:
   - packages/envoy/cmd/dispatch
   - packages/envoy/cmd/dispatch-seed
+  - packages/envoy/cmd/dispatch-side-by-side
   - packages/envoy/cmd/dispatch-write-counts-test
   - packages/envoy/cmd/merge-bot-check
   - packages/envoy/cmd/outbox-oldest-sampler
