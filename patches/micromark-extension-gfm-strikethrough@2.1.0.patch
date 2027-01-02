@@ -1,0 +1,241 @@
+diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+index dc4c18723c7beb47e819280f698c6718fdaaa15e..9006aa712fe678496fe94c33649153860bd859ca 100644
+--- a/dev/lib/syntax.js
++++ b/dev/lib/syntax.js
+@@ -43,43 +43,54 @@ export function gfmStrikethrough(options) {
+    * @type {Resolver}
+    */
+   function resolveAllStrikethrough(events, context) {
+-    let index = -1
++    // The events that are done. Each later event comes in once, where a
++    // `splice` for each pair would move all of them.
++    /** @type {Array<Event>} */
++    const resolved = []
++    // For each size of closer: below this place in `resolved`, no opener fits it.
++    /** @type {Record<number, number>} */
++    const floors = {}
++    let index = 0
+ 
+     // Walk through all events.
+-    while (++index < events.length) {
++    while (index < events.length) {
+       // Find a token that can close.
+       if (
+         events[index][0] === 'enter' &&
+         events[index][1].type === 'strikethroughSequenceTemporary' &&
+         events[index][1]._close
+       ) {
+-        let open = index
++        const size =
++          events[index][1].end.offset - events[index][1].start.offset
++        const floor = floors[size] || 0
++        let found = false
++        let open = resolved.length
+ 
+         // Now walk back to find an opener.
+-        while (open--) {
++        while (open-- > floor) {
+           // Find a token that can open the closer.
+           if (
+-            events[open][0] === 'exit' &&
+-            events[open][1].type === 'strikethroughSequenceTemporary' &&
+-            events[open][1]._open &&
++            resolved[open][0] === 'exit' &&
++            resolved[open][1].type === 'strikethroughSequenceTemporary' &&
++            resolved[open][1]._open &&
+             // If the sizes are the same:
+             events[index][1].end.offset - events[index][1].start.offset ===
+-              events[open][1].end.offset - events[open][1].start.offset
++              resolved[open][1].end.offset - resolved[open][1].start.offset
+           ) {
+             events[index][1].type = 'strikethroughSequence'
+-            events[open][1].type = 'strikethroughSequence'
++            resolved[open][1].type = 'strikethroughSequence'
+ 
+             /** @type {Token} */
+             const strikethrough = {
+               type: 'strikethrough',
+-              start: Object.assign({}, events[open][1].start),
++              start: Object.assign({}, resolved[open][1].start),
+               end: Object.assign({}, events[index][1].end)
+             }
+ 
+             /** @type {Token} */
+             const text = {
+               type: 'strikethroughText',
+-              start: Object.assign({}, events[open][1].end),
++              start: Object.assign({}, resolved[open][1].end),
+               end: Object.assign({}, events[index][1].start)
+             }
+ 
+@@ -87,8 +98,8 @@ export function gfmStrikethrough(options) {
+             /** @type {Array<Event>} */
+             const nextEvents = [
+               ['enter', strikethrough, context],
+-              ['enter', events[open][1], context],
+-              ['exit', events[open][1], context],
++              ['enter', resolved[open][1], context],
++              ['exit', resolved[open][1], context],
+               ['enter', text, context]
+             ]
+ 
+@@ -100,7 +111,7 @@ export function gfmStrikethrough(options) {
+                 nextEvents,
+                 nextEvents.length,
+                 0,
+-                resolveAll(insideSpan, events.slice(open + 1, index), context)
++                resolveAll(insideSpan, resolved.slice(open + 1), context)
+               )
+             }
+ 
+@@ -112,23 +123,37 @@ export function gfmStrikethrough(options) {
+               ['exit', strikethrough, context]
+             ])
+ 
+-            splice(events, open - 1, index - open + 3, nextEvents)
++            resolved.length = open - 1
++            for (const event of nextEvents) resolved.push(event)
++            for (const other of Object.keys(floors)) {
++              floors[Number(other)] = Math.min(floors[Number(other)], open - 1)
++            }
+ 
+-            index = open + nextEvents.length - 2
++            index += 2
++            found = true
+             break
+           }
+         }
++
++        if (found) continue
++        floors[size] = resolved.length
+       }
++
++      resolved.push(events[index++])
+     }
+ 
+     index = -1
+ 
+-    while (++index < events.length) {
+-      if (events[index][1].type === 'strikethroughSequenceTemporary') {
+-        events[index][1].type = types.data
++    while (++index < resolved.length) {
++      if (resolved[index][1].type === 'strikethroughSequenceTemporary') {
++        resolved[index][1].type = types.data
+       }
+     }
+ 
++    // `subtokenize` reads the array that it gave, so the result goes back into it.
++    events.length = 0
++    for (const event of resolved) events.push(event)
++
+     return events
+   }
+ 
+diff --git a/lib/syntax.js b/lib/syntax.js
+index 715d5ba4cc0af432ddf7b7ad006398668cdce9ba..d6b1afd13fbde66770f1d8747f8893739bf661ef 100644
+--- a/lib/syntax.js
++++ b/lib/syntax.js
+@@ -44,61 +44,87 @@ export function gfmStrikethrough(options) {
+    * @type {Resolver}
+    */
+   function resolveAllStrikethrough(events, context) {
+-    let index = -1;
++    // The events that are done. Each later event comes in once, where a
++    // `splice` for each pair would move all of them.
++    /** @type {Array<Event>} */
++    const resolved = [];
++    // For each size of closer: below this place in `resolved`, no opener fits it.
++    /** @type {Record<number, number>} */
++    const floors = {};
++    let index = 0;
+ 
+     // Walk through all events.
+-    while (++index < events.length) {
++    while (index < events.length) {
+       // Find a token that can close.
+       if (events[index][0] === 'enter' && events[index][1].type === 'strikethroughSequenceTemporary' && events[index][1]._close) {
+-        let open = index;
++        const size =
++          events[index][1].end.offset - events[index][1].start.offset;
++        const floor = floors[size] || 0;
++        let found = false;
++        let open = resolved.length;
+ 
+         // Now walk back to find an opener.
+-        while (open--) {
++        while (open-- > floor) {
+           // Find a token that can open the closer.
+-          if (events[open][0] === 'exit' && events[open][1].type === 'strikethroughSequenceTemporary' && events[open][1]._open &&
++          if (resolved[open][0] === 'exit' && resolved[open][1].type === 'strikethroughSequenceTemporary' && resolved[open][1]._open &&
+           // If the sizes are the same:
+-          events[index][1].end.offset - events[index][1].start.offset === events[open][1].end.offset - events[open][1].start.offset) {
++          events[index][1].end.offset - events[index][1].start.offset === resolved[open][1].end.offset - resolved[open][1].start.offset) {
+             events[index][1].type = 'strikethroughSequence';
+-            events[open][1].type = 'strikethroughSequence';
++            resolved[open][1].type = 'strikethroughSequence';
+ 
+             /** @type {Token} */
+             const strikethrough = {
+               type: 'strikethrough',
+-              start: Object.assign({}, events[open][1].start),
++              start: Object.assign({}, resolved[open][1].start),
+               end: Object.assign({}, events[index][1].end)
+             };
+ 
+             /** @type {Token} */
+             const text = {
+               type: 'strikethroughText',
+-              start: Object.assign({}, events[open][1].end),
++              start: Object.assign({}, resolved[open][1].end),
+               end: Object.assign({}, events[index][1].start)
+             };
+ 
+             // Opening.
+             /** @type {Array<Event>} */
+-            const nextEvents = [['enter', strikethrough, context], ['enter', events[open][1], context], ['exit', events[open][1], context], ['enter', text, context]];
++            const nextEvents = [['enter', strikethrough, context], ['enter', resolved[open][1], context], ['exit', resolved[open][1], context], ['enter', text, context]];
+             const insideSpan = context.parser.constructs.insideSpan.null;
+             if (insideSpan) {
+               // Between.
+-              splice(nextEvents, nextEvents.length, 0, resolveAll(insideSpan, events.slice(open + 1, index), context));
++              splice(nextEvents, nextEvents.length, 0, resolveAll(insideSpan, resolved.slice(open + 1), context));
+             }
+ 
+             // Closing.
+             splice(nextEvents, nextEvents.length, 0, [['exit', text, context], ['enter', events[index][1], context], ['exit', events[index][1], context], ['exit', strikethrough, context]]);
+-            splice(events, open - 1, index - open + 3, nextEvents);
+-            index = open + nextEvents.length - 2;
++            resolved.length = open - 1;
++            for (const event of nextEvents) resolved.push(event);
++            for (const other of Object.keys(floors)) {
++              floors[Number(other)] = Math.min(floors[Number(other)], open - 1);
++            }
++
++            index += 2;
++            found = true;
+             break;
+           }
+         }
++
++        if (found) continue;
++        floors[size] = resolved.length;
+       }
++
++      resolved.push(events[index++]);
+     }
+     index = -1;
+-    while (++index < events.length) {
+-      if (events[index][1].type === 'strikethroughSequenceTemporary') {
+-        events[index][1].type = "data";
++    while (++index < resolved.length) {
++      if (resolved[index][1].type === 'strikethroughSequenceTemporary') {
++        resolved[index][1].type = "data";
+       }
+     }
++    // `subtokenize` reads the array that it gave, so the result goes back into it.
++    events.length = 0;
++    for (const event of resolved) events.push(event);
++
+     return events;
+   }
+ 
