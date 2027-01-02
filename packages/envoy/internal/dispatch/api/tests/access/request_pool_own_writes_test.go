@@ -217,11 +217,13 @@ func TestARevokeAtTheBrokerKeepsItsKeyOnTheServersOwnPool(t *testing.T) {
 					if !statement.InHandler {
 						continue
 					}
-					if statement.OnRequests {
+					switch {
+					case statement.OnRequests:
 						t.Errorf("%s: the handler sent this on the request pool: %.200s", what, statement.SQL)
-					}
-					if strings.HasPrefix(statement.SQL, "update request_keys set recovery") {
+					case strings.HasPrefix(statement.SQL, "update request_keys set recovery"):
 						noted++
+					case !strings.HasPrefix(statement.SQL, "begin") && statement.SQL != "commit":
+						t.Errorf("%s: the handler sent this beside the note of its key: %.200s", what, statement.SQL)
 					}
 				}
 				if noted != 1 {

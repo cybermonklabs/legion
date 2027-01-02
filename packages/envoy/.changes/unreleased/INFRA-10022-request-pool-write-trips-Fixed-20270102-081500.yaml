@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Turning on push answers `401 NO_IDENTITY` where the sign-in ended while the request waited, and no longer `500 INTERNAL`. The writes of a caller's own agent tokens, push devices and GitHub account send each step that runs as the tables' owner in one message with its statements. So a write on the server's request pool takes at most one database call more than on the server's own pool, and no longer four to seven.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-10022

@@ -3,6 +3,7 @@
 package github_test
 
 import (
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -59,10 +60,17 @@ func TestADisconnectedGitHubAccountAnswersTheSameInEachStateOfRowSecurity(t *tes
 		return apitest.CountRows(t, database, `select (select count(*) from github_connections where subject = $1 and access_token is not null and refresh_token is not null)
 			+ (select count(*) from github_pending_links where subject = $1) + (select count(*) from github_reader_proofs where subject = $1)`, subject)
 	}
+	disconnects := 0
 	disconnect := func(person, generation string) {
 		t.Helper()
-		answer := apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, person)
+		disconnects++
+		key := fmt.Sprintf("disconnect-%d", disconnects)
+		answer := apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, person, key)
 		apitest.RequireTaken(t, person+" disconnects", answer, http.StatusOK)
+		if marked := apitest.CountRows(t, database, `select count(*) from request_keys where login = $1 and idempotency_key = $2 and committed_at is not null`, person, key); marked != 1 {
+			t.Errorf("%s's disconnect left %d keys marked as committed, want one", person, marked)
+		}
+		apitest.RequireAnswerAgain(t, person+"'s repeated disconnect", answer, apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, person, key))
 		got := apitest.DecodeBody[github.GitHubAccountStatusForTest](t, answer)
 		if got.State != github.GithubAccountUnlinkedForTest || got.ConnectionGeneration != generation || got.GitHubUserID != nil || got.GitHubLogin != nil {
 			t.Errorf("%s disconnects: %s, want %s at generation %s", person, answer.Body, github.GithubAccountUnlinkedForTest, generation)
@@ -80,6 +88,19 @@ func TestADisconnectedGitHubAccountAnswersTheSameInEachStateOfRowSecurity(t *tes
 			}
 		}
 	})
+	own, onRequests := testserver.BothForms(t, served, route)
+	calls := func(form http.Handler) int64 {
+		t.Helper()
+		link()
+		answer, calls := tracer.CallsOf(form, apitest.NewDispatchRequest(t, http.MethodDelete, path, nil, full))
+		apitest.RequireTaken(t, "disconnect", answer, http.StatusOK)
+		return calls
+	}
+	calls(own)
+	calls(onRequests)
+	if before, now := calls(own), calls(onRequests); before == 0 || now > before+1 {
+		t.Errorf("%s takes %d calls on the request pool and %d on the server's own, want one more at most", route, now, before)
+	}
 	link()
 	storetest.HideFromRequests(t, database, "github_connections", `subject = 'full-subject'`)
 	disconnect(full, "0")
