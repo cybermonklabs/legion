@@ -141,7 +141,7 @@ func (args *NatsServiceArgs) validateMemberInputs(launch rendering.Launch) error
 			return core.InputErrorf("administrators", "administrators[%d] must be an IAM principal ARN", i)
 		}
 	}
-	member := rendering.NatsMemberConfig{Name: cmp.Or(args.PrimaryServerName, args.TailnetHostname), Primary: true, MaxFileStoreGb: storeGb, SyncAlways: args.SyncAlways}
+	member := rendering.NatsMemberConfig{Name: args.serverName(0), Primary: true, MaxFileStoreGb: storeGb, SyncAlways: args.SyncAlways}
 	if args.Websocket != nil {
 		member.WebsocketHost = args.Websocket.Hostname
 	}
@@ -153,11 +153,31 @@ func (args *NatsServiceArgs) validateMemberInputs(launch rendering.Launch) error
 		return err
 	}
 	for i := 1; i < replicas; i++ {
-		if primary.ServerName == member.Name+natsPeerSuffix(i) {
+		if primary.ServerName == args.serverName(i) {
 			return core.InputErrorf("serverArgs", "serverArgs sets a primary NATS server name already used by peer %d", i)
 		}
 	}
 	return nil
+}
+
+func (args *NatsServiceArgs) serverName(index int) string {
+	name := cmp.Or(args.PrimaryServerName, args.TailnetHostname)
+	if index > 0 {
+		name += natsPeerSuffix(index)
+	}
+	return name
+}
+
+func (s natsSettings) serverNames(args *NatsServiceArgs) (pulumi.StringArray, error) {
+	primary, err := s.launch.Member(rendering.NatsMemberConfig{Name: args.serverName(0), Primary: true})
+	if err != nil {
+		return nil, err
+	}
+	names := pulumi.StringArray{pulumi.String(primary.ServerName)}
+	for i := 1; i < s.replicas; i++ {
+		names = append(names, pulumi.String(args.serverName(i)))
+	}
+	return names, nil
 }
 
 func checkedRouteSecretARN(secret, tailnetSecret pulumi.StringInput, region pulumi.StringOutput) pulumi.StringOutput {

@@ -1,7 +1,6 @@
 package aws
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -120,7 +119,7 @@ func (d natsMemberDeployment) deployMembers(ctx *pulumi.Context, s natsSettings,
 				peers[j] = route + "." + namespace
 			}
 			launch, err := s.launch.Member(rendering.NatsMemberConfig{
-				Name:    cmp.Or(args.PrimaryServerName, args.TailnetHostname) + member.suffix,
+				Name:    args.serverName(i),
 				Primary: i == 0, Cluster: clusterName, Routes: peers, WebsocketHost: websocketHost,
 				MaxFileStoreGb: s.maxFileStoreGb, SyncAlways: args.SyncAlways,
 			})
