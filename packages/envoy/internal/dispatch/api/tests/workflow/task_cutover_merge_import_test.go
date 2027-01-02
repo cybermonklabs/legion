@@ -206,6 +206,8 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 		{"sealed canonical report waits for the original end record", "work", "pass", "", "late retro end", 2, 1, false, true, true, true, false, http.StatusOK},
 		{"accepted legacy report keeps its duty while application is pending", "", "pass", "", "pending retro application", 2, 1, true, true, true, false, false, http.StatusOK},
 		{"legacy report cannot claim another session's end", "", "pass", "passed", "wrong retro session", 2, 1, true, true, true, true, false, http.StatusConflict},
+		{"legacy completion without a producer end commit stays unproved", "", "pass", "passed", "missing producer commit", 1, 1, true, true, false, true, false, http.StatusOK},
+		{"legacy completion without its retrospective record stays unproved", "", "pass", "", "", 1, 1, true, false, false, true, false, http.StatusOK},
 		{"legacy alias beside newer work without pull IDs", "", "pass", "", "newer work", 2, 1, true, true, true, false, false, http.StatusOK},
 		{"canonical import beside newer work without pull IDs", "work", "pass", "", "newer work", 2, 1, false, true, true, false, false, http.StatusOK},
 		{"canonical import cannot substitute the result for an unseen anchored pull", "work", "pass", "", "anchored newer work", 2, 1, false, true, true, false, false, http.StatusOK},
@@ -284,9 +286,11 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 					"generation": tc.workGeneration, "agent": "legion-worker", "session": worker.Token,
 					"started_at": apitest.At(0), "ended_at": apitest.At(1), "result": end,
 				})
-				apitest.WantStatus(t, "record the positional source's commit", rig.Send(t,
-					rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
-					testserver.StepWriteOf(rig.Issue, work, map[string]any{"end_commit": apitest.TaskWorkflowHead}), ""), http.StatusOK)
+				if tc.mode != "missing producer commit" {
+					apitest.WantStatus(t, "record the positional source's commit", rig.Send(t,
+						rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
+						testserver.StepWriteOf(rig.Issue, work, map[string]any{"end_commit": apitest.TaskWorkflowHead}), ""), http.StatusOK)
+				}
 			}
 			if tc.hasRetroRecord {
 				record := map[string]any{
@@ -441,8 +445,12 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 					got.Report.RatingReason == nil || *got.Report.RatingReason != ratingReason) {
 				t.Fatalf("import changed the original retrospective: %+v", got)
 			}
-			if tc.oldAlias && (!tc.hasRetroRecord || tc.sourceResult != "pass" || tc.retroResult == "stopped" || tc.mode == "other writer") {
+			if tc.oldAlias && (!tc.hasRetroRecord || tc.sourceResult != "pass" || tc.retroResult == "stopped" ||
+				tc.mode == "other writer" || tc.mode == "missing producer commit") {
 				legacy := apitest.TaskSlotIn(t, view, got.Task)
+				if got.PassStands || got.Decision == report.TaskPass {
+					t.Fatalf("an unproved alias's recorded receipt counted as a pass: %+v", got)
+				}
 				if legacy.LaunchReady || legacy.Serves != nil {
 					t.Fatalf("an unproved alias gained a retrospective duty: %+v", legacy)
 				}

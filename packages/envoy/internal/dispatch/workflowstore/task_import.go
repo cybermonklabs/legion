@@ -185,12 +185,11 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		task, found := bySlug[attempt.Task]
 		oldRetro := found && task.Role == generatedRetro && convertedRetroImport(input.ID, attempt)
 		if !found || oldRetro {
-			duty, source, err := importedRetroSource(ctx, tx, w.Issue, actor.ID, &written, input.Attempts, attempt, nil, oldRetro)
+			duty, source, err := importedRetroSource(ctx, tx, w.Issue, actor.ID, &written, input.Attempts, attempt, nil, oldRetro, true)
 			if err != nil {
 				return answer, false, err
 			}
-			// An imported report cannot prove its own end while the original Step write is pending.
-			if source == nil && (!oldRetro || attempt.Report != nil) {
+			if source == nil && !oldRetro {
 				return answer, false, ErrTaskStale
 			}
 			if source != nil {
@@ -328,7 +327,7 @@ func convertedRetroImport(importID string, attempt TaskImportAttempt) bool {
 	return err == nil && attempt.Task == "converted-"+uuid.NewSHA1(id, []byte("retro/"+attempt.LegacyTask)).String()
 }
 
-func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, reported *report.Receipt, old bool) (generatedTask, *TaskImportAttempt, error) {
+func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, reported *report.Receipt, old, importing bool) (generatedTask, *TaskImportAttempt, error) {
 	var duty generatedTask
 	var sourceID string
 	if old {
@@ -361,26 +360,22 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 		run.Generation < 1 || run.Generation > plan.Generation || !old && run.Generation != duty.generation {
 		return duty, nil, nil
 	}
-	if run.Ended && run.Result != ResultPassed {
-		return duty, nil, nil
-	}
-	if run.Ended {
-		receipt := retro.Report
-		if receipt != nil {
-			if receipt.Status != report.Applied || receipt.Verdict != "pass" || retro.Decision != string(report.TaskPass) {
-				return duty, nil, nil
-			}
-		} else {
-			// A report accepted on the retained launch still holds its duty while application catches up.
-			receipt = reported
-			if receipt == nil || (receipt.Status != report.Accepted && receipt.Status != report.Applied) {
-				return duty, nil, nil
-			}
-		}
-		if run.Session != "" && receipt.Session != run.Session || run.Report != "" && receipt.HandoffID != run.Report {
+	receipt := reported
+	if supplied := retro.Report; supplied != nil {
+		if supplied.Status != report.Applied || supplied.Verdict != "pass" || retro.Decision != string(report.TaskPass) {
 			return duty, nil, nil
 		}
-	} else if retro.Report != nil {
+		receipt = supplied
+	}
+	// An authenticated receipt holds the duty while application catches up.
+	if (run.Ended || retro.Report != nil) && (!run.Ended || run.Result != ResultPassed ||
+		receipt == nil || (receipt.Status != report.Accepted && receipt.Status != report.Applied) ||
+		run.Session != "" && receipt.Session != run.Session || run.Report != "" && receipt.HandoffID != run.Report) {
+		// A supplied pass waits for its own end and cannot contradict it. A missing
+		// producer below only leaves the alias unproved.
+		if importing && retro.Report != nil {
+			return duty, nil, ErrTaskStale
+		}
 		return duty, nil, nil
 	}
 	var source *TaskImportAttempt
@@ -481,13 +476,16 @@ func (w *TaskWorkflow) readRetainedConvertedRetros(ctx context.Context, q store.
 			if a.Decision == report.TaskPass {
 				reported = a.Report
 			}
-			duty, source, err := importedRetroSource(ctx, q, w.Issue, writer, &plan, input.Attempts, retro, reported, true)
+			duty, source, err := importedRetroSource(ctx, q, w.Issue, writer, &plan, input.Attempts, retro, reported, true, false)
 			if err != nil {
 				return err
 			}
 			if source != nil {
 				state.retainedRetro = &retainedRetroDuty{generatedTask: duty, source: source.ID}
 			}
+		}
+		if state.retainedRetro.source == "" && a.Decision == report.TaskPass {
+			a.Decision, state.decision = report.TaskStale, report.TaskStale
 		}
 		w.byAttempt[a.ID] = state
 		if slot, found := w.byTaskKey[a.TaskKey]; found {
