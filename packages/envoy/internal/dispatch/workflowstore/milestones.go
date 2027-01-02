@@ -30,6 +30,10 @@ type Milestone struct {
 	ExpectedFirstAt *time.Time     `json:"expected_first_at" required:"true"`
 	ExpectedSetAt   *time.Time     `json:"expected_set_at" required:"true"`
 	ExpectedSetBy   *model.Actor   `json:"expected_set_by" required:"true"`
+	Status          *string        `json:"status" required:"true" enum:"not_started,under_way,blocked"`
+	StatusNote      *string        `json:"status_note" required:"true" maxLength:"200"`
+	StatusSetAt     *time.Time     `json:"status_set_at" required:"true"`
+	StatusSetBy     *model.Actor   `json:"status_set_by" required:"true"`
 }
 
 // MilestoneWaits holds the milestones, issues and asks that one milestone waits for.
@@ -43,9 +47,13 @@ type MilestoneWaits struct {
 // Each read takes the newest value of each field since the milestone was made.
 func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *time.Time) ([]Milestone, error) {
 	rows, err := q.Query(ctx, `
-		select facts.attributes || jsonb_build_object('id', substr(member.from_id, char_length($1) + 2)),
+		select facts.attributes || jsonb_build_object(
+		         'id', substr(member.from_id, char_length($1) + 2),
+		         'status', facts.attributes->'status'->'status', 'status_note', facts.attributes->'status'->'note'
+		       ),
 		       facts.updated_at, facts.updated_by, facts.due_date_set_at, facts.due_date_by,
-		       coalesce(facts.attributes->'waits_for', '{}'::jsonb), facts.expected_set_at, facts.expected_set_by
+		       coalesce(facts.attributes->'waits_for', '{}'::jsonb), facts.expected_set_at, facts.expected_set_by,
+		       facts.status_set_at, facts.status_set_by
 		from workflow_tuples member
 		join lateral (
 			select seq, to_id from workflow_tuples
@@ -60,11 +68,13 @@ func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *tim
 			       max(at) filter (where kind = 'due_date') as due_date_set_at,
 			       (array_agg(who) filter (where kind = 'due_date'))[1] as due_date_by,
 			       max(at) filter (where kind = 'expected_at') as expected_set_at,
-			       (array_agg(who) filter (where kind = 'expected_at'))[1] as expected_set_by
+			       (array_agg(who) filter (where kind = 'expected_at'))[1] as expected_set_by,
+			       max(at) filter (where kind = 'status' and to_id <> 'null') as status_set_at,
+			       (array_agg(who) filter (where kind = 'status' and to_id <> 'null'))[1] as status_set_by
 			from (
 				select distinct on (kind) kind, to_id, at, who, seq from workflow_tuples
 				where from_kind = $2 and from_id = member.from_id and to_kind = 'value' and asserted
-				  and kind in ('name', 'order', 'tasks', 'done_at', 'due_date', 'issues', 'waits_for', 'expected_at', 'expected_first_at')
+				  and kind in ('name', 'order', 'tasks', 'done_at', 'due_date', 'issues', 'waits_for', 'expected_at', 'expected_first_at', 'status')
 				  and seq > born.seq and ($3::timestamptz is null or at <= $3)
 				order by kind, seq desc
 			) newest
@@ -78,7 +88,8 @@ func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *tim
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Milestone, error) {
 		var record Milestone
-		if err := row.Scan(&record, &record.UpdatedAt, &record.UpdatedBy, &record.DueDateSetAt, &record.DueDateBy, &record.WaitsFor, &record.ExpectedSetAt, &record.ExpectedSetBy); err != nil {
+		if err := row.Scan(&record, &record.UpdatedAt, &record.UpdatedBy, &record.DueDateSetAt, &record.DueDateBy,
+			&record.WaitsFor, &record.ExpectedSetAt, &record.ExpectedSetBy, &record.StatusSetAt, &record.StatusSetBy); err != nil {
 			return Milestone{}, err
 		}
 		record.UpdatedAt = record.UpdatedAt.UTC()
@@ -89,6 +100,9 @@ func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *tim
 			record.ExpectedFirstAt, record.ExpectedSetAt, record.ExpectedSetBy = nil, nil, nil
 		} else if record.ExpectedSetAt != nil {
 			record.ExpectedSetAt = new(record.ExpectedSetAt.UTC())
+		}
+		if record.StatusSetAt != nil {
+			record.StatusSetAt = new(record.StatusSetAt.UTC())
 		}
 		return record, nil
 	})
@@ -130,6 +144,14 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 		waitsChanged := !slices.Equal(before.WaitsFor.Milestones, milestone.WaitsFor.Milestones) ||
 			!slices.Equal(before.WaitsFor.Issues, milestone.WaitsFor.Issues) ||
 			!slices.Equal(before.WaitsFor.Asks, milestone.WaitsFor.Asks)
+		type statusValue struct {
+			Status string  `json:"status"`
+			Note   *string `json:"note"`
+		}
+		var status *statusValue
+		if milestone.Status != nil {
+			status = &statusValue{Status: *milestone.Status, Note: milestone.StatusNote}
+		}
 		for _, field := range []struct {
 			name    string
 			value   any
@@ -142,6 +164,7 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 			{"waits_for", milestone.WaitsFor, waitsChanged},
 			{"expected_at", milestone.ExpectedAt, milestoneTimeChanged(before.ExpectedAt, milestone.ExpectedAt)},
 			{"expected_first_at", milestone.ExpectedFirstAt, milestoneTimeChanged(before.ExpectedFirstAt, milestone.ExpectedFirstAt)},
+			{"status", status, milestone.StatusChangeFrom(before) != nil},
 		} {
 			if !field.changed {
 				continue
@@ -167,4 +190,21 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 
 func milestoneTimeChanged(before, after *time.Time) bool {
 	return before != after && (before == nil || after == nil || !before.Equal(*after))
+}
+
+// StatusChangeFrom compares the explicit status and its reason.
+func (milestone Milestone) StatusChangeFrom(before *Milestone) *model.MilestoneStatusChange {
+	var previousStatus, previousNote *string
+	if before != nil {
+		previousStatus, previousNote = before.Status, before.StatusNote
+	}
+	noteChanged := milestoneTextChanged(previousNote, milestone.StatusNote)
+	if !noteChanged && !milestoneTextChanged(previousStatus, milestone.Status) {
+		return nil
+	}
+	return &model.MilestoneStatusChange{Before: previousStatus, After: milestone.Status, NoteChanged: noteChanged}
+}
+
+func milestoneTextChanged(before, after *string) bool {
+	return before != after && (before == nil || after == nil || *before != *after)
 }

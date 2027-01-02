@@ -22,13 +22,13 @@ export function pageOfNodes(items: ListedNode[]): NodePage {
 
 export function citedNodesHandler(
   answerOf: (ref: string) => Partial<ListedNode>,
-  refused: () => Promise<Response | undefined> = async () => undefined
+  refused: (refs: readonly string[]) => Promise<Response | undefined> = async () => undefined
 ): RequestHandler {
   return http.get("/api/v2/nodes", async ({ request }) => {
     const refs = new URL(request.url).searchParams.getAll("ref");
     if (refs.length === 0) return undefined;
     return (
-      (await refused()) ??
+      (await refused(refs)) ??
       Response.json(
         pageOfNodes(refs.map((ref) => listedNode({ address: ref, ref, ...answerOf(ref) })))
       )

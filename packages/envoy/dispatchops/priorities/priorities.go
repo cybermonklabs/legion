@@ -32,6 +32,7 @@ var priority = resource.Kind{
 		Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Scope:        routing.ScopeDeployment,
 		CrossProject: true,
+		KeptAnswer:   routing.KeptNoProject,
 		IDs:          &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	},
 	Missing: Missing,

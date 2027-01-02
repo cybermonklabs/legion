@@ -5,6 +5,7 @@ package slice
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,6 +134,34 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	rig.passed(last)
 	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, mails) {
 		t.Fatalf("after the recovery the session has copies of %v, want the lost ones made again and each of %v once", got, mails)
+	}
+}
+
+func TestAFirstMessageThatEndsWhileAStartReadsItOwesNoGap(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	ends := rig.mail(rig.foreign(), "ends while the start reads it")
+	list := rig.list(session)
+	owed := rig.mail(session, "owed")
+	mark := rig.owedMark(session, owed)
+	mark.LogID, mark.LogAt = look.Identity{Stream: "before", Loss: "before"}.String(), rig.storedAt(bus.Stream, owed).UnixNano()
+	rig.start("first")
+	rig.standsBehind(session, mark)
+	rig.putPlace(rig.placeAt(owed))
+	d := rig.takeover("second")
+	end := sync.OnceFunc(func() { rig.endLogBelow(list) })
+	d.Log = rig.intercepted("ends", func(target string, _ *nats.Msg) bool {
+		if target == "$JS.API.STREAM.MSG.GET."+bus.Stream {
+			end()
+		}
+		return false
+	})
+	start := testwait.Receive(t, "the slice to be taken", rig.takingWith(d))
+	var marks <-chan marked
+	rig.runner(start, func(_ *Config, d *Dependencies) { marks = tellMarks(d) }).begin()
+	told := testwait.Receive(t, "the mark", marks)
+	if gaps := gapsOf(t, rig, session); told.mark.LogSeq != list || len(gaps) != 0 {
+		t.Fatalf("message %d ended while the start read it, and a session that lost nothing is told of the gaps %+v before its mail from message %d, want none and %d, the first that stands", ends, gaps, told.mark.LogSeq, list)
 	}
 }
 

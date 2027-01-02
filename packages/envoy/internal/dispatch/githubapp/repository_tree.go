@@ -139,7 +139,8 @@ type gitTreeResponse struct {
 // for the notes of .dispatch/architecture, which keeps the regular blobs (mode
 // 100644 / 100755) named *.md, and specgraph.IsFile for the spec files of
 // .dispatch/spec, which keeps those named *.yaml; each skips symlinks
-// (120000), submodules, and nested directories. A listing GitHub answers
+// (120000), submodules, and nested directories. A nil keep lists no file, so
+// the listing answers the directory's tree id alone. A listing GitHub answers
 // truncated is ErrTreeTruncated — it cannot be trusted, so the sync fails
 // whole. dir is a plain repo-relative path, no leading slash.
 func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, keep func(name string, kind notes.Kind) bool) (Dir, error) {
@@ -175,7 +176,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 	}
 	listing := Dir{SHA: tree.SHA}
 	for _, entry := range tree.Tree {
-		if !keep(entry.Path, notes.GitKind(entry.Type, entry.Mode)) {
+		if keep == nil || !keep(entry.Path, notes.GitKind(entry.Type, entry.Mode)) {
 			continue
 		}
 		listing.Files = append(listing.Files, DirFile{

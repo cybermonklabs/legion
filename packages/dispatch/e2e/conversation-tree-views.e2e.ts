@@ -366,7 +366,7 @@ async function movedSinceFirst(page: Page, ids: readonly string[]): Promise<stri
 }
 
 // SLOW(>=2s): one issue with an answered question, four posts and four proposals, and eight page loads at four widths.
-test("each decision of a statement stands beside it in Spec, with its link at the statement's own end, and as a quiet line under it in Conversation that a press or f and Enter opens, and nothing moves after the first paint @webkit", async ({
+test("each decision of a statement, an answered ask it cites among them, stands beside it in Spec, with its link at the statement's own end, and as a quiet line under it in Conversation that a press or f and Enter opens, and nothing moves after the first paint @webkit", async ({
   page,
 }) => {
   await createProject({ key: "VWDB", name: "What decided each statement" });
@@ -404,7 +404,7 @@ test("each decision of a statement stands beside it in Spec, with its link at th
   const underAgent = await propose(
     key,
     `dispatch://${key}/comment/${agent.id}`,
-    "The log is read before the store."
+    `The log is read before the store, as ${asked} says.`
   );
   const answer = `ask/${id}/answer`;
   const statements = [underAnswer, informed, alsoInformed, underAgent];
@@ -421,7 +421,14 @@ test("each decision of a statement stands beside it in Spec, with its link at th
         .evaluateAll((drawn) => drawn.map((each) => each.getAttribute("data-view-source")));
     await expect
       .poll(sources, `the decisions beside each statement at ${width} px`)
-      .toEqual([answer, `comment/${week}`, answer, `comment/${failed}`, `comment/${agent.id}`]);
+      .toEqual([
+        answer,
+        `comment/${week}`,
+        answer,
+        `comment/${failed}`,
+        `comment/${agent.id}`,
+        answer,
+      ]);
     const full = spec.locator(`[data-view-source="${answer}"]`).nth(1);
     await expect(full).toContainText("Where does a write go first?");
     await expect(full.locator("[data-view-chosen]")).toHaveText("The log");

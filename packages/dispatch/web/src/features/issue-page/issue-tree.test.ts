@@ -3462,6 +3462,30 @@ test("an issue addresses a node as its tree does, from the issue alone", () => {
   expect(references.map(context.nodeIdOf)).toEqual(references.map(alone));
 });
 
+test.each([
+  ["artifact", `dispatch://${KEY}/artifact/plan-md`, ":::plan_task{#t1}"],
+  ["comment", `dispatch://${KEY}/comment/c1`, ":::plan_task{#t1}"],
+  ["message", `dispatch://${KEY}/message/m1`, ":::plan_task{#t1} example"],
+  ["block", `dispatch://${KEY}/artifact/plan-md#b-t1`, "Ship it."],
+] as const)(
+  "the excerpt of a target of kind %s loses an opener only when the target is a block",
+  (kind, ref, words) => {
+    const name = kind === "block" ? `:::plan_task{#t1}\n${words}\n:::` : words;
+    const issue = issueDetails([artifact("a-spec", SPEC, "spec.md", true)]);
+    const context = treeContext({ issue, targets: [{ gone: false, kind, name, ref }] });
+    expect(context.excerptOf(ref)).toBe(words);
+  }
+);
+
+test("the excerpt of a block ends within its first 480 characters, before an address it would split", () => {
+  const ref = `dispatch://${KEY}/artifact/plan-md#b-t1`;
+  const words = "x".repeat(450);
+  const name = `:::plan_task{#t1}\n${words} dispatch://${KEY}/spec and more\n:::`;
+  const issue = issueDetails([artifact("a-spec", SPEC, "spec.md", true)]);
+  const context = treeContext({ issue, targets: [{ gone: false, kind: "block", name, ref }] });
+  expect(context.excerptOf(ref)).toBe(words);
+});
+
 test("a result node holds the server's reading of its observed text where the read sends one", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const checks = artifact("artifact-verification", VERIFICATION, "verification.md");

@@ -33,9 +33,9 @@ type CloseRig struct {
 	Daemon  TourCaller
 }
 
-func NewCloseRig(t *testing.T, project string) CloseRig {
+func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, closeRigOptions(t, nil, nil))
+	return newCloseRig(t, project, closeRigOptions(t, nil, nil, routes...))
 }
 
 func NewCloseRigWithComparison(t *testing.T, project string, compare func(base, head string) (int, string)) CloseRig {
@@ -78,7 +78,7 @@ func NewCloseRigServingAs(t *testing.T, project string, branches map[string]stri
 	return newCloseRig(t, project, closeRigOptions(t, branches, identity))
 }
 
-func closeRigOptions(t *testing.T, branches map[string]string, identity RepositoryIdentity) TestServerOptions {
+func closeRigOptions(t *testing.T, branches map[string]string, identity RepositoryIdentity, routes ...apitest.GitHubRoute) TestServerOptions {
 	t.Helper()
 	defaults := map[string]string{apitest.CloseRepo: "main"}
 	for repo, branch := range branches {
@@ -89,7 +89,7 @@ func closeRigOptions(t *testing.T, branches map[string]string, identity Reposito
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
-	})
+	}, routes...)
 	return options
 }
 

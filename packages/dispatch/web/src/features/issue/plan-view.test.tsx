@@ -131,7 +131,7 @@ const REFUSED = { status: 500 };
 let issue: IssueDetails = ISSUE;
 let blocks: readonly ArtifactBlock[] = [];
 let readBlocks: () => Promise<Response>;
-let names: () => Promise<Response | undefined>;
+let names: (refs: readonly string[]) => Promise<Response | undefined>;
 let tree: () => Promise<readonly ConversationNode[] | Response>;
 let treeReads = 0;
 let spies: Mock<(...args: never[]) => unknown>[] = [];
@@ -164,7 +164,7 @@ beforeEach(() => {
           kind: "block",
         };
       },
-      () => names()
+      (refs) => names(refs)
     ),
     http.get("/api/v2/issues/:key/tree", async () => {
       treeReads += 1;
@@ -694,7 +694,7 @@ test("an address that names a step scrolls to its runs once the written plan is 
   const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
-    if (this.querySelector(":scope > div > button[aria-expanded]") !== null) {
+    if (this.matches('[data-testid="plan-runs"]')) {
       landed.push(this.closest("[hidden]") === null);
     }
   });
@@ -708,4 +708,33 @@ test("an address that names a step scrolls to its runs once the written plan is 
   } finally {
     into.mockRestore();
   }
+});
+
+const SHORT = `:::plan_task{#t1 serves="${requirement(VIEW_IDS.r1)}"}\n${STEP_WORDS.t1}`;
+
+test.each([
+  [
+    "cut inside a long opener",
+    `:::plan_task{#t1 serves="${`${SPEC_BLOCK} `.repeat(20)}"}\n${STEP_WORDS.t1}`,
+    false,
+    "t1",
+  ],
+  ["a short opener before its words", SHORT, false, STEP_WORDS.t1],
+  ["a short opener before its words, with its body's tree", SHORT, true, STEP_WORDS.t1],
+] as const)("a step named %s reads as its words or its id", async (_, name, tree, words) => {
+  blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+  const text_tree = tree ? displayTree(STEP_WORDS.t1) : undefined;
+  names = async (refs) =>
+    Response.json(
+      pageOfNodes(
+        refs.map((ref) =>
+          listedNode({ address: ref, block: { text: name, text_tree }, kind: "block", ref })
+        )
+      )
+    );
+  await planWords(openPlan());
+  await waitFor(() => expect(stepsUnder(VIEW_ROWS.r1)).toEqual(["t1"]));
+  const step = part()?.querySelector('[data-view-step="t1"]');
+  await waitFor(() => expect(step?.textContent).toBe(words));
+  expect(step?.innerHTML).not.toContain(":::");
 });

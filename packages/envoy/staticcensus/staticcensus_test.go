@@ -372,9 +372,10 @@ accounts { CLIENTS { mappings: {}, imports: [
 }
 
 // The release's own rows judge a hub's static users as natsgrant grants them. A listener's user
-// without the families' denies is refused by name on the mailbox row, and passes it with them. A
-// row a listener writes names its user, and refuses the same grant under a name it does not hold.
-// The breaks it catches are a ReleasedFamilies without natsgrant's rows or without their writers.
+// without the families' denies is refused by name on the mailbox row and on each row within it that
+// its own denies leave open, and passes them with the families' denies. A row a listener writes
+// names its user, and refuses the same grant under a name it does not hold. The breaks it catches
+// are a ReleasedFamilies without natsgrant's rows or without their writers, and a refusal too many.
 func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 	t.Parallel()
 	const (

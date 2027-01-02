@@ -21,10 +21,10 @@ const BACKTICK_RUN = /`+/gu;
 
 const LONGEST_WHOLE_REFERENCE = 1024;
 
-const BLOCK_EXCERPT_CHARACTERS = 480;
+const BLOCK_HEAD_CHARACTERS = 480;
 
-export function blockExcerpt(text: string): string {
-  return headRefs(text, BLOCK_EXCERPT_CHARACTERS, "");
+export function blockHead(text: string): string {
+  return headRefs(text, BLOCK_HEAD_CHARACTERS, "");
 }
 
 export function headRefs(

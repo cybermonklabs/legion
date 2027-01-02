@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A question's folds of earlier wordings and earlier answers open with the same button as the
+  other folds in Dispatch, with its arrow, in place of the browser's own fold.
+time: 2027-01-02T04:43:19Z
+custom:
+  Issue: INFRA-8370

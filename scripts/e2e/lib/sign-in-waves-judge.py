@@ -13,7 +13,10 @@ ALONE_MS = 500
 SLOW_STRETCH_MS = 500
 PROBE_EVERY_MS = 10
 FULL = {"sessions": 21700, "rounds": 5}
-PROCESSES = 2
+BUSY_SHARE = 0.9
+IDLE_SHARE = 0.25
+SHORTEST_SECOND_MS = 500
+SHORTEST_COMMIT_US = 600
 
 
 def ratios(waves, legacy, calm=False):
@@ -29,16 +32,48 @@ def median(values):
     return statistics.median(values) if values else None
 
 
-def unlike(side, event, rows):
+def unlike(side, event, configuration):
     """What the side had otherwise than every side has to have it: the cut of connections on, and rows in each table of ended pods and accounts."""
-    found = []
-    if event["connection_cut"] != ["on"] * PROCESSES:
+    found, rows = [], configuration["ended_rows"]
+    if event["connection_cut"] != ["on"] * configuration.get("processes", 2):
         found.append(f"the cut of connections is {event['connection_cut']} in its processes")
     for table in ["nats_ended"] + ["service_ends"] * (side == "candidate"):
         if table not in event["ended_rows"]:
             found.append(f"it has no table {table}")
     found += [f"{table} held {count} ended pods and accounts, not {rows}" for table, count in sorted(event["ended_rows"].items()) if count != rows]
     return found
+
+
+def unmeasured(where, side, event, configuration):
+    failures = []
+    if event["hub_lost"] or event["listen_drops"]:
+        failures.append(f"{where}: not measured, since a process lost the hub or the kernel dropped a connection")
+    if "ended_rows" in configuration:
+        failures += [f"{where}: not measured, since {found}" for found in unlike(side, event, configuration)]
+    return failures
+
+
+def judge_again(configuration, waves):
+    """The waves in which each session waits as the client does: all of them have to be in after five minutes."""
+    failures, table = [], []
+    for side in configuration.get("again", []):
+        each = waves["again", 0, side]
+        if len(each) != configuration["rounds"]:
+            failures.append(f"{side}, again: {len(each)} of {configuration['rounds']} waves")
+        for turn, event in sorted(each.items()):
+            where = f"{side}, again, turn {turn}"
+            failures += unmeasured(where, side, event, configuration)
+            if event["cut"]:
+                failures.append(f"{where}: {event['cut']} connections cut after they were in")
+            if event["renewed"] != event["in"]:
+                failures.append(f"{where}: not measured, since {event['in']} sessions were in and {event['renewed']} stored that their path is in use")
+            if event["in_after_five_minutes"] != event["sessions"]:
+                failures.append(f"{where}: {event['in_after_five_minutes']} of {event['sessions']} sessions were in after five minutes, and {event['in']} at the end")
+        table.append({
+            "wave": "again", "hang_ms": 0, "side": side, "waves": len(each), "refused": median([e["refused"] for e in each.values()]),
+            "last_ms": median([e["last_ms"] for e in each.values() if e["in"]]),
+        })
+    return failures, table
 
 
 def judge_stops(configuration, events):
@@ -57,10 +92,7 @@ def judge_stops(configuration, events):
                 if len(each) != configuration["rounds"]:
                     failures.append(f"{where}: {len(each)} of {configuration['rounds']} waves")
                 for turn, event in sorted(each.items()):
-                    if event["hub_lost"] or event["listen_drops"]:
-                        failures.append(f"{where}, turn {turn}: not measured, since a process lost the hub or the kernel dropped a connection")
-                    if "ended_rows" in configuration:
-                        failures += [f"{where}, turn {turn}: not measured, since {found}" for found in unlike(side, event, configuration["ended_rows"])]
+                    failures += unmeasured(f"{where}, turn {turn}", side, event, configuration)
                     if hang and (event["last_ms"] <= event["stopped_at_ms"] or event["longest_commit_ms"] < hang - PROBE_EVERY_MS):
                         failures.append(f"{where}, turn {turn}: not measured, since the last session was in after {event['last_ms']} ms, the commits stopped at {event['stopped_at_ms']} ms, and the longest took {event['longest_commit_ms']} ms")
                     if side == "candidate" and (event["cut"] or event["without_a_path"]):
@@ -87,7 +119,8 @@ def judge_stops(configuration, events):
                 failures.append(f"{where}: not decided, since the waves without a slow stretch of the disk give {candidate['calm_ratio']:.2f}")
             if candidate["refused"] > main["refused"]:
                 failures.append(f"{where}: the median wave refuses {candidate['refused']:g}, over {main['refused']:g}")
-    return failures, table
+    again, rows = judge_again(configuration, waves)
+    return failures + again, table + rows
 
 
 def judge_alone(configuration, events):
@@ -102,6 +135,55 @@ def judge_alone(configuration, events):
     return failures, table
 
 
+def use(configuration, events):
+    """How long each process, and the whole pod, was full or nearly idle while sessions were still out, over all waves of a kind, and how many were refused in that time. It is told and not judged."""
+    rows = {}
+    for event in events:
+        began = 0
+        for second in event.get("seconds", []):
+            length, began = second["at_ms"] - began, second["at_ms"]
+            each = {str(process): (used, configuration.get("processors")) for process, used in enumerate(second["cpu_ms"])}
+            each["pod"] = (second["pod_cpu_ms"], configuration["pod_processors"])
+            for process, (used, limit) in each.items():
+                if used is None or not limit or not length:
+                    continue
+                key = {"wave": event["wave"], "hang_ms": event["hang_ms"], "side": event["side"], "process": process}
+                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
+                row["seconds"] += length / 1000
+                share = used / (length * limit)
+                if length >= SHORTEST_SECOND_MS:
+                    row["highest"] = max(row.get("highest", 0), share)
+                name = "full" if share >= BUSY_SHARE else "idle" if share < IDLE_SHARE else None
+                if name:
+                    row[f"{name}_s"] += length / 1000
+                    row[f"refused_{name}"] += second["refused"]
+    return list(rows.values())
+
+
+def commits(configuration, events):
+    """Why the run says nothing about production for the time that its commits took, and a line about that time."""
+    rows = [event for event in events if event["kind"] == "commit"]
+    took = [event["one_commit_us"] for event in rows] + [event["before_us"] for event in rows[1:] if "before_us" in event]
+    production, reasons = configuration.get("commit_us"), []
+    target = max(SHORTEST_COMMIT_US, production or 0)
+    if not production:
+        reasons.append("nobody named how long a commit of production takes (--commit-us)")
+    else:
+        measured, rounds = {event["when"]: event for event in rows}, [f"round {turn}" for turn in range(configuration["rounds"])]
+        missing = [when for when in rounds + ["end"] if when not in measured]
+        reasons += [f"no commit was measured for {', '.join(missing)}"] if missing else []
+        for name, needed in (("floor_us", rounds), ("beside_us", rounds + ["end"])):
+            without = [when for when in needed if when in measured and name not in measured[when]]
+            reasons += [f"the record has no {name} for {', '.join(without)}"] if without else []
+    if took and min(took) < target:
+        reasons.append(f"a commit took {min(took)} us, under {target}")
+    floors, rests = ([event[name] for event in rows if name in event] for name in ("floor_us", "beside_us"))
+    if floors and rests and (held := round(min(floors) + min(rests), 3)) < target:
+        reasons.append(f"the shortest time of a write lets a commit take {held:g} us, under {target}")
+    took = took or [event["one_commit_us"] for event in events if event["kind"] == "database"]
+    return reasons, f"one commit took {min(took)} to {max(took)} us, and {target} are wanted" if took else None
+
+
 def judge(events):
     found = [event for event in events if event["kind"] == "configuration"]
     if len(found) != 1:
@@ -111,17 +193,35 @@ def judge(events):
     if configuration["plan"] not in limits:
         return {"passed": False, "qualifies": False, "failures": [f"no limits are known for the plan {configuration['plan']}"], "table": []}
     failures, table = limits[configuration["plan"]](configuration, events)
+    failures += [
+        f"{event['side']}, {event['wave']}, {event['hang_ms']} ms, turn {event['turn']}: not measured, since the driver ended before its record was whole, with {event['in']} of {event['sessions']} sessions in"
+        for event in events if event["kind"] == "broken_wave"
+    ]
     full = configuration["plan"] == "stops" and all(configuration[name] >= count for name, count in FULL.items())
-    return {"passed": not failures, "qualifies": full and not failures, "failures": failures, "table": table, "configuration": configuration}
+    unlike_production, disk = commits(configuration, events)
+    return {
+        "passed": not failures, "qualifies": full and not failures and not unlike_production, "failures": failures, "unlike_production": unlike_production, "commits": disk,
+        "table": table, "use": use(configuration, events), "configuration": configuration,
+    }
+
+
+def show_table(columns, rows):
+    print("|" + "|".join(columns) + "|\n" + "|---" * len(columns) + "|")
+    for row in rows:
+        print("|" + "|".join(f"{row[c]:.2f}" if isinstance(row.get(c), float) else str(row.get(c, "")) for c in columns) + "|")
 
 
 def show(summary):
-    columns = ("wave", "hang_ms", "side", "refused", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows")
-    print("|" + "|".join(columns) + "|\n" + "|---" * len(columns) + "|")
-    for row in summary["table"]:
-        print("|" + "|".join(f"{row[c]:.2f}" if isinstance(row.get(c), float) else str(row.get(c, "")) for c in columns) + "|")
+    show_table(("wave", "hang_ms", "side", "refused", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
+    if summary.get("use"):
+        print()
+        show_table(("wave", "hang_ms", "side", "process", "seconds", "highest", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
+    if summary.get("commits"):
+        print("\n" + summary["commits"])
     for failure in summary["failures"]:
         print("FAILED " + failure)
+    for reason in summary.get("unlike_production", []):
+        print("NOT LIKE PRODUCTION " + reason)
     print(f"passed={summary['passed']} qualifies={summary['qualifies']}")
 
 

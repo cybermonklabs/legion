@@ -19,7 +19,7 @@ import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes"
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
-import { blockExcerpt } from "../refs/head-refs";
+import { blockHead } from "../refs/head-refs";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -53,7 +53,7 @@ function BlockLink({
   const headline = useReferenceHeadline(
     route,
     pinned ? target?.pin?.text_tree : present?.text_tree,
-    pinned ? target?.pin?.text : present && blockExcerpt(present.name)
+    pinned ? target?.pin?.text : present && blockHead(present.name)
   );
   const { text } = useReferenceLabel(
     route,
@@ -119,7 +119,7 @@ function RunDisclosure({
     addressPosition: RunAddress | undefined;
     readerMoved: boolean;
   } | null>(null);
-  const { expanded, openedBy, press } = useRunsFold(addressPosition, addressReplaced);
+  const { expanded, openedBy, press } = useRunsFold(addressPosition?.arrival, addressReplaced);
   useEffect(() => {
     if (expanded) onOpen();
   }, [expanded, onOpen]);

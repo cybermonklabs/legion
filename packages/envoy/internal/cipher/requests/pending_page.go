@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -26,6 +28,11 @@ type PendingPage struct {
 // requests that name another person stay hidden on a list until somebody dismisses them, so a page of
 // one record can have hundreds of them to pass.
 const readOnRecords = 200
+
+// storedPagePlan has PostgreSQL keep one plan of the page's query. Left to choose, it plans the query
+// anew for each page of a long list, since the stored plan looks dearer to it there, and that takes
+// several times as long as the read.
+const storedPagePlan = `select set_config('plan_cache_mode', 'force_generic_plan', true)`
 
 var (
 	newestPendingPageQuery = pendingPageQuery("<", "infinity", "desc")
@@ -75,14 +82,17 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 	own, cancel := m.ownRowsClock(projectaccess.AsOfNow(ctx))
 	defer cancel()
 	for size := page.Limit; ; size = max(page.Limit, readOnRecords) {
-		rows, err := m.Store.Pool.Query(ctx, query, approvers, states.Pending, states.Expired, size, madeAt, id)
-		if err != nil {
-			return nil, nil, err
-		}
 		var last PendingCursor
+		var read []PendingSummary
+		var seen []pendingSeen
 		found := 0
-		read, seen, err := m.readPending(rows, login, false, &last.RequestedAt, &last.RecordID, &found)
-		if err != nil {
+		var batch pgx.Batch
+		batch.Queue(storedPagePlan)
+		batch.Queue(query, approvers, states.Pending, states.Expired, size, madeAt, id).Query(func(rows pgx.Rows) (err error) {
+			read, seen, err = m.readPending(rows, login, false, &last.RequestedAt, &last.RecordID, &found)
+			return err
+		})
+		if err := m.Store.Pool.SendBatch(ctx, &batch).Close(); err != nil {
 			return nil, nil, err
 		}
 		visible, err := m.visiblePending(own, approver, read, seen)

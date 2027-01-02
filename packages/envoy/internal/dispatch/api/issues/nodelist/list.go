@@ -41,7 +41,7 @@ func (h handlers) list(ctx context.Context, in *ops.ListInput) (*ops.ListAnswer,
 	if err != nil {
 		return nil, err
 	}
-	page, err := ops.Paging.Open(in.Address(), in.Limit)
+	page, err := ops.Paging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}
