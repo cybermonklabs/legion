@@ -2396,7 +2396,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	handler := testserver.NewSubscribersHandler(t, database, envoytest.New(t).URL)
+	handler := testserver.NewSubscribersHandler(t, database, envoytest.New(t))
 
 	response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+artifactID+"/subscribers/planner", nil, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_LINKED"`) {

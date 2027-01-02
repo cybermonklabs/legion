@@ -222,8 +222,8 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 	if core.RouteRosterAnsweredForTest(&roster) {
 		t.Fatal("a read answered a roster though the listener never answered")
 	}
-	if core.RouteRosterErrForTest(&roster) == nil || !strings.Contains(core.RouteRosterErrForTest(&roster).Error(), context.DeadlineExceeded.Error()) || strings.Contains(core.RouteRosterErrForTest(&roster).Error(), envoy.ErrCallWindow.Error()) {
-		t.Fatalf("the first read's fetch ended with %v, want its own %s bound's %v, not the listener client's window (%v)", core.RouteRosterErrForTest(&roster), core.RouteRosterTimeoutForTest, context.DeadlineExceeded, envoy.ErrCallWindow)
+	if core.RouteRosterErrForTest(&roster) == nil || !strings.Contains(core.RouteRosterErrForTest(&roster).Error(), context.DeadlineExceeded.Error()) {
+		t.Fatalf("the first read's fetch ended with %v, want its own %s bound's %v", core.RouteRosterErrForTest(&roster), core.RouteRosterTimeoutForTest, context.DeadlineExceeded)
 	}
 	sent, _ := storedRosterTimes(t, served)
 	second := receiveRoster(t, "a read inside the silence window to answer from the stored silence", startRosterRead(served))

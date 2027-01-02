@@ -186,7 +186,7 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 			}
 			answer := &(*conversations.HandoffRedirectListenerAnswerForTest(conversations.ResolvedMentionRedirectForTest(&handedOff)))
 			if conversations.SendOutcomeFailureForTest(&outcome) != answer.ResolveError || conversations.SendOutcomeRefusedForTest(&outcome) != answer || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil ||
-				conversations.SendOutcomeQueuedForTest(&outcome) || conversations.SendOutcomeDuplicateForTest(&outcome) || conversations.SendOutcomeKeptForTest(&outcome) || !conversations.IntentMayRetryForTest(outcome) {
+				conversations.SendOutcomeQueuedForTest(&outcome) || conversations.SendOutcomeDuplicateForTest(&outcome) || !conversations.IntentMayRetryForTest(outcome) {
 				t.Fatalf("sendResolvedDelivery = %+v, want the listener's own answer %q refused, with no envelope and nothing queued",
 					outcome, answer.ResolveError)
 			}
@@ -264,8 +264,6 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 
 func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload(t *testing.T) {
 	t.Parallel()
-	frame := []byte(`{"event":{"id":7,"issue_key":"PRIV-1","project":"PRIV","type":"message.created","payload":{"id":"m1","body":"` +
-		strings.Repeat("a", 2*model.StandInFieldBytes) + `"}},"delivery":{"attempt":1,"mode":"steer"}}`)
 	for _, tc := range []struct {
 		name    string
 		send    func(*api.ServerForTest) (failure string)

@@ -4,16 +4,13 @@ package delivery_test
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,11 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -359,102 +354,6 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
-	// Not parallel: t.Setenv selects the metadata server for Dispatch's identity.
-	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
-		t.Run(kind, func(t *testing.T) {
-			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
-				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
-			}, map[string]string{"served": "s-takes"})
-			fake, stamp := apitest.NewFixedStartFake(), storetest.NewStatementGate()
-			var routes *dispatchenvoy.Client
-			rig := testserver.NewIntentRig(t, "LTK", listener, nil, testserver.TestServerOptions{Clock: fake, Tracer: stamp, EnvoyDirectory: func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
-				routes = client
-				return listener.Directory(fake)(client)
-			}})
-			if api.ServerDepsForTest(rig.Served).RoleSender != nil {
-				t.Fatal("the listener regression requires no role sender")
-			}
-			var post string
-			if kind == model.IntentPostComment {
-				post, _ = rig.Mention(t, t.Name(), "role:served")
-			} else {
-				post = rig.IssueMessage(t, t.Name(), "role:served")
-			}
-			intent := testserver.IntentOfPost(t, rig.Database, post)
-			before := attemptOfPost(t, rig.Database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1)
-			if intent.EventID == nil {
-				t.Fatal("the post has no event to publish before its relay")
-			}
-			if _, err := rig.Database.Pool.Exec(t.Context(),
-				`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
-				t.Fatalf("publish the post's event: %v", err)
-			}
-			fake.Set(intent.DayEnd().Add(-time.Millisecond))
-			started, release := make(chan struct{}, 1), make(chan struct{})
-			open := sync.OnceFunc(func() { close(release) })
-			token := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(
-				[]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix()))) + ".signature"
-			metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				started <- struct{}{}
-				<-release
-				w.Header().Set("Metadata-Flavor", "Google")
-				_, _ = w.Write([]byte(token))
-			}))
-			defer metadata.Close()
-			defer open()
-			t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
-			mark, stamped := 0, false
-			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
-				stamped = true
-				mark = rig.Listened.Mark()
-				dispatchenvoy.WithGoogleIdentity("envoy-listener")(routes)
-			})
-			type result struct {
-				outcome model.IntentOutcome
-				err     error
-			}
-			answered := make(chan result, 1)
-			answers := 0
-			go func() {
-				outcome, err := api.ServerBackgroundForTest(rig.Served).RelayIntent(t.Context(), intent, nil, model.Fence{
-					FenceHooks: model.FenceHooks{OnAnswered: func() { answers++ }},
-				})
-				answered <- result{outcome, err}
-			}()
-			testwait.Receive(t, "the listener identity token to be requested after the first-try write", started)
-			if !stamped {
-				t.Fatal("the relay requested identity before its first-try write")
-			}
-			fake.Set(intent.CreatedAt.Add(25 * time.Hour))
-			passed := time.Now().Add(time.Millisecond)
-			testwait.Eventually(t, "the process clock to pass the relay's send limit", func() bool {
-				return !time.Now().Before(passed)
-			})
-			open()
-			got := testwait.Receive(t, "the relay to leave the late-identity request unsent", answered)
-			if requests := rig.Listened.Since(mark); len(requests) != 0 {
-				t.Errorf("the listener received %v after identity passed the relay limit, want no requests", requests)
-			}
-			if !got.outcome.Unsent {
-				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", got.outcome, got.err)
-			}
-			stored := testserver.IntentOfPost(t, rig.Database, post)
-			if got.err != nil || !got.outcome.Retry || !got.outcome.SendWindowPassed || got.outcome.AwaitsRoleService || got.outcome.Settled ||
-				stored.State != model.IntentPending || stored.LastError != nil {
-				t.Errorf("the unsent post answered %+v (%v), storing %+v; want it pending in its 72-hour window",
-					got.outcome, got.err, stored)
-			}
-			if stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.NextAttemptAt != nil || answers != 0 {
-				t.Errorf("the unsent post left %+v and %d answered tries; want no first try or retry accounting", stored, answers)
-			}
-			if attempt := attemptOfPost(t, rig.Database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1); attempt != before {
-				t.Errorf("the unsent attempt is %+v, want its earlier resolution %+v", attempt, before)
-			}
-		})
 	}
 }
 

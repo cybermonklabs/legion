@@ -415,7 +415,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	)
 	fakes := CallerFakes{
 		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         listener.Envoy,
+		Envoy:         listener,
 		AgentSecrets:  secrets.Server.URL,
 		Broker:        brokerTokens.Server.URL,
 		ServiceIssuer: service.URL(),
