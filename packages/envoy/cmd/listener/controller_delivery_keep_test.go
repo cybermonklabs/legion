@@ -19,9 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
@@ -171,12 +171,12 @@ func TestARoutineCopyParkedForAnOrdinaryHolderNamesItsSourceUnderEitherMessageID
 func TestKeptRoleDeliberateCopyPassesAnUnconfirmedRoutineForward(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(ctx, nil))
 	_, uri := testnats.Start(t)
 	reader := bustest.Client(t, uri, answeredClient(t)...)
 	provisionOriginSizeNoticeStream(t, uri)
-	serveKeptControllerDelivery(t, reader, gate)
+	serveControllerAuthority(t, reader, gate)
 
 	const role, holder = "kept-reviewer", "ses_kept_unconfirmed_holder"
 	lane := keptLane{role: role}
@@ -302,7 +302,7 @@ func TestKeptRoleDeliberateCopyPassesAnUnconfirmedRoutineForward(t *testing.T) {
 
 func TestKeptRoleDeliberateCopyPassesARefusedWrite(t *testing.T) {
 	t.Parallel()
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(t.Context(), nil))
 	for _, operation := range []string{"parking", "expiry_notice"} {
 		for _, fault := range []string{"healthy", "refused"} {
@@ -360,7 +360,7 @@ func TestKeptRoleDeliberateCopyPassesARefusedWrite(t *testing.T) {
 				}
 				_, err = js.CreateStream(ctx, config)
 				require.NoError(t, err)
-				serveKeptControllerDelivery(t, reader, gate)
+				serveControllerAuthority(t, reader, gate)
 
 				now := time.Now().Truncate(time.Millisecond)
 				var attempted []error
@@ -658,7 +658,7 @@ func walkKeptRoleWithLostCursorAck(t *testing.T, cfg listenerDeliveryHandlerConf
 
 func TestKeptRoleDeadLetterAdmitsOnlyAnOrdinarySender(t *testing.T) {
 	t.Parallel()
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(t.Context(), nil))
 	for _, row := range []struct {
 		name, sender, project string
@@ -678,7 +678,7 @@ func TestKeptRoleDeadLetterAdmitsOnlyAnOrdinarySender(t *testing.T) {
 			provisionOriginSizeNoticeStream(t, uri)
 			reader := bustest.Client(t, uri, answeredClient(t)...)
 			writer := bustest.Client(t, uri, answeredClient(t)...)
-			authority := serveKeptControllerDelivery(t, reader, gate)
+			authority := serveControllerAuthority(t, reader, gate)
 			stopAuthority := func() {
 				t.Helper()
 				require.NoError(t, authority.Unsubscribe())
@@ -771,7 +771,7 @@ func TestKeptRoleDeadLetterAdmitsOnlyAnOrdinarySender(t *testing.T) {
 			msg := bus.SessionMessage{Subject: subject, Header: header, Data: letters[0].Data, StreamSeq: letters[0].Sequence}
 			require.Equal(t, framePass, intake.controllerDeliveryFrame(ctx, row.sender, "", msg).action)
 			if row.gateOff {
-				authority = serveKeptControllerDelivery(t, reader, gate)
+				authority = serveControllerAuthority(t, reader, gate)
 			}
 			requireKeptClaim(t, harness, row.sender, controller)
 			moved, err := reader.ControllerDeliveryState(ctx, row.sender)
@@ -798,7 +798,7 @@ func TestKeptRoleDeadLetterAdmitsOnlyAnOrdinarySender(t *testing.T) {
 
 func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) {
 	t.Parallel()
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(t.Context(), nil))
 	for _, fault := range []string{"healthy", "no_responder", "no_reply", "permit_unreadable"} {
 		t.Run(fault, func(t *testing.T) {
@@ -815,7 +815,7 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 				writerURL = replies.URL()
 			}
 			writer := bustest.Client(t, writerURL, answeredClient(t)...)
-			authority := serveKeptControllerDelivery(t, reader, gate)
+			authority := serveControllerAuthority(t, reader, gate)
 			harness := newListenerDeliveryHarnessOver(t, writer, reader.Conn, nil,
 				[]store.OpenOption{store.WithControllerDeliveryClaims(reader)})
 			cfg := harness.config
@@ -1000,7 +1000,7 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 					require.NoError(t, reader.Conn.FlushWithContext(ctx))
 				}
 				proveOutage()
-				serveKeptControllerDelivery(t, reader, gate)
+				serveControllerAuthority(t, reader, gate)
 				restored, err := writer.ControllerDeliveryState(ctx, sender)
 				require.NoError(t, err)
 				require.Equal(t, state, restored)
@@ -1196,7 +1196,7 @@ func requireKeptClaim(t *testing.T, harness listenerDeliveryHarness, holder, rol
 
 func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 	t.Parallel()
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(t.Context(), nil))
 	for _, row := range []struct {
 		name                              string
@@ -1223,7 +1223,7 @@ func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 				Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
 			})
 			require.NoError(t, err)
-			serveKeptControllerDelivery(t, reader, gate)
+			serveControllerAuthority(t, reader, gate)
 
 			const role = "kept-reviewer"
 			holder := "ses_kept_commit_" + row.name
@@ -1383,11 +1383,11 @@ func TestAStaleHandoverPendingNoticeIsDeclinedAfterAControllerClaim(t *testing.T
 	ctx := t.Context()
 	const previous, recipient = "ses_before_pending_notice", "ses_pending_notice_recipient"
 	role := contracts.ControllerRoleToken("acme")
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(ctx, nil))
 	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
 		relays.cfg.controllerDeliveryGate = true
-		serveKeptControllerDelivery(t, relays.cfg.client, gate)
+		serveControllerAuthority(t, relays.cfg.client, gate)
 	})
 	state, err := gate.State(ctx, recipient)
 	require.NoError(t, err)
@@ -1495,4 +1495,24 @@ func keptDeliveryTestReply[T any](data []byte, handle func(T) (any, error)) bus.
 		return bus.ControllerDeliveryAnswer{Error: err.Error()}
 	}
 	return bus.ControllerDeliveryAnswer{Value: value}
+}
+
+func serveControllerAuthority(t *testing.T, client *bus.Client, authority *controllerdeliverytest.Authority, reservations ...func(bus.ControllerDeliveryReserveRequest)) *nats.Subscription {
+	t.Helper()
+	ctx := testwait.Context(t)
+	sub, err := client.ServeControllerDelivery(ctx, func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
+		if operation == bus.ControllerDeliveryReserveOperation {
+			var req bus.ControllerDeliveryReserveRequest
+			if err := json.Unmarshal(data, &req); err == nil {
+				for _, observe := range reservations {
+					observe(req)
+				}
+			}
+		}
+		return authority.Answer(ctx, operation, data)
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, client.Conn.FlushWithContext(ctx))
+	return sub
 }

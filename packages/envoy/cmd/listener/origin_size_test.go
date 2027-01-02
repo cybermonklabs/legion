@@ -24,10 +24,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -130,12 +129,12 @@ func newAdmittedSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	return rig
 }
 
-func enableOriginSizeNoticeAdmission(t *testing.T, cfg *listenerDeliveryHandlerConfig, authority *bus.Client) *dispatchstore.ControllerDeliveryGate {
+func enableOriginSizeNoticeAdmission(t *testing.T, cfg *listenerDeliveryHandlerConfig, authority *bus.Client) *controllerdeliverytest.Authority {
 	t.Helper()
 	ctx := testwait.Context(t)
-	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	gate := controllerdeliverytest.New()
 	require.NoError(t, gate.Initialize(ctx, nil))
-	serveKeptControllerDelivery(t, authority, gate)
+	serveControllerAuthority(t, authority, gate)
 	cfg.controllerDeliveryGate = true
 	return gate
 }

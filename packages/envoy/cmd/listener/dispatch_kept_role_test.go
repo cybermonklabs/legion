@@ -17,12 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -246,13 +246,12 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 		holder = "ses_kept_from_the_outbox"
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	gate := controllerdeliverytest.New()
 	if err := gate.Initialize(ctx, nil); err != nil {
 		t.Fatalf("initialize the role delivery gate: %v", err)
 	}
 	var forwards atomic.Int32
-	serveKeptControllerDelivery(t, harness.client, gate, func(req bus.ControllerDeliveryReserveRequest) {
+	serveControllerAuthority(t, harness.client, gate, func(req bus.ControllerDeliveryReserveRequest) {
 		if req.SessionID == holder {
 			forwards.Add(1)
 		}
@@ -313,18 +312,14 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 func TestAKeptRoleSendsOnlyItsAddressedAnswerToAController(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
-	const role, holder, issue = "kept-reviewer", "ses_kept_controller", "TT-1"
+	const role, holder = "kept-reviewer", "ses_kept_controller"
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
-	routine := outboxRoleEvent(t, database, broker, issue, role)
-	answer := outboxEvent(t, database, broker, model.Event{
-		IssueKey: new(issue), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.AskAnsweredEventPayload{NamedTargets: []string{"role:" + role}},
-	})
-	runOutbox(t, harness, database, broker)
-	routineKey := fmt.Sprintf("dispatch-%d", routine.ID)
-	answerKey := fmt.Sprintf("dispatch-%d", answer.ID)
+	kept := dispatchKeptCopiesOf(t, 2)
+	routine, answer := kept.Copies[0], kept.Copies[1]
+	keepAsTheOutbox(t, harness.client, role, routine)
+	keepAsTheOutbox(t, harness.client, role, answer)
+	routineKey := routine.EventID
+	answerKey := answer.EventID
 	waitForKeptRoleMessage(t, harness.client, role, answerKey)
 	ctx := testwait.Context(t)
 	first, err := harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
@@ -346,7 +341,7 @@ func TestAKeptRoleSendsOnlyItsAddressedAnswerToAController(t *testing.T) {
 		cursor, err := harness.client.ReadKeptRoleCursor(ctx, role)
 		return cursor.Cursor.Kept, err == nil && cursor.Cursor.Kept >= last.Sequence
 	})
-	if got, want := lane.keys(), []string{roleForwardDedupePrefix + answerKey}; !slices.Equal(got, want) {
+	if got, want := lane.keys(), []string{roleForwardDedupePrefix + answer.DedupeKey}; !slices.Equal(got, want) {
 		t.Fatalf("kept copies forwarded to the controller = %v, want only the addressed answer %v", got, want)
 	}
 }
@@ -356,17 +351,16 @@ func TestAKeptRoleRechecksControllerStatusBetweenForwards(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	enableRoleFixtureAtomicPublishing(t, harness.client)
 	harness.config.controllerDeliveryGate = true
-	const role, holder, issue = "kept-reviewer", "ses_becomes_controller", "TT-1"
+	const role, holder = "kept-reviewer", "ses_becomes_controller"
 	controller := contracts.ControllerRoleToken("tt")
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
 	ctx := testwait.Context(t)
-	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
-	if err := gate.Initialize(ctx, nil); err != nil {
-		t.Fatalf("initialize the role delivery gate: %v", err)
+	authority := controllerdeliverytest.New()
+	if err := authority.Initialize(ctx, nil); err != nil {
+		t.Fatalf("initialize the role delivery authority: %v", err)
 	}
 	var reservations atomic.Int32
-	serveKeptControllerDelivery(t, harness.client, gate, func(req bus.ControllerDeliveryReserveRequest) {
+	serveControllerAuthority(t, harness.client, authority, func(req bus.ControllerDeliveryReserveRequest) {
 		if req.SessionID != holder || reservations.Add(1) != 1 {
 			return
 		}
@@ -374,11 +368,11 @@ func TestAKeptRoleRechecksControllerStatusBetweenForwards(t *testing.T) {
 			t.Errorf("make %s a controller during its first forward: %v", holder, err)
 		}
 	})
-	broker := events.NewBroker()
-	first := outboxRoleEvent(t, database, broker, issue, role)
-	second := outboxIssueEvent(t, database, broker, issue, "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e35", "another routine copy")
-	runOutbox(t, harness, database, broker)
-	waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", second.ID))
+	kept := dispatchKeptCopiesOf(t, 2)
+	first, second := kept.Copies[0], kept.Copies[1]
+	keepAsTheOutbox(t, harness.client, role, first)
+	keepAsTheOutbox(t, harness.client, role, second)
+	waitForKeptRoleMessage(t, harness.client, role, second.EventID)
 	last, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatal(err)
@@ -401,7 +395,7 @@ func TestAKeptRoleRechecksControllerStatusBetweenForwards(t *testing.T) {
 		}
 		got = append(got, item.DedupeKey)
 	}
-	if want := []string{fmt.Sprintf("%sdispatch-%d", roleForwardDedupePrefix, first.ID)}; !slices.Equal(got, want) {
+	if want := []string{roleForwardDedupePrefix + first.DedupeKey}; !slices.Equal(got, want) {
 		t.Fatalf("kept copies forwarded before and after the controller claim = %v, want %v", got, want)
 	}
 	if got := reservations.Load(); got != 1 {
@@ -690,10 +684,8 @@ func TestAnExpiredDeferredRoutineNoticeNamesItsOriginalKeptCopy(t *testing.T) {
 
 const custodyFeedRole, custodyFeedPrevious, custodyFeedSuccessor = "legion-tt-controller", "ses_custody_feed_previous", "ses_custody_feed_successor"
 
-func startControllerFeedTakeover(t *testing.T) (*relayRig, *dispatchstore.Store, *events.Broker, *sessionStandIn) {
+func startListenerFeedTakeover(t *testing.T) (*relayRig, *sessionStandIn) {
 	t.Helper()
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
 	rig := newRelayRigPatient(t)
 	if _, err := rig.harness.client.JS().AddStream(&natsgo.StreamConfig{
 		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
@@ -705,31 +697,7 @@ func startControllerFeedTakeover(t *testing.T) (*relayRig, *dispatchstore.Store,
 	registerThrough(t, subscribeHandler(rig.deps, "test-machine", logging.New("test")), custodyFeedPrevious, "previous-custody-controller")
 	grantRoleClaim(t, roleSetHandler(rig.deps, "test-machine", logging.New("test")), custodyFeedPrevious, custodyFeedRole, "previous-custody-controller", false)
 	awaitKeptHandoversIdle(t, rig.deps.delivery, custodyFeedRole)
-	outboxRoleIssue(t, database, "TT-1", custodyFeedRole)
-	return rig, database, broker, previous
-}
-
-func addControllerFeedForTakeover(t *testing.T, database *dispatchstore.Store, broker *events.Broker, title string) model.Event {
-	t.Helper()
-	return outboxEvent(t, database, broker, model.Event{
-		ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-		Payload: model.ControllerFeedEventPayload{
-			Project: "TT",
-			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 42, Actor: model.Actor{Kind: "user", ID: "alice"}},
-			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "TT-1", Title: title}},
-			Text:    "Created TT-1: " + title,
-		},
-	})
-}
-
-func controllerTakeoverFrame(t *testing.T, recipient *sessionStandIn, event model.Event) relayedFrame {
-	t.Helper()
-	frame := recipient.collect(t, 1, 15*time.Second)[0]
-	if item := frame.item; item.EventID != fmt.Sprintf("dispatch-%d", event.ID) ||
-		item.SourceEventID != fmt.Sprint(event.ID) || item.Topic != subjectnamestest.RoleTopic(custodyFeedRole) {
-		t.Fatalf("relayed frame at %d = %+v, want feed dispatch-%d for %s", frame.seq, item, event.ID, custodyFeedRole)
-	}
-	return frame
+	return rig, previous
 }
 
 func claimControllerFeedSuccessor(t *testing.T, rig *relayRig) *sessionStandIn {
@@ -746,21 +714,47 @@ func claimControllerFeedSuccessor(t *testing.T, rig *relayRig) *sessionStandIn {
 	return successor
 }
 
+func controllerFeedAsTheOutboxSends(t *testing.T, id int, title string) contracts.Envelope {
+	t.Helper()
+	key := fmt.Sprintf("dispatch-%d", id)
+	feed := listenerTestEnvelope(contracts.RoleSubject(contracts.RoleProject(custodyFeedRole), custodyFeedRole), roleForwardDedupePrefix+key)
+	feed.EventID, feed.SourceEventID, feed.Source, feed.SourceSession = key, fmt.Sprint(id), "dispatch", ""
+	feed.Payload = dispatchEventJSON(t, "a controller feed of TT: "+title)
+	feed.PayloadSummary = "TT controller feed: Created TT-1: " + title
+	if _, ok := bus.ControllerFeedOf(feed); !ok {
+		t.Fatalf("the recorded event does not make a controller feed: %+v", feed)
+	}
+	return feed
+}
+
+func storeControllerFeedAsTheOutbox(t *testing.T, client *bus.Client, holder string, feed contracts.Envelope) {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(holder)
+	if err := client.PublishStoredAs(testwait.Context(t), subject, feed, bus.ForwardMsgID(feed.DedupeKey, subject)); err != nil {
+		t.Fatalf("store feed %s on %s as the outbox does: %v", feed.EventID, subject, err)
+	}
+}
+
+func relayedControllerFeed(t *testing.T, recipient *sessionStandIn, feed contracts.Envelope) relayedFrame {
+	t.Helper()
+	frame := recipient.collect(t, 1, 15*time.Second)[0]
+	if item := frame.item; item.EventID != feed.EventID || item.SourceEventID != feed.SourceEventID || item.Topic != feed.Topic {
+		t.Fatalf("relayed frame at %d = %+v, want feed %s for %s", frame.seq, item, feed.EventID, feed.Topic)
+	}
+	return frame
+}
+
 func TestAnUnreadControllerFeedSurvivesNotificationStreamRetention(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	rig, database, broker, previous := startControllerFeedTakeover(t)
+	rig, previous := startListenerFeedTakeover(t)
 	client := rig.harness.client
-	event := addControllerFeedForTakeover(t, database, broker, "Unread past broker retention")
-	stop := runOutboxWithRoleWake(t, rig.harness, database, broker, client, nil, true)
-	original := controllerTakeoverFrame(t, previous, event)
-	previous.reply(original, bus.RelayReplyReceived)
-	testwait.Eventually(t, "the first Dispatch worker to record the feed publication", func() bool {
-		return publishedEventAt(t, database, event.ID) != nil
-	})
-	stop()
-
 	subject := contracts.LegacyAgentSubject(custodyFeedPrevious)
+	feed := controllerFeedAsTheOutboxSends(t, 41, "Unread past broker retention")
+	storeControllerFeedAsTheOutbox(t, client, custodyFeedPrevious, feed)
+	original := relayedControllerFeed(t, previous, feed)
+	previous.reply(original, bus.RelayReplyReceived)
+
 	info, err := rig.consumers.Info(ctx, custodyFeedPrevious)
 	if err != nil || info.Delivered.Stream != original.seq || info.NumAckPending != 1 || info.AckFloor.Stream >= original.seq {
 		t.Fatalf("predecessor's consumer before expiry = %+v (%v), want exactly the unread frame at %d pending above its floor", info, err, original.seq)
@@ -790,28 +784,19 @@ func TestAnUnreadControllerFeedSurvivesNotificationStreamRetention(t *testing.T)
 		return errors.Is(err, natsgo.ErrMsgNotFound)
 	})
 	testnats.UpdateStream(t, client.JS(), config.Config)
-	if publishedEventAt(t, database, event.ID) == nil {
-		t.Fatalf("the source event %d lost its recorded publication while the broker expired its frame", event.ID)
-	}
-	t.Logf("feed %s was pending at sequence %d above floor %d, then JetStream MaxAge %s removed that sequence while Dispatch kept the source event",
+	t.Logf("feed %s was pending at sequence %d above floor %d, then JetStream MaxAge %s removed that sequence",
 		original.item.EventID, original.seq, info.AckFloor.Stream, expiring.MaxAge)
 
 	successor := claimControllerFeedSuccessor(t, rig)
-	if _, err := database.Pool.Exec(ctx, `update outbox_controller_feeds set check_at = to_timestamp(1) where event_id = $1`, event.ID); err != nil {
-		t.Fatalf("make the retained feed due for the successor: %v", err)
+	successorSubject := contracts.LegacyAgentSubject(custodyFeedSuccessor)
+	if count := copiesOf(storedEnvelopes(t, client, successorSubject), original.item.EventID); count != 0 {
+		t.Fatalf("the successor's takeover stored %d copies of expired feed %s, want none: only Dispatch's custody check sends it again", count, original.item.EventID)
 	}
-	runOutbox(t, rig.harness, database, broker)
-	testwait.Eventually(t, "the successor's Dispatch worker to check the original feed's durable debt", func() bool {
-		var checked bool
-		if err := database.Pool.QueryRow(ctx, `select check_at > now() from outbox_controller_feeds where event_id = $1`, event.ID).Scan(&checked); err != nil {
-			t.Fatalf("read the successor's debt check for event %d: %v", event.ID, err)
-		}
-		return checked
-	})
-	if count := copiesOf(storedEnvelopes(t, client, contracts.LegacyAgentSubject(custodyFeedSuccessor)), original.item.EventID); count != 1 {
+	storeControllerFeedAsTheOutbox(t, client, custodyFeedSuccessor, feed)
+	if count := copiesOf(storedEnvelopes(t, client, successorSubject), original.item.EventID); count != 1 {
 		t.Fatalf("after a custody check, the successor has %d stored copies of expired feed %s, want one", count, original.item.EventID)
 	}
-	recovered := controllerTakeoverFrame(t, successor, event)
+	recovered := relayedControllerFeed(t, successor, feed)
 	if recovered.item.Payload != original.item.Payload || recovered.item.PayloadSummary != original.item.PayloadSummary {
 		t.Fatalf("recovered feed %s changed payload bytes or summary: %+v", recovered.item.EventID, recovered.item)
 	}
@@ -837,14 +822,15 @@ func (a controllerFeedAckCheck) Ack() error {
 func TestControllerTakeoverSkipsAnIndividuallyAcknowledgedFeedAboveTheFloor(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	rig, database, broker, previous := startControllerFeedTakeover(t)
+	rig, previous := startListenerFeedTakeover(t)
 	client := rig.harness.client
-	stop := runOutboxWithRoleWake(t, rig.harness, database, broker, client, nil, true)
-	first := addControllerFeedForTakeover(t, database, broker, "Earlier unread feed")
-	earlier := controllerTakeoverFrame(t, previous, first)
+	first := controllerFeedAsTheOutboxSends(t, 43, "Earlier unread feed")
+	storeControllerFeedAsTheOutbox(t, client, custodyFeedPrevious, first)
+	earlier := relayedControllerFeed(t, previous, first)
 	previous.reply(earlier, bus.RelayReplyReceived)
-	second := addControllerFeedForTakeover(t, database, broker, "Later acknowledged feed")
-	later := controllerTakeoverFrame(t, previous, second)
+	second := controllerFeedAsTheOutboxSends(t, 44, "Later acknowledged feed")
+	storeControllerFeedAsTheOutbox(t, client, custodyFeedPrevious, second)
+	later := relayedControllerFeed(t, previous, second)
 	if later.seq <= earlier.seq {
 		t.Fatalf("later feed sequence %d did not follow earlier sequence %d", later.seq, earlier.seq)
 	}
@@ -904,8 +890,9 @@ func TestControllerTakeoverSkipsAnIndividuallyAcknowledgedFeedAboveTheFloor(t *t
 	}
 	t.Logf("the listener acknowledged later feed %s at %d individually, leaving earlier feed %s at %d above the unchanged floor %d",
 		later.item.EventID, later.seq, earlier.item.EventID, earlier.seq, floor)
-	third := addControllerFeedForTakeover(t, database, broker, "Feed ended without acceptance evidence")
-	ambiguous := controllerTakeoverFrame(t, previous, third)
+	third := controllerFeedAsTheOutboxSends(t, 45, "Feed ended without acceptance evidence")
+	storeControllerFeedAsTheOutbox(t, client, custodyFeedPrevious, third)
+	ambiguous := relayedControllerFeed(t, previous, third)
 	requirePending(ambiguous.seq, 2)
 	previous.reply(ambiguous, bus.RelayReplyReceived)
 	wrongReply := strings.Replace(ambiguous.msg.Reply, "."+custodyFeedPrevious+".", "."+custodyFeedSuccessor+".", 1)
@@ -917,20 +904,15 @@ func TestControllerTakeoverSkipsAnIndividuallyAcknowledgedFeedAboveTheFloor(t *t
 	requirePending(ambiguous.seq, 1)
 	unproved, ok := bus.ControllerFeedOf(ambiguous.item)
 	if !ok {
-		t.Fatalf("the relay held no receipt identity for %d", third.ID)
+		t.Fatalf("the relay held no receipt identity for %s", third.EventID)
 	}
 	if receipt, when, err := client.ReadControllerFeedReceipt(ctx, unproved); err != nil || !when.IsZero() {
 		t.Fatalf("wrong session plus generic done stored a receipt for %s: %+v at %s (%v)", ambiguous.item.EventID, receipt, when, err)
 	}
-	testwait.Eventually(t, "the first worker to record all original publications", func() bool {
-		return publishedEventAt(t, database, first.ID) != nil && publishedEventAt(t, database, second.ID) != nil && publishedEventAt(t, database, third.ID) != nil
-	})
-	stop()
 	if stored, err := client.NextStoredMessage(ctx, contracts.LegacyAgentSubject(custodyFeedPrevious), later.seq); err != nil || stored.Sequence != later.seq {
 		t.Fatalf("the individually acknowledged feed at %d must still be readable to the takeover scan: got %d (%v)", later.seq, stored.Sequence, err)
 	}
 	claimControllerFeedSuccessor(t, rig)
-	runOutbox(t, rig.harness, database, broker)
 	subject := contracts.LegacyAgentSubject(custodyFeedSuccessor)
 	testwait.Eventually(t, "the earlier unread feed and the feed without acceptance evidence to reach the successor", func() bool {
 		copies := storedEnvelopes(t, client, subject)
@@ -961,8 +943,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	)
 	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	gate, reservations := keptRoleAdmission(t, harness.client, database, holder)
+	gate, reservations := keptRoleAdmission(t, harness.client, holder)
 	kept := dispatchKeptCopiesOf(t, 1)
 	item, mentionKey := kept.Copies[0], kept.Keys["mention"]
 	if item.Topic != roleTopic || item.MentionDedupeKeys[holder] != mentionKey || !strings.Contains(mentionKey, holder) {
@@ -994,14 +975,14 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	requireOneAdmittedForward(t, harness, lane.deps.delivery, gate, role, holder, handed, reservations)
 }
 
-func keptRoleAdmission(t *testing.T, client *bus.Client, database *dispatchstore.Store, holder string) (*dispatchstore.ControllerDeliveryGate, *atomic.Int32) {
+func keptRoleAdmission(t *testing.T, client *bus.Client, holder string) (*controllerdeliverytest.Authority, *atomic.Int32) {
 	t.Helper()
-	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	gate := controllerdeliverytest.New()
 	if err := gate.Initialize(testwait.Context(t), nil); err != nil {
 		t.Fatalf("initialize the role delivery gate: %v", err)
 	}
 	var reservations atomic.Int32
-	serveKeptControllerDelivery(t, client, gate, func(req bus.ControllerDeliveryReserveRequest) {
+	serveControllerAuthority(t, client, gate, func(req bus.ControllerDeliveryReserveRequest) {
 		if req.SessionID == holder {
 			reservations.Add(1)
 		}
@@ -1012,11 +993,11 @@ func keptRoleAdmission(t *testing.T, client *bus.Client, database *dispatchstore
 func (r *hourRig) admitRoutineForwards() {
 	r.t.Helper()
 	enableRoleFixtureAtomicPublishing(r.t, r.client())
-	gate := dispatchstore.NewControllerDeliveryGate(migratedDispatchDatabase(r.t).Pool)
+	gate := controllerdeliverytest.New()
 	if err := gate.Initialize(r.ctx, nil); err != nil {
 		r.t.Fatalf("initialize the role delivery gate: %v", err)
 	}
-	serveKeptControllerDelivery(r.t, r.client(), gate)
+	serveControllerAuthority(r.t, r.client(), gate)
 	for _, l := range r.listeners {
 		l.cfg.controllerDeliveryGate = true
 		l.rewire(r.t)
@@ -1068,7 +1049,7 @@ func storedRoleForwards(t *testing.T, client *bus.Client, subject string) []stor
 	return forwards
 }
 
-func requireOneAdmittedForward(t *testing.T, harness listenerDeliveryHarness, cfg *listenerDeliveryHandlerConfig, gate *dispatchstore.ControllerDeliveryGate, role, holder string, handed storedForward, reservations *atomic.Int32) {
+func requireOneAdmittedForward(t *testing.T, harness listenerDeliveryHarness, cfg *listenerDeliveryHandlerConfig, gate *controllerdeliverytest.Authority, role, holder string, handed storedForward, reservations *atomic.Int32) {
 	t.Helper()
 	state, err := gate.State(testwait.Context(t), holder)
 	if err != nil || state.Epoch == 0 || state.Controller || state.Pending {
@@ -1122,8 +1103,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	)
 	ctx := context.Background()
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	_, reservations := keptRoleAdmission(t, harness.client, database, holder)
+	_, reservations := keptRoleAdmission(t, harness.client, holder)
 	subject := contracts.LegacyAgentSubject(holder)
 	kept := dispatchKeptCopiesOf(t, 2)
 	first, second := kept.Copies[0], kept.Copies[1]

@@ -19,9 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/store"
@@ -41,12 +41,12 @@ const (
 
 type passRig struct {
 	*privateRig
-	pass       *rolePass
-	service    *natsgo.Conn
-	token      string
-	logsRead   int
-	sends      *clocktest.Fake
-	deliveries *dispatchstore.Store
+	pass      *rolePass
+	service   *natsgo.Conn
+	token     string
+	logsRead  int
+	sends     *clocktest.Fake
+	authority *controllerdeliverytest.Authority
 }
 
 func newPassRig(t *testing.T, options ...bus.ConnectOption) *passRig {
@@ -63,7 +63,7 @@ func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig
 	t.Helper()
 	rig := &passRig{privateRig: newPrivateRigWith(t, options)}
 	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
-	rig.deliveries = rig.admitRoutineForwards(t)
+	rig.authority = rig.admitRoutineForwards(t)
 	rig.token = rig.namedToken(passSender, "INFRA")
 	rig.deps.delivery.logger = rig.harness.config.logger
 	rig.pass = newRolePass(rig.deps, newRolePassGauge(rig.met), newListenerRequests(rig.met), rig.harness.config.logger)
@@ -80,27 +80,21 @@ func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig
 	return rig
 }
 
-func (r *privateRig) admitRoutineForwards(t *testing.T) *dispatchstore.Store {
+func (r *privateRig) admitRoutineForwards(t *testing.T) *controllerdeliverytest.Authority {
 	t.Helper()
 	enableRoleFixtureAtomicPublishing(t, r.harness.client)
-	database := migratedDispatchDatabase(t)
-	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	gate := controllerdeliverytest.New()
 	if err := gate.Initialize(testwait.Context(t), nil); err != nil {
 		t.Fatalf("initialize the role delivery gate: %v", err)
 	}
-	serveKeptControllerDelivery(t, r.harness.client, gate)
+	serveControllerAuthority(t, r.harness.client, gate)
 	r.deps.delivery.controllerDeliveryGate = true
-	return database
+	return gate
 }
 
 func (r *passRig) advanceDeliveryEpoch(t *testing.T, session string) {
 	t.Helper()
-	if _, err := r.deliveries.Pool.Exec(testwait.Context(t), `
-		insert into public.controller_delivery_epochs as epochs (session_id, epoch) values ($1, 2)
-		on conflict (session_id) do update set epoch = epochs.epoch + 1
-	`, session); err != nil {
-		t.Fatalf("advance the controller delivery epoch of %s: %v", session, err)
-	}
+	r.authority.AdvanceEpoch(session)
 }
 
 func (r *passRig) publishCopy(ctx context.Context, session, subject string, item contracts.Envelope, msgID string) error {
