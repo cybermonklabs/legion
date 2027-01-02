@@ -30,8 +30,7 @@ GO_FILTER_REJECTION = re.compile(
     r"(?m)^[\w-]+: the test ran with -test\.run=.+, a test-name filter, instead of the complete assertions$"
 )
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
-BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
-BUN_MATCHER_DIFF = re.compile(r"(?m)^- Expected +- [0-9]+\n\+ Received +\+ [0-9]+\n?\Z")
+BUN_MATCHER_HEADER = re.compile(r"(?:error: )?expect\(")
 BUN_STACK = re.compile(r"(?m)^[ \t]+at[ \t]+\S")
 ABSENCE = {"UNMAPPED", "ABSENT", "AMBIGUOUS_CASE", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED",
            "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
@@ -199,18 +198,13 @@ def go_cases(log):
     return cases, package_end
 
 
-def bun_failure_details(failure, assertion_count):
+def bun_failure_details(failure):
     body = "".join(failure.itertext())
     text = body if body.strip() else failure.get("message", "")
     text = BUN_STACK.split(text, maxsplit=1)[0].rstrip()
     if CRASH.search(text):
         return (), True
-    if failure.get("type") == "Error":
-        if not re.fullmatch(r"[1-9][0-9]*", assertion_count):
-            return (), False
-        if BUN_MATCHER_DIFF.search(text):
-            return (text.removeprefix("Error: "),), False
-    if BUN_ASSERTION.search(text):
+    if failure.get("type") == "AssertionError" or BUN_MATCHER_HEADER.match(text.lstrip()):
         return (text,), False
     return (), False
 
@@ -237,7 +231,7 @@ def xml_cases(xml):
             crashed = True
             result = ("fail", ())
         elif failure is not None:
-            messages, crash = bun_failure_details(failure, node.get("assertions", ""))
+            messages, crash = bun_failure_details(failure)
             crashed |= crash
             result = ("fail", messages)
         elif node.find("skipped") is not None or node.get("status") in {"notrun", "skipped", "disabled"}:
