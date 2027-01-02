@@ -58,6 +58,7 @@ func TestASessionGoesThereAndBackWhileMessagesArrive(t *testing.T) {
 	finished, unfinished := j.mail(), j.mail()
 	page := j.hearsOnNewPath()
 	want[finished], want[unfinished] = []string{cameNew}, []string{cameNew, cameOld}
+	require.Contains(t, h.lastEntry(session).List.Topics, ended, "the move has taken the topic along")
 	want[j.arrives(eventOf("ALPHA", "ALPHA-7", "{}"))] = []string{topicEnded}
 	want[j.arrives(directTo(replaced))] = []string{leftBehind}
 	h.session(session).insists(native.SessionListStatusStored, leaves(h.bases[session], ended), h.service)
@@ -65,6 +66,7 @@ func TestASessionGoesThereAndBackWhileMessagesArrive(t *testing.T) {
 	for _, number := range j.moves(native.SideLegacy, func() { j.finishes(page[:1]) }) {
 		want[number] = []string{cameOld}
 	}
+	h.store.AwaitStreamStored(t, "$G", bus.Stream, 3, h.lastNumber())
 	for unread := j.unreadOnOldPath(); unread > 0; unread = j.unreadOnOldPath() {
 		j.hearsOnOldPath(unread, unread)
 	}
