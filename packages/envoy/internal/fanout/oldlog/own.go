@@ -1,0 +1,184 @@
+package oldlog
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/fanout/logread"
+	"github.com/sjawhar/envoy/internal/fanout/route"
+)
+
+// sameBlock is how far apart two messages of the log can be and still count as one old block. So the mail right below
+// a session's first list costs none: the log's servers have just given it to every slice.
+const sameBlock = 1000
+
+// ownRead is how far the reading of a new session's own names has come. mail is what it reads, and list the number of
+// the session's first list.
+type ownRead struct {
+	routes *route.State
+	mail   []uint64
+	list   uint64
+	paid   uint64
+	ended  bool
+	turn   uint64
+}
+
+// readOwn gives each new session the mail on its own names from below its first list, one message of each session in
+// turn. It runs beside the passes, so that neither waits for the other's end.
+func (p *Pass) readOwn(ctx context.Context) error {
+	for ctx.Err() == nil {
+		s, more := p.nextOwn()
+		switch {
+		case s != nil:
+			if err := p.ownMessage(ctx, s); err != nil {
+				return err
+			}
+		case more:
+			retry := p.cfg.Clock.NewTimer(p.cfg.RetryEvery)
+			select {
+			case <-p.ownDue:
+			case <-retry.C():
+			case <-ctx.Done():
+			}
+			retry.Stop()
+		default:
+			select {
+			case <-p.ownDue:
+			case <-ctx.Done():
+			}
+		}
+	}
+	return context.Cause(ctx)
+}
+
+func (p *Pass) nextOwn() (next *session, more bool) {
+	readable, now := p.d.RightsReadable(), p.cfg.Clock.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, s := range p.sessions {
+		if !s.own {
+			continue
+		}
+		more = true
+		if s.ownRead.ended && len(s.handed) > 0 || s.unwritten >= p.cfg.Unwritten || now.Before(s.notBefore) || s.noRights && !readable {
+			continue
+		}
+		if next == nil || cmp.Or(cmp.Compare(s.ownRead.turn, next.ownRead.turn), cmp.Compare(s.name, next.name)) < 0 {
+			next = s
+		}
+	}
+	if next != nil {
+		p.ownTurns++
+		next.ownRead.turn, next.noRights = p.ownTurns, false
+	}
+	return next, more
+}
+
+func (p *Pass) ownMessage(ctx context.Context, s *session) error {
+	own := &s.ownRead
+	if own.routes == nil && !p.beginOwn(ctx, s) {
+		return nil
+	}
+	at, _ := slices.BinarySearch(own.mail, s.from)
+	if at == len(own.mail) {
+		p.endOwn(s)
+		return nil
+	}
+	seq := own.mail[at]
+	if seq+sameBlock < own.list && (own.paid == 0 || seq > own.paid+sameBlock) {
+		if err := p.block(ctx); err != nil {
+			return err
+		}
+		own.paid = seq
+	}
+	m, err := p.d.Own.Message(ctx, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		p.loseOf(s, &logread.Hole{First: seq, Last: seq})
+		return nil
+	}
+	var stream string
+	if err == nil {
+		stream, err = p.d.Own.Stream(ctx)
+	}
+	switch {
+	case err != nil:
+		p.again(ctx, s, "fanout: a new session's own mail cannot be read and is tried again", err)
+		return nil
+	case stream != p.stream:
+		return ErrLogChanged
+	}
+	m.LogID = p.cfg.LogID
+	p.d.Slice.Read(m)
+	verdict, err := own.routes.Apply(m)
+	if err != nil {
+		slog.ErrorContext(ctx, "fanout: a new session's own message cannot be routed", "slice", p.cfg.Slice, "session", s.name, "log_seq", m.Seq, "error", err)
+		p.again(ctx, s, "fanout: a new session's own mail waits", err)
+		return nil
+	}
+	p.mu.Lock()
+	s.from, s.fromAt = m.Seq+1, m.StoredAt
+	p.mu.Unlock()
+	p.give(m, verdict, func(name string, _ uint64) *session {
+		if name == s.name && p.sessions[name] == s {
+			return s
+		}
+		return nil
+	})
+	if s.from == m.Seq {
+		own.routes = nil
+	}
+	return nil
+}
+
+// beginOwn takes the lists for the reading. Where the mark's list is a renewal, the session's first list is the one
+// that it renews, and where the list cannot be told, an ordinary pass answers for the session.
+func (p *Pass) beginOwn(ctx context.Context, s *session) bool {
+	routes := route.New(p.d.Lists, p.d.Visible, slices.Clone(p.d.Routing)...)
+	routes.Owns(func(name string) bool { return name == s.name })
+	entries, err := p.listsOf(ctx, s)
+	if !p.takeLists(ctx, routes, s, entries, err) {
+		return false
+	}
+	at := slices.IndexFunc(entries, func(e route.ListEntry) bool { return e.Session == s.name })
+	if at >= 0 {
+		s.ownRead.list = cmp.Or(entries[at].FirstSeq, s.list.seq)
+	}
+	if s.from >= s.ownRead.list {
+		p.leaveOwn(s, s.from)
+		return false
+	}
+	s.ownRead.routes, s.ownRead.mail = routes, p.d.Own.Waiting(s.name)
+	if end, _ := slices.BinarySearch(s.ownRead.mail, s.ownRead.list); end < len(s.ownRead.mail) {
+		s.ownRead.mail = s.ownRead.mail[:end]
+	}
+	return true
+}
+
+func (p *Pass) endOwn(s *session) {
+	p.mu.Lock()
+	s.ownRead.ended = true
+	waits := len(s.handed) > 0
+	p.mu.Unlock()
+	if !waits {
+		p.leaveOwn(s, s.ownRead.list+1)
+	}
+}
+
+func (p *Pass) leaveOwn(s *session, from uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if from != s.from {
+		s.from, s.fromAt = from, 0
+	}
+	if from <= s.ownRead.list+1 {
+		s.prepaid, s.near = true, true
+	}
+	s.own, s.ownRead, s.after = false, ownRead{}, p.passes
+	p.arrived = append(p.arrived, s)
+	p.wakeUp(s)
+}

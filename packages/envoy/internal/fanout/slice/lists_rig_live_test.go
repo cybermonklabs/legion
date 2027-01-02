@@ -132,7 +132,7 @@ func (r *rig) served(start Start, set func(*Config, *Dependencies)) *served {
 			return logread.StoredAt(ctx, r.js, bus.Stream, seq)
 		},
 		Lists: s.d.Lists, Visible: s.d.Visible, Routing: s.d.Routing, History: oldlog.NewWalker(rigStores{r}),
-		Slice: s, RightsReadable: func() bool { return s.readable() },
+		Own: s.OwnMail(), Slice: s, RightsReadable: func() bool { return s.readable() },
 		Lost: func(session string, _ uint64, hole *logread.Hole) {
 			r.t.Errorf("the pass lost %v for %s", hole, session)
 		},

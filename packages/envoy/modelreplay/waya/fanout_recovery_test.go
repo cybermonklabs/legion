@@ -384,7 +384,7 @@ func (a *recoveryArm) withPass(start slice.Start) *replica {
 			return logread.StoredAt(ctx, a.js, bus.Stream, seq)
 		},
 		Lists: replayLists{}, Visible: fanouttest.FixtureVisibility{}, History: oldlog.NewWalker(passStores{a.fanoutRig, start.Stores.Log}),
-		Slice: owner.Runner, RightsReadable: func() bool { return true },
+		Own: owner.OwnMail(), Slice: owner.Runner, RightsReadable: func() bool { return true },
 		Lost: func(session string, _ uint64, hole *logread.Hole) {
 			a.t.Errorf("the pass lost %v for %s", hole, session)
 		},

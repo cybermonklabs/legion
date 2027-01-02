@@ -89,6 +89,18 @@ type Slice interface {
 	RewriteBehind(ctx context.Context, session string, mark native.FanoutBehind) error
 }
 
+// OwnMail reads, at the log's leader, the mail that waited on a new session's own names; *slice.OwnMail is one. One
+// goroutine of the pass makes all three calls.
+type OwnMail interface {
+	// Waiting gives the numbers of these messages, the lowest first, as they were found before the session's Join. One
+	// of them can have ended since.
+	Waiting(session string) []uint64
+	// Message reads a message by its number, with nats.ErrMsgNotFound only where none stands there.
+	Message(ctx context.Context, seq uint64) (route.Message, error)
+	// Stream is the identity of the log's stream.
+	Stream(ctx context.Context) (string, error)
+}
+
 // History reads the list entries that counted at an old number of the log.
 type History interface {
 	// At returns each entry that route needs to judge the session's mail from mark.LogSeq on: the session's
@@ -108,6 +120,7 @@ type Dependencies struct {
 	Visible  route.Visibility
 	Routing  []route.Option
 	History  History
+	Own      OwnMail
 	Slice    Slice
 	// RightsReadable reports whether the list of private projects can be read. It must not block.
 	RightsReadable func() bool
@@ -133,12 +146,14 @@ type Pass struct {
 	cfg    Config
 	d      Dependencies
 	stream string
-	pace   pace
+	pace   *pace
 	wake   chan struct{}
+	ownDue chan struct{}
 
 	mu       sync.Mutex
 	sessions map[string]*session
 	arrived  []*session
+	ownTurns uint64
 	readSeq  uint64
 	readAt   int64
 	passes   uint64
@@ -149,7 +164,7 @@ type Pass struct {
 func New(cfg Config, d Dependencies) *Pass {
 	cfg = cfg.withDefaults()
 	log, _ := look.ParseIdentity(cfg.LogID)
-	return &Pass{cfg: cfg, d: d, stream: log.Stream, pace: newPace(cfg), wake: make(chan struct{}, 1), sessions: make(map[string]*session)}
+	return &Pass{cfg: cfg, d: d, stream: log.Stream, pace: newPace(cfg), wake: make(chan struct{}, 1), ownDue: make(chan struct{}, 1), sessions: make(map[string]*session)}
 }
 
 // Join brings a session that is behind, or brings it again: its mail starts at mark.LogSeq, which counts
@@ -171,9 +186,10 @@ func (p *Pass) Join(name string, mark native.FanoutBehind, turn uint64) error {
 	}
 	s := newSession(name, mark, turn, p.cfg.Clock.Now())
 	s.after = p.passes
+	s.near = mark.Reason == native.FanoutBehindMailWaited && mark.LogSeq+p.cfg.JoinDistance >= mark.ListLogSeq && mark.LogSeq <= mark.ListLogSeq+p.cfg.JoinDistance
 	p.sessions[name] = s
 	p.arrived = append(p.arrived, s)
-	p.wakeUp()
+	p.wakeUp(s)
 	return nil
 }
 
@@ -193,9 +209,13 @@ func (p *Pass) Values() Values {
 	return v
 }
 
-func (p *Pass) wakeUp() {
+func (p *Pass) wakeUp(s *session) {
+	due := p.wake
+	if s.own {
+		due = p.ownDue
+	}
 	select {
-	case p.wake <- struct{}{}:
+	case due <- struct{}{}:
 	default:
 	}
 }
