@@ -21,7 +21,7 @@ const SMALL = `${WORDS} ${CONTROL_TARGET} isolate any-pointer-coarse:before:-z-1
 
 const LOOKS = {
   dense: `${SMALL} min-h-7`,
-  page: `${SMALL} min-h-9 md:min-h-7`,
+  page: `${WORDS} min-h-9 md:min-h-7`,
   row: "flex h-9 w-full px-4 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11",
   tall: `${WORDS} min-h-11 text-sm text-disclosure`,
 };
@@ -53,7 +53,7 @@ export function DisclosureButton({
         <svg
           {...palette}
           aria-hidden="true"
-          className={`size-2.5 shrink-0 ${small ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
+          className={`size-2.5 shrink-0 ${small ? "" : "text-text-disabled group-hover:text-text-muted"} `}
           fill="currentColor"
           viewBox="3 3 10 10"
         >

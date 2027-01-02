@@ -277,7 +277,7 @@ export function FootConversation({
                   <span className="sr-only">, {repliesWords(count)}</span>
                 </>
               )}
-              <Icon name={open ? "chevron-down" : "chevron-up"} />
+              <Icon name={open ? "chevron-up" : "chevron-down"} />
             </span>
           </DisclosureButton>
         </div>
