@@ -620,11 +620,33 @@ export function conversationEndpoints(
     queries: ["cursor", "view"],
   };
 
-  const asksRead = issueAsksRead((world) =>
-    conversation(world)
-      .rows.filter((row) => row.kind === "ask")
-      .map((row) => askRow(world, row))
-  );
+  function askHistory(
+    rows: readonly Held[],
+    row: Held,
+    answer: IssueAskRow["answer"]
+  ): NonNullable<IssueAskRow["thread"]> {
+    return {
+      answers: answer === null ? [] : [answer],
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: repliesUnder(rows, row).map((child) => commentOut(rows, child)),
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    };
+  }
+
+  const asksRead = issueAsksRead((world, _key, includeThread = false) => {
+    const { rows } = conversation(world);
+    return rows
+      .filter((row) => row.kind === "ask")
+      .map((row) => {
+        const ask = askRow(world, row);
+        return includeThread ? { ...ask, thread: askHistory(rows, row, ask.answer) } : ask;
+      });
+  });
 
   const askRead: Endpoint = {
     answer: (world, ask) => {
@@ -632,16 +654,8 @@ export function conversationEndpoints(
       const rows = conversation(world).rows;
       const { last_reply: _, ...asked } = askRow(world, row);
       const body: Result<"/api/v1/asks/{id}", "get"> = {
-        answers: asked.answer === null ? [] : [asked.answer],
+        ...askHistory(rows, row, asked.answer),
         ask: { ...asked, opened_event_id: 1, referenced_by_count: 0 },
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: repliesUnder(rows, row).map((child) => commentOut(rows, child)),
-        route: null,
-        route_holder: null,
-        route_status: null,
-        route_status_reason: null,
       };
       return answers(body);
     },
