@@ -63,17 +63,30 @@ func (run StepRead) HiddenFrom(sees func(project string) bool) bool {
 	return run.attemptHiddenFrom(sees) || run.recordHiddenFrom(sees)
 }
 
-// HiddenPullRequests answers the pull requests of the run that the reader does not learn from it: the
-// one of its step record where the record is hidden, and the one of its attempt where the attempt is.
-func (run StepRead) HiddenPullRequests(sees func(project string) bool) []StepPullRequest {
-	var hidden []StepPullRequest
-	if run.recorded != nil && run.recordHiddenFrom(sees) {
-		hidden = append(hidden, *run.recorded)
+// NamedPullRequest is a pull request that a run names. Hidden is whether the reader does not learn
+// of it from the run.
+type NamedPullRequest struct {
+	StepPullRequest
+	Hidden bool
+}
+
+// NamedPullRequests answers each pull request that the run names, once: the one that the run shows,
+// then those of its starts, the newest start first, and then the one of its step record. A reader
+// learns of none of them where the record is hidden, and of the record's alone where the attempt is.
+func (run StepRead) NamedPullRequests(sees func(project string) bool) []NamedPullRequest {
+	pulls := []*StepPullRequest{run.PullRequest}
+	for _, start := range slices.Backward(run.Starts) {
+		pulls = append(pulls, start.PullRequest)
 	}
-	if run.attempted != nil && run.attemptHiddenFrom(sees) {
-		hidden = append(hidden, *run.attempted)
+	recordHidden, attemptHidden := run.recordHiddenFrom(sees), run.attemptHiddenFrom(sees)
+	var named []NamedPullRequest
+	for _, pull := range append(pulls, run.recorded) {
+		if pull != nil && !slices.ContainsFunc(named, func(held NamedPullRequest) bool { return held.StepPullRequest == *pull }) {
+			named = append(named, NamedPullRequest{StepPullRequest: *pull,
+				Hidden: recordHidden || attemptHidden && (run.recorded == nil || *run.recorded != *pull)})
+		}
 	}
-	return hidden
+	return named
 }
 
 func (run StepRead) attemptHiddenFrom(sees func(project string) bool) bool {
@@ -158,9 +171,8 @@ func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 // the place of the node's: the commits, the report, the rating, and the agent, the session, the type,
 // the model and the pull request of the start that ended the run. The attempt names the starts of the
 // run, their pull requests and the document of its plan; a start of the node's session takes a type
-// and a pull request that it lacks from the node. A node without an end takes a start time that it
-// lacks from the attempt. A node with an end stays without one, because an import that knows no start
-// time gives the attempt the time of the import.
+// and a pull request that it lacks from the node. A node without a start time stays without one,
+// because an import that knows no start time gives the attempt the time of the import.
 func OverNode(node, attempt StepRead) StepRead {
 	node.Starts = slices.Clone(attempt.Starts)
 	for i := range node.Starts {
@@ -169,11 +181,9 @@ func OverNode(node, attempt StepRead) StepRead {
 		}
 	}
 	node.TeamProject, node.PullRequests, node.Document = attempt.TeamProject, attempt.PullRequests, attempt.Document
-	node.attempted = attempt.attempted
 	if node.Ended() {
 		return node
 	}
-	node.StartedAt = cmp.Or(node.StartedAt, attempt.StartedAt)
 	if !attempt.Ended() {
 		return node
 	}
@@ -606,7 +616,7 @@ func numberedRuns(attempts []storedTaskRun) []StepRead {
 		run := attempts[i].run()
 		key := nativeStepOrdinal{run.Generation, run.Task, run.Kind}
 		ordinals[key]++
-		run.Attempt, run.attempted = ordinals[key], run.PullRequest
+		run.Attempt = ordinals[key]
 		runs = append(runs, run)
 	}
 	return runs

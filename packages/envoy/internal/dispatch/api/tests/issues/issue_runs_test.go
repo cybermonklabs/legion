@@ -873,9 +873,13 @@ func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) 
 func TestAnImportedRunThatItsTaskLetGoBeforeAnyStartHasStopped(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
-	id := uuid.NewString()
-	rig.WriteStep(t, rig.Issue, id, apitest.WithFields(apitest.TourTaskStart("work", 1), map[string]any{"started_at": formDay}))
+	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
+	id, start := uuid.NewString(), apitest.WithFields(apitest.TourTaskStart("work", 1), map[string]any{"started_at": formDay})
+	delete(start, "type")
+	rig.WriteStep(t, rig.Issue, id, start)
 	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: id, Issue: rig.Issue.Key, TaskKey: "default/work", Role: "implementer", Type: "implementation", Started: formDay})
+	held := cutNow()
+	then := runs(rig.Issue.Key, held)
 	reads := readsOfRun(t, rig, id, "alice")
 	reads["the timeline"] = func() map[string]any {
 		type answer = map[string]any
@@ -894,6 +898,9 @@ func TestAnImportedRunThatItsTaskLetGoBeforeAnyStartHasStopped(t *testing.T) {
 		if run := read(); run["result"] != "stopped" {
 			t.Errorf("%s: after its task let it go the run has the result %v, want stopped", what, run["result"])
 		}
+	}
+	if again := runs(rig.Issue.Key, held); !reflect.DeepEqual(again, then) {
+		t.Errorf("at the time before its task let it go the run is now %v, want the answer that the same read gave then %v", again, then)
 	}
 }
 

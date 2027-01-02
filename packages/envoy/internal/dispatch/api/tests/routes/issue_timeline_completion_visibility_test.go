@@ -311,7 +311,7 @@ func TestIssueTimelineHidesTheEndOfAPrivateRecordOfAVisiblePass(t *testing.T) {
 	requireTimelineTaskCompletion(t, outsider, true, visible)
 }
 
-func TestIssueTimelineKeepsATaskOpenForThePullRequestOfAHiddenImportedRun(t *testing.T) {
+func TestIssueTimelineKeepsATaskOpenForThePullRequestThatOnlyTheAttemptOfAnImportedRunNames(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue, private := tour.Issue(t), tour.ProjectOf(t, tour.Issue(t))
@@ -333,10 +333,13 @@ func TestIssueTimelineKeepsATaskOpenForThePullRequestOfAHiddenImportedRun(t *tes
 	merged := at(8)
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: pull, State: "merged", MergedAt: &merged})
 	passed := at(6)
+	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "alice"), "widget"), true, &merged)
 	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "widget"), true, &passed)
 	apitest.SeedExec(t, tour.Database, "open the pull request again",
 		`update pull_request_heads set state = 'open', merged_at = null where repo = $1 and number = $2`, repo, pull)
-	requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "bob"), "widget"), false, nil)
+	for _, reader := range []string{"alice", "bob"} {
+		requireTimelineTaskCompletion(t, timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, reader), "widget"), false, nil)
+	}
 }
 
 func TestIssueTimelineDoesNotUseHiddenMergeTimeToKeepTaskDone(t *testing.T) {

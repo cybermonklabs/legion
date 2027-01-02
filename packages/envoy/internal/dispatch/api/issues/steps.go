@@ -622,7 +622,7 @@ type issueStepsFacts struct {
 	passes                  map[string]workflowstore.RecordedStepPass
 	visiblePositionalPasses map[string]*time.Time
 	allRuns                 map[string][]model.StepRecord
-	hiddenPulls             map[string][]workflowstore.StepPullRequest
+	pulls                   map[string][]workflowstore.NamedPullRequest
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
@@ -663,12 +663,12 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 		if err != nil {
 			return issueStepsFacts{}, err
 		}
-		facts.allRuns, facts.hiddenPulls = make(map[string][]model.StepRecord), make(map[string][]workflowstore.StepPullRequest)
+		facts.allRuns, facts.pulls = make(map[string][]model.StepRecord), make(map[string][]workflowstore.NamedPullRequest)
 		ended := make(map[string]*time.Time)
 		for _, run := range every[key] {
 			facts.allRuns[run.Task] = append(facts.allRuns[run.Task], run.Record())
 			ended[run.ID] = run.EndedAt
-			facts.hiddenPulls[run.Task] = append(facts.hiddenPulls[run.Task], run.HiddenPullRequests(core.ReferenceSeen(ctx))...)
+			facts.pulls[run.Task] = append(facts.pulls[run.Task], run.NamedPullRequests(core.ReferenceSeen(ctx))...)
 		}
 		facts.passes = make(map[string]workflowstore.RecordedStepPass)
 		for task, steps := range facts.allRuns {

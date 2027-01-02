@@ -346,19 +346,14 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	}
 	visibleRuns := make(map[string][]model.StepRecord, len(facts.steps.Tasks))
 	for _, task := range facts.steps.Tasks {
-		if i, ok := index[task.Task]; ok {
+		if _, ok := index[task.Task]; ok {
 			visibleRuns[task.Task] = task.Steps
-			for _, step := range task.Steps {
-				if step.Repo != nil && step.PullRequest != nil {
-					addTimelinePull(pulls, i, *step.Repo, *step.PullRequest, true)
-				}
-			}
 		}
 	}
-	for task, hiddenPulls := range facts.hiddenPulls {
+	for task, named := range facts.pulls {
 		if i, ok := index[task]; ok {
-			for _, pull := range hiddenPulls {
-				addTimelinePull(pulls, i, pull.Repo, pull.Number, false)
+			for _, pull := range named {
+				addTimelinePull(pulls, i, pull.Repo, pull.Number, !pull.Hidden)
 			}
 		}
 	}
