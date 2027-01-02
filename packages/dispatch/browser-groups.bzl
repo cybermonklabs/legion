@@ -905,6 +905,7 @@ BROWSER_SPLIT_SPECS = {
         ],
     },
     "e2e/issue-page-dashboard.e2e.ts": {
+        "size": "large",
         "seconds": 37,
         "shards": [
             2059,
@@ -960,6 +961,7 @@ BROWSER_SPLIT_SPECS = {
         ],
     },
     "e2e/issue-page-n-header.e2e.ts": {
+        "size": "large",
         "seconds": 39,
         "shards": [
             2084,
@@ -967,6 +969,7 @@ BROWSER_SPLIT_SPECS = {
         ],
     },
     "e2e/issue-page-p.e2e.ts": {
+        "size": "large",
         "seconds": 139,
         "shards": [
             2086,
