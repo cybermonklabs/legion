@@ -344,7 +344,7 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 			for i, issue := range issues {
 				answers[i] = apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice")
 			}
-			if atLock := awaitWaiting(t, database, "each close to wait for the project", closes); atLock > places {
+			if atLock := awaitWaiting(t, database, "more closes to wait than may hold a connection", places+2); atLock > places {
 				t.Errorf("%d closes wait at a lock with a connection, want %d at most", atLock, places)
 			}
 			if err := holder.Commit(t.Context()); err != nil {

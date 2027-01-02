@@ -259,8 +259,8 @@ func (p *Pool) TurnLimits() TurnLimits {
 // for each that is at work on one. Only when no writer of this process stands before it and another
 // process has the lock does it wait in Postgres, as one of TurnLimits.Places writers. While these
 // places are taken, it tries again after pauses that grow to 200 ms, and the writer that has waited
-// longest gets a place as soon as one is free. When the busy lock is a row's, it tries again every 10
-// to 30 ms. A step of the
+// longest gets a place as soon as one is free. When the busy lock is a row's, it always tries again
+// after such pauses. A step of the
 // server (Pool.InBackground) that waits for one of its locks can go before a try that comes after a
 // busy row. In Postgres it waits for issue trees, then documents, then issues, then projects, for the owners that the
 // opening asks for in one call where the first kind of them stands, and for each other lock where the

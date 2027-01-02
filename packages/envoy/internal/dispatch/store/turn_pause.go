@@ -14,7 +14,7 @@ func (q *turnQueue) pauseBeforeNextTry(t *turn, mayStand bool) time.Duration {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	t.wantsPlace = mayStand && !t.yieldsSomewhere()
-	if !t.wantsPlace {
+	if mayStand && !t.wantsPlace {
 		return elsewherePause()
 	}
 	t.pause = min(max(2*t.pause, shortestPlacePause), q.longestPause)
