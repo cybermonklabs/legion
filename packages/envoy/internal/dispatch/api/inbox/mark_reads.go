@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,7 +69,7 @@ func defaultMark(kind, id string) MarkV2 {
 	return MarkV2{Kind: kind, ID: id}
 }
 
-type storedMarks struct{ rows, seen, order string }
+type storedMarks struct{ every, held string }
 
 type pagedMarks struct {
 	id, idType, columns, from string
@@ -172,10 +173,16 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
-		rows: `select r.comment_id::text, r.dismissed_at from user_agent_comment_thread_dismissed r
-		where r.login = $1 and ($2::text is null or r.comment_id::text = $2)`,
-		seen:  `exists (select 1 from comments marked where marked.id = r.comment_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
-		order: ` order by r.comment_id`,
+		every: `select r.comment_id::text, r.dismissed_at from ` + inboxsql.AgentDismissals(inboxsql.EveryRow) + ` r
+		where $2::text is null or r.comment_id::text = $2 order by r.comment_id`,
+		held: `with dismissed as materialized (
+			select r.comment_id, r.dismissed_at from ` + inboxsql.AgentDismissals("$3") + ` r
+			where $2::text is null or r.comment_id::text = $2
+		), ` + inboxsql.SeenConversations(`with roots as (select comment_id as root_id from dismissed)`, "$3") + `
+		select r.comment_id::text, r.dismissed_at from dismissed r
+		where r.comment_id in (select seen.root_id from seen_conversations seen)
+		  and exists (select 1 from comments marked where marked.id = r.comment_id and ` + inboxsql.MyAgentRootAnswered("marked", "$3") + ` offset 0)
+		order by r.comment_id`,
 	},
 }
 
@@ -195,8 +202,7 @@ func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 	if !ok {
 		return nil, fmt.Errorf("no mark has the kind %q", kind)
 	}
-	statement, args := core.HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order,
-		model.CanonicalLogin(actor.ID), only)
+	statement, args := core.HeldStatement(ctx, stored.every, stored.held, model.CanonicalLogin(actor.ID), only)
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)

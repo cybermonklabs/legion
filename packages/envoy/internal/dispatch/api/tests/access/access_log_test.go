@@ -1113,7 +1113,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 		what     string
 		response <-chan *httptest.ResponseRecorder
 		changed  int
-	}{{"the first Dismiss", firstAnswer, 2}, {"the second Dismiss", secondAnswer, 1}} {
+	}{{"the first Dismiss", firstAnswer, 2}, {"the second Dismiss", secondAnswer, 0}} {
 		response := apitest.AwaitResponse(t, answer.response)
 		apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
 		if changed := apitest.DismissedBy(t, response); changed != answer.changed {
