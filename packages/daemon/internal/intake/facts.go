@@ -116,6 +116,7 @@ type DispatchIssue struct {
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
 	TaskBound         bool                 `json:",omitempty"`
+	TaskBoundKnown    bool                 `json:",omitempty"`
 	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
 	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
 	// the reported commit of each delivered attempt and the head of each merged pull request on a
@@ -136,9 +137,6 @@ type DispatchIssue struct {
 	AncestorReopenSeq int64
 
 	ReopenedAncestors []DispatchIssue
-
-	TaskBound      bool `json:",omitempty"`
-	TaskBoundKnown bool `json:",omitempty"`
 
 	LabelSetter string
 
