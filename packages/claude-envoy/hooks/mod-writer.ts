@@ -302,6 +302,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let withdrawal: ModCallArguments["session.withdraw"] | undefined
   let committed: { readonly token: string; readonly stop: Promise<ModWithdrawal> } | undefined
   let noting: PromiseWithResolvers<void> | undefined
+  let noteUnderWay: Promise<void> | undefined
   let pointing: Promise<void> | undefined
   const writing = new Map<string, Promise<MessageResult>>()
   const writtenEvents = new Set<string>()
@@ -1353,7 +1354,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const text = `The person withdrew ${noted.length} ${noted.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
       const written = appendRow(engine, [{ type: "text", text }], (stored) => stored)
       if (rows.length === 0) {
-        written.catch(() => undefined)
+        const ended = written.then(
+          () => undefined,
+          () => undefined,
+        )
+        noteUnderWay = ended
+        void ended.then(() => {
+          if (noteUnderWay === ended) noteUnderWay = undefined
+        })
         return finished()
       }
       const answer = await written
@@ -1688,7 +1696,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if ([...storedPrompts.values()].some(isNamed)) return "seen"
       return hasRow ? "seen" : "not-known"
     },
-    notePending: () => noting?.promise,
+    notePending: () => noting?.promise ?? noteUnderWay,
     pointerPending: () => pointing,
     async recordedRow(engine, eventId) {
       const stored = recordedWrite(await engine.storeGet(recordKey(eventId)))

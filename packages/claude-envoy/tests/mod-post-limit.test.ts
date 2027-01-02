@@ -490,7 +490,46 @@ test.each(["command.run", "model.fork"] as const)(
 
     expect(await sends("here")).toMatchObject({ text: "done" })
     engine.session.id = async () => "the session that a person resumed"
-    await expect(sends("there")).rejects.toThrow("went on to another session")
+    await expect(sends("there")).rejects.toThrow(/^Claude Code went on to another session/)
     expect(ran).toEqual(["here"])
   },
 )
+
+test.each([
+  ["config.set", { key: "model", value: "opus" }],
+  ["set-effort", { effort: "high" }],
+  ["composer.prepare", { token: "t", deadline: 0, recovery: { kind: "prompt" } }],
+  ["composer.run", { token: "t" }],
+] as const)("a %s for a session that Claude Code has left is refused", async (call, args) => {
+  const { engine, server, starts } = await timedSession()
+  await starts()
+  const sessionId = await engine.session.id()
+  engine.session.id = async () => "the session that a person resumed"
+  await expect(server.request(call, args as never, { sessionId })).rejects.toThrow(
+    "went on to another session",
+  )
+})
+
+test("a command for a session that has ended does not run while Claude Code still names that session", async () => {
+  const { engine, passes, run, server, starts } = await timedSession()
+  const ran: string[] = []
+  engine.command.run = async ({ command }) => {
+    ran.push(command)
+    return { text: "done" }
+  }
+  await starts()
+  const sessionId = await engine.session.id()
+  await run("session.end", { reason: "clear" })
+  const ends: unknown[] = []
+  const command = { command: "cost" }
+  const takes = (end: unknown): number => ends.push(end)
+  void server.request("command.run", command, { sessionId }).then(takes, takes)
+  await settled("a later request", server.request("session.model", undefined))
+
+  engine.session.id = async () => "the session after a /clear"
+  await untilItComes(passes, () => ends.length > 0)
+  expect(ends).toEqual([
+    expect.objectContaining({ message: expect.stringContaining("went on to another session") }),
+  ])
+  expect(ran).toEqual([])
+})

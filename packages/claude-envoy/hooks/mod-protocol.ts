@@ -428,6 +428,8 @@ export function quotedMessages(prompt: string): readonly QuotedMessage[] {
 
 export const WITHDRAWABLE_MESSAGE_LIMIT = 100
 export const HOST_STOPPED = "the session was stopped and nobody has sent input since"
+
+export const SESSION_LEFT = "Claude Code went on to another session before it ran"
 export const RECOVERY_MARKER_PREFIX = "claude-envoy-recovery-"
 const RECOVERY_MARKER = new RegExp(
   `^${RECOVERY_MARKER_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
