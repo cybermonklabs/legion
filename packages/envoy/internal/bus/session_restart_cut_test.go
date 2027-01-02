@@ -369,10 +369,26 @@ func foundGone(start SessionConsumerStart) bool {
 	return slices.ContainsFunc(start.Steps, func(step SessionConsumerStep) bool { return step.Kind == ConsumerMissing })
 }
 
+func finishedRestartSession(t *testing.T, session string) (*Client, *SessionConsumers, []string, uint64) {
+	t.Helper()
+	owner, consumers := sessionConsumersOnStream(t)
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(testwait.Context(t), session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	finished := publishStored(t, owner, filters[0], "finished")
+	pull := pullSession(t, consumers, session)
+	if err := requireNext(t, pull, finished, "a message the session finishes, so that the floor is above 0").Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	return owner, consumers, filters, holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
+}
+
 func TestADeregistrationThatFindsTheConsumerGoneWritesItsOwnRecordOverACutRestartsMark(t *testing.T) {
 	t.Parallel()
 	const session = "ses_deregistered_after_a_cut_restart"
-	owner, cut, filters, _ := heldRestartSession(t, session)
+	owner, cut, filters, _ := finishedRestartSession(t, session)
 	restartWhoseCreateFails(t, cut, session, filters)
 	ctx := testwait.Context(t)
 	mark := lastResumeRecord(t, owner, session)
@@ -1033,7 +1049,7 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			session := fmt.Sprintf("ses_gone_at_another_listener_%d", i)
-			owner, consumers, filters, held := heldRestartSession(t, session)
+			owner, consumers, filters, held := finishedRestartSession(t, session)
 			row.leave(t, owner, consumers, session, filters)
 			ctx := testwait.Context(t)
 			if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
@@ -1084,7 +1100,7 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 
 func markCreateLostToARegistration(t *testing.T, session string) (*Client, *SessionConsumers, []string, uint64) {
 	t.Helper()
-	owner, consumers, filters, held := heldRestartSession(t, session)
+	owner, consumers, filters, held := finishedRestartSession(t, session)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	ctx := testwait.Context(t)
 	next, registering := anotherListener(t), anotherListener(t)
@@ -1126,7 +1142,7 @@ func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrations
 func TestARestartThatMakesTheConsumerFromAnotherListenersMarkTakesTheMarkBack(t *testing.T) {
 	t.Parallel()
 	const session = "ses_mark_taken_back_by_the_take_over"
-	owner, cut, filters, held := heldRestartSession(t, session)
+	owner, cut, filters, held := finishedRestartSession(t, session)
 	restartWhoseCreateFails(t, cut, session, filters)
 	ctx := testwait.Context(t)
 	if mark := lastResumeRecord(t, owner, session); mark.Restart == "" {
@@ -1173,7 +1189,7 @@ func TestKeepListedLeavesTheConsumerOfAListenerThatHoldsAnotherListenersMark(t *
 func TestAKeepLeavesTheMarkOfARestartThatHasNotDeletedTheConsumerItKeeps(t *testing.T) {
 	t.Parallel()
 	const session = "ses_mark_before_its_restarts_delete"
-	owner, marking, filters, held := heldRestartSession(t, session)
+	owner, marking, filters, held := finishedRestartSession(t, session)
 	restartWhoseCreateFails(t, marking, session, filters)
 	ctx := testwait.Context(t)
 	reached, release := make(chan struct{}), make(chan struct{})
@@ -1234,7 +1250,7 @@ func TestAKeepLeavesTheMarkOfARestartThatHasNotDeletedTheConsumerItKeeps(t *test
 func TestADeregistrationWritesOverACutRestartsMarkOnlyWhileTheMarkStands(t *testing.T) {
 	t.Parallel()
 	const session = "ses_deregistered_beside_a_mark_taken_back"
-	owner, cut, filters, _ := heldRestartSession(t, session)
+	owner, cut, filters, _ := finishedRestartSession(t, session)
 	restartWhoseCreateFails(t, cut, session, filters)
 	ctx := testwait.Context(t)
 	mark := lastResumeRecord(t, owner, session)
@@ -1269,7 +1285,7 @@ func TestADeregistrationReadsTheRecordAgainOnceWhereALaterMarkCameFirst(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			owner, cut, filters, held := heldRestartSession(t, row.session)
+			owner, cut, filters, held := finishedRestartSession(t, row.session)
 			restartWhoseCreateFails(t, cut, row.session, filters)
 			ctx := testwait.Context(t)
 			name, _ := SessionConsumerName(row.session)
