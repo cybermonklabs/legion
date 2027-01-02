@@ -659,10 +659,10 @@ Only `unavailable`, `end_unavailable` and `no_place` have a `cause`, and no caus
 | `other_identity` | The log or a store is not the one of a moment before, or has lost its newest numbers, or the session's list or handover counts in another log |
 | `not_compared` | The log or a store is new, and the comparison of the lists, or fan-out, has not come to this session in it |
 | `private_projects` | The list of the private projects is not read, and the answer depends on it |
-| `no_answer` | A read or a write of a store got no answer, the store had no leader, or the connection to it was lost |
+| `no_answer` | A read or a write of a store got no answer, as one of a copy for which no server answers within 3 seconds, or which only another replica can read. Or the store had no leader, or the connection to it was lost |
 | `out_of_time` | The time of the whole call was over, which is 9 seconds, and 18 for `read`. Also a search that did not get past its first number |
 | `store_refused` | A store refused the read or the write, as a full log does, or is missing, or has other settings than it has to have |
-| `other` | None of these, such as a value that cannot be read, or a record with no room for more |
+| `other` | None of these, such as a value that cannot be read, a record with no room for more, or a `read` that the stop of the replica cut off |
 
 Except in `read`, a store that never answers a read counts as `out_of_time` and not as `no_answer`, since one read may wait for 10 seconds, longer than the whole call.
 Where the first reading of a sign-in hangs, its 7 seconds end first, and it counts as `no_turn`.

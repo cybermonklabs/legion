@@ -154,6 +154,8 @@ func (l copyLook) stands() (here, ended bool, err error) {
 		return l.Found == chains.Here, false, nil
 	case l.Found == chains.Nowhere || l.Found == chains.Unread || l.Found == chains.Below && l.ended:
 		return false, true, nil
+	case l.Found == chains.NoAnswer:
+		return false, false, &lists.TryAgain{Why: "the copy that names the event is unread", Err: ErrCopyUnanswered}
 	}
 	return false, false, &lists.TryAgain{Why: "the copy that names the event is unread"}
 }

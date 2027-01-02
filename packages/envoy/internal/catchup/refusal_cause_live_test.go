@@ -45,7 +45,7 @@ func TestEachRefusalIsCountedByItsCause(t *testing.T) {
 	const (
 		list, mail, receipt, read = native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRead
 
-		hears, writes, full, moves = "ses_a", "ses_b", "ses_c", "ses_d"
+		hears, writes, full, moves, early = "ses_a", "ses_b", "ses_c", "ses_d", "ses_e"
 	)
 	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{moveToolUser()}, everyone)
 	synced := testnats.LastSequence(t, h.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
@@ -57,10 +57,10 @@ func TestEachRefusalIsCountedByItsCause(t *testing.T) {
 	r.waits.limits.Store(nil)
 	l := h.login(everyone)
 	sessions, bases := map[string]*mailSession{}, map[string]*native.SessionListBase{}
-	for _, id := range []string{hears, writes, full, moves} {
+	for _, id := range []string{hears, writes, full, moves, early} {
 		sessions[id] = l.of(id)
 	}
-	for _, id := range []string{hears, writes, full} {
+	for _, id := range []string{hears, writes, full, early} {
 		bases[id] = baseOf(sessions[id].signIn(ownTopic))
 	}
 	h.fanoutReads(hears)
@@ -101,14 +101,21 @@ func TestEachRefusalIsCountedByItsCause(t *testing.T) {
 		wider.Projects = []string{"ALPHA", "BETA"}
 		sessions[hears].send(follows(bases[hears], otherTopic), wider)()
 	}, refused{list, "rights"})
+	var waits func() listed
 	counts(func() {
 		defer r.service.FillChanges()()
-		waits := changes(hears)
+		waits = changes(early)
 		awaitHeld("the first change to wait for its turn", 1)
 		changes(hears)()
+	}, refused{list, "too_many"})
+	require.Nil(t, waits().Refusal)
+	counts(func() {
+		defer r.service.FillChanges()()
+		waits = changes(hears)
+		awaitHeld("the change to wait for its turn", 1)
 		r.clock.Advance(time.Second)
 		waits()
-	}, refused{list, "too_many"}, refused{list, "no_turn"})
+	}, refused{list, "no_turn"})
 	counts(func() {
 		defer r.service.FillReads(t.Context(), stores.Receipt)()
 		confirms()()

@@ -145,6 +145,8 @@ func (c *refuseCall) look(ctx context.Context, own, at lists.State, facts *mailr
 	}
 	facts.CopyState = ""
 	switch got.Found {
+	case chains.NoAnswer:
+		return entry, &lists.TryAgain{Why: "the refused copy cannot be judged now", Err: ErrCopyUnanswered}
 	case chains.Foreign:
 		facts.CopyState = "present"
 	case chains.Below:

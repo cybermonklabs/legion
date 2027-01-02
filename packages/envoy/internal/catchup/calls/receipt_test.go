@@ -50,6 +50,16 @@ func TestACallThatIsOvertakenReadsAnewThreeTimesAtMost(t *testing.T) {
 	}
 }
 
+func TestAWayThatCountsInTwoLogsSaysSo(t *testing.T) {
+	t.Parallel()
+	link := func(session, to, log string) lists.Link {
+		return lists.Link{HandoverNode: mailrules.HandoverNode{Session: session, Known: true, OnNewPath: true, To: to, Number: 1}, Entry: mailrules.ListEntry{LogID: log}}
+	}
+	way := map[string]lists.Link{"ses_far": link("ses_far", "ses_near", "log-a"), "ses_near": link("ses_near", "ses_a", "log-b"), "ses_a": link("ses_a", "", "log-b")}
+	far := replaced{Session: "ses_far"}
+	require.ErrorIs(t, far.leads(lists.State{Session: "ses_a"}, way), ErrTwoLogs)
+}
+
 func TestAReceiptChangesTheNumbersOfOneMailbox(t *testing.T) {
 	t.Parallel()
 	const mailbox = "mail-a.v1"

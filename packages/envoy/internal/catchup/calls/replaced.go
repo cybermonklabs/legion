@@ -168,7 +168,10 @@ func (r *replaced) leads(own lists.State, links map[string]lists.Link) error {
 		}
 	}
 	r.End = mailrules.FollowHandovers(r.Session, nodes)
-	if !r.End.Known || len(logs) > 1 {
+	if len(logs) > 1 {
+		return ErrTwoLogs
+	}
+	if !r.End.Known {
 		return errors.New("calls: the way of a replaced session is not known")
 	}
 	r.Here = r.End.End == own.Session

@@ -3,8 +3,8 @@
 # must fail: TestAMailboxIsReadOnlyWhileItsChainLeadsHere
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -172,7 +172,7 @@
- 	if !r.End.Known || len(logs) > 1 {
+@@ -175,7 +175,7 @@
+ 	if !r.End.Known {
  		return errors.New("calls: the way of a replaced session is not known")
  	}
 -	r.Here = r.End.End == own.Session

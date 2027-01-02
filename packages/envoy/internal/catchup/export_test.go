@@ -74,6 +74,7 @@ func (s *Service) SeenOf(ctx context.Context, sid string) (mailrules.PresenceFac
 }
 
 var (
+	CauseOf       = causeOf
 	PresenceFacts = presenceFacts
 	ProgramsOf    = programsOf
 )

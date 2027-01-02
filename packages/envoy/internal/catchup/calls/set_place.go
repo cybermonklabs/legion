@@ -89,7 +89,10 @@ func (c *Calls) placeFacts(ctx context.Context, store *stores.Store, at lists.St
 	}
 	if facts.RowNewest != 0 {
 		newest, err := c.copyAt(ctx, store, at, at, facts.RowNewest)
-		if err != nil || newest.Found == chains.NoAnswer {
+		if err == nil && newest.Found == chains.NoAnswer {
+			err = ErrCopyUnanswered
+		}
+		if err != nil {
 			return facts, &lists.TryAgain{Why: "the newest copy was not read", Err: err}
 		}
 		facts.RowCopy = newest.word()

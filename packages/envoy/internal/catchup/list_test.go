@@ -300,6 +300,15 @@ func (b *bench) awaitMetric(t *testing.T, series string, want float64) {
 	})
 }
 
+func TestTheWordOfARefusalIsThatOfItsError(t *testing.T) {
+	t.Parallel()
+	for err, word := range map[error]lists.Cause{
+		lists.ErrOtherStore: lists.CauseOtherIdentity, calls.ErrTwoLogs: lists.CauseOtherIdentity, calls.ErrCopyUnanswered: "no_answer",
+	} {
+		require.Equal(t, word, catchup.CauseOf(t.Context(), err), err)
+	}
+}
+
 func (b *bench) listed(t *testing.T, outcome string) float64 {
 	t.Helper()
 	return b.metric(t, fmt.Sprintf("envoy_catchup_calls_total{call=%q,outcome=%q}", native.SessionCallVerbList, outcome))
