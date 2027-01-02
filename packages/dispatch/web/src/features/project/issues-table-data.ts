@@ -66,7 +66,8 @@ export function useListingRead(
 ): ListingRead {
   const whole = useQuery({
     ...issueListingQuery(listing, open, partsAfter),
-    enabled: enabled && readsWhole,
+    enabled: enabled && (readsWhole || ((query) => query.state.data !== undefined)),
+    refetchOnMount: readsWhole,
   });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),

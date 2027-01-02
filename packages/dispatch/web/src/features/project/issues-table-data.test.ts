@@ -1,15 +1,22 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { IssueSummary } from "@legion/contracts";
+import type { DispatchEvent, IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import type { IssueFilters, IssuePageQuery } from "../../api/issue-pages";
+import { issueListingQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { issuePageOf } from "./issue-page-fixture";
-import { answeredWhole, type IssueListing, useListingRead } from "./issues-table-data";
+import {
+  answeredWhole,
+  type IssueListing,
+  useIssueTableItems,
+  useListingRead,
+} from "./issues-table-data";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -84,7 +91,7 @@ function answerReads(wholes: WholeRead[], firstRows = rows) {
     whole.push(asked);
     const answer = await (wholes.shift() ?? unexpected)();
     latest = answer;
-    return answer;
+    return [...answer];
   };
   const listing = spyOn(api, "listIssues").mockImplementation(readWhole);
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
@@ -272,5 +279,61 @@ test("several events while a whole read is out lead to one more whole read, and 
     expect(keys(result.current.data)).toEqual(keys(changed));
     await tick(5_000);
     expect(asked().whole).toEqual([filters, filters]);
+  });
+});
+
+function renderTable(client: QueryClient, wantsDone: boolean) {
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const hook = renderHook(
+    (props: { wantsDone: boolean }) =>
+      useIssueTableItems({ project: "CORE" }, { openRead: undefined, readsNames: false, ...props }),
+    { initialProps: { wantsDone }, wrapper }
+  );
+  restores.push(() => {
+    hook.unmount();
+    client.clear();
+  });
+  return hook;
+}
+
+test("the open rows follow their events while the closed issues load, and are not read whole again", async () => {
+  const open = [...rows];
+  const every = Promise.withResolvers<IssueSummary[]>();
+  const asked = answerReads([async () => open, () => every.promise]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await onFakeClock(async () => {
+    const { rerender, result } = renderTable(client, false);
+    await onRealTurns(() => result.current.issues.allIn, "every open row");
+    rerender({ wantsDone: true });
+    await onRealTurns(() => asked().whole.length === 2, "the read of every issue");
+    open[6] = { ...row(7), last_seq: 2, title: "Renamed" };
+    const event = {
+      issue_key: "CORE-7",
+      payload: { ancestors: [], changed: ["title"], key: "CORE-7" },
+      project: "CORE",
+      type: "issue.updated",
+    } as unknown as DispatchEvent;
+    act(() => refreshQueries(client, [], eventRefreshTargets(event, "alice")));
+    await tick(1_000);
+    await onRealTurns(() => result.current.issues.data?.[6]?.title === "Renamed", "the new title");
+    expect(result.current.doneLoaded).toBe(false);
+    expect(asked().whole).toEqual([{ open: true, project: ["CORE"] }, { project: ["CORE"] }]);
+  });
+});
+
+test("a table opened with its closed issues does not read the open rows it holds from before", async () => {
+  const every = Promise.withResolvers<IssueSummary[]>();
+  const asked = answerReads([() => every.promise]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await onFakeClock(async () => {
+    client.setQueryData(issueListingQuery({ project: "CORE" }, true).queryKey, rows, {
+      updatedAt: Date.now() - 60_000,
+    });
+    const { result } = renderTable(client, true);
+    await onRealTurns(() => asked().whole.length > 0, "the read of every issue");
+    await tick(2_000);
+    expect(keys(result.current.issues.data)).toEqual(keys(rows));
+    expect(asked().whole).toEqual([{ project: ["CORE"] }]);
   });
 });

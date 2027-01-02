@@ -708,7 +708,43 @@ test.each(ownChecks)(
   }
 );
 
-test("the next login of a page reads no row by name that the last one was reading", async () => {
+test("a read by name that fails beside a whole read is tried again a second later", async () => {
+  server = rowsTo(3);
+  const client = pageClient();
+  show(client);
+  await advance(1_500);
+  wholeMs = 5_000;
+  readingAs(
+    backgroundRead(),
+    () => void client.refetchQueries({ exact: true, queryKey: projectKey })
+  );
+  await advance(500);
+  failing = (key) => key.length > 0;
+  write("CORE-1", { title: "Renamed" });
+  tell(client, issueEvent("CORE-1", ["title"]));
+  await advance(500);
+  expect(titleOf(client, "CORE-1")).toBe("Issue 1");
+  failing = () => false;
+  await advance(1_000);
+  expect(client.isFetching({ exact: true, queryKey: projectKey })).toBe(1);
+  expect(titleOf(client, "CORE-1")).toBe("Renamed");
+  expect(named).toEqual([["CORE-1"], ["CORE-1"]]);
+});
+
+test.each([
+  {
+    end: (client: DispatchQueryClient) =>
+      refreshQueries(client, [{ discardData: true, queryKey: projectKey }]),
+    name: "a list that a change of access dropped",
+  },
+  {
+    end: (client: DispatchQueryClient) => {
+      client.clear();
+      show(client);
+    },
+    name: "the list of the next login",
+  },
+])("$name asks for no row by name that was being read or waited before", async ({ end }) => {
   server = rowsTo(3);
   const client = pageClient();
   show(client);
@@ -722,16 +758,39 @@ test("the next login of a page reads no row by name that the last one was readin
   await advance(500);
   tell(client, issueEvent("CORE-1", ["title"]));
   await advance(100);
+  tell(client, issueEvent("CORE-2", ["title"]));
+  await advance(100);
   expect(named).toEqual([["CORE-1"]]);
-  client.clear();
+  end(client);
   await advance(600);
-  show(client);
-  await advance(500);
   refreshQueries(client, [{ queryKey: projectKey }]);
   await advance(8_000);
   expect(shown(client)).toHaveLength(3);
   expect(named).toEqual([["CORE-1"]]);
 });
+
+test.each(ownChecks.filter(({ out, owed }) => out === "no read" && owed === "outright"))(
+  "$name shows a new title beside the next whole read when its first read was out at the event and a whole read is owed too",
+  async ({ list }) => {
+    server = rowsTo(3).map((row) => ({ ...row, advances: inPriority }));
+    const client = pageClient();
+    const { queryKey } = list;
+    wholeMs = 3_000;
+    show(client, list as Parameters<typeof show>[1]);
+    await advance(500);
+    write("CORE-1", { title: "Renamed" });
+    refreshQueries(
+      client,
+      [],
+      [{ queryKey }, ...eventRefreshTargets(issueEvent("CORE-1", ["title"]), "alice")]
+    );
+    await advance(4_000);
+    expect(client.isFetching({ exact: true, queryKey })).toBe(1);
+    expect(shown(client, queryKey)[0]?.title).toBe("Renamed");
+    await advance(8_000);
+    expect(shown(client, queryKey)).toEqual(server);
+  }
+);
 
 test("a priority's list loses no new title that comes while another is read by name", async () => {
   server = rowsTo(3).map((row) => ({ ...row, advances: inPriority }));

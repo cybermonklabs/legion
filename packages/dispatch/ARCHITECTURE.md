@@ -74,6 +74,7 @@ Each concern goes through one module (paths under `web/src/`):
   A project's first rows also read the front of its Todo queue, so its default queue order stays correct before the complete list arrives.
   A table that shows done issues draws the open front meanwhile, because done issues come last.
   A project's table reads no second complete list beside the one with every status; a priority's page does, since its links to each project need every open issue.
+  While a table's closed issues load, the open rows that it already shows still follow their events, each read by name.
   Keeping a complete walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - Page slots of issue lists: the reads in parts that a person waits for share eight page slots in one tab, and those in the background share four of their own, so that background reads without an answer hold up no person's list.
