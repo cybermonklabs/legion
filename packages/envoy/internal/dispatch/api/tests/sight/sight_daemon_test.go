@@ -38,7 +38,8 @@ const (
 var sightDaemonExempt = map[string]string{
 	"GET /api/v2/projects/{key}": "its default_assignee names a person, so it needs the person scope, which a daemon's token does not hold, and left_out names it. " +
 		"The daemon reads it nowhere today either: the Authorities of GET /api/v2/projects (api/access/route_api_v2_projects+get.go) refuse include=default_assignee " +
-		"without that scope with 403 OAUTH_SCOPE_REQUIRED, and no read that this one takes the place of holds it",
+		"without that scope with 403 OAUTH_SCOPE_REQUIRED, and no read that this one takes the place of holds it. " +
+		"TestOneProjectAnswersEachCallerInEachStateOfRowSecurity compares the rest of the answer with a member's",
 }
 
 var sightNeverCompared = map[string]string{

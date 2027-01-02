@@ -75,12 +75,17 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 		}, public, private, leftOut}
 	}
-	full := []caller{
-		person("a member", apitest.BrokerTestPerson, true, true),
-		person("a full member who isn't on the list", outsider, true, false),
-		{ownDaemon + ", whose person isn't on the list", func(path string) *httptest.ResponseRecorder {
-			return rig.Send(t, ownDaemon, http.MethodGet, path, nil)
-		}, true, true, []string{"default_assignee"}},
+	member := person("a member", apitest.BrokerTestPerson, true, true)
+	projectsDaemon := caller{ownDaemon + ", whose person isn't on the list", func(path string) *httptest.ResponseRecorder {
+		return rig.Send(t, ownDaemon, http.MethodGet, path, nil)
+	}, true, true, []string{"default_assignee"}}
+	full := []caller{member, person("a full member who isn't on the list", outsider, true, false), projectsDaemon}
+	everyOtherMember := func(answer *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		members := apitest.DecodeBody[map[string]any](t, answer)
+		delete(members, "default_assignee")
+		delete(members, "left_out")
+		return members
 	}
 	ofTheProject := []string{"name", "open_asks", "gated_steps", "default_repository", "proven_sessions", "created_at", "default_assignee"}
 	limited := []caller{
@@ -160,6 +165,13 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 					if got := strings.ReplaceAll(answer.Body.String(), project, missing); answer.Code != gone.Code || got != gone.Body.String() {
 						t.Errorf("%s, at %s: %d %s, want what a project that doesn't exist answers, %d %s", who, project, answer.Code, answer.Body, gone.Code, gone.Body)
 					}
+				}
+			}
+			for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
+				whole, held := member.send(path(project)), projectsDaemon.send(path(project))
+				if !reflect.DeepEqual(everyOtherMember(held), everyOtherMember(whole)) {
+					t.Errorf("while %s, at %s: %s reads %s, want all that %s reads but the default assignee: %s",
+						state.Name, project, projectsDaemon.name, held.Body, member.name, whole.Body)
 				}
 			}
 		})

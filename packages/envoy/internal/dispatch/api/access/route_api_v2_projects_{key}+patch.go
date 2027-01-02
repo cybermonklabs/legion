@@ -32,7 +32,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"lowercase with one trailing .git trimmed, and null clears it. daemon names the Legion daemon that the " +
 			"project's state is read from: {state_url} sets it, an absolute http(s) URL with a host, no path and no user, " +
 			"password, query or fragment (400 INVALID_INPUT otherwise), and null takes it away and keeps what was " +
-			"already read. A write of daemon appends no event. proven_sessions turns the project's " +
+			"already read. A write of daemon appends no event, and the address that the project already has is a " +
+			"write too: it sets updated_at, and the daemon's state is read whole again, unless a message already " +
+			"holds that read. So it asks for a new read, as PUT /projects/{key}/legion/daemon does. " +
+			"proven_sessions turns the project's " +
 			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +
 			"a credential that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
 			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, " +
@@ -43,7 +46,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
 			"before enabling the setting. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
 			"does not exist and for a private project that it does not name or that the person it acts for does not see. The event of proven_sessions false names " +
-			"its writer. A list, a default repository or a setting the project already holds changes " +
+			"its writer. A list, a default repository or a setting other than daemon that the project already holds changes " +
 			"nothing and appends no event; another appends project.updated. A body that names none of the " +
 			"fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null " +
 			"default_repository or daemon clears it), a blank default_assignee, a step that is none of the three or is named " +

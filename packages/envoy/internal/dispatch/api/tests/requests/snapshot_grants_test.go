@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -271,6 +272,43 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	}
 	if owner := rig.ReadController(t, apitest.BrokerTestProject); owner.Session == nil || *owner.Session != after {
 		t.Fatalf("control: %s's read of the controller answers %+v, want the binding %s", apitest.BrokerTestPerson, owner, after)
+	}
+	requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
+		return rig.AsPerson(t, http.MethodGet, path, nil).Code
+	})
+}
+
+// The read of one project holds it to the grants of the snapshot that it reads the parts in, as the
+// controller's own read does: a reader who loses the project between the sight gate's read of what it
+// sees and that snapshot gets what their next request gets.
+func TestAProjectReadHoldsItToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	const before, after = "controller-before-the-revoke", "controller-after-the-revoke"
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Tracer: hook, Register: apptest.RegisterModules})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	rig.PublishRevision(t, apitest.BrokerTestProject, nil, 0)
+	rig.PublishRevision(t, apitest.BrokerTestProject, new(before), 1)
+	path := "/api/v2/projects/" + apitest.BrokerTestProject + "?include=sources,labels,daemon,controller"
+	read := func() *httptest.ResponseRecorder {
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	}
+	if sees := read(); sees.Code != http.StatusOK || !strings.Contains(sees.Body.String(), before) {
+		t.Fatalf("control: %s as %s, who sees the project: %d %s, want the controller %s", path, apitest.SnapshotReader, sees.Code, sees.Body, before)
+	}
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
+		apitest.SeedExec(t, rig.Database, "a binding written after the revoke",
+			`update project_controllers set session = $2, status_session = $2 where project_key = $1`, apitest.BrokerTestProject, after)
+	}
+	hook.Armed.Store(true)
+	answer := read()
+	if next := read(); !hook.Ran.Load() || next.Code != http.StatusNotFound || answer.Code != next.Code || answer.Body.String() != next.Body.String() {
+		t.Errorf("%s as %s, who lost %s before its snapshot (taken: %t): %d %s, want what the next read answers, 404: %d %s",
+			path, apitest.SnapshotReader, apitest.BrokerTestProject, hook.Ran.Load(), answer.Code, answer.Body, next.Code, next.Body)
+	}
+	if owner := rig.AsPerson(t, http.MethodGet, path, nil); owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), after) {
+		t.Fatalf("control: %s as %s, who still sees the project: %d %s, want the controller %s", path, apitest.BrokerTestPerson, owner.Code, owner.Body, after)
 	}
 	requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
 		return rig.AsPerson(t, http.MethodGet, path, nil).Code
