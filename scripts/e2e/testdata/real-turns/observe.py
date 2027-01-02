@@ -654,11 +654,17 @@ def converted_wake():
 def main():
     guard()
     keep(OUT / 'initial-roles.json', json.loads(stage('project', 'roles')))
-    if os.environ.get('CASE_OBSERVATION') == 'converted-wake':
+    observation = os.environ.get('CASE_OBSERVATION')
+    if observation == 'converted-wake':
         converted_wake()
         return
+    if observation in ('converted-refused', 'converted-lost-ack', 'converted-unread'):
+        keep(OUT / 'converted-roles.json', json.loads(stage('project', 'roles')))
+        converted(observation.removeprefix('converted-'))
+        say(f'PASS {observation}')
+        return
     legacy()
-    if os.environ.get('CASE_OBSERVATION') == 'legacy-silence':
+    if observation == 'legacy-silence':
         return
     stage('project', 'roles', 'set', 'architect', 'planner', limit=650)
     keep(OUT / 'converted-roles.json', json.loads(stage('project', 'roles')))
