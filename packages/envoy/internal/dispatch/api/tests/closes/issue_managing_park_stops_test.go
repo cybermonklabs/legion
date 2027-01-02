@@ -3,16 +3,20 @@
 package closes_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
@@ -250,6 +254,98 @@ func TestManagingArchitectCanAdmitANeverRunChildAfterBacklogPlacement(t *testing
 				})
 			}
 		})
+	}
+}
+
+// A child that a person or the project's controller placed in backlog before it ever ran, and that
+// its managing architect then admitted to todo, launches its tasks: the task launch gate reads the
+// admission as the end of the placement, as the status rules do. Before, the gate read the placement
+// as a stop that only a person or the controller could end, so Dispatch refused every launch of the
+// admitted child with RUN_REPORT_CONFLICT. A later stop by the placer holds the launches again, and
+// the placer's own todo ends that stop. A person who writes through a session with the person's own
+// token is a person here too: before, the gate saw neither that person's stop nor that resume.
+// A listed project decides the architect's move without proven sessions too, as the rehearsal's
+// Dispatch does; a project with neither names no managing architect, so it is not among them.
+func TestAChildItsManagingArchitectAdmitsAfterBacklogPlacementLaunchesItsTasks(t *testing.T) {
+	t.Parallel()
+	type setting struct {
+		name string
+		rig  func(*testing.T) *testserver.LegionStatusRig
+	}
+	settings := []setting{{testserver.ListedProject.Name + ", without proven sessions", func(t *testing.T) *testserver.LegionStatusRig {
+		serving := testserver.ListedProject.Serving
+		serving.Settle = time.Hour
+		rig := testserver.NewLegionStatusRigOn(t, serving)
+		apitest.RequireTaken(t, "bind the status controller", rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut,
+			apitest.ControllerAPIPath(apitest.BrokerTestProject), map[string]any{"session": nil, "status_session": apitest.ChildStatusController, "revision": 1}), http.StatusOK)
+		return rig
+	}}}
+	for _, project := range testserver.ManagementProjects {
+		settings = append(settings, setting{project.Name + ", with proven sessions", func(t *testing.T) *testserver.LegionStatusRig {
+			return testserver.ProvenSessionsRigOn(t, project.Serving)
+		}})
+	}
+	for _, setting := range settings {
+		t.Run(setting.name, func(t *testing.T) {
+			rig := setting.rig(t)
+			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
+			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+			patch := issuestatetest.ChildStatusRoutes[1]
+			stored := testserver.RuleRig{Database: rig.Database}
+			ownToken := rig.Credential(t, "a personal token holding person")
+			ownToken.Name = "person's own token"
+			for _, placer := range append(issuestatetest.ManagingStopWriters(t, rig), ownToken) {
+				t.Run(placer.Name, func(t *testing.T) {
+					child := rig.Issue(t, nil, parent, "triage")
+					apitest.RequireTaken(t, "the "+placer.Name+" places the never-run child in backlog",
+						patch.Write(t, rig, placer, child, "backlog", false), http.StatusOK)
+					requireChildLaunchGate(t, rig, child, core.ErrReportStale, "the placement holds the child's task launches")
+					apitest.RequireTaken(t, "the architect admits the child",
+						patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
+					stored.RequireIssue(t, child, "todo", parent)
+					logStoredChildHistory(t, rig, child)
+					if role := newestStatusRole(t, rig, child); role != "managing_architect" {
+						t.Fatalf("the architect's admission names the status role %q, want managing_architect", role)
+					}
+					requireChildLaunchGate(t, rig, child, nil, "the architect's admission ends the placement's hold on the launches")
+					apitest.RequireTaken(t, "the "+placer.Name+" stops the admitted child",
+						patch.Write(t, rig, placer, child, "backlog", false), http.StatusOK)
+					requireChildLaunchGate(t, rig, child, core.ErrReportStale, "the placer's later stop holds the launches again")
+					apitest.RequireTaken(t, "the "+placer.Name+" resumes the child",
+						patch.Write(t, rig, placer, child, "todo", false), http.StatusOK)
+					requireChildLaunchGate(t, rig, child, nil, "the placer's todo ends its stop")
+				})
+			}
+		})
+	}
+}
+
+// newestStatusRole is the status_role of child's newest status change.
+func newestStatusRole(t *testing.T, rig *testserver.LegionStatusRig, child string) string {
+	t.Helper()
+	var role string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(payload->>'status_role', '') from events
+		where issue_key = $1 and type = 'issue.updated' and payload->'changed' ? 'status'
+		order by seq desc limit 1`, child).Scan(&role); err != nil {
+		t.Fatalf("read the newest status change of %s: %v", child, err)
+	}
+	return role
+}
+
+// requireChildLaunchGate asks the gate that every task launch of child passes
+// (legionkit.RequireUnstoppedTaskLaunch, as bindTaskLaunch calls it for a local team) for a launch
+// that has no binding yet.
+func requireChildLaunchGate(t *testing.T, rig *testserver.LegionStatusRig, child string, want error, what string) {
+	t.Helper()
+	tx, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("%s: begin: %v", what, err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	got := legionkit.RequireUnstoppedTaskLaunch(t.Context(), tx, core.RunReportTarget{Issue: child, Run: uuid.NewString()}, 1, child)
+	if want == nil && got != nil || want != nil && !errors.Is(got, want) {
+		t.Fatalf("%s: the launch gate of %s answered %v, want %v", what, child, got, want)
 	}
 }
 
