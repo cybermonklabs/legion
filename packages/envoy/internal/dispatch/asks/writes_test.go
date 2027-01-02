@@ -455,9 +455,7 @@ func TestAnEndingFailsWhereTheRowLeftItsState(t *testing.T) {
 	id := seedAsk(t, database, question("Who follows?"))
 	x := begin(t, database)
 	x.wrote(settleTo(answered("The crew."))(ctx, x.unsent, x.lock, id))
-	if _, err := x.tx.Exec(ctx, `
-		update asks set state = 'resolved', resolution = '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}'
-		where id = $1`, id); err != nil {
+	if _, err := x.tx.Exec(ctx, `update asks set state = 'resolved' where id = $1`, id); err != nil {
 		t.Fatalf("resolve the ask past its writer: %v", err)
 	}
 	if err := x.writes.Commit(ctx); !errors.Is(err, errStateMoved) {
