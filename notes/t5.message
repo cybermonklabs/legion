@@ -1,0 +1,11 @@
+test(dispatch): a window test holds the recovery to the receipt that it waited for (INFRA-10507)
+
+The store's test of this case built its statement with a copy of inTurn, so no test failed where the
+window's own function lost the condition that PostgreSQL checks again after a wait. The case now runs
+through a pass of the window, and the store's test is gone.
+
+ARCHITECTURE.md names the one write of the release before that has the other row order, and says that a
+verdict keeps app_id 0 only until GitHub shows its run.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

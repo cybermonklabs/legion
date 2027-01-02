@@ -27,3 +27,20 @@ Read this first. `README.md` has the commits and the tools. #20252 is no longer 
 - At the final head the outside reviewer wants green, each by name: `go_vet_linux`, `go_vet_darwin`, `store`, `store/advisorystore`, `mergewindow`, `mergebot/mergebotgithub`, and a result of `c-values-kept`. `tools/run.sh <folder> <name> <commit> all` runs these; `controls` instead of `all` runs the two for k1 and k2.
 - tester-4 wants with the joined commit: the newest release inside it, and whether it still has exactly two migrations of this change (it has: 20270101063132 and 20270101063133).
 - The deletion on `c4de7292` is `ec1eed28`, made with `tools/w6.sh`, not compiled, not pushed. Make it again on the final head. Comment: `notes/w5.comment.md`.
+
+## 11:44Z
+
+- **The head for #20257 is now `94b6cb47`** on `scratch/INFRA-10507-turn`: `c4de7292`, then `809e3cfd` (window test of the second condition), then `94b6cb47` (`beginPublication` stores the App's id).
+- **The join with the final g0102-5b (`eb50b83d`) is `8d8e0a65c379f003ba0133f93915a9613c500bf2`**, branch `scratch/INFRA-10507-join-g5b`. Sent to tester-4 and reviewer-4. Made with `tools/join_final2.sh <folder> <repository> <head>`.
+- **The architect needs its full SHA by 12:45Z, with `go_vet_linux` and `go_vet_darwin` green**, for the train's next group (TEST-ONLY). Send the SHA and the run id.
+- Runs: `c4de7292` passed 67 of 67 (`20270102T112114Z-c4de7292ce36-3234`; the launcher ended with code 70, because the memory guard killed its download here). The small targets and `go_vet_darwin` passed 23 of 23 there. k1 and k2 run. The join's run (`tools/run-join.sh`, log `join.log`) is starting.
+- Still to launch: k4 (`scratch/INFRA-10507-turn-k4`, label `mergewindow:mergewindow_test` alone: `run2.sh <folder> k4 <commit> window`). Two tests have to fail there: `TestARecoveryKeepsTheReceiptThatItWaitedFor`, `TestARefusedChangeOfARunOfTheReleaseBeforeStoresItsApp`. k3 is no longer needed.
+- Order of launches: implementer-8, `implementer` (#20148), the join, implementer-9, then k4. Write to implementer-9 when the join's Job is created.
+- Passed by the architect, named under "Not proven": a deadlock after a stall of over an hour.
+- Never edit a script in place while a shell runs it: write it under a new name.
+
+## 11:47Z
+
+- The join's run is on the cluster: `20270102T114547Z-8d8e0a65c379-0eb7` (log `join.log`).
+- k1 (`20270102T...-d2200eff0603`) failed as it has to: each of the 18 pairs of `TestTwoBuildsWriteOneAttemptInTurn` ends as a deadlock, the guard refuses the writes in 156 window tests, and `TestTheMigrationsFunctionListIsTheMigrations` sees another list. Read such a log with `tools/fails2.py`.
+- Launches after the join: implementer-9, implementer-8 (one more), then k4 (`ae9dd88a`).

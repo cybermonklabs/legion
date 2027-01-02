@@ -1,0 +1,8 @@
+fix(dispatch): a run of an earlier release gets its App's id with the first change, also a refused one (INFRA-10507)
+
+A change of a run marks it unconfirmed before the post, and GitHub's refusal puts the mark back. Neither
+write stored the App's id, and no attempt stayed open for the repair to read the run. So a run that an
+earlier release stored kept app_id 0 after a refused change. The first of the two writes now stores the id.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

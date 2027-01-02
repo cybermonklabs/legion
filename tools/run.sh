@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run.sh <folder> <name> <commit> <controls|small|all>: one cluster run; logs in <folder>/<name>.log and .out
+# run.sh <folder> <name> <commit> <controls|small|window|vets|all>: one cluster run; logs in <folder>/<name>.log and .out
 d=$1 n=$2 c=$3 what=$4
 e=//packages/envoy/internal/dispatch
 big=($e/store:store_test $e/mergewindow:mergewindow_test)
@@ -11,6 +11,8 @@ done
 case $what in
   controls) labels=("${big[@]}");;
   small) labels=("${store[@]}" //packages/envoy:go_vet_darwin);;
+  window) labels=($e/mergewindow:mergewindow_test);;
+  vets) labels=(//packages/envoy:go_vet_linux //packages/envoy:go_vet_darwin);;
   all) labels=("${big[@]}" "${small[@]}" "${store[@]}" //packages/envoy:go_vet_linux //packages/envoy:go_vet_darwin);;
   *) exit 64;;
 esac
