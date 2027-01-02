@@ -69,6 +69,9 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""}), "intake.DispatchCheckState"},
 		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, feed, 9, "result.recorded", map[string]any{"result_id": "result-1",
 			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
+		{dispatch, issue + DeployRecordedEventType, dispatchEventEnvelope(t, feed, 11, DeployRecordedEventType, map[string]any{"repo": "sjawhar/legion",
+			"program": "dispatch", "commit": "2222222222222222222222222222222222222222", "deployed_at": "2027-01-02T10:00:00Z", "source": "route"}),
+			"intake.DispatchDeployRecorded"},
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
@@ -147,7 +150,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 12 {
-		t.Fatalf("the inventory holds %d fact types, want 12", len(types))
+	if len(types) != 13 {
+		t.Fatalf("the inventory holds %d fact types, want 13", len(types))
 	}
 }

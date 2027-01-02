@@ -1678,6 +1678,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: TreeStalledNotice, Role: claim.RoleArchitect, Reason: "LEGION-208 has stopped. The tree has been quiet for 7.0 hours."},
 		{Kind: ProductionVerificationEndedNotice, Role: claim.RoleArchitect,
 			Reason: "acme/widgets#42 at c0de still needs a passing result for merge-smoke."},
+		{Kind: DeployRecordedNotice, Role: claim.RoleArchitect,
+			Reason: "Dispatch recorded a deploy of widgets-api from acme/widgets at commit c0de, deployed at 2027-01-02T09:00:00Z."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
 		{Kind: VolumeNearFullNotice, Role: claim.RoleArchitect,

@@ -717,6 +717,23 @@ type DispatchPullRequestFinalized struct {
 
 func (f DispatchPullRequestFinalized) namedIssue() (string, bool) { return f.Key, true }
 
+// DeployRecordedEventType is the event Dispatch appends on an issue whose live checks name a program
+// when a deploy of that program becomes its program's current build.
+const DeployRecordedEventType = "deploy.recorded"
+
+// DispatchDeployRecorded is a deploy.recorded event of issue Key: the deploy of Program, built from
+// Repo at Commit, that became the program's current build at DeployedAt.
+type DispatchDeployRecorded struct {
+	Key        string
+	Seq        int64
+	Repo       string
+	Program    string
+	Commit     string
+	DeployedAt time.Time
+}
+
+func (f DispatchDeployRecorded) namedIssue() (string, bool) { return f.Key, true }
+
 // DispatchConsumerPosition is how far the Dispatch consumers of Source have read. AckFloorStream
 // stays true after the read. Idle is true only of the moment of the read, and a CoveredThrough past
 // the ack floor only of the hold it was read for, so HoldVersion is that hold's version from before
