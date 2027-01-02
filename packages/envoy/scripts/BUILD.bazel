@@ -872,7 +872,11 @@ sh_binary(
     name = "require_one_go_test_pass",
     srcs = ["require-one-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/supervise:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 tool_harness_test(

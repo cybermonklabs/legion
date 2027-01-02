@@ -49,7 +49,12 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 		h.t.Fatal(err)
 	}
 	installHome := filepath.Join(work, "install-home")
-	installProofPlugins(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv))
+	if build.pluginArchives == "" {
+		installProofPlugins(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv))
+	} else {
+		h.t.Cleanup(func() { takeDownOmpHome(h.t, installHome) })
+		packProofPluginsFrom(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv), build.pluginArchives)
+	}
 	profile := filepath.Join(h.home, ".omp", "profiles", name)
 	if err := os.Rename(filepath.Join(installHome, ".omp", "profiles", name), profile); err != nil {
 		h.t.Fatalf("install immutable profile %s into the runtime HOME: %v", name, err)
@@ -387,7 +392,7 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 		r.twoTree.subcase = r.rollbackSubcase
 	}
 	r.twoTree.claude = claude
-	r.twoTree.initialPause = true
+	r.twoTree.initialPause = !inputs.coldStart
 	r.d = r.twoTree.boot(server, helpers, nil)
 }
 

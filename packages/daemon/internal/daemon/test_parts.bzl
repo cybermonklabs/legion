@@ -166,6 +166,64 @@ def daemon_test_parts(daemon_test_env):
 
     plugin_pack(name = "daemon_plugin_releases")
 
+    with_tools_test(
+        name = "legacy_restored_turn_test",
+        size = "medium",
+        args = [
+            "--check",
+            "$(rootpath //packages/envoy/scripts:require_one_go_test_pass)",
+            "$(rootpath :rig_binary)",
+            "-test.run",
+            anchored(["TestAnInstalledLegacyRoleRelaunchesAfterTheRestoredTurnEnds"]),
+            "-test.v",
+        ],
+        data = [
+            ":daemon_plugin_releases",
+            ":rig_binary",
+            "//:go_work",
+            "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legiond",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/scripts:require_one_go_test_pass",
+            "@restored_turn_earlier_legion//:legion",
+            "@restored_turn_earlier_legion//:legiond",
+            "@restored_turn_earlier_pi_envoy//file",
+            "@restored_turn_earlier_pi_legion//file",
+        ],
+        deadline = 160,
+        env = {
+            "GO_TEST_RUN_FROM_BAZEL": "1",
+            "LEGION_TEST_BUILD_BAZEL": "1",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_plugin_releases)",
+            "LEGION_TEST_RESTORED_TURN_EARLIER_CLI": "$(rlocationpath @restored_turn_earlier_legion//:legion)",
+            "LEGION_TEST_RESTORED_TURN_EARLIER_DAEMON": "$(rlocationpath @restored_turn_earlier_legion//:legiond)",
+            "LEGION_TEST_RESTORED_TURN_EARLIER_PI_ENVOY": "$(rlocationpath @restored_turn_earlier_pi_envoy//file)",
+            "LEGION_TEST_RESTORED_TURN_EARLIER_PI_LEGION": "$(rlocationpath @restored_turn_earlier_pi_legion//file)",
+            "LEGION_TEST_RESTORED_TURN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+            "LEGION_TEST_RESTORED_TURN_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        },
+        env_inherit = [
+            "RT_SECOND_ROOT",
+            "TWO_BUILDS_PREVIOUS",
+        ],
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        tags = ["x86_64"],
+        test = "//bazel/go:wrapper.sh",
+        tools = [
+            "bun",
+            "gh",
+            "git",
+            "jj",
+            "jq",
+            "omp",
+            "tmux",
+        ],
+    )
+
     bun_output(
         name = "daemon_claude_envoy_build",
         srcs = PLUGIN_SOURCES + [

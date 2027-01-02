@@ -6,6 +6,7 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+
 single_version_override(
     module_name = "gazelle",
     patch_strip = 1,
@@ -192,6 +193,7 @@ go_deps.module_override(
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -679,6 +681,32 @@ pmdoc_comparison_proxy(
 )
 
 bounded_http_archive = use_repo_rule("//bazel:bounded_http_archive.bzl", "bounded_http_archive")
+
+bounded_http_archive(
+    name = "restored_turn_earlier_legion",
+    build_file_content = """
+exports_files(["legion", "legiond"], visibility = ["//visibility:public"])
+""",
+    sha256 = "656a532d805691f31bc7ea87da35447b43d1f2e5511c01248378a93ff6c8c469",
+    strip_prefix = "legion-linux-amd64",
+    url = "https://github.com/cybermonklabs/legion/releases/download/legion-v40.10.15/legion-linux-amd64.tar.gz",
+)
+
+restored_turn_http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+restored_turn_http_file(
+    name = "restored_turn_earlier_pi_legion",
+    downloaded_file_path = "pi-legion.tgz",
+    integrity = "sha512-XlWhAnwX9dG7CulNZf3ZGu/qLd9l0S7KMVnk0MJ29VbucAJPuxut6gLN4hJJpMFtc2Z33rqiX7FW5uSFAcOTaQ==",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-legion/-/pi-legion-35.26.1.tgz"],
+)
+
+restored_turn_http_file(
+    name = "restored_turn_earlier_pi_envoy",
+    downloaded_file_path = "pi-envoy.tgz",
+    integrity = "sha512-AY5AsiAIRICJFUOmENeIhqfCKanSczQLTkoShLTl22tgIwml5YeOm/OTpQn7Tgv99Ezi9kuqQLnOtCEPnbci+A==",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-33.25.1.tgz"],
+)
 
 bounded_http_archive(
     name = "legion_served_36267ca7",

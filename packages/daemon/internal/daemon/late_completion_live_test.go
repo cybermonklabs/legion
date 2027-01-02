@@ -316,13 +316,15 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.serveGitHub()
 
-	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
-		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement report names, pushed to the branch.",
-			"report": r.report("implement")}, true)
-	r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
-		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test report names: it passes.", "verdict": "pass",
-			"report": r.report("test")}, true)
-	r.seedLateCompletionFixture()
+	if inputs == nil || !inputs.coldStart {
+		r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
+			map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement report names, pushed to the branch.",
+				"report": r.report("implement")}, true)
+		r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
+			map[string]any{"op": "handoff_complete", "summary": "Tested the head the test report names: it passes.", "verdict": "pass",
+				"report": r.report("test")}, true)
+		r.seedLateCompletionFixture()
+	}
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
 		r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
@@ -809,8 +811,9 @@ type paneCall struct {
 }
 
 type toolResult struct {
-	text    string
-	isError bool
+	text       string
+	isError    bool
+	receivedAt time.Time
 }
 
 func newCompletionStandin(t *testing.T, name string, harness runtime.Backend) *completionStandin {
@@ -934,6 +937,7 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 	turn := turnOf(request)
 	if call, result, answered := s.resultIn(turn); answered {
+		result.receivedAt = time.Now()
 		select {
 		case call.result <- result:
 		default:

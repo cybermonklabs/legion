@@ -325,6 +325,33 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "historical_restored_turn_test",
+    size = "small",
+    of = "supervise_test",
+    args = [
+        "-test.run",
+        anchored(["TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds"]),
+        "-test.v",
+    ],
+    check = "//packages/envoy/scripts:require_one_go_test_pass",
+    deadline = 30,
+    env = {
+        "LEGION_REQUIRED_GO_SUBTESTS": "\n".join([
+            "idle,_so_it_is_relaunched_at_once",
+            "in_a_turn,_so_it_is_relaunched_once_that_turn_ends",
+            "the_reconnected_shim_replays_the_end_of_a_turn_a_restart_left_open",
+            "earlier_question_precondition_is_false_before_relaunch",
+            "early_replacement_violates_the_open-turn_check",
+            "omitted_replacement_violates_the_turn-end_check",
+        ]),
+    },
+    services = [],
+    shared = True,
+    tools = ["jq"],
+)
+
+# keep
 filegroup(
     name = "files_any_go_but_all_any_test_go",
     srcs = glob(
