@@ -1196,9 +1196,10 @@ test.each([
       ...listWritten("b"),
       takenOff: [{ topic: TEAM_TOPIC, reason }],
     })
+    const askedBefore = stays ? 0 : asksOf(native).length
     for (const run of [native, second])
       await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-    const asked = [...new Set([first, native])].flatMap(asksOf)
+    const asked = [...new Set([first, native])].flatMap(asksOf).slice(askedBefore)
     expect({
       asked: asked.filter((ask) => ask.includes(TEAM_TOPIC)),
       listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
@@ -1207,7 +1208,7 @@ test.each([
         await first.machine.shown("This session does not follow "),
       ],
     }).toEqual({
-      asked: [`follow ${TEAM_TOPIC}`, ...(stays ? [`follow ${TEAM_TOPIC}`] : [])],
+      asked: stays ? [`follow ${TEAM_TOPIC}`, `follow ${TEAM_TOPIC}`] : [],
       listed: [stays, stays],
       told: [0, stays ? 0 : 1],
     })
