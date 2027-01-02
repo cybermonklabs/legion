@@ -615,7 +615,7 @@ func TestADeferralOfThePreviousBuildLeavesABackoffRowTheNextRecordDeletes(t *tes
 		name                string
 		rebuilt, passBefore bool
 		before, atRetry     [2][]string
-		third               func(ours, mains excerptSide) excerptSide
+		recorder            func(ours, mains excerptSide) excerptSide
 	}{
 		{
 			name: "a rebuilt mention before the retry is due", rebuilt: true,
@@ -628,12 +628,12 @@ func TestADeferralOfThePreviousBuildLeavesABackoffRowTheNextRecordDeletes(t *tes
 			atRetry: [2][]string{{owesMention, owesSibling, listedAtTwo}, {}},
 		},
 		{
-			name:  "this build's version 3, too large to cut",
-			third: func(ours, _ excerptSide) excerptSide { return ours },
+			name:     "a version 3 too large to cut, which this build's pass records",
+			recorder: func(ours, _ excerptSide) excerptSide { return ours },
 		},
 		{
-			name:  "main's version 3, too large to cut, during the roll",
-			third: func(_, mains excerptSide) excerptSide { return mains },
+			name:     "a version 3 too large to cut, which main's pass records during the roll",
+			recorder: func(_, mains excerptSide) excerptSide { return mains },
 		},
 	} {
 		t.Run(run.name, func(t *testing.T) {
@@ -704,20 +704,20 @@ func TestADeferralOfThePreviousBuildLeavesABackoffRowTheNextRecordDeletes(t *tes
 				return
 			}
 
-			writer := run.third(ours, mains)
-			o.version(writer, document, 3, large, false)
+			recorder := run.recorder(ours, mains)
+			o.version(ours, document, 3, large, false)
 			o.version(twin, document, 3, large, false)
-			step := writer.name + "'s version 3, too large to cut"
+			const step = "version 3, too large to cut"
 			requireOwedSets(step, [2][]string{{owesMention, "deferred: listed at version 3"}, {owesMention, "deferred: listed at version 3"}})
 			o.requireDifference(step, ours, twin, []string{"deferred: listed at version 3, backed off true"}, []string{"deferred: listed at version 3, backed off false"})
-			if got := o.pass(writer); !maps.Equal(got, map[string]string{"deferred": fmt.Sprint([]Target{mention})}) {
-				t.Errorf("%s's next reconciliation pass answers %v; want its record of the mention", writer.name, got)
+			if got := o.pass(recorder); !maps.Equal(got, map[string]string{"deferred": fmt.Sprint([]Target{mention})}) {
+				t.Errorf("%s's next reconciliation pass answers %v; want its record of the mention", recorder.name, got)
 			}
 			o.pass(twin)
 			if rows := backoffRows(t, ours.database.Pool, document); rows != 0 {
-				t.Errorf("after %s's record of version 3, the first database holds %d backoff rows of the document; want none", writer.name, rows)
+				t.Errorf("after %s's record of version 3, the first database holds %d backoff rows of the document; want none", recorder.name, rows)
 			}
-			o.requireAlike(writer.name + "'s reconciliation pass after version 3")
+			o.requireAlike(recorder.name + "'s reconciliation pass after version 3")
 		})
 	}
 }

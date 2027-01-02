@@ -25,9 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"changes nothing and answers the fence at once. A higher epoch returns once every transaction of the " +
 			"project that passed its check under an older epoch has committed or rolled back, and answers the fence " +
 			"as it leaves it, {project, epoch, raised_at, raised_by}. 503 FENCE_BUSY with Retry-After: 1 where that " +
-			"wait, or its wait for a server process's registration, passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server " +
-			"process of a build that does not check the fence may still serve: neither changes the fence, and a " +
-			"repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. " +
+			"wait passed 5 s: the fence stays as it was, and a repeat under the same Idempotency-Key runs again. " +
+			"A raise of one project moves no other project's fence. " +
 			"Every other write of the daemon, to an issue of its own project or of another one, and with its own token or " +
 			"with one that the broker traded for another session's, carries " +
 			"Legion-Epoch: <project>/<epoch>, which Dispatch compares with this fence before the write has any " +
@@ -45,7 +44,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.FenceRaisedByAnother, Code: apicode.FenceWriter},
 			{Condition: apicode.FenceEpochInvalid, Code: apicode.FenceInput},
 			{Condition: apicode.FenceGateHeld, Code: apicode.FenceBusy},
-			{Condition: apicode.FenceUncheckedBuildServes, Code: apicode.FenceNotChecked},
 		},
 	}
 })

@@ -48,12 +48,11 @@ func TestTheVersionPassRunsBesideTheKeyFill(t *testing.T) {
 		+ (select count(*) from artifact_version_forms where project_key is distinct from 'DEM')`
 	counted("rows without their key before the fill", unkeyed, 2*documents*numbers)
 
-	everyBuildReads := func(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 	tryRoom := func(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
 		return advisorystore.LockDocumentRoom(artifactID, advisorystore.Tried, advisorystore.Transaction).Try(ctx, tx)
 	}
 	pass := func() versions.PassReport {
-		report, err := versions.Pass(ctx, store.Pool, everyBuildReads, ExecLockWait, tryRoom, versions.PassLimits{Documents: 4, Rows: 12, TextBytes: 1 << 20}, discardLog)
+		report, err := versions.Pass(ctx, store.Pool, ExecLockWait, tryRoom, versions.PassLimits{Documents: 4, Rows: 12, TextBytes: 1 << 20}, discardLog)
 		if err != nil || report.Failed != 0 {
 			t.Errorf("a call of the pass beside the fill ends with %v and %d failed documents %v", err, report.Failed, report.FailedArtifacts)
 		}

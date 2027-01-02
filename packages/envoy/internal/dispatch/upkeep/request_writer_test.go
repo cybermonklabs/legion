@@ -315,15 +315,16 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	})
 }
 
-// TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep: a change of a hidden issue leaves its former words in
-// search_term_queue, a mark of its title in search_upkeep_marks, and the text of its removed document in
-// search_upkeep_mark_texts; an age of a hidden window stands in search_upkeep_window_ages, and search_upkeep_state says
+// TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep: search_term_queue holds the former words of a hidden issue,
+// which an earlier release queued. A change of that issue leaves a mark of its title in search_upkeep_marks, and the text
+// of its removed document in search_upkeep_mark_texts; an age of a hidden window stands in search_upkeep_window_ages, and search_upkeep_state says
 // how far the upkeep is. Only functions that run as the tables' owner and the server's own workers use these tables, so a
 // request of a limited member or of an agent who sees only SEEN is refused each of them, whatever it asks.
 func TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep(t *testing.T) {
 	t.Parallel()
 	f, _, request, _ := openRequestWriter(t)
 	exec(t, f.Pool, `update issues set title = 'New title' where key = 'HIDDEN-1'`)
+	exec(t, f.Pool, `insert into search_term_queue (kind, issue_key, old_search) values ('issue', 'HIDDEN-1', to_tsvector('english', 'Former title'))`)
 	exec(t, f.Pool, `delete from artifact_versions where artifact_id = 'd0000000-0000-4000-8000-000000000002'`)
 	exec(t, f.Pool, `insert into search_upkeep_window_ages (kind, id, model, written_at) values ('comment_block', 'comment/hidden#b1', 'test-model', now())`)
 	planted := map[string]string{

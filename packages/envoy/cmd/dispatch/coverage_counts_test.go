@@ -547,7 +547,6 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, blocked boo
 	tables := []string{
 		"artifact_version_forms", "artifact_versions", "artifacts", "check_results", "components",
 		"embeddings", "handoffs", "issues", "route_roster", "search_upkeep_state",
-		"server_process_excerpts_owed_by_document", "server_process_keyword_spec_vectors",
 		"server_process_search_upkeep", "server_processes",
 		"embedding_queue", "search_upkeep_counts", "search_upkeep_issues",
 		"search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_window_ages",

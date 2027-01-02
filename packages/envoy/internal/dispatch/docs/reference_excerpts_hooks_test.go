@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -258,31 +257,18 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	waitFor(t, 10*time.Second, "the boot pass to store the excerpt", func() bool { return !isOwed(t, database, document) })
 
 	ctx := context.Background()
-	for name, leaveOwed := range map[string]func(tx pgx.Tx) error{
-		"ClearExcerpts": func(tx pgx.Tx) error {
-			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				refs.ClearExcerpts(b, document)
-				return nil
-			})
-		},
-		"a direct update": func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`, document)
+	owed := false
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`, document); err != nil {
 			return err
-		},
-	} {
-		owed := false
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if err := leaveOwed(tx); err != nil {
-				return err
-			}
-			owed = isOwedIn(t, tx, document)
-			return nil
-		}); err != nil {
-			t.Fatalf("%s: %v", name, err)
 		}
-		if !owed {
-			t.Fatalf("%s left nothing owed", name)
-		}
-		waitFor(t, 3*time.Second, "the excerpt "+name+" left owed to be stored", func() bool { return !isOwed(t, database, document) })
+		owed = isOwedIn(t, tx, document)
+		return nil
+	}); err != nil {
+		t.Fatalf("leave the document's mentions owed: %v", err)
 	}
+	if !owed {
+		t.Fatal("the update left nothing owed")
+	}
+	waitFor(t, 3*time.Second, "the excerpt the update left owed to be stored", func() bool { return !isOwed(t, database, document) })
 }

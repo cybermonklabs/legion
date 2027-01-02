@@ -141,7 +141,7 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
 		if excerpts == nil {
-			ClearExcerpts(b, document)
+			OweExcerpts(b, document, number)
 		} else {
 			QueueRecordExcerpts(b, document, number, excerpts)
 		}

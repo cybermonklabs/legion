@@ -1560,12 +1560,6 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 	if len(before) == 0 {
 		t.Fatalf("the comment holds no window after its own index")
 	}
-	var stamped string
-	if err := database.Pool.QueryRow(ctx, `
-		select block_state from embedding_window_states where kind = 'comment_block' and owner_key = $1
-	`, owner).Scan(&stamped); err != nil {
-		t.Fatalf("read the block state the comment's windows were written from: %v", err)
-	}
 
 	if _, err := database.Pool.Exec(ctx, `
 		update comments set body = E'One paragraph only, rewritten.', edited_at = now() where id = $1::uuid
@@ -1574,11 +1568,6 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 	}
 	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 {
 		t.Fatalf("the tick that indexed the edit = %#v, want the comment's blocks indexed", tick)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update embedding_window_states set block_state = $2 where kind = 'comment_block' and owner_key = $1
-	`, owner, stamped); err != nil {
-		t.Fatalf("put the comment's window stamp back as the older build leaves it: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		update comment_block_state set windows_owed_at = now() where comment_id = $1::uuid

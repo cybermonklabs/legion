@@ -14,7 +14,6 @@ go_library(
         "settle.go",
         "sizes.go",
         "stored_questions.go",
-        "term_statistics.go",
         "text.go",
         "words.go",
         "write_core.go",
@@ -31,7 +30,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/answerswindow",
-        "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",

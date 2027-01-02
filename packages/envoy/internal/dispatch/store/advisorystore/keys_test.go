@@ -344,8 +344,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockSessionFirstUse(in["session"])
 	case &SearchUpkeepRecount:
 		return TrySearchUpkeepRecount()
-	case &LegionFenceActivation:
-		return LockLegionFenceActivation()
 	case &LegionFenceGate:
 		if mode == Shared {
 			return LockLegionFenceGateIfWrote(in["project"])
@@ -531,9 +529,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
-	case function == "legion_fence_activation":
-		_, err = q.Exec(ctx, `insert into public.server_processes (instance, owner_lock_protocol, schema_version) values (gen_random_uuid(), 1, 25)`)
-		must(t, err)
 	case function == "events_row_security_stamp":
 		statement := triggerFunctionTake(t, pool, function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
 		_, err = q.Exec(ctx, statement, want.input["session"])

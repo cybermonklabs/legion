@@ -130,9 +130,8 @@ var (
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid = Condition{"rank invalid"}
-	// RankPlacementContended is a board move refused with nothing applied: one between equal
-	// neighbours while a process of an earlier release serves, or any move whose placement changed
-	// three times under it (apicode.RankContended).
+	// RankPlacementContended is a board move refused with nothing applied, because its placement
+	// changed three times under it (apicode.RankContended).
 	RankPlacementContended = Condition{"rank placement contended"}
 	IssueRouteInvalid      = Condition{"issue route invalid"}
 	AdvancesFilterInvalid  = Condition{"advances filter invalid"}

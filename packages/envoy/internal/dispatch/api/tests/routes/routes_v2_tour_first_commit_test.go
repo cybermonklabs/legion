@@ -37,31 +37,26 @@ type firstCommitDifference struct {
 }
 
 const (
-	relatedSearchRefresh = "The search starts the refresh of the project's search term statistics, which runs on the server's lifetime and is no write of the request."
-	failedSyncRecord     = "The first write is the record that the sync failed, since the tour's GitHub lists no tree. The sync is started work, so no second attempt runs and the handler's own answer stands."
-	refusedSyncWrite     = "The first write stores what the sync read of GitHub. The sync is started work, so no second attempt runs and the handler's own answer stands."
+	failedSyncRecord = "The first write is the record that the sync failed, since the tour's GitHub lists no tree. The sync is started work, so no second attempt runs and the handler's own answer stands."
+	refusedSyncWrite = "The first write stores what the sync read of GitHub. The sync is started work, so no second attempt runs and the handler's own answer stands."
 )
 
 var (
-	refreshesSearchTerms = firstCommitDifference{Tables: []string{"search_term_queue", "search_term_stats", "search_term_totals"}, Reason: relatedSearchRefresh}
-	recordsAFailedSync   = firstCommitDifference{Status: http.StatusInternalServerError, Reason: failedSyncRecord}
-	recordsAComparison   = firstCommitDifference{Tables: []string{"near_copy_checks"}, Reason: "The dry run opens no ask. It writes the row of its comparison outside a transaction, so it has no commit to refuse."}
-	storesASyncedTree    = firstCommitDifference{Status: http.StatusInternalServerError, Reason: refusedSyncWrite}
+	recordsAFailedSync = firstCommitDifference{Status: http.StatusInternalServerError, Reason: failedSyncRecord}
+	recordsAComparison = firstCommitDifference{Tables: []string{"near_copy_checks"}, Reason: "The dry run opens no ask. It writes the row of its comparison outside a transaction, so it has no commit to refuse."}
+	storesASyncedTree  = firstCommitDifference{Status: http.StatusInternalServerError, Reason: refusedSyncWrite}
 )
 
 var firstCommitDifferences = map[string]firstCommitDifference{
-	"POST /api/internal/access/logins":                                                 {Tables: []string{"agent_sessions"}, Reason: recordsAUse},
-	"POST /api/v2/projects/{key}/architecture-syncs":                                   recordsAFailedSync,
-	"POST /api/v2/projects/{key}/architecture-syncs: every source":                     recordsAFailedSync,
-	"POST /api/v2/projects/{key}/architecture-syncs: one source that GitHub grants":    storesASyncedTree,
-	"POST /api/v1/projects/{key}/architecture-source/sync":                             recordsAFailedSync,
-	"POST /api/v1/projects/{key}/architecture-sources/sync":                            recordsAFailedSync,
-	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync":             recordsAFailedSync,
-	"POST /api/v2/projects/{key}/related-searches":                                     refreshesSearchTerms,
-	"POST /api/v2/projects/{key}/related-searches: with the other projects' questions": refreshesSearchTerms,
-	"POST /api/v1/projects/{key}/related":                                              refreshesSearchTerms,
-	"POST /api/v2/artifacts/{id}/asks: dry run":                                        recordsAComparison,
-	"POST /api/v2/issues/{key}/asks: dry run":                                          recordsAComparison,
+	"POST /api/internal/access/logins":                                              {Tables: []string{"agent_sessions"}, Reason: recordsAUse},
+	"POST /api/v2/projects/{key}/architecture-syncs":                                recordsAFailedSync,
+	"POST /api/v2/projects/{key}/architecture-syncs: every source":                  recordsAFailedSync,
+	"POST /api/v2/projects/{key}/architecture-syncs: one source that GitHub grants": storesASyncedTree,
+	"POST /api/v1/projects/{key}/architecture-source/sync":                          recordsAFailedSync,
+	"POST /api/v1/projects/{key}/architecture-sources/sync":                         recordsAFailedSync,
+	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync":          recordsAFailedSync,
+	"POST /api/v2/artifacts/{id}/asks: dry run":                                     recordsAComparison,
+	"POST /api/v2/issues/{key}/asks: dry run":                                       recordsAComparison,
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
 		Tables: []string{"comment_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: stopsAnAgent,
 	},
@@ -86,6 +81,7 @@ const (
 	stopsAnAgent   = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
+	storesNoSearch = "It answers the items that it reads and stores nothing."
 	recordsAUse    = "It records a session's use in the transaction that every request has for its own, outside the route's attempts."
 )
 
@@ -101,7 +97,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/machine-login-lookups":                     brokerWrites,
 	"POST /api/v2/markdown-file-round-trips":                 storesNoText,
 	"POST /api/v2/markdown-round-trips":                      storesNoText,
-	"POST /api/v2/projects/{key}/related-searches":           relatedSearchRefresh,
+	"POST /api/v2/projects/{key}/related-searches":           storesNoSearch,
 	"PUT /api/v2/credential-requests/{id}/state":             brokerWrites,
 	"POST /api/v2/delivery-rank":                             storesNoRank,
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
@@ -117,7 +113,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v1/issues/{key}/results/dry-run":              onlyDryRun,
 	"POST /api/v1/markdown/file-round-trip":                  storesNoText,
 	"POST /api/v1/markdown/round-trip":                       storesNoText,
-	"POST /api/v1/projects/{key}/related":                    relatedSearchRefresh,
+	"POST /api/v1/projects/{key}/related":                    storesNoSearch,
 	"POST /api/v1/delivery-rank":                             storesNoRank,
 	"POST /api/v1/projects/{key}/delivery-rank":              storesNoRank,
 }

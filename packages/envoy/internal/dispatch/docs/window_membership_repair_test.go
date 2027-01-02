@@ -438,8 +438,6 @@ func TestWindowMembershipRepairDefersNewerContentAndUsesStoredVersion(t *testing
 
 type membershipWindows struct {
 	marked bool
-	stamp  *string
-	state  *string
 	rows   map[string]string
 	queue  map[string]string
 }
@@ -449,16 +447,12 @@ func membershipWindowsOf(t *testing.T, database *store.Store, document string) m
 	var held membershipWindows
 	if err := database.Pool.QueryRow(t.Context(), `
 		select b.windows_owed_at is not null,
-		       (select row(w.*)::text from embedding_window_states w
-		        where w.kind = $2 and w.owner_key = $1::uuid::text),
-		       (select w.block_state from embedding_window_states w
-		        where w.kind = $2 and w.owner_key = $1::uuid::text),
 		       (select coalesce(jsonb_object_agg(e.id, row(e.*)::text || '@' || e.xmin::text), '{}')
 		        from embeddings e where e.kind = $2 and split_part(e.id, '#', 1) = $1::uuid::text),
 		       (select coalesce(jsonb_object_agg(q.id, row(q.*)::text || '@' || q.xmin::text), '{}')
 		        from embedding_queue q where q.kind = $2 and split_part(q.id, '#', 1) = $1::uuid::text)
 		from document_block_versions b where b.artifact_id = $1::uuid
-	`, document, refs.DocumentWindowKind).Scan(&held.marked, &held.stamp, &held.state, &held.rows, &held.queue); err != nil {
+	`, document, refs.DocumentWindowKind).Scan(&held.marked, &held.rows, &held.queue); err != nil {
 		t.Fatal(err)
 	}
 	return held
@@ -591,11 +585,11 @@ func membershipIndexOrdinary(t *testing.T, database *store.Store, service *Servi
 	}
 }
 
-func membershipRequireEmptyWindows(t *testing.T, database *store.Store, document, state string) {
+func membershipRequireEmptyWindows(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	held := membershipWindowsOf(t, database, document)
-	if held.marked || held.state == nil || *held.state != state || len(held.rows) != 0 || len(held.queue) != 0 {
-		t.Errorf("window state = %+v, want no windows, no queued windows, no marker and stamp %q", held, state)
+	if held.marked || len(held.rows) != 0 || len(held.queue) != 0 {
+		t.Errorf("window state = %+v, want no windows, no queued windows and no marker", held)
 	}
 }
 
@@ -630,7 +624,7 @@ func TestWindowMembershipRepairSettlesOrdinaryZeroBlockIndexes(t *testing.T) {
 			if membershipDebt(t, database, document) {
 				t.Error("current ordinary zero-block index kept independent repair debt")
 			}
-			membershipRequireEmptyWindows(t, database, document, "2")
+			membershipRequireEmptyWindows(t, database, document)
 			if after := membershipDocumentFacts(t, database, document); !reflect.DeepEqual(after, before) {
 				t.Error("membership repair changed source or ordinary index state")
 			}
@@ -1159,8 +1153,8 @@ func TestWindowMembershipRepairFollowsRetiredDocumentWindowRules(t *testing.T) {
 			membershipRequireSource(t, reader, document, test.source)
 			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
 			windows, facts := membershipWindowsOf(t, database, document), membershipDocumentFacts(t, database, document)
-			if !windows.marked || len(windows.rows) == 0 || windows.stamp == nil {
-				t.Fatalf("retired fixture has %+v, want owed historical windows and their stamp", windows)
+			if !windows.marked || len(windows.rows) == 0 {
+				t.Fatalf("retired fixture has %+v, want owed historical windows", windows)
 			}
 			beforeReads := reads.reads.Load()
 			if settled, err := reader.repairWindowOwner(t.Context(), "document", document); err != nil || !settled {
@@ -1178,8 +1172,8 @@ func TestWindowMembershipRepairFollowsRetiredDocumentWindowRules(t *testing.T) {
 			switch test.state {
 			case "B":
 				held := membershipWindowsOf(t, database, document)
-				if held.marked || held.state == nil || *held.state != "" {
-					t.Errorf("retired unfinished index stamped %+v, want no marker and the null-index stamp", held)
+				if held.marked {
+					t.Errorf("retired unfinished index left %+v, want no marker", held)
 				}
 				var covered []string
 				for _, ids := range windowsOf(t, database, refs.DocumentWindowKind, document) {
@@ -1206,11 +1200,11 @@ func TestWindowMembershipRepairFollowsRetiredDocumentWindowRules(t *testing.T) {
 					}
 				}
 			case "C":
-				membershipRequireEmptyWindows(t, database, document, "2")
+				membershipRequireEmptyWindows(t, database, document)
 			case "D":
 				windows.marked = false
 				if after := membershipWindowsOf(t, database, document); !reflect.DeepEqual(after, windows) {
-					t.Error("never-indexed retirement rewrote historical windows, queue or stamp instead of clearing only its marker")
+					t.Error("never-indexed retirement rewrote historical windows or queue instead of clearing only its marker")
 				}
 			}
 			covers := windowsOf(t, database, refs.DocumentWindowKind, document)

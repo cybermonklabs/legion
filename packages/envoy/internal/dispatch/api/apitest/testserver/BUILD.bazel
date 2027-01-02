@@ -272,8 +272,6 @@ go_library(
         "related_check.go",
         "related_cross_project.go",
         "related_routes.go",
-        "related_terms.go",
-        "related_terms_refresh.go",
         "release_one_capture.go",
         "release_one_statements.go",
         "removed_in_batch.go",

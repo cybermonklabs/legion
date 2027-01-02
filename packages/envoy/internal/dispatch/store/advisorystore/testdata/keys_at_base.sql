@@ -800,20 +800,6 @@ select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount')) \g /dev/null
 \echo '# captured at 969fb0aa (internal/dispatch/embedqueue/upkeep_recount.go:128)'
 select 'search-upkeep-recount', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
--- 316a5f91 internal/dispatch/legion/fence.go:54-55,280,339, a raise's shared take of the fence's
--- activation lock
-begin;
-select pg_advisory_xact_lock_shared(0x46454E41, 0) \g /dev/null
-\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:54-55,280,339)'
-select 'legion-fence-activation', 'shared', 'transaction', '', * from fixture_advisory_locks;
-rollback;
--- 316a5f91 internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126,
--- legion_fence_activation's exclusive take of the activation lock
-begin;
-select pg_catalog.pg_advisory_xact_lock(1178947137, 0) \g /dev/null
-\echo '# captured at 316a5f91 (internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql:126)'
-select 'legion-fence-activation', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
 -- 316a5f91 internal/dispatch/legion/fence.go:42,281,352, a raise's exclusive take of its project's
 -- gate
 begin;

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,11 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -31,15 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// specVectorsHeldSwitch is the environment variable that runs
-// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion as its negative control: set to
-// 1, the test's later leaves read a clone of sizeTemplate, every row whole, on which the second
-// holds the pass (textversionstest.HoldSpecVectors), as a process of an earlier build holds it, so
-// its sweep (SweepToEnd) answers ErrSpecVectorsHeld and writes nothing, the rule is off, every
-// issue row stays whole, and the third fails naming the table and the issue kind. Unset, as CI
-// runs it, the rule is on.
-const specVectorsHeldSwitch = "DISPATCH_SPEC_VECTORS_HELD"
 
 // sizeScale is the issues of the size test's fixture (textversionstest.WriteProductionShape): 24,
 // which gives 157 issue rows, 384 comment rows, 40 ask rows and 46 message rows, enough to stand
@@ -55,10 +42,9 @@ const sizeScale = 24
 // them, 123 of them narrowed, whose vectors hold 0.551 of their whole bytes, as production's
 // narrowed vectors hold 0.553 (textversionstest.ProductionNarrowed). The bound is 0.656, the share
 // the measurement predicts for production's issue rows at today's versions under the rule, 12,144
-// of their 18,509 bytes a row, so the fixture passes only at or below that prediction. With the
-// rule off (specVectorsHeldSwitch) every issue row stays whole, a share of 1.0, which fails it by
-// a wide margin. The rule leaves the posts alone, so their live bytes after the sweep equal those
-// before it, with the rule on or off.
+// of their 18,509 bytes a row, so the fixture passes only at or below that prediction. With no
+// sweep every issue row stays whole, a share of 1.0, which fails it by a wide margin. The rule
+// leaves the posts alone, so their live bytes after the sweep equal those before it.
 const issueSweptShare = 0.656
 
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion reads two clones of a fixture of
@@ -81,10 +67,8 @@ const issueSweptShare = 0.656
 // rows stand in production's shape, and a fixture of short specs, as the pass test's is, says
 // nothing of that peak.
 //
-// With specVectorsHeldSwitch set, the parent clones sizeTemplate instead of sweptSizeTemplate, and
-// the second leaf holds the pass on that clone (textversionstest.HoldSpecVectors) and sweeps it
-// (SweepToEnd): it fails unless the sweep answers ErrSpecVectorsHeld having done nothing and the
-// clone holds no mark. The third then fails the issue kind's bound.
+// Negative control: with the later leaves on a clone of sizeTemplate, the second finds no mark, and
+// the third, run past it, fails the issue kind's bound.
 func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T) {
 	t.Parallel()
 	// What the first leaf leaves for the ones after it: the live bytes and the sizes on disk before
@@ -103,34 +87,11 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 		return
 	}
 
-	// With specVectorsHeldSwitch set, the later leaves read a clone of the rows before the sweep,
-	// which the second sweeps under a hold; otherwise a clone of the rows after it, and what that
-	// sweep did.
-	held := os.Getenv(specVectorsHeldSwitch) == "1"
-	var (
-		database *store.Store
-		swept    SpecVectorSweep
-	)
-	if held {
-		database = storetest.OpenFilled(t, sizeTemplate)
-	} else {
-		database = storetest.OpenFilled(t, sweptSizeTemplate)
-		swept = sizeSwept
-	}
+	// The later leaves read a clone of the rows after the sweep, and what that sweep did.
+	database, swept := storetest.OpenFilled(t, sweptSizeTemplate), sizeSwept
 
 	if !t.Run("the sweep narrows the replaced versions", func(t *testing.T) {
-		var err error
-		if held {
-			textversionstest.HoldSpecVectors(t, database)
-			swept, err = SweepToEnd(t.Context(), database)
-		}
-		marks := countMarks(t, database)
-		switch {
-		case held && (!errors.Is(err, ErrSpecVectorsHeld) || swept != (SpecVectorSweep{}) || marks != 0):
-			t.Fatalf("the sweep held by a process of an earlier build answered %+v, %v, and its clone holds %d marks; want ErrSpecVectorsHeld, no sweep and no mark", swept, err, marks)
-		case held:
-			t.Logf("the sweep held by a process of an earlier build answered %v, and its clone holds no mark", err)
-		case swept.Narrowed == 0 || marks == 0:
+		if marks := countMarks(t, database); swept.Narrowed == 0 || marks == 0 {
 			t.Fatalf("the sweep did %+v and its clone holds %d marks; want issue rows narrowed and marked", swept, marks)
 		}
 	}) {
@@ -143,8 +104,8 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 		if swept.BytesBefore > 0 {
 			ratio = float64(swept.BytesAfter) / float64(swept.BytesBefore)
 		}
-		t.Logf("the sweep (held: %t) examined %d issue rows, narrowed %d, kept %d whole and left %d; the narrowed rows' vectors held %d bytes before and %d after, a ratio of narrowed to whole of %.3f (production: %.3f)",
-			held, swept.Examined, swept.Narrowed, swept.KeptWhole, swept.Left, swept.BytesBefore, swept.BytesAfter,
+		t.Logf("the sweep examined %d issue rows, narrowed %d, kept %d whole and left %d; the narrowed rows' vectors held %d bytes before and %d after, a ratio of narrowed to whole of %.3f (production: %.3f)",
+			swept.Examined, swept.Narrowed, swept.KeptWhole, swept.Left, swept.BytesBefore, swept.BytesAfter,
 			ratio, float64(textversionstest.ProductionNarrowed)/float64(textversionstest.ProductionNarrowedWhole))
 
 		for _, production := range textversionstest.Production {
@@ -883,159 +844,6 @@ func keywordTableSizes(t *testing.T, database *store.Store) tableSizes {
 		t.Fatalf("read the keyword table's sizes: %v", err)
 	}
 	return sizes
-}
-
-// TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes clones issuesTemplate, three issues'
-// events written and none filled, and has two leaves over the clone and one running fill, the
-// second run only where the first passed. The fill, and the live server_processes row with no
-// keyword registration that the first leaf writes (textversionstest.HoldSpecVectors), a process
-// of a build that reads a narrowed row's stored vector as its whole one, are the parent test's,
-// which stops the fill and deletes the row once it ends, so they last through the leaves. The
-// fill runs on a fake clock that stands still (Config.Clock), so a batch's rest takes no time and
-// no timer of the fill fires: after its first pass, it runs a pass when the test wakes it
-// (Fill.Wake), and its hold, renewed on no clock that moves, is planted to last a day.
-//
-// In the first the fill and its pass run under Run while that row stands, and fill the events with
-// every row whole: the pass says it writes nothing, and every issue row stays whole and unmarked,
-// replaced rows that recompose among them. In the second that row is gone and the fill is woken:
-// the pass's first sweep narrows and marks each replaced row as the rule decides, and leaves each
-// latest version whole and unmarked.
-func TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes(t *testing.T) {
-	t.Parallel()
-	database := storetest.OpenFilled(t, issuesTemplate)
-	written := issuesWritten
-	parent := t
-	// What the first leaf leaves for the second: the running fill, and the delete of the
-	// server_processes row that holds the pass.
-	var (
-		fill    *fillProcess
-		release func()
-	)
-
-	if !t.Run("while a process of an earlier build serves, the pass writes nothing and every issue row stays whole", func(t *testing.T) {
-		release = textversionstest.HoldSpecVectors(parent, database)
-		fill = startFillFor(t, parent, database, nil, true, func(config *Config) {
-			config.Clock = clocktest.New(fakeStart)
-		})
-		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
-		// clock however long the test takes.
-		plantHoldExpiry(t, database, awaitLiveHolder(t, database, "a fill to take the hold"), 24*time.Hour)
-		// The wait ends on a batch the pass writes too, which the check below then fails on at
-		// once, rather than on the held line alone, which such a pass never logs.
-		testwait.Until(t, "the keyword spec vector pass to say it writes nothing, or to write a batch (the fill's log)", func() (string, bool) {
-			return fill.Log(), fill.Logged(t, sweepHeldMessage) || fill.Logged(t, sweepMessage) || fill.Logged(t, sweptMessage)
-		})
-		var ids []int64
-		for _, event := range written {
-			if event.Versions > 0 {
-				ids = append(ids, event.ID)
-			}
-		}
-		textversionstest.AwaitRowsUntil(t, database, ids, nil)
-		if fill.Logged(t, sweptMessage) || fill.Logged(t, sweepMessage) {
-			t.Fatalf("the pass wrote a batch while a process of an earlier build serves:\n%s", fill.Log())
-		}
-		if marks := countMarks(t, database); marks != 0 {
-			t.Fatalf("the pass wrote %d marks while a process of an earlier build serves; want none", marks)
-		}
-		narrowable := 0
-		for _, row := range issueRowsUnderTheRule(t, database) {
-			if !row.storedWhole {
-				t.Errorf("%s/%d does not hold its whole vector while a process of an earlier build serves", row.id, row.seq)
-			}
-			if !row.latest && row.expected == "version" {
-				narrowable++
-			}
-		}
-		if narrowable == 0 {
-			t.Fatal("no replaced issue row recomposes, so the check that the held pass narrows none cannot fail")
-		}
-	}) {
-		return
-	}
-
-	t.Run("once that process is gone, the first sweep narrows each replaced row as the rule decides", func(t *testing.T) {
-		release()
-		fill.Wake()
-		fill.AwaitLine(t, sweptMessage)
-		requireSweptRows(t, issueRowsUnderTheRule(t, database), "once the process of the earlier build is gone")
-		if marks := countMarks(t, database); marks == 0 {
-			t.Fatal("the pass marked no row once the process of the earlier build was gone")
-		}
-	})
-}
-
-// The spec-vector pass stays held by a live process with no keyword registration. Only removing that
-// process lets the head process narrow and mark the versions that recompose from their specs.
-func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuild(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	broker := events.NewBroker()
-	for n := 1; n <= 3; n++ {
-		textversionstest.WriteIssue(t, database, broker, n)
-	}
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
-		t.Fatalf("fill the fixture: %v", err)
-	}
-	keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
-	if err != nil {
-		t.Fatalf("parse signing key: %v", err)
-	}
-	head, err := processes.Register(ctx, database.Pool, processes.Instance{Commit: "head", SigningKeys: keys.Fingerprints()}, nil)
-	if err != nil {
-		t.Fatalf("register head: %v", err)
-	}
-	t.Cleanup(func() { _ = head.Deregister(context.Background()) })
-	requireEarlier := func(what string, want bool) {
-		t.Helper()
-		got, err := processes.EarlierKeywordSpecVectors(ctx, database.Pool)
-		if err != nil || got != want {
-			t.Fatalf("EarlierKeywordSpecVectors (%s) = %t, %v; want %t, nil", what, got, err, want)
-		}
-	}
-	narrowable := 0
-	for _, row := range issueRowsUnderTheRule(t, database) {
-		if !row.latest && row.expected == "version" {
-			narrowable++
-		}
-	}
-	if narrowable == 0 {
-		t.Fatal("no replaced issue version recomposes, so the held pass check cannot fail")
-	}
-	requireHeld := func(what string) {
-		t.Helper()
-		requireEarlier(what, true)
-		swept, err := SweepToEnd(ctx, database)
-		if !errors.Is(err, ErrSpecVectorsHeld) || swept != (SpecVectorSweep{}) {
-			t.Fatalf("%s: sweep = %+v, %v; want nothing written and ErrSpecVectorsHeld", what, swept, err)
-		}
-		if marks := countMarks(t, database); marks != 0 {
-			t.Fatalf("%s: %d marks, want none", what, marks)
-		}
-		for _, row := range issueRowsUnderTheRule(t, database) {
-			if !row.storedWhole || row.mark != "" {
-				t.Errorf("%s: %s/%d whole=%t mark=%q, want whole and unmarked", what, row.id, row.seq, row.storedWhole, row.mark)
-			}
-		}
-	}
-	release := textversionstest.HoldSpecVectors(t, database)
-	requireHeld("held by the fixture")
-	release()
-	requireEarlier("head process alone", false)
-	live, err := processes.Live(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("Live with head process alone: %v", err)
-	}
-	if len(live) != 1 || live[0].ID != head.ID {
-		t.Fatalf("Live = %+v, want head %s alone", live, head.ID)
-	}
-	swept, err := SweepToEnd(ctx, database)
-	if err != nil || swept.Narrowed != narrowable {
-		t.Fatalf("head-only sweep = %+v, %v; want %d replaced versions narrowed", swept, err, narrowable)
-	}
-	requireSweptRows(t, issueRowsUnderTheRule(t, database), "head process alone")
 }
 
 // TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost clones filledIssuesTemplate, three issues'

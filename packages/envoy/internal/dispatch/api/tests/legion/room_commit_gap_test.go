@@ -518,7 +518,7 @@ func awaitGapDrop(t *testing.T, rig *refusedWriteRig) {
 	})
 }
 
-func gapResumeRequest(t *testing.T, rig *refusedWriteRig, artifact string, waiter fenceBackend, queued <-chan *httptest.ResponseRecorder, resume func(), live bool, dropEdit func()) *httptest.ResponseRecorder {
+func gapResumeRequest(t *testing.T, rig *refusedWriteRig, artifact string, waiter serverIdentity, queued <-chan *httptest.ResponseRecorder, resume func(), live bool, dropEdit func()) *httptest.ResponseRecorder {
 	t.Helper()
 	var answered *httptest.ResponseRecorder
 	testwait.Eventually(t, "the queued request to answer or reach the failed commit's barrier", func() bool {
