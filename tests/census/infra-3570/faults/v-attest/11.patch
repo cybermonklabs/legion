@@ -1,0 +1,11 @@
+Fault: Accept a dependent's old output as current: a task that needs its inputs keeps its pass after an input it needs goes stale.
+Expect: attempt [0-9a-f-]+ of [^ ]*accept still stands at [0-9a-f]+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..d634709f1e05 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -192,3 +192,3 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	}
+-	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
++	return (w.InputsCurrent(a) || len(a.Inputs) != 0 && !slices.ContainsFunc(a.Inputs, func(in AttemptInput) bool { return in.Attests })) && !w.missingMergeCheckHead(a)
+ }

@@ -1,0 +1,13 @@
+Fault: Any proven worker session of the plan holder's team may write the plan, not only its current architect.
+Expect: , want 403 RUN_REPORT_FORBIDDEN
+diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+index 4c28ec2f1fb2..cddbb13e1037 100644
+--- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+@@ -61,4 +61,4 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
+ 	}
+-	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
+-		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
++	if writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
++		writer.Credential != nil && writer.CallerProject.Is(held.TeamProject) {
+ 		return nil

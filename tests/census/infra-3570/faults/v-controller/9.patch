@@ -1,0 +1,20 @@
+Fault: a phase task waits while another claim of its issue is in a turn.
+Expect: the tester was prompted \[\] while the implementer.s turn was open, want its own task at once, once
+diff --git a/packages/daemon/internal/daemon/supervisor.go b/packages/daemon/internal/daemon/supervisor.go
+index 0324b5e0a293..b6236f68aae1 100644
+--- a/packages/daemon/internal/daemon/supervisor.go
++++ b/packages/daemon/internal/daemon/supervisor.go
+@@ -187,3 +187,12 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
+ 		if err == nil && found {
+-			machine, err = supervise.NewMachine(s.ctx, s.deps, c)
++			deps := s.deps
++			deps.DeliveryWaits = func(c supervise.Claim, _ bool, _ string) error {
++				for _, o := range s.supervised() {
++					if v := o.View(); v.Claim.Issue == c.Issue && v.Claim.Token != c.Token && v.State == supervise.StateWorking {
++						return errors.New("another claim of the issue is in a turn")
++					}
++				}
++				return nil
++			}
++			machine, err = supervise.NewMachine(s.ctx, deps, c)
+ 		}

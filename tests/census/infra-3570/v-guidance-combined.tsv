@@ -1,0 +1,7 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+351a0b3b82e02050b77bb130fbd64564268eeae29a74d45da45f58b4acfb5cf5	bazel	//packages/daemon/internal/daemon:daemon_test_shard_108	TestOnlyAnOwnersPromptHoldsThePlanGuidance	-	treatment	-	-
+351a0b3b82e02050b77bb130fbd64564268eeae29a74d45da45f58b4acfb5cf5	bazel	//packages/daemon/internal/daemon:daemon_test_shard_108	TestTheOwnersPromptListsLegionsBuiltinRoles	-	treatment	-	-
+351a0b3b82e02050b77bb130fbd64564268eeae29a74d45da45f58b4acfb5cf5	bazel	//packages/daemon/internal/daemon:daemon_test_shard_108	TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository	-	treatment	-	-
+351a0b3b82e02050b77bb130fbd64564268eeae29a74d45da45f58b4acfb5cf5	bazel	//packages/daemon/internal/daemon:daemon_test_shard_108	TestAnEditedPlanGuidanceReachesTheNextOwnersLaunchWithNoRestart	-	treatment	-	-
+351a0b3b82e02050b77bb130fbd64564268eeae29a74d45da45f58b4acfb5cf5	bazel	//packages/daemon/internal/daemon:daemon_test_shard_107	TestOnlyAnOwnersPromptHoldsThePlanGuidance	with/the_root_architect,with/a_sub-architect	control	1	tests/census/infra-3570/faults/v-guidance/1.patch
+351a0b3b82e02050b77bb130fbd64564268eeae29a74d45da45f58b4acfb5cf5	bazel	//packages/daemon/internal/daemon:daemon_test_shard_107	TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository	-	control	2	tests/census/infra-3570/faults/v-guidance/2.patch

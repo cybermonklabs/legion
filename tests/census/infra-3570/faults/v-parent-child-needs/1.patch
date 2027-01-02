@@ -1,0 +1,18 @@
+Fault: Restore the blanket open-child start gate: while the issue has any open child, no task of its plan is ready
+Expect: readiness with the original child open = map\[delegate:false wait:false work:false\]; want only independent work ready
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f4676..addbe7dc7d6 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -231,2 +231,6 @@ func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer)
+ 	w.dependencies = make(map[string]resolvedTaskDependencies)
++	var openChild bool
++	if err := q.QueryRow(ctx, `select exists (select 1 from issues where parent_key = $1 and status <> 'done')`, w.Issue).Scan(&openChild); err != nil {
++		return err
++	}
+ 	for _, task := range w.Plan.Tasks {
+@@ -236,3 +240,3 @@ func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer)
+ 		}
+-		result := resolvedTaskDependencies{inputs: inputs, ready: ready, legacy: legacy}
++		result := resolvedTaskDependencies{inputs: inputs, ready: ready && !openChild, legacy: legacy}
+ 		if task.ChildIssue != "" {

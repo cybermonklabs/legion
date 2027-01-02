@@ -1,0 +1,16 @@
+Fault: A late failure of merged work reopens the merged task it names, so that task is no longer complete.
+Expect: task a moved: before \{ID:a .*State:done.*after \{ID:a .*State:running
+diff --git a/packages/daemon/internal/core/workflow/step.go b/packages/daemon/internal/core/workflow/step.go
+index dc3bf71f2743..4e87b491a381 100644
+--- a/packages/daemon/internal/core/workflow/step.go
++++ b/packages/daemon/internal/core/workflow/step.go
+@@ -238,2 +238,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
+ 		st.recordDefectsOnMain(t, row, lateFailed)
++		for _, id := range lateFailed {
++			if i, ok := taskIndex(st.s.Tasks, id); ok {
++				reopened := st.s.Tasks[i]
++				reopened.State = TaskRunning
++				st.s.Tasks = putTask(st.s.Tasks, i, reopened)
++			}
++		}
+ 	} else if current && s.Attests {

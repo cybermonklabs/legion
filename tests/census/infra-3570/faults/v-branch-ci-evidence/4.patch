@@ -1,0 +1,12 @@
+Fault: the package check no longer compares the report's build metadata with the tested commit, so a report made at another commit is accepted for this one.
+Expect: FAIL: test_worker_and_ci_reject_missing_or_stale_metadata_even_with_the_right_manifest_and_passing_tests .*change='commit'
+diff --git a/.github/scripts/ci-package-results.py b/.github/scripts/ci-package-results.py
+index 6b498b40ef30..f2a3c4aa4f45 100644
+--- a/.github/scripts/ci-package-results.py
++++ b/.github/scripts/ci-package-results.py
+@@ -102,5 +102,4 @@ def check(labels, lines, part):
+             require(metadata is None and identity == {}, 'Duplicate or malformed package metadata.')
+             metadata = event['buildMetadata']['metadata']
+-            require(metadata.get('COMMIT_SHA') == os.environ['TESTED_SHA'], 'Package tests ran on a different commit.')
+             receipt = f"{os.environ['GITHUB_RUN_ID']}:{os.environ['GITHUB_RUN_ATTEMPT']}:{part}"
+             require(metadata.get('LEGION_PACKAGE_RECEIPT') == receipt, 'Wrong package job, run or attempt.')

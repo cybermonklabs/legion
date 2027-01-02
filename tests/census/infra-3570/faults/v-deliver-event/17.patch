@@ -1,0 +1,13 @@
+Fault: a message to a root architect that the operator or the controller stopped starts it again: the stop no longer holds
+Expect: want no start row, no launch and the claim left queued: the claim was stopped
+diff --git a/packages/daemon/internal/workflow/wake.go b/packages/daemon/internal/workflow/wake.go
+index 0f8120f8fbd..30249e4e47b 100644
+--- a/packages/daemon/internal/workflow/wake.go
++++ b/packages/daemon/internal/workflow/wake.go
+@@ -74,5 +74,5 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
+ 		return false, nil
+ 	}
+-	if held.StopHolds() {
++	if false {
+ 		kind, detail := wakeOfReport(fact)
+ 		e.logOnCommit(ctx, "wake: a message to the root architect a person or the controller stopped starts nothing; the stop holds until an asked retry or a new start",

@@ -1,0 +1,11 @@
+Fault: Dispatch takes a retry of an accepted report whose facts changed (another summary under the same submission) instead of refusing it
+Expect: refuse a changed report while the first receipt stands
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..0f5f3c10a2c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -565,3 +565,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	if err == nil {
+-		if !input.Facts.SameAs(receipt.Facts) {
++		if false && !input.Facts.SameAs(receipt.Facts) {
+ 			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportConflict, "this submission already holds different report facts"))

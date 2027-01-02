@@ -1,0 +1,13 @@
+Fault: the take route refuses an authorized outside team of another project, so the valid acquisition of the original child work is denied
+Expect: no racing take holds the task: the takes answered \[403 403\]
+diff --git a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+index bb2904cc6bd2..f6f2fafb8dd7 100644
+--- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+@@ -44,5 +44,5 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
+ 		return authority, nil
+ 	}
+-	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
++	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) || writer.CallerProject.Key() != workflow.Project {
+ 		return authority, legionkit.ErrReportDaemon
+ 	}

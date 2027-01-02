@@ -1,0 +1,12 @@
+Fault: a CI failure at the head of an attempt that a later attempt replaced opens a repair round for the replaced attempt
+Expect: a failure at the superseded head started work
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+index 1b275a4..4cc623d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+@@ -147,5 +147,2 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
+ 		kept := w.keptResult(slot, source)
+-		if !source.Current && !kept {
+-			return nil
+-		}
+ 		task := w.PlanTask(slot.ID)

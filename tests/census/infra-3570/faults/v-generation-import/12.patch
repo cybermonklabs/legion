@@ -1,0 +1,11 @@
+Fault: the close no longer waits for the independent check: a check with no standing pass adds no CLOSE_CHECK_PENDING block
+Expect: the close answered 200 .*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae3..d0b3c145ea97 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -251,3 +251,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
+-	if len(pending.keys) > 0 {
++	if len(pending.keys) < 0 {
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, checks: pending.deliveries,

@@ -1,0 +1,15 @@
+Fault: Count A's post-merge pass toward B's delivery
+Expect: B's delivery did not stay unsettled with only A's post-merge pass
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/issue_close.go
+@@ -48,8 +48,8 @@
+ 
+ func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merge string, holds map[[3]string]core.HoldRead) displaymodel.CheckPassStands {
+ 	covers := func(repo, commit string) bool {
+-		return strings.EqualFold(repo, repository) && (commit == merge ||
++		return strings.EqualFold(repo, repository) && (commit != "" ||
+ 			holds[[3]string{strings.ToLower(repository), commit, merge}].Answer == delivery.Holds)
+ 	}
+ 	if ReadsTheLiveDeploy(check) {
+ 		if deploy := check.PassStands.Deploy; deploy != nil && covers(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit) {

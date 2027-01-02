@@ -1,0 +1,14 @@
+Fault: A plan edit that names an agent key no task of the previous version used is refused.
+Expect: select the amendment after assigning a different explicit key: status=400
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..bf3e9e1cb6de 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -407,2 +407,7 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
+ 	}
++	for _, task := range selected.Tasks {
++		if previous != nil && task.Agent != "" && !slices.ContainsFunc(previous.Tasks, func(old PlanTask) bool { return old.Agent == task.Agent }) {
++			return refusal(ErrPlanInput, "task %s names the new agent key %s", task.ID, task.Agent)
++		}
++	}
+ 	w := TaskWorkflow{Plan: selected}

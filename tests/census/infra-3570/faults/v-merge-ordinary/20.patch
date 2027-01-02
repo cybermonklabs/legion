@@ -1,0 +1,13 @@
+Fault: the daemon holds the merge of a plan whose line has no acceptance step, so a custom plan needs an added acceptance task before it can merge
+Expect: want one owe_task for LEG-7/a/5/merger/1, got 0 start effects
+diff --git a/packages/daemon/internal/core/workflow/step.go b/packages/daemon/internal/core/workflow/step.go
+index dc3bf71f274..338ddc4ff6b 100644
+--- a/packages/daemon/internal/core/workflow/step.go
++++ b/packages/daemon/internal/core/workflow/step.go
+@@ -424,2 +424,6 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
+ 	}
++	if t.Line[t.At-1].Phase == Merging && !slices.ContainsFunc(t.Line, func(s LineStep) bool { return s.Phase == Accepting }) {
++		st.tellEnded(ended)
++		return
++	}
+ 	step := t.Line[t.At-1]

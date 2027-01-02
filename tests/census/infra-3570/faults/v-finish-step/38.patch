@@ -1,0 +1,14 @@
+Fault: confirming a task launch is refused when another open launch already holds the same worker key, so one process cannot hold two launches
+Expect: B's launch with the key that A's open launch holds: status=409
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+index 18e37811cdc1..8d969229adc5 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+@@ -71,2 +71,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
+ 		}
++		var shared bool
++		if err := write.tx.QueryRow(ctx, `select exists (select 1 from workflow_run_launches where worker_key_thumbprint = $1 and not retired
++			and not (issue_key = $2 and run_id = $3::uuid and launch = $4))`, *input.WorkerKey, write.Issue, write.Run, number).Scan(&shared); err != nil || shared {
++			return nil, core.ErrReportStale
++		}
+ 	}

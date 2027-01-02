@@ -1,0 +1,11 @@
+Fault: The merge gate waives a manual check with no result at the head even when another check of the document names a branch.
+Expect: the gate answers \{.*Failing:\[w1\] NoBranchNoResult:\[w1\].*the bot reads \{Ready:true.*want the results read, failing \[w1\], and \{Ready:false Reason:issue_results_not_passed
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69f..69a3e97b89af 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -467,3 +467,3 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known
+ 	results := mergebot.IssueResults{Read: true}
+-	interim := !slices.ContainsFunc(atHead, namesBranches)
++	interim := true
+ 	var unread []GateUnread

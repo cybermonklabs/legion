@@ -1,0 +1,17 @@
+Fault: the launcher ignores a person's direct cancellation through the live view once the turn's call is overdue, during a daemon outage
+Expect: the launcher journal holds .*Stopped:false.*want the person.s stop of .* before the turn can end
+diff --git a/packages/daemon/internal/agentrun/clients.go b/packages/daemon/internal/agentrun/clients.go
+index 05c656f9667d..80a8161a4156 100644
+--- a/packages/daemon/internal/agentrun/clients.go
++++ b/packages/daemon/internal/agentrun/clients.go
+@@ -28,4 +28,10 @@ func sourcesOf(conversation journal.Conversation) legionacp.Sources {
+ func (a asked) Stop(turn string) {
+ 	a.watchers.Go(func() {
++		a.mu.Lock()
++		overdue := a.turn != nil && a.turn.overdue != nil
++		a.mu.Unlock()
++		if overdue {
++			return
++		}
+ 		a.stop(a.life, launcherwire.StopRequest{Conversation: a.current(), Turn: turn}, launcherwire.StopTimeout)
+ 	})

@@ -1,0 +1,13 @@
+Fault: the daemon ends a helper that did not stop at its bound but does not reap it, so it stays a zombie
+Expect: gave up waiting for the stand-in helper, pid [0-9]+, to be ended and reaped after its act answered .*last read: Z 
+diff --git a/packages/daemon/internal/paneuser/switch.go b/packages/daemon/internal/paneuser/switch.go
+index 90998cf..caa8d75 100644
+--- a/packages/daemon/internal/paneuser/switch.go
++++ b/packages/daemon/internal/paneuser/switch.go
+@@ -307,5 +307,3 @@ func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{},
+ 	}
+-	if gone {
+-		_ = reap()
+-	} else {
++	if !gone {
+ 		go func() { _ = reap() }()

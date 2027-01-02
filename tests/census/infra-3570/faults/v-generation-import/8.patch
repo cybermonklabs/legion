@@ -1,0 +1,11 @@
+Fault: the selector's newest-generation cutoff omits the newer counted pass fact, so a newer counted passed run without a passed head falls back to the older result
+Expect: generation 2 run [0-9a-f-]+ imported as .*Result:true.*want historical task default with result=false
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..d573e9e498e4 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -571,3 +571,3 @@ func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task,
+ 		earlierResult := run.Generation < generation && run.CountedWorkStep() &&
+-			(run.Record.Result == "passed" || run.Record.Result == "failed" || run.AmbiguousCompletion)
++			(run.Record.Result == "failed" || run.AmbiguousCompletion)
+ 		if run.FailedWork || earlierResult && s.HasOriginalWorkBlock(run) {

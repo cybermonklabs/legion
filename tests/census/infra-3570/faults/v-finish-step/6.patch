@@ -1,0 +1,11 @@
+Fault: Dispatch takes the report a stopped launch sends after the Backlog move as the task's current result instead of history
+Expect: accept-late-report: the late report changed the current result
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..756bad2e4ac 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -650,3 +650,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	}
+-	if historical {
++	if false && historical {
+ 		receipt, err := s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)

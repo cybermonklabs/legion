@@ -1,0 +1,11 @@
+Fault: The last check before a task process starts lets a stopped (parked) issue through, so a new agent is started on its task after the stop commits
+Expect: runtime spawned [1-9][0-9]* processes after this issue's stop committed
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..cd7f831e4cc 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -144,3 +144,3 @@ func (w *workflowRuntime) taskLaunchHold(ctx context.Context, issue string) erro
+ 		return fmt.Errorf("%w: %s: %w", errTaskLaunchHeld, hold, runtime.ErrProjectReleased)
+-	case hold != taskWorkFree:
++	case hold != taskWorkFree && hold != taskWorkStopped:
+ 		return fmt.Errorf("%w: %s: %s", errTaskLaunchHeld, issue, hold)

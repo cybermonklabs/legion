@@ -1,0 +1,15 @@
+Fault: the cancelled close of a child also sends its running managing parent back to todo, so the parent gives up its admission slot.
+Expect: the parent [A-Z]+-[0-9]+ moved: row \{.*"status": "todo"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+index 28508ae68201..2191dbf21da4 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+@@ -433,2 +433,8 @@ func (w *issueWrite) queueFollowing(ctx context.Context) (*IssueWriteResult, err
+ 	}
++	if w.change.payload.Close != nil && w.change.payload.Close.Disposition == model.IssueCloseCancelled && w.change.after.Parent != nil {
++		if _, err := tx.Exec(ctx, `update issues set status = 'todo' where key = $1 and status = any($2)`,
++			*w.change.after.Parent, model.IssueStatusesInFlight); err != nil {
++			return nil, err
++		}
++	}
+ 	if w.decided.statusChanged && w.change.after.Parent != nil {

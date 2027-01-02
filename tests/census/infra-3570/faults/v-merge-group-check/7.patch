@@ -1,0 +1,12 @@
+Fault: a tester result for a check whose CI job did not run is taken without asking the CI record, so the fallback is taken before Dispatch confirms that no job ran
+Expect: (without an event record|not settled): 201 \{"line":"- Check fixture
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go b/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go
+index 5be35158c36c..548202a445ff 100644
+--- a/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go
+@@ -37,5 +37,2 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
+ 	}
+-	if err := s.RequireCIAbsence(ctx, check, tested); err != nil {
+-		return resolution, err
+-	}
+ 	if err := RefuseSupersededCIResult(ctx, s.Deps.Store.Pool, check, tested.Repo, sha); err != nil {

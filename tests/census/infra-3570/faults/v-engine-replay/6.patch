@@ -1,0 +1,11 @@
+Fault: Dispatch re-adds a cancelled task, and so lets a replacement take custody of it, while a launch of its old attempt has not ended
+Expect: status=200 body=\{"id":"[^"]+","issue":"[^"]+","generation":3,"source":"default".*"id":"owed"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..d424ff65c89 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -794,3 +794,3 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
+ 		for _, launch := range attempt.Launches {
+-			if !launch.Retired && launch.EndedAt == nil {
++			if launch.Retired && launch.EndedAt == nil {
+ 				return nil, refusal(ErrPlanInput, "task %s cannot be re-added before launch %d of attempt %s ends", attempt.TaskKey, launch.Number, attempt.ID)

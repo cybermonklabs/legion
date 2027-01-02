@@ -1,0 +1,13 @@
+Fault: every task of the plan waits for the verified close of each delegated child, so independent parent work gets an edge to C it never declared
+Expect: readiness with the original child open = map\[.*work:false
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..1e762de4e9f1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -607,3 +607,5 @@ func (w *TaskWorkflow) EffectiveSeparatelyMerges(task PlanTask) bool {
+ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+-	if _, ready := w.DependencyInputs(task); !ready {
++	if _, ready := w.DependencyInputs(task); !ready || slices.ContainsFunc(w.Plan.Tasks, func(other PlanTask) bool {
++		return other.ChildIssue != "" && w.dependencies[other.TaskKey()].delegated == nil
++	}) {
+ 		return nil, false

@@ -1,0 +1,11 @@
+Fault: A further trigger with the same outstanding list queues a second notice, because the daemon marks each read apart instead of by the list it sends.
+Expect: mailbox after same-outstanding-list has 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\], want 0 notices \[\]
+diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
+index 5cd3f0082f5a..b374f74da32a 100644
+--- a/packages/daemon/internal/daemon/notice_routing.go
++++ b/packages/daemon/internal/daemon/notice_routing.go
+@@ -134,3 +134,3 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
+ 	source := fmt.Sprintf("%s/%s/%s/%d/%s", kind, state.Issue, strings.ToLower(delivery.Repository), delivery.PullRequest, delivery.MergeCommit)
+-	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))))
++	mark := fmt.Sprintf("%x %d", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))), now.UnixNano())
+ 	var queued bool

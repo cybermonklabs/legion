@@ -1,0 +1,12 @@
+Fault: A codegraph status that exits 0 but cannot be parsed is read as a pass (nothing to build), although nothing in it could be read
+Expect: nextCodegraphStep\((true|false), false, false, 0, "not json"\) = 0, want [12]
+diff --git a/packages/daemon/internal/workspace/codegraph.go b/packages/daemon/internal/workspace/codegraph.go
+index bf32f722a36..1282ffb25d3 100644
+--- a/packages/daemon/internal/workspace/codegraph.go
++++ b/packages/daemon/internal/workspace/codegraph.go
+@@ -565,2 +565,5 @@ func nextCodegraphStep(dirExists, lockLive, held bool, statusExitCode int, statu
+ 	}
++	if statusExitCode == 0 {
++		return codegraphStepNone
++	}
+ 	if held {

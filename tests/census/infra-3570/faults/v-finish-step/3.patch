@@ -1,0 +1,14 @@
+Fault: Dispatch no longer checks whether a newer start superseded a run, so the report of an older, replaced launch is accepted as current
+Expect: refuse the old launch's first report: status=200
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..1b9de90363a 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -349,6 +349,3 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
+ 	}
+-	blocked, err := run.SupersededOrUnresolved(write.request.Context(), write.tx, startOrdinal)
+-	if blocked {
+-		return workflowstore.ReportRun{}, core.ErrReportStale
+-	}
++	_, err = run.SupersededOrUnresolved(write.request.Context(), write.tx, startOrdinal)
+ 	return run, err

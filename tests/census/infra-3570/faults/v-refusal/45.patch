@@ -1,0 +1,11 @@
+Fault: A checker assigned its own agent gives no independent pass when its role is an implementation role.
+Expect: checker did not give a standing independent pass on a
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..e02bdd6f81d4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -154,3 +154,3 @@ func (w *TaskWorkflow) deriveAttempts() {
+ 		a.PassStands = w.attemptPassStands(a)
+-		if !a.PassStands {
++		if !a.PassStands || w.TaskForAttempt(a).HasProducerRole() {
+ 			continue

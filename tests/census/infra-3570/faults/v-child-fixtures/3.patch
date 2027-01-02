@@ -1,0 +1,14 @@
+Fault: Remove both Go events for TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest while leaving the expected selection intact.
+Expect: ^required case TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest: absent$
+diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+--- a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
++++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+@@ -104,8 +104,6 @@
+ {"Action":"pass","Test":"TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain"}
+ {"Action":"run","Test":"TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume"}
+ {"Action":"pass","Test":"TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume"}
+-{"Action":"run","Test":"TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest"}
+-{"Action":"pass","Test":"TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest"}
+ {"Action":"run","Test":"TestAnArchitectStopsTheSelectedDispatchTaskBeforeLaunch"}
+ {"Action":"pass","Test":"TestAnArchitectStopsTheSelectedDispatchTaskBeforeLaunch"}
+ {"Action":"run","Test":"TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority"}

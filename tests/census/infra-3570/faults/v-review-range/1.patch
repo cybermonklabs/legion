@@ -1,0 +1,15 @@
+Fault: the next review request omits the preceding review report reference and its revision, so the reviewer cannot recover the earlier reviewed commit
+Expect: no paragraph in the delivered brief carries the evidence \["Preceding review report previous-receipt|the repeat brief must use the confirmed receipt and comparison
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+index d142343409b..fac852d401d 100644
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -406,7 +406,3 @@ func precedingReviewRevision(r report.Receipt, launches []dispatch.WorkflowLaunc
+ func writeTaskReviewReport(text *strings.Builder, r report.Receipt, revision string) {
+-	fmt.Fprintf(text, "\n\nPreceding review report %s", taskBriefReceipt(r))
+-	if revision != "" {
+-		fmt.Fprintf(text, " at revision %s", revision)
+-	}
+-	fmt.Fprintf(text, ".\n\n%s", r.Summary)
++	fmt.Fprintf(text, "\n\n%s", r.Summary)
+ 	if r.Body != "" {

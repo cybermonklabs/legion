@@ -1,0 +1,20 @@
+Fault: Dispatch refuses a plan version that changes the implementer task while that task holds a running attempt (PLAN_INPUT), in place of taking it for the step's next attempt.
+Expect: select version 2, which changes the running task: status=[0-9]+ body=
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..d97e498c2987 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -666,4 +666,13 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 			changed = append(changed, task.ID)
+ 			before := previous.TaskByKey(key)
++			if before != nil && !reopened[key] && task.Role == "implementer" {
++				var running bool
++				if err := tx.QueryRow(ctx, `select exists (select from workflow_task_slots where issue_key = $1 and task_key = $2
++					and attempt is not null and closed_at is null)`, issue, key).Scan(&running); err != nil {
++					return err
++				} else if running {
++					return refusal(ErrPlanInput, "task %s is running: a version that changes its implementer step is refused", task.ID)
++				}
++			}
+ 			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
+ 				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {

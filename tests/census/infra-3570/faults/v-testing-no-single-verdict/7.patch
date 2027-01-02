@@ -1,0 +1,13 @@
+Fault: Dispatch ignores a reviewer's own fail verdict, so the review does not fail and its input is not returned
+Expect: the daemon cannot return the exact selected attempt [0-9a-f-]+: <nil>
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..f111515dd5a3 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -314,6 +314,4 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed: this test attests several tasks, and its checks do not show which of them a failure belongs to; name each failed task in failed_tasks, or report again once the checks pass")
+ 		}
+-	} else if facts.Verdict == "fail" {
+-		result.Decision = report.TaskFail
+ 	}
+ 	if !historical && result.Decision == report.TaskPass && !workflow.ReportInputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {

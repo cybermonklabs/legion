@@ -1,0 +1,12 @@
+Fault: A cancellation is accepted without checking that the remote tag reaches the exact retained revision
+Expect: Dispatch did not compare the retained revision with the remote tag
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe312..b6c7560e3e11 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -154,5 +154,2 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected
+ 		}
+-		if !reaches(archive.Commit) {
+-			return nil, core.Errorf(apicode.PlanInput, "the remote tag %s does not reach task %s's retained revision %s", archive.Tag, archive.Task, archive.Commit)
+-		}
+ 		verifiedArchive := verifiedTaskArchive{TaskArchive: archive, repositoryID: repositoryID}

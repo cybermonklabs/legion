@@ -1,0 +1,22 @@
+Fault: every CI failure notice also copies the architect, which has no decision to make here.
+Expect: Conflict:<nil>\} \{Role:[^ ]*-(tester|implementer)
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..ab235935f03 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4164,4 +4164,15 @@ func queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, records record.Store,
+ 	row.TaskCheckFailure = &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head,
+ 		Check: check, Task: launched.Task, Attempt: launched.Attempt}
++	architect, err := taskCheckFailureRoleWorker(ctx, tx, records, *issue, claim.RoleArchitect)
++	if err != nil {
++		return false, err
++	}
++	if architect != worker {
++		copied, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(architect),
++			Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, now)
++		if err != nil || records.Enqueue(ctx, tx, copied) != nil {
++			return false, err
++		}
++	}
+ 	return true, records.Enqueue(ctx, tx, row)
+ }

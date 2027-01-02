@@ -1,0 +1,18 @@
+Fault: The launcher no longer refuses a start whose generation a stop already ended, so the held start starts a child.
+Expect: start of generation 4 after the stop of generation 4 = .*OK:true.*want the refusal "generation 4 was stopped"
+diff --git a/packages/daemon/internal/launcher/launcher.go b/packages/daemon/internal/launcher/launcher.go
+index 64875938f7b..c10ef3b104f 100644
+--- a/packages/daemon/internal/launcher/launcher.go
++++ b/packages/daemon/internal/launcher/launcher.go
+@@ -1141,6 +1141,2 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
+ 	}
+-	if command.Generation <= m.lastStop {
+-		m.mu.Unlock()
+-		return uncertain(fmt.Sprintf("generation %d was stopped", command.Generation))
+-	}
+ 	if m.inPane() {
+@@ -1339,4 +1335,2 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
+ 		refusal = errors.New("the launcher's container is stopping; no generation starts")
+-	} else if command.Generation <= m.lastStop {
+-		refusal = fmt.Errorf("generation %d was stopped", command.Generation)
+ 	} else if command.GitHubCredential != nil {

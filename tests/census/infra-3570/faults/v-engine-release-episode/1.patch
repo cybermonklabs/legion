@@ -1,0 +1,11 @@
+Fault: The completion of any release episode ends the pause that a newer, still active release holds, so a start the newer release holds escapes it.
+Expect: release 1's finish ended release 2's pause
+diff --git a/packages/daemon/internal/daemon/projectrelease_mark.go b/packages/daemon/internal/daemon/projectrelease_mark.go
+index 31ed49ab713..21f7aaedd3a 100644
+--- a/packages/daemon/internal/daemon/projectrelease_mark.go
++++ b/packages/daemon/internal/daemon/projectrelease_mark.go
+@@ -55,3 +55,3 @@ func (r *projectRelease) episode() (int64, bool) {
+ func (r *projectRelease) complete(id int64) bool {
+-	if r == nil || id == 0 || !r.marked.Load() || !r.episodeID.CompareAndSwap(id, 0) {
++	if r == nil || id == 0 || !r.marked.Load() || r.episodeID.Swap(0) == 0 {
+ 		return false

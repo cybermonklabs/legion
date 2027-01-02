@@ -1,0 +1,11 @@
+Fault: the parent treats a task bound to its child as its own work and takes it, so the runtime starts another execution of the same work
+Expect: asked for the task bound to LEGION-210: \[POST [^]]*/tasks/delegated/take\]
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..bb9044d1196 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4232,3 +4232,3 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		task := definitions[slot.ID]
+-		bound := slot.Child != nil || task.ChildIssue != ""
++		bound := false
+ 		legacyProduction := legacyProductionTask(slot.Key)

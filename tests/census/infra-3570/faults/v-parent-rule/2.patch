@@ -1,0 +1,18 @@
+Fault: A child's status write is refused only because its parent is in backlog (write 6).
+Expect: map\[status:[a-z_]+\] under the held [A-Z]+-[0-9]+: status=409 .*(PARENT_STATUS_CONFLICT|parent_status_conflict)
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+index 2fe29d3ae65..bbb3d34f79e 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+@@ -179,2 +179,11 @@ func ParentStatusConflictOf(ctx context.Context, q core.Queryer, plan IssueWrite
+ 	}
++	for _, step := range plan.Steps {
++		if step.StatusAfter == nil || step.ParentBefore == nil {
++			continue
++		}
++		if chain, err := readRuleChain(ctx, q, *step.ParentBefore); err == nil && len(chain) > 0 && chain[0].Status == "backlog" {
++			return &core.ParentStatusConflict{Issues: []core.ParentStatusConflictIssue{{Key: chain[0].Key, Title: chain[0].Title, Status: chain[0].Status,
++				Relation: core.RelationParent, Of: step.Key, Reason: "is in backlog", Project: chain[0].Project, Private: chain[0].Private}}}, nil
++		}
++	}
+ 	var closes, moves []core.IssueWriteStep

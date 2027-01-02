@@ -1,0 +1,11 @@
+Fault: a worker that holds a role on a Legion root, not its architect, may move the root to a display stage
+Expect: status=200 body=\{"key":"[A-Z]+-[0-9]+","project":"[A-Z]+","number":[0-9]+,"title":"[^"]*","status":"testing"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c3305..cd07a54e68a 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -95,3 +95,3 @@ func authorizeIssueArchitectDisplay(ctx context.Context, q core.Queryer, writer
+ 		}
+-		if holder.Role == core.SpecWriterArchitectRole && holder.DaemonProven {
++		if holder.Role != "" && holder.DaemonProven {
+ 			return nil

@@ -1,0 +1,11 @@
+Fault: the launch refusal for an implementation with no assigned checker builds no notice, so the plan holder's architect hears nothing
+Expect: wanted one notice about the missing checker to the plan holder: \[\]
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+index 18e37811cdc1..da5e6f2fc228 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+@@ -197,3 +197,3 @@ func (s *Server) refuseUncheckedTaskLaunch(ctx context.Context, write *runReport
+ 	}
+-	notices := []legionkit.TaskNoticeMessage{{Session: architect, Body: reason, DedupeID: key}}
++	notices := []legionkit.TaskNoticeMessage{}
+ 	write.events, err = legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue,

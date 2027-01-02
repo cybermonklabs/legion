@@ -1,0 +1,23 @@
+Fault: Two checking tasks that resolve to one agent are refused, so a second reviewer cannot be added.
+Expect: correct the addition with a new reviewer: status=400
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..2ed3d41c44c9 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -409,2 +409,16 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
+ 	attested := planAttestations(selected)
++	checkers := make(map[string]string, len(selected.Tasks))
++	for _, checker := range selected.Tasks {
++		key := checker.Agent
++		if key == "" {
++			key = checker.Role
++		}
++		if !checker.Checking() {
++			continue
++		}
++		if other := checkers[key]; other != "" {
++			return refusal(ErrPlanInput, "tasks %s and %s check work under the one agent %s", other, checker.ID, key)
++		}
++		checkers[key] = checker.ID
++	}
+ 	var reasons []string

@@ -1,0 +1,12 @@
+Fault: Keep the planner in the default workflow for an issue opened for a pull request.
+Expect: default for an opening pull request = .*ID:planner Role:[{]Name:planner Type:planning.*want both checks on the existing work
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bb..85b9a5daedc 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -145,4 +145,3 @@ func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
+ 	for _, role := range roles {
+-		if existingPullRequest && (role.Type == "implementation" || role.Type == "planning" ||
+-			role.Name == "implementer" || role.Name == "planner") {
++		if existingPullRequest && (role.Type == "implementation" || role.Name == "implementer") {
+ 			continue

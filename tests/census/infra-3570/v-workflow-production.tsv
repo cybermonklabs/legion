@@ -1,0 +1,2 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+60ef691c13e242f0d600ffe8ffe539c85a9d4679b46a90cbf6aff32771a4806f	none	dev box, kind, e2e or a person runs it: workflow-production.sh --operation take-in|takeover|subset, and --controls	-	-	treatment	-	-

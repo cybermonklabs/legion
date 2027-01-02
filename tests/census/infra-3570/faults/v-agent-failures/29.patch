@@ -1,0 +1,12 @@
+Fault: failed pod updates alone put the issue on the pod hold
+Expect: when the third failed update reaches the notice threshold the starts of [A-Z]+-[0-9]+ are stopped: true, want false
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..e4678122ce49 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -133,2 +133,5 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ 	case count.updates >= limit:
++		if err := record.StopPodTries(ctx, tx, f.Issue, f.At); err != nil {
++			return err
++		}
+ 		notice = fmt.Sprintf("An update of the pod of %s failed %d times in a row, because the old pod does not go.", f.Issue, count.updates)

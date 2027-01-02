@@ -1,0 +1,14 @@
+Fault: the checker receives the last attested report, a revision that already landed, in place of the undelivered revision that B reported
+Expect: the review binds "[0-9a-f]+" \(<nil>\), want [0-9a-f]+
+diff --git a/packages/envoy/dispatchwire/report/task_workflow.go b/packages/envoy/dispatchwire/report/task_workflow.go
+index 2f101d9afc0a..472d21df4a68 100644
+--- a/packages/envoy/dispatchwire/report/task_workflow.go
++++ b/packages/envoy/dispatchwire/report/task_workflow.go
+@@ -408,4 +408,7 @@ func CoveringInputRevision(inputs []AttemptInput, repository string, lookup func
+ 		return "", false
+ 	}
++	if basis.lastReported != "" {
++		return basis.lastReported, true
++	}
+ 	switch len(basis.required) {
+ 	case 0:

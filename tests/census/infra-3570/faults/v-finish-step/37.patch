@@ -1,0 +1,29 @@
+Fault: On a replay of a report, Dispatch no longer compares the process key (the key gate, the replay binding check and the stored-answer check let a key mismatch through), while a new write still compares it.
+Expect: status=200 body=\{"id":
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+index 06d14cfbca9..6d1783d0a7d 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+@@ -343,3 +343,6 @@ func authorizeReportReader(ctx context.Context, pool *store.Pool, writer core.Is
+ 	}
+-	return core.AuthorizeTaskWorker(writer, project, receipt.Session, launch.WorkerKey)
++	if err := core.AuthorizeTaskWorker(writer, project, receipt.Session, launch.WorkerKey); err != core.ErrReportSession {
++		return err
++	}
++	return nil
+ }
+@@ -367,2 +370,5 @@ func checkReportReplayBinding(r *http.Request, pool *store.Pool, writer core.Iss
+ 	_, err = reportSubmitter(r, writer, project, input, launch)
++	if err == core.ErrReportSession {
++		err = nil
++	}
+ 	return err
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..c784a221615 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -422,3 +422,3 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
+ 	}
+-	if _, err := reportSubmitter(r, writer, project, input, launch); err != nil {
++	if _, err := reportSubmitter(r, writer, project, input, launch); err != nil && err != core.ErrReportSession {
+ 		return err

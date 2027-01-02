@@ -1,0 +1,28 @@
+Fault: Turn a historical production-check setting into a new tester obligation on import replay, without a merge.
+Expect: import created an automatic tester: true, <nil>
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_import.go b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+index 2f8be507568..025cd89d187 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_import.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_import.go
+@@ -112,6 +112,19 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
+ 	var exact bool
+-	err = tx.QueryRow(ctx, `select import_id = $2::uuid and contents #- '{plan,production_check_role}' = $3::jsonb
+-		from workflow_task_imports where issue_key = $1`, w.Issue, input.ID, body).Scan(&exact)
++	var legacyRole string
++	err = tx.QueryRow(ctx, `select import_id = $2::uuid and contents #- '{plan,production_check_role}' = $3::jsonb,
++		coalesce(contents #>> '{plan,production_check_role}', '')
++		from workflow_task_imports where issue_key = $1`, w.Issue, input.ID, body).Scan(&exact, &legacyRole)
+ 	switch {
+ 	case err == nil && exact:
++		if legacyRole != "" && w.Plan.TaskForm() {
++			for _, source := range w.Plan.Tasks {
++				if !source.ProducesWork() {
++					continue
++				}
++				key := (generatedTask{role: generatedProduction, generation: w.Plan.Generation, serves: source.TaskKey()}).key()
++				if err := upsertTaskPlanSlots(ctx, tx, w.Issue, []string{key}, []string{key}, []string{""}, []bool{false}); err != nil {
++					return answer, false, err
++				}
++			}
++		}
+ 		return answer, false, nil

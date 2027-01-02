@@ -1,0 +1,16 @@
+Fault: the daemon plan reader drops the issue attribute while it decodes a version block, so the task binding dispatch://ACME-2 disappears from the read it serves
+Expect: client lost qualified source or older fields
+diff --git a/packages/daemon/internal/dispatch/client.go b/packages/daemon/internal/dispatch/client.go
+index 52a7d8cfead..303addfffc4 100644
+--- a/packages/daemon/internal/dispatch/client.go
++++ b/packages/daemon/internal/dispatch/client.go
+@@ -973,6 +973,9 @@ func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, versi
+ 		}
+ 		attributes := make(map[string]string, len(block.Attributes))
+ 		for _, attribute := range block.Attributes {
++			if attribute.Name == "issue" {
++				continue
++			}
+ 			attributes[attribute.Name] = string(attribute.Value)
+ 		}
+ 		blocks = append(blocks, DocumentBlock{ID: block.ID, BlockID: block.BlockID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})

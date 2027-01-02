@@ -1,0 +1,13 @@
+Fault: after a merger returned the work, the retried merge requires an acceptance task the plan does not have, so the merger does not start again on the same pull request
+Expect: the reviewed fix made ready \[\], want only the returned merger's slot
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..424d42cd0eb8 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -377,2 +377,6 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 	included, checks := mergePlanTasks(w.Plan, *task)
++	if slot := w.Slot(duty.key()); duty.role == generatedMerger && slot != nil && w.Attempt(slot.Attempt) != nil &&
++		w.Attempt(slot.Attempt).Decision == report.TaskFail && !slices.ContainsFunc(checks, func(check PlanTask) bool { return check.Role == "acceptance" }) {
++		return nil, false
++	}
+ 	independent := make(map[string]bool)

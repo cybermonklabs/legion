@@ -1,0 +1,10 @@
+Fault: release-bump.sh ignores a commit to a --patch-path (a runtime path the package ships), so a change there makes no version request; a version the base already requests hides it in the merged plan
+Expect: FAIL: only_the_provider_gets_the_runtime_version_request_of_the_change: the change's own request for the provider, past the base's request, is its runtime version request: expected the plan skip=false superseded=false version=1.0.2
+diff --git a/.github/scripts/release-bump.sh b/.github/scripts/release-bump.sh
+index ca9d39ca676a..220f6cb5d62c 100755
+--- a/.github/scripts/release-bump.sh
++++ b/.github/scripts/release-bump.sh
+@@ -104,3 +104,2 @@ if [ "$bump" = none ] && [ ${#patch_paths[@]} -gt 0 ]; then
+   }
+-  [ -z "$patch_commit" ] || bump="patch"
+ fi

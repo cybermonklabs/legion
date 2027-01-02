@@ -1,0 +1,12 @@
+Fault: D's pod placement is ignored: a task the plan places in a pod of its own starts in the issue's shared working copy when the runtime gives it no pod, instead of being refused
+Expect: the pod task started 1 processes \(launch error <nil>\), the first with agent program "[^"]*", its own worktree <nil> and its own pod ""; want none, since this runtime gives no task a pod of its own
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..b987a6acb12 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -253,5 +253,2 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
+ 		}
+-		if task.Placement.Workspace == "pod" && task.PodUID == "" {
+-			return runtime.SpawnSpec{}, fmt.Errorf("task workspace pod is unavailable: this runtime gives no task of %s a pod of its own, so the task would share the issue's working copy", c.Issue)
+-		}
+ 		spec.TaskScope = task.Outside

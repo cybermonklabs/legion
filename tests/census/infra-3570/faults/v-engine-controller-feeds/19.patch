@@ -1,0 +1,13 @@
+Fault: the launcher waits 21 seconds, not 20, before it ends a program that ignores the cancel of an overdue turn
+Expect: the program.s connection was still open after 20 seconds of cancellation
+diff --git a/packages/daemon/internal/agentrun/overdue.go b/packages/daemon/internal/agentrun/overdue.go
+index a13613a351c0..4e979467c8bc 100644
+--- a/packages/daemon/internal/agentrun/overdue.go
++++ b/packages/daemon/internal/agentrun/overdue.go
+@@ -141,5 +141,5 @@ func (r *runner) cancelCall(call journal.Overdue) {
+ 	r.watchers.Go(func() { r.cancel(session, t) })
+ 	r.watchers.Go(func() {
+-		if t.lasts(r.life, cancelTimeout) {
++		if t.lasts(r.life, cancelTimeout+time.Second) {
+ 			r.gone(errNotCancelled)
+ 		}

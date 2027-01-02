@@ -1,0 +1,17 @@
+Fault: Remove the final close check for an open child: a verified close no longer refuses CLOSE_CHILD_OPEN
+Expect: the close answered 200 \{"issue":"[A-Z]+-1".*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae3..59823229a090 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -159,10 +159,2 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	var blocks []closeBlock
+-	children, err := OpenChildren(ctx, q, before.Key)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if len(children) > 0 {
+-		reason, named := core.CloseChildReason(before.Key, children, sees)
+-		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, reason: reason, reasonDetails: children})
+-	}
+ 	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, q, before.Key, inclusions)

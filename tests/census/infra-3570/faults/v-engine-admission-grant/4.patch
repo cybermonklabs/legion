@@ -1,0 +1,11 @@
+Fault: the stale-reservation sweep also drops a status-only reservation (no status move) of an issue released for a wait, so the checked reservation of a returning waiter is lost and its admission does not complete
+Expect: completed check still reserves a slot: \[\{Slot:\{Issue:LEGION-901 .*MoveToActive:false
+diff --git a/packages/daemon/internal/record/store_admission_reservations.go b/packages/daemon/internal/record/store_admission_reservations.go
+index bc7b543ac9a..809a544e3e4 100644
+--- a/packages/daemon/internal/record/store_admission_reservations.go
++++ b/packages/daemon/internal/record/store_admission_reservations.go
+@@ -67,3 +67,3 @@ func (s *Postgres) ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx
+ 			r.tree <> i.tree or r.generation <> i.generation or (not r.move_to_active and i.last_dispatch_seq > r.dispatch_revision) or
+-			i.status = any($2) or i.stopped_by <> '' or
++			i.status = any($2) or i.stopped_by <> '' or (not r.move_to_active and i.released_for_wait_at is not null) or
+ 			exists (select 1 from slots where slots.issue = i.key))`, project, OutOfWorkflowStatuses)

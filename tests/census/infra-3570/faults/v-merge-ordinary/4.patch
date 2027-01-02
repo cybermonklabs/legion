@@ -1,0 +1,11 @@
+Fault: the plan's merge task m loses its merge, so the twin that needs m starts on m's report as if m were absent
+Expect: readiness with a reported and m's pull request open = map\[a:false m:false x:true y:true\], want only [xy]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bc1076c1669..9ef42727094 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -119,3 +119,3 @@ func (p *Plan) SeparatelyMerges(task PlanTask) bool {
+ func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool) bool {
+-	if task.Merges != nil {
++	if task.Merges != nil && !*task.Merges {
+ 		return *task.Merges

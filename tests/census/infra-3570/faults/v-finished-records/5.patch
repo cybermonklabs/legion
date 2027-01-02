@@ -1,0 +1,11 @@
+Fault: the Steps tab links a run whose conversation the reader cannot open, as it ignores whether the run's session is among the readable conversations
+Expect: not to contain element, found <a .*href=.*/agents/omp%3Aunavailable-run/live.*>parser-worker</a> instead
+diff --git a/packages/dispatch/web/src/features/steps/StepsTab.tsx b/packages/dispatch/web/src/features/steps/StepsTab.tsx
+index 54c83342a03b..71ab85eea68b 100644
+--- a/packages/dispatch/web/src/features/steps/StepsTab.tsx
++++ b/packages/dispatch/web/src/features/steps/StepsTab.tsx
+@@ -199,3 +199,3 @@ export function RunAgent({
+ }: Pick<StepRow, "agent" | "conversationAvailable" | "session"> & { inline?: boolean }): ReactNode {
+-  if (conversationAvailable && isSessionId(session) && session !== "." && session !== "..") {
++  if (isSessionId(session) && session !== "." && session !== "..") {
+     return (

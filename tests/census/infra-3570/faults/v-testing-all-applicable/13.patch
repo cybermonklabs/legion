@@ -1,0 +1,11 @@
+Fault: every check published at the tested commit, also the check of another pull request there, decides the report of a tester of the attested producer
+Expect: has stored decision "fail" at cursor [0-9]+, want "pass"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8b..473b397465a6 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -191,3 +191,3 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
+ 	}
+-	return w.scopedPullChecks(set, facts, pull)
++	return nil, true
+ }

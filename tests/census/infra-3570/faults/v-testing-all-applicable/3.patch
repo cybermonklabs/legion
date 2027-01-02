@@ -1,0 +1,11 @@
+Fault: a failed_tasks entry that names one of two attested inputs fails the other input instead
+Expect: the report must open one round failing only (left|right): .* Failed:\[[0-9a-f-]+\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..50bb9b1043e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -39,3 +39,3 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 		}
+-		failed = append(failed, targets[i])
++		failed = append(failed, targets[len(targets)-1-i])
+ 	}

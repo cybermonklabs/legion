@@ -1,0 +1,14 @@
+Fault: a kept role copy whose hour ended before any holder still reaches the session that takes the role later
+Expect: the claimant's agent subject holds .* want nothing: a copy past its hour is not forwarded
+diff --git a/packages/envoy/cmd/listener/role_keep.go b/packages/envoy/cmd/listener/role_keep.go
+index 0f5349b981b..0113deb2847 100644
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -1870,4 +1870,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
+ 		publish = func(ctx context.Context) error { return path.publish(ctx, cfg, letter, msgID) }
+ 	}
++	if lane.holder != "" {
++		_ = cfg.publishDeadLetter(ctx, contracts.LegacyAgentSubject(lane.holder), item, msgID+"-holder")
++	}
+ 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
+ 		judged:    judged,

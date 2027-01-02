@@ -1,0 +1,11 @@
+Fault: The earlier-result selector has no newest-earlier-generation cutoff, as in legion-v41.4.6, so the unique generation 3 result is lost beside the generation 2 deliveries
+Expect: generation 3 run [0-9a-f-]+ imported as .*want historical task default with result=true
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe222763167..dd30fff03d1 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -586,3 +586,3 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
+ 		}
+-		if !runs[i].historical || runs[i].run.Generation != generations[attempt.Task] || attempt.Current || attempt.Decision != "pass" ||
++		if !runs[i].historical || attempt.Current || attempt.Decision != "pass" ||
+ 			attempt.Report == nil || attempt.Report.HandoffID == "" || attempt.Report.PullRequest == nil {

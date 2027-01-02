@@ -1,0 +1,10 @@
+Fault: The merger's text tells it to enter a queued head again when its readiness changes, so a readiness replay makes a second submission of the same queue entry
+Expect: the merger's text (with a handoff|by command) does not keep a queued head in place: it lacks "Leave queued entries in place\."
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -363,3 +363,3 @@
+ 		queued +
+-		"Leave queued entries in place. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
++		"Enter a queued head again each time its readiness changes. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
+ 		entryWait + "If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +

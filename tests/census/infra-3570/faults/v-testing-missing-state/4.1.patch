@@ -1,0 +1,14 @@
+Fault: Treat a missing check set as empty: a tested head with no published check set is skipped, as if it had no applicable checks
+Expect: inconclusive history owed \[\], want one owner message identifying
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8b..90d2b83d1c27 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -341,4 +341,7 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
+ 		owners := w.attestedPullOwners(a, pull)
+ 		set := w.checkSet(repo, head)
++		if set == nil {
++			return
++		}
+ 		if set != nil {
+ 			serial = max(serial, set.Serial)

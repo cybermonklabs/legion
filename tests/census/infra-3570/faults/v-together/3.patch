@@ -1,0 +1,11 @@
+Fault: the default graph lets acceptance start on one check: acceptance needs only the last check, not both the test and the review
+Expect: \{ID:acceptance Role:\{[^}]*\} Needs:\[reviewer\] .*want plan, implement, overlapping checks, acceptance
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bb..54302cb018c 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -169,3 +169,3 @@ func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
+ 		}
+-		group = append(group, id)
++		group = []string{id}
+ 		tasks = append(tasks, task)

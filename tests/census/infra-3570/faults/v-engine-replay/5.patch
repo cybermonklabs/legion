@@ -1,0 +1,11 @@
+Fault: the launch check reads the stop mark of the claim but launches a start handed before the stop unless the machine's own stale claim already knew the stop, so an old start runs after the check that shows the stop
+Expect: launch check for handed start row [0-9]+ after stop row [0-9]+ = <nil>, want a stopped start
+diff --git a/packages/daemon/internal/store/tree_lifecycle.go b/packages/daemon/internal/store/tree_lifecycle.go
+index 59fae01814a..e0f986fd3c2 100644
+--- a/packages/daemon/internal/store/tree_lifecycle.go
++++ b/packages/daemon/internal/store/tree_lifecycle.go
+@@ -179,3 +179,3 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
+ 		}
+-		if stop != 0 {
++		if stop != 0 && c.StoppedStartRow != 0 {
+ 			return fmt.Errorf("launch claim %s: start row %d at or before stop row %d: %w",

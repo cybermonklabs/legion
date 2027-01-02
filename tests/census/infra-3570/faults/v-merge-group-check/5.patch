@@ -1,0 +1,11 @@
+Fault: a read of the CI record that failed is taken as a whole read of a head with no runs, so the named job reads absent, not unread
+Expect: check c1 ci = \{Run:go-test State:no_result Case:absent .*want run "go-test", state "unread", case "read_failed"
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
+index a91dbb384e5..bd6a84178f1 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go
+@@ -402,3 +402,3 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
+ 		if err != nil {
+-			at.recordErr = err
++			at.answers, at.read.ByID = CiSelect(cievents.Head{Known: true}, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
+ 			counts.Failed++

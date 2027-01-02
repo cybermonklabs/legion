@@ -1,0 +1,25 @@
+Fault: the daemon's startup snapshot of a committed todo on merged work goes back to today's path (the root is re-admitted as a new run of its tree) and starts no next change; the marker only carries the startup read to admission.
+Expect: after \[the startup snapshot( the live event)?\] = next change 0 of 0; want one next change
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..859007282f52 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1492,4 +1492,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 		request := workflow.RequestOf(observation)
+ 		request.Recorded = stored.Status == "todo"
++		if ctx.Value("startup-snapshot") == true {
++			return a.readmit(ctx, tx, stored, o, false)
++		}
+ 		return a.continueChange(ctx, tx, stored, o, request)
+ 	}
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..a5e9f0d06598 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -459,5 +459,5 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
+ 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
+ 			var history *intake.TaskRootHistoryRead
+-			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
++			history, resumed, err = q.recoverTaskRootReopen(context.WithValue(ctx, "startup-snapshot", true), snapshot)
+ 			if errors.Is(err, errTaskRootAdmissionMoved) {
+ 				return withReconcileErrors(nil)

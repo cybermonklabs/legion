@@ -1,0 +1,11 @@
+Fault: The text read records the first read time only while read_at is empty, so read_at counts as proof that the task arrived and a repeat after a lost answer loses the task
+Expect: a repeat after a lost answer: got \{Issue:\S+ TaskKey:default/ant
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_texts.go b/packages/envoy/internal/dispatch/workflowstore/task_texts.go
+index 07aeb6b325a4..9a43a9658971 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_texts.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_texts.go
+@@ -57,3 +57,3 @@ func RecordTaskTextRead(ctx context.Context, tx pgx.Tx, issue, attempt string, l
+ 	err = tx.QueryRow(ctx, `update workflow_launch_task_texts set read_at = coalesce(read_at, now())
+-		where issue_key = $1 and run_id = $2 and launch = $3 returning text, read_at`, issue, attempt, launch).Scan(&text, &readAt)
++		where issue_key = $1 and run_id = $2 and launch = $3 and read_at is null returning text, read_at`, issue, attempt, launch).Scan(&text, &readAt)
+ 	return text, readAt, err

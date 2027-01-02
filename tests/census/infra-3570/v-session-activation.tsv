@@ -1,0 +1,2 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+01bca4f37a56c903b1ba1f6d3349c22ecf66eb7e36c4e4a53ed092d51769b0f4	none	dev box, kind, e2e or a person runs it: //.github:legion_proven_sessions_test (theorem-labs/agent-infra) = bash .github/scripts/legion-proven-sessions_test.sh	-	-	treatment	-	-

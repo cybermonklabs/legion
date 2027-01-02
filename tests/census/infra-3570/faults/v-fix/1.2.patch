@@ -1,0 +1,15 @@
+Fault: the daemon holds the CI failure notice while a test or review of the work has not reported
+Expect: told no one, want the implementer told
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a2781..86ae4fd 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3708,3 +3708,7 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
+ 	for _, pull := range snapshot.PullRequests {
+-		if pull.State != "open" || taskMergerRuns(snapshot, pull) {
++		if pull.State != "open" || taskMergerRuns(snapshot, pull) || slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
++			attempt, found := taskAttemptOf(snapshot, slot.Attempt)
++			role := taskRuntimeRole(slot.Role)
++			return (role == claim.RoleTester || role == claim.RoleReviewer) && !slot.Cancelled && (!found || attempt.Report == nil)
++		}) {
+ 			continue

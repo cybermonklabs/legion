@@ -1,0 +1,13 @@
+Fault: A parent architect's approval no longer carries over a version that only renames the test a check runs, so the renamed test needs a new parent review
+Expect: approval of .* = &\{State:stale LatestVersion:2 .*want approved at its latest version 2
+diff --git a/packages/envoy/internal/dispatch/docs/approval_carry_cases.go b/packages/envoy/internal/dispatch/docs/approval_carry_cases.go
+index c9150917cd7..8bc11b24409 100644
+--- a/packages/envoy/internal/dispatch/docs/approval_carry_cases.go
++++ b/packages/envoy/internal/dispatch/docs/approval_carry_cases.go
+@@ -83,5 +83,5 @@ var movedProseCase = carryCase{
+ // which no other case carries, carries over them too: editing only execution instructions needs no
+ // new approval.
+-var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
++var executionCarryCases = []carryCase{movedProseCase}
+ 
+ var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}

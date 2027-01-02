@@ -1,0 +1,13 @@
+Fault: the daemon's workflow core takes a worker's report and owes the next task only while the issue's architect has a live process, so a result reported while the architect is absent is not accepted
+Expect: the apply emitted \[\], want the implementer's task, the phase-finished notice and the planner's end
+diff --git a/packages/daemon/internal/corerun/workflowcore/composed.go b/packages/daemon/internal/corerun/workflowcore/composed.go
+index 8404277e55f..9b218f3fbbe 100644
+--- a/packages/daemon/internal/corerun/workflowcore/composed.go
++++ b/packages/daemon/internal/corerun/workflowcore/composed.go
+@@ -127,2 +127,6 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
+ 	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
++		var live bool
++		if err := tx.QueryRow(ctx, `select exists (select 1 from claims where issue = $1 and role = 'architect' and locator is not null)`, event.Issue).Scan(&live); err != nil || !live {
++			return state, nil, err
++		}
+ 		var site workflow.ReportSite

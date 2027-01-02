@@ -1,0 +1,13 @@
+Fault: a planned review of the merged work counts only at the exact head it reviewed, so each forward merge of main needs a fresh planned review
+Expect: gate at observed sink .*Failing:\[[^]]*task_check:final-review
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..fc85605b0821 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -771,5 +771,5 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 			return MergeEvidence{}, err
+ 		}
+-		if !ok {
++		if !ok || !component && checkedCommit(a) != head {
+ 			expected, found := head, ""
+ 			if component {

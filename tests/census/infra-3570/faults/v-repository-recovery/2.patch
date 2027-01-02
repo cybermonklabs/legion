@@ -1,0 +1,11 @@
+Fault: Expose rows from preparing recovery generations to readers
+Expect: the initial reader must see only its base observation
+diff --git a/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql b/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
+index fb926f70faa..59b437417f5 100644
+--- a/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
++++ b/packages/daemon/internal/store/migrations/20261229130633_dispatch_recovery_generations.up.sql
+@@ -77,3 +77,3 @@ create view published_dispatch_recovery_rows as
+     from dispatch_recovery_rows r join dispatch_recovery_generations g on g.id = r.generation
+-    where g.state = 'published';
++    where g.state in ('preparing', 'published');
+ 

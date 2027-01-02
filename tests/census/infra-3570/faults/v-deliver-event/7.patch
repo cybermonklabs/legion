@@ -1,0 +1,14 @@
+Fault: the daemon queues twice the start that one message to a root architect whose session ended asks for, so the work starts twice
+Expect: the role message queued 2 architect start rows for .* want one
+diff --git a/packages/daemon/internal/workflow/wake.go b/packages/daemon/internal/workflow/wake.go
+index 0f8120f8fbd..02850b5dda9 100644
+--- a/packages/daemon/internal/workflow/wake.go
++++ b/packages/daemon/internal/workflow/wake.go
+@@ -103,4 +103,7 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
+ 	e.logOnCommit(ctx, "wake: a message to the root architect whose session ended starts it again",
+ 		"issue", root.Key, "architect", held.Token, "kind", kind, "detail", detail)
++	if err := e.enqueue(ctx, tx, root.Key, SessionWakeRow(*root, kind, detail)); err != nil {
++		return true, err
++	}
+ 	return true, e.enqueue(ctx, tx, root.Key, SessionWakeRow(*root, kind, detail))
+ }

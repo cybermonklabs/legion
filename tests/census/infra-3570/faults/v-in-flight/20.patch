@@ -1,0 +1,10 @@
+Fault: a daemon that loses its project's hold to another daemon logs it and keeps serving instead of exiting
+Expect: gave up waiting for the daemon's exit
+diff --git a/packages/daemon/internal/daemon/project_lock.go b/packages/daemon/internal/daemon/project_lock.go
+index eb35dd8018a2..5924d5ddec86 100644
+--- a/packages/daemon/internal/daemon/project_lock.go
++++ b/packages/daemon/internal/daemon/project_lock.go
+@@ -123,3 +123,2 @@ func (h *projectHold) check(ctx context.Context) bool {
+ 			"holder", lost.Holder.ApplicationName, "holderPid", lost.Holder.PID, "holderServerPid", lost.Holder.ServerPID)
+-		h.exit(1, lost.Holder.ApplicationName)
+ 		return false

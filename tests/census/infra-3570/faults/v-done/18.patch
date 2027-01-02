@@ -1,0 +1,20 @@
+Fault: Dispatch keeps the failure of an after-merge check as a defect but sends the issue architect no message of it.
+Expect: after the failure: messages naming the failed result .* are \[\], want one to the architect
+diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
+index bbaa1f14c6a3..0a89a2930eba 100644
+--- a/packages/daemon/internal/workflow/closed_check_failed.go
++++ b/packages/daemon/internal/workflow/closed_check_failed.go
+@@ -48,3 +48,3 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
+ 		if issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != record.DoneStatus ||
+-			issue.ClosedOnChecksAt == nil || fact.RecordedAt.Before(*issue.ClosedOnChecksAt) {
++			issue.ClosedOnChecksAt == nil || !fact.RecordedAt.Before(*issue.ClosedOnChecksAt) {
+ 			return nil
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/core/checkkit/task_dependent_notices.go
+index 955c194f87fe..86f12c99a3f6 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/task_dependent_notices.go
+@@ -84,3 +84,3 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
+ 	}
+-	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
++	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices[:0])
+ 	if err != nil {

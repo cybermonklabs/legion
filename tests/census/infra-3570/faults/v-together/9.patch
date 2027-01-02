@@ -1,0 +1,15 @@
+Fault: after an authorized release the frozen member cannot be taken again on its pinned input: the open round holds its task like any outside check, so the round never settles
+Expect: take owed: status=409
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..6791efe21b6 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -684,8 +684,2 @@ func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bo
+ 		}
+-		if slices.ContainsFunc(round.Released, func(id string) bool {
+-			old := w.Attempt(id)
+-			return old != nil && old.TaskKey == key
+-		}) {
+-			continue
+-		}
+ 		return true

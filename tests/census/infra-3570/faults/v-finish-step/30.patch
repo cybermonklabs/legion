@@ -1,0 +1,14 @@
+Fault: Dispatch keeps a direct worker report's final refusal only as the answer to the worker and queues no notice for the executing team's architect.
+Expect: a final refusal owed one notice with the original reason, got 0
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+index 06d14cfbca9..f27e99ddcb2 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+@@ -82,7 +82,2 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
+ 	}
+-	if write.directTask {
+-		if err := write.keepReportNotice(claim, launch, digest, false, code, refusal.Message, &write.at); err != nil {
+-			return nil, err
+-		}
+-	}
+ 	if _, err := write.tx.Exec(ctx, `update workflow_run_report_notices set settled_at = $3

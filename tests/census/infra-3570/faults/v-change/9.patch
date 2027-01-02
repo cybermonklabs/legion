@@ -1,0 +1,12 @@
+Fault: A plan that cancels every task removes the approved checks from the close read
+Expect: the close answered 200 .*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae3..65a10713f442 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -171,2 +171,5 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
++	if workflow.Plan.TaskForm() && len(workflow.Plan.Tasks) == 0 {
++		checks, read.checks = nil, nil
++	}
+ 	var open, intermediate, unprotected []string

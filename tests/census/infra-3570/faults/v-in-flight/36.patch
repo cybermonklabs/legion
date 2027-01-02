@@ -1,0 +1,11 @@
+Fault: the daemon no longer recognises a generated production (retired automatic tester) slot, so the retired setting alone starts a tester
+Expect: native task actions = \[\{Kind:2 Task:generated/production/1/default/untaken
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..7247f72feb75 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -1557,3 +1557,3 @@ func runningLegacyProduction(snapshot dispatch.WorkflowSnapshot) []intake.TaskCl
+ func legacyProductionTask(key string) bool {
+-	return strings.HasPrefix(key, "generated/production/")
++	return strings.HasPrefix(key, "generated/production/") && false
+ }

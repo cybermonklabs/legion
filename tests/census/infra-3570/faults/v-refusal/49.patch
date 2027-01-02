@@ -1,0 +1,11 @@
+Fault: the launch check reads the type the repository resolved at launch as if the plan had declared it, so the newly identified implementation starts with no task that checks it
+Expect: status=200 body=\{"placement":
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1..4c6b241d915 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -93,3 +93,3 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
+ func (w *TaskWorkflow) LaunchNeedsAssignedChecker(a *TaskAttempt, resolved PlanTask, launch RunLaunch) bool {
+-	if w.Plan == nil || !w.NeedsIndependentPass(resolved) || PlanTask(a.Definition).ProducesWork() ||
++	if w.Plan == nil || !w.NeedsIndependentPass(resolved) || resolved.ProducesWork() ||
+ 		slices.ContainsFunc(a.Launches, func(l AttemptLaunch) bool { return l.Session != "" }) {

@@ -1,0 +1,22 @@
+Fault: a build that still stops a task closes the task release in Dispatch for the former request, though it answers 410
+Expect: task stop changed Dispatch (writes|task and release state) from
+diff --git a/packages/daemon/internal/api/plan.go b/packages/daemon/internal/api/plan.go
+index 5e9aaa1e65ee..f22cf534685a 100644
+--- a/packages/daemon/internal/api/plan.go
++++ b/packages/daemon/internal/api/plan.go
+@@ -279,2 +279,15 @@ type TaskStopRequest struct {
+ func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
++	var req TaskStopRequest
++	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
++		return
++	}
++	if client, ok := s.dispatch.(dispatch.TaskWorkflowClient); ok {
++		if snapshot, err := client.WorkflowSnapshot(r.Context(), req.Issue); err == nil {
++			for _, slot := range snapshot.Tasks {
++				if slot.ID == req.Task {
++					_, _ = client.CloseTaskRelease(r.Context(), req.Issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})
++				}
++			}
++		}
++	}
+ 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+

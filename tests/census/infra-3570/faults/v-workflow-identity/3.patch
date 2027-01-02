@@ -1,0 +1,13 @@
+Fault: the parent's bound task makes a second close obligation for the same child check and delivery, so one pass answers two obligations and no launch is added
+Expect: two reads of revision 7 asked 2 different closes
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..afa39972b54 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4675,2 +4675,6 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot
+ 	}
++	if snapshot.Parent != nil {
++		_, _ = w.requestClose(ctx, snapshot.Issue, dispatch.CloseRequest{ExpectedRevision: snapshot.Revision,
++			RequestID: uuid.NewSHA1(closeRequestNamespace, fmt.Appendf(nil, "task/%s/%s/%d", snapshot.Parent.Issue, snapshot.Issue, snapshot.Revision)).String()})
++	}
+ 	request := dispatch.CloseRequest{

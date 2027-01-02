@@ -1,0 +1,18 @@
+Fault: a cancelled close stores cancelled as the issue status instead of done with a cancelled close record.
+Expect: [A-Z]+-[0-9]+ is cancelled under "[A-Z]+-[0-9]+", want done under
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
+index 19c2ed0e07fa..8aec10985441 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
+@@ -448,5 +448,9 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
+ 	if writeStatus {
+-		w.columns.args = append(w.columns.args, read.Status)
++		status := read.Status
++		if call.Close != nil && call.Close.Cancelled {
++			status = "cancelled"
++		}
++		w.columns.args = append(w.columns.args, status)
+ 		placeholder := "$" + strconv.Itoa(len(w.columns.args))
+-		w.changing.sets = append(w.changing.sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
++		w.changing.sets = append(w.changing.sets, "status = "+placeholder, "closed_at = case when "+placeholder+" in ('done', 'cancelled') then now() else null end")
+ 	}

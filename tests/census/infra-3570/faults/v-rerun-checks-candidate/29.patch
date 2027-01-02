@@ -1,0 +1,11 @@
+Fault: After the conflict worker refuses the moved head (the reported commit does not carry to it), Dispatch does not send the delivery back, so no new producer report can select the rewritten head.
+Expect: join's receipt [0-9a-f-]+ is "pass" after the head moved to [0-9a-f]+; want stale
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+index d5ff0ff56a7..165edf28b4e 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+@@ -151,3 +151,3 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
+ 	carries, err := g.acceptanceCarries(ctx, issue, repo, base, []conflicts.ForwardMergePair{{From: from, To: head}})
+-	return err == nil && !carries, false, err
++	return err == nil && !carries && false, false, err
+ }

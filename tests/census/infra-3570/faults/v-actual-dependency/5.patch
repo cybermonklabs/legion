@@ -1,0 +1,10 @@
+Fault: A live after-merge check no longer reads the deploy of the program it names, so a pass at a commit that holds the merge stands whatever the target runs
+Expect: another program.s commit: pass_stands \{Answer:yes .*Deploy:<nil>\}, want unknown/no_result_from_deploy
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go
+@@ -311,3 +311,3 @@
+ 		}
+-		answer := c.withLiveDeploy(ctx, check, compared)
++		answer := compared
+ 		if generation != c.Fills.Generation {

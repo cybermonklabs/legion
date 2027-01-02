@@ -1,0 +1,21 @@
+Fault: Plan selection files the child issue a task names before it judges the selection, so a selection that is then refused has still created an issue
+Expect: the refused new-child selection wrote \{issues:[0-9]+
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5a..2afa1d117339 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -181,2 +181,14 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 	if taskForm {
++		for _, task := range tasks {
++			if task.ChildIssue == "" {
++				continue
++			}
++			if _, err := s.Deps.Store.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
++				select $1, $2, coalesce(max(number), 0) + 1, 'A child the plan files', '{"kind":"system","id":"plan"}'::jsonb, 'zzz'
++				from issues where project_key = $2
++				on conflict (key) do nothing`, task.ChildIssue, project); err != nil {
++				s.WriteHandlerError(w, r, err)
++				return
++			}
++		}
+ 		var err error

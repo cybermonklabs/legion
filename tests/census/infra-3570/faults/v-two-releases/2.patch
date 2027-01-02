@@ -1,0 +1,13 @@
+Fault: the check.state_changed event that Dispatch publishes renames its check field to check_key, so the earlier plugin (packages/envoy-client/src/delivery.ts, which reads payload.check to show one check's state) no longer reads it
+Expect: check-state-changed\.json is not what the payload writes|"check_key": "k1"
+diff --git a/packages/envoy/internal/dispatch/model/checks.go b/packages/envoy/internal/dispatch/model/checks.go
+index 054f0e1ae56c..b850e4f57681 100644
+--- a/packages/envoy/internal/dispatch/model/checks.go
++++ b/packages/envoy/internal/dispatch/model/checks.go
+@@ -62,5 +62,5 @@ type CheckStateChangedEventPayload struct {
+ 	PullRequests    []int                                 `json:"pull_requests"`
+ 	Checks          []string                              `json:"checks"`
+-	Check           *string                               `json:"check"`
++	Check           *string                               `json:"check_key"`
+ 	CheckVersion    *int                                  `json:"check_version"`
+ 	State           *string                               `json:"state" enum:"yes,no,unknown"`

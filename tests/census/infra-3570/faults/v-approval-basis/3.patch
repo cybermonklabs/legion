@@ -1,0 +1,13 @@
+Fault: A draft over a standing approval closes the published design gate that the pull request check reads, so the queued pull request leaves the queue
+Expect: after a draft of the spec the publication of .* = 1 rows, open .*; want one row, open true
+diff --git a/packages/daemon/internal/record/project.go b/packages/daemon/internal/record/project.go
+index f4ef1dddb3c..4770fc63b4d 100644
+--- a/packages/daemon/internal/record/project.go
++++ b/packages/daemon/internal/record/project.go
+@@ -648,5 +648,5 @@ func (g TreeGate) PublishedOpen() bool {
+ 	return g.openBy(func(gate DesignGate) bool {
+ 		underDraft := gate.Verdict == nil && gate.Basis == nil && !gate.Carried && gate.EverOpened &&
+-			gate.ApprovedVersion != nil && *gate.ApprovedVersion < gate.LatestVersion
++			gate.ApprovedVersion != nil && *gate.ApprovedVersion > gate.LatestVersion
+ 		return GateOpen(gate) || underDraft
+ 	})

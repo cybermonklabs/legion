@@ -1,0 +1,11 @@
+Fault: the pod hold does not hold the architect, so the architect starts while the issue is held
+Expect: while held the runtime started [0-9]+ processes in total, want the original three
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..96de032df11 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -216,3 +216,3 @@ func (w *workflowRuntime) waitsForFailedPod(snapshot dispatch.WorkflowSnapshot,
+ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim) error {
+-	if c.Issue == "" {
++	if c.Issue == "" || c.Role == claim.RoleArchitect {
+ 		return nil

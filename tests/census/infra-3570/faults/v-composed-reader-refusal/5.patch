@@ -1,0 +1,15 @@
+Fault: a refused positional plan still reaches Dispatch, so Dispatch selects the refused plan and its task binding of the child issue, which starts both
+Expect: refused positional submissions selected &\{.*Source:owner .*ChildIssue:LEGION-3[0-9]+ .* after [1-9][0-9]* writes
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701..cfd153b4fb9 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -279,2 +279,8 @@ func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue
+ 	}
++	tasks := make([]dispatch.WorkflowTask, 0, len(given.Tasks))
++	for _, task := range given.Tasks {
++		tasks = append(tasks, dispatch.WorkflowTask{ID: task.ID, Needs: []string{}, ChildIssue: strings.TrimPrefix(task.IssueRef, "dispatch://")})
++	}
++	_, _ = client.PutTaskPlan(r.Context(), issue, given.ArtifactID, dispatch.TaskPlanWrite{Generation: generation, Source: "owner",
++		PlanDocument: &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version}, Tasks: tasks})
+ 	s.writeRefusal(w, r, intake.PlanRefused(refusals))

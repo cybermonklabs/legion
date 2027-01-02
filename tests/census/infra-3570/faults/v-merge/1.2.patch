@@ -1,0 +1,13 @@
+Fault: a join waits for the protected delivery of an input that merges on its own, so it cannot start on that input's reported revision before delivery
+Expect: the join, which names a and b, did not become ready on b's reported revision before b's delivery
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..b33918c9329 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -537,5 +537,5 @@ type taskWait struct {
+ 
+ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
+-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
++	return !task.Checking() && w.sourceSeparatelyMerges(input)
+ }
+ 

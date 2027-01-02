@@ -1,0 +1,12 @@
+Fault: a failed tester decision is no longer final, so republishing the earlier pass's check states re-decides the report from that old pass evidence
+Expect: holds decision "(pass|stale)" at serial [0-9]+, want "fail" at serial [0-9]+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+index 1996c64cdac..3ae4dbf3d5e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+@@ -60,5 +60,2 @@ func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
+ 	saved := w.byAttempt[a.ID].decision
+-	if saved == report.TaskFail {
+-		return true
+-	}
+ 	return saved == report.TaskPass && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {

@@ -1,0 +1,16 @@
+Fault: A launch confirmation no longer rechecks readiness, so a stale take whose required pass was revoked after its claimant read it still starts its process.
+Expect: the stale take of [A-Z0-9]+-[0-9]+ started [1-9][0-9]* processes before readiness returned
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+index 18e37811cdc1..e173e48830e8 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+@@ -42,3 +42,3 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
+ 	slot := workflow.Slot(a.TaskKey)
+-	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
++	if slot == nil || false && input.ReadinessRevision != slot.ReadinessRevision {
+ 		return nil, core.ErrReportStale
+@@ -57,3 +57,3 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
+ 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
+-	if !legionkit.HasBoundTaskSession(a, number) || changedPlan {
++	if false && (!legionkit.HasBoundTaskSession(a, number) || changedPlan) {
+ 		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {

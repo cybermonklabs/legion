@@ -1,0 +1,28 @@
+Fault: A provider build like the previous archive, without the four reader inputs, takes the same client's inputs and renders Dispatch without the reader settings
+Expect: expected: string\("EXAMPLE_GITHUB_READ"\)
+diff --git a/packages/envoy/infra/gcp/dispatch.go b/packages/envoy/infra/gcp/dispatch.go
+index 808e192ecdc..a11b2cda9cd 100644
+--- a/packages/envoy/infra/gcp/dispatch.go
++++ b/packages/envoy/infra/gcp/dispatch.go
+@@ -174,6 +174,6 @@ type DispatchArgs struct {
+ 
+-	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
+-	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
+-	GitHubReadBrokerService          string `pulumi:"githubReadBrokerService,optional"`
+-	MergeWindowContentsBrokerProfile string `pulumi:"mergeWindowContentsBrokerProfile,optional"`
++	GitHubReadBrokerProfile          string
++	GitHubReadRepository             string
++	GitHubReadBrokerService          string
++	MergeWindowContentsBrokerProfile string
+ 
+@@ -314,10 +314,2 @@ type DispatchArgs struct {
+ func (a *DispatchArgs) Annotate(an infer.Annotator) {
+-	an.Describe(&a.GitHubReadBrokerProfile,
+-		"Broker profile that releases a GitHub App installation token directly for githubReadRepository. "+
+-			"Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience. "+
+-			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset. "+
+-			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
+-	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
+-	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
+-	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
+ 	an.Describe(&a.VerdictAppId, "ID of the App that writes legion-verdict. Use with the primary GitHub App or a broker-backed GitHub reader. Give a decimal ID from 1 through 9223372036854775807 with no leading zero.")

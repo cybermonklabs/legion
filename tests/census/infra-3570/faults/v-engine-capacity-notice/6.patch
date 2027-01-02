@@ -1,0 +1,11 @@
+Fault: Dispatch takes an architect role held on another issue, such as the child's former parent, as the managing parent's role, so a past parent's request closes the child.
+Expect: the close answered 200 \{.*"actor":\{"kind":"session","id":"ses-former-parent-architect"\}
+diff --git a/packages/envoy/internal/dispatch/api/core/issue_status_rights.go b/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
+index 0496ac42a7d1..323e856888a9 100644
+--- a/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
+@@ -39,3 +39,3 @@ cross join lateral (
+ 		bool_or(c.depth = 1 and h.daemon_proven) as proven_parent
+-	from chain c join issue_role_session_holders h on h.issue_key = c.key
++	from chain c join issue_role_session_holders h on h.issue_key = c.key or c.depth = 1
+ 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5

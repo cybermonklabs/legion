@@ -1,0 +1,11 @@
+Fault: a daemon that starts with an empty notice table treats each open, unread launch as already told, so its unread assignment gets no notice after the start
+Expect: want a keyed first send, retry, boot and resume
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c2..3786790 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -280,3 +280,3 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch)
+ 		if !ok || state.session != row.Session {
+-			state = &taskNoticeState{session: row.Session}
++			state = &taskNoticeState{session: row.Session, sent: len(n.told) == 0}
+ 		}

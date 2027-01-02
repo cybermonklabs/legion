@@ -1,0 +1,12 @@
+Fault: the workflow read drops the reports of attempts whose slot is cancelled, so the cancellation of the last task loses its original unmerged report
+Expect: cancellation changed the original launch, report or delivery: before .*, after \{.* Report:<nil>
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9..ba42daeffa4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -607,3 +607,4 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error
+ 		left join handoffs h on h.id = r.handoff_id
+-		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
++		where r.issue_key = $1 and r.state in ('accepted', 'applied')
++		  and not exists (select from workflow_task_slots s where s.issue_key = r.issue_key and s.attempt = r.run_id and s.cancelled) order by r.seq`, func(row pgx.Rows) error {
+ 		r := report.Receipt{Issue: issue}

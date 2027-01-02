@@ -1,0 +1,10 @@
+Fault: Dispatch still takes a report that starts after the commit of a stop of the executing team as the task's current result, instead of history only.
+Expect: the local launch's report after \[(backlog|icebox todo)\] = .*Status:accepted .*want a historical receipt of that launch
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97a..2d5a8520405 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -106,3 +106,2 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts
+ 		case errors.Is(err, core.ErrReportStale):
+-			historical = true
+ 		case err != nil:

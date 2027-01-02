@@ -1,0 +1,11 @@
+Fault: The daemon addresses the notice of a refused settled close to the controller instead of the issue's architect.
+Expect: queued notice close-refused controller for LEGION-1, reason "Dispatch did not close LEGION-1 .*want a close-refused notice for the architect of LEGION-1
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..bf8ee31fe54 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4707,3 +4707,3 @@ func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue str
+ 	}
+-	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
++	notice := record.Notice{Kind: "close-refused", Role: claim.RoleController, Reason: fmt.Sprintf(
+ 		"Dispatch did not close %s after its selected tasks finished. %s. %s "+

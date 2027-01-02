@@ -1,0 +1,11 @@
+Fault: a report that omits the commit is judged at the launch revision H1 instead of the pull head H2 at completion
+Expect: has stored decision "fail" at cursor [0-9]+, want "pass"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+index 1996c64cdac..baf97f8e6ff 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+@@ -30,3 +30,3 @@ func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string
+ 			if (report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}).MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
+-				return pull.Head
++				return placement.Revision
+ 			}

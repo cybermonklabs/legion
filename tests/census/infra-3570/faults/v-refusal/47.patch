@@ -1,0 +1,12 @@
+Fault: After a role edit the retained attempt's pass stops counting because the edited plan names another agent.
+Expect: the retained attempt's report [0-9a-f-]+ settled as
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..96b6920d2c4f 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -189,2 +189,5 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	}
++	if task := w.PlanTask(slot.ID); task != nil && task.Agent != a.Definition.Agent {
++		return false
++	}
+ 	if _, merge, production := w.ProductionMerge(a); production {

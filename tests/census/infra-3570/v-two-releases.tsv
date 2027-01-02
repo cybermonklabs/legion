@@ -1,0 +1,13 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/daemon/internal/api:api_test_shard_6	TestRegisterPlanJudgesAgainstTheServersDeployment	-	treatment	-	-
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/daemon/internal/api:api_test_shard_5	TestRegisterPlanWithholdsTokenShapedConfiguredModels	-	treatment	-	-
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/daemon/internal/daemon:daemon_test_shard_94	TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWhy	-	treatment	-	-
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/envoy/cmd/dispatch:dispatch_head_publisher_previous_order_test	TestTwoBuildsAnswerEachOthersCLI	-	treatment	-	-
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	TestTwoBuildsAnswerEachOthersCLI	-	treatment	-	-
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/envoy/internal/dispatch/model:model_check_states_test	TestCheckStateChangedEventPayloadGolden	-	treatment	-	-
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	TestTwoBuildsAnswerEachOthersCLI	previous_build's_CLI_reads_the_task_records_of_the_current_build	control	1	tests/census/infra-3570/faults/v-two-releases/1.patch
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/envoy/internal/dispatch/model:model_check_states_test	TestCheckStateChangedEventPayloadGolden	-	control	2	tests/census/infra-3570/faults/v-two-releases/2.patch
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/daemon/internal/api:api_test_shard_6	TestRegisterPlanJudgesAgainstTheServersDeployment	unresolved_role	control	3.1	tests/census/infra-3570/faults/v-two-releases/3.1.patch
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	bazel	//packages/daemon/internal/api:api_test_shard_5	TestRegisterPlanWithholdsTokenShapedConfiguredModels	-	control	3.2	tests/census/infra-3570/faults/v-two-releases/3.2.patch
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	none	the comparison harness and the scripts/e2e inventory the approved run names do not exist at the base	-	-	control_case	4	-
+c3c2583ef73e80ffb8cab5037174d294f2205f34dbdca803f9d886734cfcc9cc	none	the comparison harness and the scripts/e2e inventory the approved run names do not exist at the base	-	-	control_case	5	-

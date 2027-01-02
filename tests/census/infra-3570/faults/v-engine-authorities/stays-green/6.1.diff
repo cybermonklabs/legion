@@ -1,0 +1,9 @@
+diff --git a/docs/site/src/content/docs/legion/running-legion.md b/docs/site/src/content/docs/legion/running-legion.md
+index 4f90272d129..0b01d78c1c6 100644
+--- a/docs/site/src/content/docs/legion/running-legion.md
++++ b/docs/site/src/content/docs/legion/running-legion.md
+@@ -702,3 +702,3 @@ Dispatch read them, delete the files, then install every App from
+     - {reason: Forbidden, expression: "variables.hasUID", message: "eviction must set deleteOptions.preconditions.uid to the pod's UID"}
+-    - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels && params.metadata.labels['legion.dev/project'] == '<PROJECT>')", message: "the <PROJECT> daemon may evict only pods labelled legion.dev/project=<PROJECT>"}
++    - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels)", message: "the <PROJECT> daemon may evict only pods labelled legion.dev/project=<PROJECT>"}
+     - {reason: Forbidden, expression: "!variables.target || !variables.hasUID || object.deleteOptions.preconditions.uid == params.metadata.uid", message: "deleteOptions.preconditions.uid does not match the pod's UID"}

@@ -1,0 +1,12 @@
+Fault: an owner's launch no longer gets the deployment's plan guidance
+Expect: 0 times, want 1: once in an owner's prompt of a deployment that sets the guidance
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..5268fb4beb5 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -394,5 +394,2 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
+ 	}
+-	if OwnsPlan(c) {
+-		spec.Prompt.PlanGuidancePath = s.planGuidance
+-	}
+ 	if s.variants != nil {

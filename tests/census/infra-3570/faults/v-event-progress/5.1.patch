@@ -1,0 +1,14 @@
+Fault: when recovery drops an expired step count whose end totals never came, the daemon writes zero model calls for that step instead of leaving its count unknown.
+Expect: a second quiet startup restored the discarded row or wrote an amendment
+diff --git a/packages/daemon/internal/daemon/late_count_boot.go b/packages/daemon/internal/daemon/late_count_boot.go
+index 5d57e094c042..a827b502e263 100644
+--- a/packages/daemon/internal/daemon/late_count_boot.go
++++ b/packages/daemon/internal/daemon/late_count_boot.go
+@@ -281,2 +281,7 @@ func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []leg
+ 			if result.Dropped {
++				zero := proof.Record
++				zero.Answers = &[]record.ModelCalls{}
++				if err := w.engine.Enqueue(ctx, tx, proof.Issue, zero); err != nil {
++					return err
++				}
+ 				pg.OnCommit(ctx, func() {

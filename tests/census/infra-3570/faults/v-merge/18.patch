@@ -1,0 +1,13 @@
+Fault: a merger may return the work when GitHub's readiness is held for a missing repository review, as if the review were a failed task
+Expect: refuse returning the work for the missing review: status=200
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092..b1f4606e825 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -375,5 +375,5 @@ func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
+ 		return core.Errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
+ 	}
+-	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
++	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) && (pull.GitHubReadiness == nil || pull.GitHubReadiness.State != report.GitHubReadinessNo) {
+ 		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
+ 			"a merger reports an incidental defect without returning work", pull.Head)

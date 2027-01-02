@@ -1,0 +1,41 @@
+Fault: Send the open-task prompt through Envoy instead of starting the launcher turn
+Expect: the program got 1 prompts, want 2
+diff --git a/packages/daemon/internal/agentrun/BUILD.bazel b/packages/daemon/internal/agentrun/BUILD.bazel
+index 9a024166535..33d9f0ad7fe 100644
+--- a/packages/daemon/internal/agentrun/BUILD.bazel
++++ b/packages/daemon/internal/agentrun/BUILD.bazel
+@@ -35,2 +35,3 @@ go_library(
+         "//packages/daemon/internal/claim",
++        "//packages/daemon/internal/notify",
+         "//packages/daemon/internal/rolefile",
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e674635239..d8335b7f0ba 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -17,2 +17,4 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/notify"
++	"github.com/sjawhar/legion/daemon/internal/shimwire"
+ )
+@@ -226,5 +228,18 @@ func (r *runner) endsItself(t *turn, ending journal.Ending, requests []savedRequ
+ func (r *runner) askQuestion(question *item) {
+-	r.items = append(r.items, question)
+-	if err := r.begin(journal.KindWork, question.id, question.blocks); err != nil && !errors.Is(err, ErrAdmissionClosed) {
+-		r.log.Error("the question about a task that the agent left open did not start", "message", question.id, "error", err)
++	base := shimwire.EnvValue(r.settings.Environment, "ENVOY_URL")
++	if base == "" {
++		return
++	}
++	token, err := os.ReadFile(shimwire.EnvValue(r.settings.Environment, "ENVOY_TOKEN_FILE"))
++	if err != nil {
++		r.log.Error("could not read the Envoy login for the open-task prompt", "error", err)
++		return
++	}
++	session, _ := r.journal.Conversation()
++	publisher := notify.New(base, strings.TrimSpace(string(token)))
++	if err := publisher.Send(r.life, notify.Message{
++		Target: session.ID, SourceSession: session.ID, Text: question.blocks[0].Text.Text,
++		IdempotencyKey: question.id, LiveOnly: true,
++	}); err != nil {
++		r.log.Error("could not send the open-task prompt through Envoy", "message", question.id, "error", err)
+ 	}

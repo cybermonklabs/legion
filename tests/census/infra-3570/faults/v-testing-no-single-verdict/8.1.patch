@@ -1,0 +1,14 @@
+Fault: Dispatch's answer to a tester report that states a verdict omits the notice, so the submitting tester is not told that its verdict was not used
+Expect: tells the tester "", want "Dispatch did not use your verdict; the recorded checks decide\."
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..dbc04107d2db 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -303,7 +303,4 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 		}
+ 		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
+-		if facts.Verdict != "" {
+-			result.Notice = core.TesterVerdictNotice
+-		}
+ 		// A failure that the checks do not trace to an attested input returns no task. So a live
+ 		// report must name the tasks it failed when such a failure shows now, or when it states a

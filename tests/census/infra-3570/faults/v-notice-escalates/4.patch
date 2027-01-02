@@ -1,0 +1,11 @@
+Fault: The daemon repeats the controller's notice that a root's architect cannot start for each failed start of the same failure
+Expect: the issue failures queued 6 notices, 2 of them for the controller, want four separate issue notices and one for the controller
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..6b89cba303f4 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -156,3 +156,3 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
+ 	}
+-	return w.tellController(ctx, tx, c.Issue, w.clockNow(), &c.LastReady, c.Role, fmt.Sprintf(
++	return w.tellController(ctx, tx, c.Issue, w.clockNow(), nil, c.Role, fmt.Sprintf(
+ 		"The architect of %s cannot start: %s. No other architect hears of it. The last error: %s\n\n"+

@@ -1,0 +1,16 @@
+Fault: the verified close lists the parent's delivered merge as missing solely because a child is open
+Expect: the open child held the parent's delivered merge: .*CLOSE_DELIVERY_MISSING Keys:\[ship\]
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..d732c561eb0 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -200,2 +200,9 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
++	if len(children) > 0 && len(missing) == 0 {
++		for _, task := range workflow.Plan.Tasks {
++			if workflow.EffectiveSeparatelyMerges(task) {
++				missing, deliveryReasons = append(missing, task.ID), append(deliveryReasons, "Its child is open.")
++			}
++		}
++	}
+ 	var deliveryBlock *closeBlock

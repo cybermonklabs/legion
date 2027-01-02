@@ -1,0 +1,14 @@
+Fault: Double the memory assigned to image reads.
+Expect: FAIL: both: every read is limited, bounded and by image ID
+diff --git a/scripts/e2e/host-records-pod-kind.sh b/scripts/e2e/host-records-pod-kind.sh
+--- a/scripts/e2e/host-records-pod-kind.sh
++++ b/scripts/e2e/host-records-pod-kind.sh
+@@ -74,7 +74,7 @@
+   local out=$1 entrypoint=$2
+   shift 2
+   reading=$reader
+-  if ! kind_sandbox_deadline 120 docker run --rm --name "$reader" --cpus 1 --memory 512m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
++  if ! kind_sandbox_deadline 120 docker run --rm --name "$reader" --cpus 1 --memory 1024m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
+     kind_sandbox_remove_container "$reader" || true
+     reading=
+     fail "the candidate image $image_id did not answer $entrypoint $*"

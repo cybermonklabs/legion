@@ -1,0 +1,10 @@
+Fault: the release planner drops a Changie fragment whose kind (its version request) another fragment already makes, so that change and its release note are lost
+Expect: FAIL: coalesced_and_reordered_pushes_lose_no_change.*expected exactly these changes in the notes: older newer next
+diff --git a/.github/scripts/release-plan.sh b/.github/scripts/release-plan.sh
+index b41a2048a52d..4a67ed7e664a 100755
+--- a/.github/scripts/release-plan.sh
++++ b/.github/scripts/release-plan.sh
+@@ -267,2 +267,3 @@ while IFS= read -r -d '' path; do
+   }
++  [ -z "$(grep -lxF -- "$(git show "HEAD:$path" | grep '^kind:')" "$work/.changes/unreleased/"*.yaml 2>/dev/null)" ] || continue
+   git show "HEAD:$path" > "$work/.changes/unreleased/$rel"

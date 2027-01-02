@@ -1,0 +1,11 @@
+Fault: a failed check records a defect against unmerged, undelivered work instead of returning it, so no failure round opens and the recorded return is missing.
+Expect: open rounds = \[\], want the two confirmed launches|has stored decision "pass" at cursor [0-9]+, want "fail"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..d2425eb51dbc 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -234,3 +234,3 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ func (w *TaskWorkflow) recordDeliveredDefect(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, receipt string) (bool, error) {
+-	if attempt == nil || !attempt.Delivered {
++	if attempt == nil {
+ 		return false, nil

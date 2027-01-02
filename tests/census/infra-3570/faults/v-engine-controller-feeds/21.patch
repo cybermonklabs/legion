@@ -1,0 +1,13 @@
+Fault: the daemon keeps no notice of a worker's overdue turn, so the architect misses the worker notice
+Expect: the architect has 0 notices, want one for each of the two calls
+diff --git a/packages/daemon/internal/daemon/cancelled_call.go b/packages/daemon/internal/daemon/cancelled_call.go
+index a5a812e5eaae..44b4dfbfa7b7 100644
+--- a/packages/daemon/internal/daemon/cancelled_call.go
++++ b/packages/daemon/internal/daemon/cancelled_call.go
+@@ -56,5 +56,5 @@ func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context,
+ 		issue, ofIssue := token.IssueKey()
+ 		slot, _ := token.Slot()
+-		if !ofIssue || slot == claim.Agent(claim.RoleArchitect) {
++		if !ofIssue || slot != claim.Agent(claim.RoleController) {
+ 			return nil
+ 		}

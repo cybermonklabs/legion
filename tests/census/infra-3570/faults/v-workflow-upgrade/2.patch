@@ -1,0 +1,11 @@
+Fault: the migration regenerates the identity of an earlier finished step from its position instead of keeping its recorded step id
+Expect: the original work did not survive as a retired report
+diff --git a/packages/daemon/internal/store/task_workflow_import.go b/packages/daemon/internal/store/task_workflow_import.go
+index 193297e926b4..614cac02f0fe 100644
+--- a/packages/daemon/internal/store/task_workflow_import.go
++++ b/packages/daemon/internal/store/task_workflow_import.go
+@@ -109,3 +109,3 @@ type LegacyTaskRun struct {
+ func (r LegacyTaskRun) ID(issue string) string {
+-	if r.Record.ID != "" {
++	if r.Record.ID != "" && r.Record.Result == "" {
+ 		return r.Record.ID

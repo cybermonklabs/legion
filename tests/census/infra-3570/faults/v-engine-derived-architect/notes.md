@@ -1,0 +1,1 @@
+- 2: merged into 1. It is the observable result of fault 1; 1.patch shows both, and the same assertion (admission_crash_test.go:84, "0 starts of the architect were queued, want one") proves each. Rows for 1 and 2 name 1.patch.
