@@ -94,8 +94,10 @@ func TestARowThatLostItsStaysNumberGetsItBackAndKeepsItsTopics(t *testing.T) {
 	reg := openRegistry(t, conn)
 	_, kv := rawInterestBucket(t, conn)
 	const sessionID, back, since, lane = "ses_lost_its_number", "notifications.dispatch.issue.KEY-2.>", "notifications.dispatch.issue.KEY-3.>", "notifications.legion.acme.controller"
-	for _, stopped := range []bool{false, true} {
-		stored := Interest{SessionID: sessionID, MachineID: "m1", Dir: "/work", Topics: []string{lane, since}, UpdatedAt: 1, Stopped: stopped}
+	for _, stored := range []Interest{
+		{SessionID: sessionID, MachineID: "m1", Dir: "/work", Topics: []string{lane, since}, UpdatedAt: 1},
+		{SessionID: sessionID, Topics: []string{lane, since}, UpdatedAt: 1, Stopped: true},
+	} {
 		raw, err := encodeInterest(stored)
 		if err != nil {
 			t.Fatal(err)
