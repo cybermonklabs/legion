@@ -261,6 +261,7 @@ part() {
 
 defaults() {
   skip='^(TestA|TestPackOne|TestPackTwo)$$'
+  daemon_env=
   group1_run='^(TestA)$$'
   group1_skip=
   group1_tags=deadline:1800
@@ -293,7 +294,7 @@ defaults() {
 
 graph() {
   {
-    rule "$pkg:daemon_test" sh_test - "x86_64,deadline:1800" "$pkg:daemon_test_inner,//:bazel_pins" \
+    RULE_ENV="${daemon_env-}" rule "$pkg:daemon_test" sh_test - "x86_64,deadline:1800" "$pkg:daemon_test_inner,//:bazel_pins" \
       1800 '$(rootpath :daemon_test_inner)' -test.skip "$skip"
     rule "$pkg:daemon_test_inner" go_test on "ci-inner,manual" "$pkg:all_files,//:bazel_pins" -test.skip "$skip"
     RULE_SIZE="${group1_size-}" RULE_ENV="${group1_env-}" RULE_INHERIT="${group1_inherit-}" \
@@ -1267,8 +1268,8 @@ check "names the test and both targets" \
   "$(contains "$out" "^//$dir: TestA runs whole in 2 Go test targets that Full CI runs and that run it alike, $pkg:daemon_group1_test, $pkg:daemon_test, so that selection runs it 2 times")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 
-for variant in plumbing parallel verbose short_off gogc runner scheduling; do
-  echo "case: rule 6 holds the part to the wrapper when the part differs only by the macros' plumbing env, a tuning flag or variable, its runner or a scheduling tag ($variant)"
+for variant in plumbing parallel verbose short_off gogc runner tool_added foreign_options scheduling; do
+  echo "case: rule 6 holds the part to the wrapper when the part differs only by the macros' plumbing env, a tuning flag or variable, its runner, a tool the wrapper lacks, options no Dispatch launcher reads or a scheduling tag ($variant)"
   defaults
   skip='^(TestPackOne|TestPackTwo)$$'
   case $variant in
@@ -1278,7 +1279,9 @@ for variant in plumbing parallel verbose short_off gogc runner scheduling; do
     short_off) group1_args=(-test.short=false) ;;
     gogc) group1_env='GOGC=800' ;;
     runner) group1_env='LEGION_WRAPPED_TEST=$(rlocationpath :daemon_group1_test_inner)' group1_named= ;;
-    scheduling) group1_tags='deadline:1800,cpu:4,exclusive-if-local' ;;
+    tool_added) group1_env='LEGION_TOOL_FILES=PGBIN|PGBIN=$(rlocationpath //bazel/tools:postgresql17_bin)|LEGION_TOOL_PATH=$(rlocationpath //bazel/tools:jq)' ;;
+    foreign_options) group1_options=(--base-build '$(rootpath :daemon_earlier_release)') ;;
+    scheduling) group1_tags='deadline:1800,cpu:4,exclusive' ;;
   esac
   run_check "twice_$variant"
   check "exits 1" "$(is "$status" 1)"
@@ -1286,7 +1289,7 @@ for variant in plumbing parallel verbose short_off gogc runner scheduling; do
     "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestA runs whole in 2 Go test targets that Full CI runs and that run it alike, $pkg:daemon_group1_test, $pkg:daemon_test, ")" '1:true')"
 done
 
-for variant in small env manual flag wrapper_flag short network remote inherit tool earlier_build; do
+for variant in small env manual flag wrapper_flag short network remote inherit tool; do
   echo "case: rule 6 passes a test that the wrapper and a part run in two ways or selections ($variant)"
   defaults
   skip='^(TestPackOne|TestPackTwo)$$'
@@ -1300,13 +1303,51 @@ for variant in small env manual flag wrapper_flag short network remote inherit t
     network) group1_tags='deadline:1800,block-network' ;;
     remote) group1_tags='deadline:1800,no-remote' ;;
     inherit) group1_inherit=DOCKER_HOST ;;
-    tool) group1_env='LEGION_TOOL_FILES=PGBIN|PGBIN=$(rlocationpath //bazel/tools:postgresql17_bin)' ;;
-    earlier_build) group1_options=(--base-build '$(rootpath :daemon_earlier_release)') ;;
+    tool)
+      daemon_env='LEGION_TOOL_FILES=PGBIN|PGBIN=$(rlocationpath //bazel/tools:postgresql18_bin)'
+      group1_env='LEGION_TOOL_FILES=PGBIN|PGBIN=$(rlocationpath //bazel/tools:postgresql17_bin)'
+      ;;
   esac
   run_check "twice_$variant"
   check "exits 0" "$(is "$status" 0)"
   check "says nothing" "$(is "$out" "")"
 done
+
+echo "case: rule 6 counts a part that skips some subtests beside a whole run of the test, and not beside another such part"
+defaults
+group1_skip='^TestA$$/^one$$'
+extra="$(part daemon_group2_test on '^(TestA)$$' -test.skip '^TestA$$/^two$$')"$'\n'
+run_check reciprocal_subtest_skips
+check "two parts that each skip the subtest that the other runs: exits 0" "$(is "$status:$out" '0:')"
+group1_skip=
+run_check whole_beside_subtest_skip
+check "a part that runs TestA whole beside one that skips TestA/two: exits 1" "$(is "$status" 1)"
+check "names TestA and the two parts, and nothing else" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestA runs whole in 2 Go test targets that Full CI runs and that run it alike, $pkg:daemon_group1_test, $pkg:daemon_group2_test, ")" '1:true')"
+extra=
+
+echo "case: rule 6 reads the Dispatch launcher's own options: another earlier build keeps two launcher targets apart"
+dispatch_twin() {
+  RULE_SERVICE="$pkg:daemon_twin_test_service" rule "$pkg:daemon_twin_test" timed_service_test - - \
+    "$pkg:daemon_twin_test_service,$pkg:daemon_timed_test_inner,$guest" 900 '$(rootpath :daemon_twin_test_service)' \
+    "$1$timed_inner" -test.run "$timed_run" -- '$(rootpath //packages/daemon/internal/serviceguest:guest)' -test.run TestGuest \
+    '$(rootpath :daemon_timed_test_inner)'
+  RULE_TEST="$pkg:daemon_twin_test_run" rule "$pkg:daemon_twin_test_service" service_test_binary - ci-service-inner \
+    "$pkg:daemon_timed_test_inner,$guest" -test.run "$timed_run"
+  RULE_SRCS="$timed_runner_src" rule "$pkg:daemon_twin_test_run" sh_binary - ci-service-inner "$timed_runner_data"
+}
+defaults
+timed_runner_src=//packages/envoy/scripts:dispatch-build-test.sh
+timed_inner='--wrapper $(rootpath //bazel/go:wrapper.sh) --test TestE -- $(rootpath :daemon_timed_test_inner)'
+extra="$(dispatch_twin '')"$'\n'
+run_check dispatch_twin
+check "two launcher targets that run TestE with the same options: exits 1" "$(is "$status" 1)"
+check "names TestE and the two launcher targets, and nothing else" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestE runs whole in 2 Go test targets that Full CI runs and that run it alike, $pkg:daemon_timed_test, $pkg:daemon_twin_test, ")" '1:true')"
+extra="$(dispatch_twin '--base-build $(rootpath :daemon_earlier_release) ')"$'\n'
+run_check dispatch_twin_earlier
+check "the twin runs it against another earlier build: exits 0" "$(is "$status:$out" '0:')"
+extra=
 
 echo "case: rule 6 holds a small part to a medium target of GRAPH_TESTS, which the required ci job runs too"
 mkdir -p "$root/.github/scripts"

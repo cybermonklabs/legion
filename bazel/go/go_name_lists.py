@@ -1284,10 +1284,11 @@ PLUMBING_ENV = frozenset({"LEGION_CASE_CAPS", "LEGION_CASE_CAP_CHECK", "LEGION_C
 TUNING_ENV = frozenset({"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GO_TEST_WRAP_TESTV"})
 # The tags that change what a test can reach: the network, the host outside the sandbox, root in it, Docker, user
 # namespaces, the CI job's servers (bazel/go/defs.bzl's NO_TEST_SERVICES), and the machine: Bazel runs a test tagged
-# local, no-remote, no-remote-exec or exclusive on its own machine, not on an executor (bazel/remote/README.md).
+# local, no-remote or no-remote-exec on its own machine, not on an executor (bazel/remote/README.md). `exclusive` does
+# that too, but it is there to run the test alone, so it counts with the scheduling tags.
 ENVIRONMENT_TAGS = frozenset({"block-network", "requires-network", "no-sandbox", "local", "requires-fakeroot",
                               "requires-docker", "requires-userns", "no-test-services", "no-remote",
-                              "no-remote-exec", "exclusive"})
+                              "no-remote-exec"})
 # The values of a boolean flag's `=value` that Go's flag package reads (strconv.ParseBool).
 GO_BOOLEANS = {"1": True, "t": True, "T": True, "TRUE": True, "true": True, "True": True,
                "0": False, "f": False, "F": False, "FALSE": False, "false": False, "False": False}
