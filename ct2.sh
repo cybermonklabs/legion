@@ -20,4 +20,4 @@ for p,o in zip(open(w+'/paths').read().split('\n'),open(w+'/oids').read().split(
     if p: print(f"{mode.get(p,'100644')} {o}\t{p}")
 PY
 if [[ -n ${4:-} ]]; then git -C $R update-index --force-remove --stdin <"$4"; fi
-git -C $R write-tree
+git -C $R write-tree --missing-ok
