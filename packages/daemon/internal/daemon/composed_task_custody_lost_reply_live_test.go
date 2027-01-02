@@ -33,6 +33,9 @@ func TestComposedTaskCustodyLostReplyLive(t *testing.T) {
 	if err := json.Unmarshal([]byte(lost.Answer), &committed); !lost.Received || err != nil || committed.Attempt == "" {
 		t.Fatalf("Dispatch answered the take whose reply the rig dropped with %s HTTP %d %s (%v), want a committed grant", lost.Fate, lost.Status, lost.Answer, err)
 	}
+	if !lost.Cut {
+		t.Fatalf("the rig did not cut the connection of the take %s whose reply it dropped: %s", lost.RequestID, lost.CutFailure)
+	}
 	t.Logf("the rig dropped Dispatch's grant %s to request %s; the first team's daemon answered HTTP %d %s (%v)",
 		lost.Answer, lost.RequestID, first.status, first.body, first.err)
 	state := c.custody(source.Key, open.Key)

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -420,6 +421,19 @@ func (c *liveCustodyRig) storedLaunch(r *personHandoverRig, issue, task, attempt
 	return saved, found
 }
 
+func (c *liveCustodyRig) grantLaunches(r *personHandoverRig, teamRun, issue, task string) []store.SavedTaskLaunch {
+	c.t.Helper()
+	built := c.streams[r]
+	built.mu.Lock()
+	launchStore := built.store
+	built.mu.Unlock()
+	launches, err := launchStore.TaskGrantLaunches(c.t.Context(), issue, task, teamRun)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return launches
+}
+
 func (c *liveCustodyRig) requireOneStart(stage string, starter, idle composedTeam, issue, attempt string, readiness int64) liveCustodyExec {
 	c.t.Helper()
 	testwait.Holds(liveCustodyLaunchBound, testwait.Poll, func() bool { return len(c.newExecs(starter.rig, issue)) != 0 })
@@ -698,30 +712,36 @@ const (
 )
 
 type liveCustodyExchange struct {
-	Seq       int
-	Kind      string
-	Issue     string
-	Attempt   string
-	Launch    int64
-	RequestID string
-	Readiness int64
-	Held      string
-	TeamRun   string
-	Gated     bool
-	Fate      string
-	Received  bool
-	Status    int
-	Failure   string
-	Answer    string
-	Done      bool
-	Body      string
-	URI       string
+	Seq        int
+	Kind       string
+	Issue      string
+	Attempt    string
+	Launch     int64
+	RequestID  string
+	Readiness  int64
+	Held       string
+	TeamRun    string
+	Gated      bool
+	Fate       string
+	Received   bool
+	Status     int
+	Answered   time.Time
+	Failure    string
+	Cut        bool
+	CutFailure string
+	Answer     string
+	Done       bool
+	Body       string
+	URI        string
 }
 
 type liveCustodyReceipt struct {
 	received bool
 	status   int
+	answered time.Time
 	failure  error
+	cutTried bool
+	cutErr   error
 }
 
 type liveCustodyReceiptKey struct{}
@@ -765,7 +785,7 @@ func newLiveCustodyGate(t *testing.T, base string) *liveCustodyGate {
 		FlushInterval: -1,
 		ModifyResponse: func(response *http.Response) error {
 			if receipt := liveCustodyReceiptOf(response.Request.Context()); receipt != nil {
-				receipt.received, receipt.status = true, response.StatusCode
+				receipt.received, receipt.status, receipt.answered = true, response.StatusCode, time.Now()
 			}
 			return nil
 		},
@@ -868,7 +888,13 @@ func (g *liveCustodyGate) settle(index int, fate string, receipt *liveCustodyRec
 	if receipt == nil {
 		return
 	}
-	x.Received, x.Status = receipt.received, receipt.status
+	x.Received, x.Status, x.Answered = receipt.received, receipt.status, receipt.answered
+	if receipt.cutTried {
+		x.Cut = receipt.cutErr == nil
+		if receipt.cutErr != nil {
+			x.CutFailure = receipt.cutErr.Error()
+		}
+	}
 	switch {
 	case receipt.received:
 		x.Fate += ", answered by Dispatch"
@@ -932,22 +958,22 @@ func (g *liveCustodyGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case liveCustodyLoseReply:
 		recorded := httptest.NewRecorder()
 		receipt, answer := g.pass(recorded, r)
-		liveCustodyBreak(w, recorded.Code, recorded.Body.Len())
+		receipt.cutTried, receipt.cutErr = true, liveCustodyBreak(w, recorded.Code, recorded.Body.Len())
 		g.settle(index, "forwarded, reply lost", receipt, answer)
 	case liveCustodyDisconnect:
-		liveCustodyBreak(w, http.StatusServiceUnavailable, 0)
-		g.settle(index, "disconnected before Dispatch", nil, nil)
+		receipt := &liveCustodyReceipt{cutTried: true}
+		receipt.cutErr = liveCustodyBreak(w, http.StatusServiceUnavailable, 0)
+		g.settle(index, "disconnected before Dispatch", receipt, nil)
 	}
 }
 
-func liveCustodyBreak(w http.ResponseWriter, status, length int) {
+func liveCustodyBreak(w http.ResponseWriter, status, length int) error {
 	conn, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		http.Error(w, "the rig could not break the connection: "+err.Error(), http.StatusInternalServerError)
-		return
+		return err
 	}
-	_, _ = fmt.Fprintf(buffered, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n",
+	_, err = fmt.Fprintf(buffered, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n",
 		status, http.StatusText(status), length+64)
-	_ = buffered.Flush()
-	_ = conn.Close()
+	return errors.Join(err, buffered.Flush(), conn.Close())
 }
