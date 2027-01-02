@@ -3,8 +3,10 @@ body: |-
   When an issue pod waits for cluster capacity past its boot timeout, Legion keeps it queued
   without charging a launch failure and notifies the controller once for that pod. Planned
   updates in that project wait for room. A round ready to replace a pod withdraws instead
-  and releases its tasks on that pod. Each pod's
-  capacity hold lasts at most three hours of active project time, including across restarts.
+  and releases its tasks on that pod. The controller hears if the last worker fails while
+  its request waits. After a rollback, Legion can reopen the controller's request with a
+  fresh round name. Each pod's capacity hold lasts at most three hours of active project
+  time, including across restarts.
   Unfinished tasks and other work still hold the pod after that limit.
 time: 2027-01-02T04:54:54Z
 custom:

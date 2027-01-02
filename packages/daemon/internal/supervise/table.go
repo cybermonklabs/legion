@@ -2700,7 +2700,7 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	signal := ev.(PodUpdateSignalled)
 	if signal.Round != m.claim.UpdateWireRound() {
 		m.log.Warn("supervise: the worker answered an update round this claim is not in; the answer is refused",
-			"answered", signal.Round, "round", m.claim.UpdateRound, "head", signal.Head)
+			"answered", signal.Round, "round", m.claim.UpdateWireRound(), "head", signal.Head)
 		return foreignRoundRefusal(m.claim, signal.Round)
 	}
 	if withdrawn, err := m.podUpdateWithdrawn(ctx, signal.Round); err != nil {
@@ -2710,14 +2710,14 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if m.claim.LeftPodRound(m.claim.UpdateRound) {
 		m.log.Warn("supervise: this claim left its update round when the daemon started it again in another pod; the answer is refused",
-			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
-		return leftPodRoundRefusal(m.claim)
+			"round", signal.Round, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
+		return leftPodRoundRefusal(m.claim, signal.Round)
 	}
 	at := m.deps.Clock.Now()
 	m.claim.UpdateSignalledAt = &at
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
-		"round", m.claim.UpdateRound, "head", signal.Head)
+		"round", signal.Round, "head", signal.Head)
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
@@ -2747,10 +2747,10 @@ func foreignRoundRefusal(c Claim, answered string) error {
 		"%w. It answers %q, and this claim is in %s. %s", ErrForeignUpdateRound, answered, in, next)}
 }
 
-func leftPodRoundRefusal(c Claim) error {
+func leftPodRoundRefusal(c Claim, answered string) error {
 	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
 		"%w. It answers %q. The daemon started this claim in another pod than that round's own. Do not answer %q again. The daemon asks this claim for no answer now",
-		ErrLeftPodRound, c.UpdateLeftRound, c.UpdateLeftRound)}
+		ErrLeftPodRound, answered, answered)}
 }
 
 func nothingToDo(*Machine, context.Context, Event) error { return nil }

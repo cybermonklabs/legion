@@ -103,6 +103,32 @@ func (s *Store) WithdrawPodUpdateForRoom(ctx context.Context, project, issue, po
 	})
 }
 
+func (s *Store) KeepLegacyPodUpdateRequest(ctx context.Context, project, issue, pod, reason string) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pod_update_room room set requested = true
+			where room.project = $1 and room.issue = $2 and room.pod_uid = $3 and room.withdrawals > 0 and not room.requested
+				and exists (select 1 from claims c where c.project = room.project and c.issue = room.issue and not c.over
+					and c.update_round = $4 and c.update_reasons = $5 and c.update_opened_at is not null
+					and c.update_round_epoch_opened_at is distinct from c.update_opened_at)`,
+			project, issue, pod, supervise.PodRound(pod), reason)
+		return err
+	})
+}
+
+func (s *Store) ReportPodUpdateRequestWaitingForWorker(ctx context.Context, project, issue, pod string,
+	enqueue func(context.Context, pgx.Tx) error) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+			select 'pod-update-request-waiting-for-worker', jsonb_build_array(project, issue, pod_uid, withdrawals)::text
+			from pod_update_room where project = $1 and issue = $2 and pod_uid = $3 and requested
+			on conflict do nothing`, project, issue, pod)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return enqueue(ctx, tx)
+	})
+}
+
 func (s *Store) AdvancePodUpdateRoomEpoch(ctx context.Context, project, issue, pod string, epoch int) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into pod_update_room (project, issue, pod_uid, began_at, withdrawals)

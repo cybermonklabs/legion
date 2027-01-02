@@ -517,6 +517,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		}
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
+	var roundEpochOpenedAt *time.Time
+	if c.InPodRound() {
+		roundEpochOpenedAt = c.UpdateOpenedAt
+	}
 	working, workingIncarnation := workingRepositoryColumns(c)
 	var endedSignOff int64
 	if c.SignOffMarkAt.IsZero() {
@@ -554,7 +558,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
 		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb,
-		$105, case when $105::integer > 0 then $106::timestamptz end)
+		$105, $106)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -622,7 +626,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		abandoned_session = excluded.abandoned_session,
 		update_round = excluded.update_round, update_reasons = excluded.update_reasons,
 		update_round_withdrawals = excluded.update_round_withdrawals,
-		update_round_epoch_opened_at = excluded.update_round_epoch_opened_at,
+		update_round_epoch_opened_at = case
+			when excluded.update_round_withdrawals = 0 and claims.update_round = excluded.update_round
+				and claims.update_opened_at = excluded.update_opened_at
+			then claims.update_round_epoch_opened_at else excluded.update_round_epoch_opened_at end,
 		update_opened_at = excluded.update_opened_at, update_tasked_at = excluded.update_tasked_at,
 		update_signalled_at = excluded.update_signalled_at, update_head = excluded.update_head,
 		update_told_at = excluded.update_told_at,
@@ -750,7 +757,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
 		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
-		c.UpdateRoundWithdrawals, c.UpdateOpenedAt,
+		c.UpdateRoundWithdrawals, roundEpochOpenedAt,
 	).Scan(&over)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stored, err := lockedClaim(ctx, tx, c)

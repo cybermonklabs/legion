@@ -59,7 +59,8 @@ var acceptedMigrations = []acceptedMigration{{
 		"3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
 		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
 		"ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d",
-		"ec8be675345123d635aa355dff5c707293223d75",
+		"ec8be675345123d635aa355dff5c707293223d75", "eeefd052746c32c9687397d1ceb36dc48f53b2e0",
+		"8cb167e785c52954d9a8638c13e8686293668d9c",
 	},
 	findings: []string{
 		"CREATE TRIGGER pod_update_room_tree_fence ON public.pod_update_room",
@@ -69,8 +70,8 @@ var acceptedMigrations = []acceptedMigration{{
 		"The row trigger reads the issue tree and existing transaction fence. The truncate trigger rejects a truncate under that fence. " +
 		"The function writes no rows, sets no configuration, and changes no catalog objects. " +
 		"The table has no foreign keys or inheritance. The two added claim columns have no references in " +
-		"Legion 61.0.0, 61.0.1, 61.1.0, 61.2.0, 61.2.1, 61.2.2, 61.3.0, 61.3.1, or 61.3.2, and these releases have no references to the new table. " +
-		"All nine releases compare the stored update round to pod:<uid> when reading the existing pod, which the daemon still stores for every opening of that pod's round.",
+		"Legion 61.0.0, 61.0.1, 61.1.0, 61.2.0, 61.2.1, 61.2.2, 61.3.0, 61.3.1, 61.3.2, 61.4.0, or 61.4.1, and these releases have no references to the new table. " +
+		"All eleven releases compare the stored update round to pod:<uid> when reading the existing pod, which the daemon still stores for every opening of that pod's round.",
 }, {
 	version:    20270102055553,
 	path:       daemon + "/internal/store/migrations/20270102055553_historical_task_scope.up.sql",
@@ -80,13 +81,14 @@ var acceptedMigrations = []acceptedMigration{{
 		"7619cffb7ccfd258874ec5cdca616029a103a19e", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab",
 		"05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
 		"399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d", "ec8be675345123d635aa355dff5c707293223d75",
+		"eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c",
 	},
 	findings: []string{
 		"CREATE FUNCTION sha256:80fd6394d254b65f714b5298229b1736c5bffcbb1cc56411663389ed50f07322",
 		"CREATE TRIGGER historical_task_scope_holds_generation ON public.task_agent_launches",
 	},
 	reason: "The installed Legion 59.4.0 daemon can reset a bound generation to zero after a tmux finder miss while that generation's detached writer keeps running. " +
-		"Legion 61.0.0 through 61.3.2 use the same settlement statement. " +
+		"Legion 61.0.0 through 61.4.1 use the same settlement statement. " +
 		"The trigger refuses that write only for a matching open historical scope with no locator, permit, exact refusal or recorded end. " +
 		"A different generation, a matching scope end or pre-start refusal, and the release's separate checkout mismatch update can proceed. " +
 		"The function reads only the daemon's application tables, changes no setting or data, and adds no defaults, constraints or new insert requirements.",
@@ -99,12 +101,13 @@ var acceptedMigrations = []acceptedMigration{{
 		"3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
 		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
 		"399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d", "ec8be675345123d635aa355dff5c707293223d75",
+		"eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c",
 	},
 	findings: []string{
 		"CREATE TRIGGER execution_scopes_tree_fence ON public.execution_scopes",
 		"CREATE TRIGGER execution_scopes_truncate_fence ON public.execution_scopes",
 	},
-	reason: "Legion 61.0.0 through 61.3.2 never name execution_scopes, which the candidate creates. Their table census requires both triggers. " +
+	reason: "Legion 61.0.0 through 61.4.1 never name execution_scopes, which the candidate creates. Their table census requires both triggers. " +
 		"The row trigger checks the stored tree and the truncate trigger checks exclusive access through the existing legion_tree_fence function. " +
 		"Neither trigger changes data, settings, defaults or constraints, and neither can intercept an earlier release's statement.",
 }}

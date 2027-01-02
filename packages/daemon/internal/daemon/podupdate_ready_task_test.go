@@ -147,7 +147,6 @@ func aWorkerWithItsLaunchedTask(t *testing.T) (*podUpdateTaskRig, string) {
 	t.Helper()
 	rig := newPodUpdateRig(t)
 	rig.readiesAsTheBootBinds()
-	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = rig.st.HasTaskClaim, rig.st.TaskProcessHeld
 	worker := claim.RoleImplementer
 	token := mustClaimToken(t, podUpdateIssue, worker)
 	rig.tokens[worker], rig.workers[worker] = token, fake.NewConn()
@@ -156,24 +155,7 @@ func aWorkerWithItsLaunchedTask(t *testing.T) (*podUpdateTaskRig, string) {
 	locator := podUpdateLocator(token, podUpdateIssue, podUpdatePod)
 	locator.Sandbox.Name = sandbox.SandboxName(token)
 	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *locator})
-
-	take, err := rig.st.ReserveTaskTake(rig.ctx, podUpdateIssue, podUpdateTask, 5)
-	if err != nil {
-		t.Fatalf("reserve the task: %v", err)
-	}
-	if err := rig.st.RecordTaskTake(rig.ctx, take, custodyTestAttempt); err != nil {
-		t.Fatalf("record the taken task: %v", err)
-	}
-	client := &podUpdateTaskDispatch{store: rig.st, team: take.TeamRun, confirmed: map[uint64]report.Binding{},
-		placement: report.Placement{Workspace: "issue", PlaceKey: podUpdateIssue, Repository: podUpdateRepo}}
-	launched := &podUpdateTaskRig{podUpdateRig: rig, client: client,
-		workflow: &workflowRuntime{pool: rig.pool, bootStore: rig.st, dispatch: client, dispatchProject: "LEGION", projectID: podUpdateProject,
-			outbox: &outbox{supervisor: rig.sup}},
-		snapshot: dispatch.WorkflowSnapshot{Issue: podUpdateIssue, Project: "LEGION", Open: true,
-			Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: podUpdateTask, TeamRun: take.TeamRun, Current: true,
-				Definition: dispatch.WorkflowTask{ID: podUpdateTask, Role: string(worker), Agent: string(worker), Repository: podUpdateRepo}}}},
-		slot: dispatch.WorkflowTaskSlot{Key: podUpdateTask, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}}
-
+	launched := selectedPodUpdateTask(t, rig)
 	launched.reconcile("start the task's first process")
 	if l := launched.latest(); l.Launch != 1 || l.Claim != token || l.ProcessGeneration == 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
 		t.Fatalf("the first launch is %+v after %d spawns, want launch 1 with the implementer's one process", l, len(rig.rt.CallsOf("Spawn")))
@@ -185,6 +167,29 @@ func aWorkerWithItsLaunchedTask(t *testing.T) (*podUpdateTaskRig, string) {
 	t.Cleanup(unpin)
 	rig.registerInto(worker, podUpdatePod)
 	return launched, launched.boundAndGiven(1).Task
+}
+
+func selectedPodUpdateTask(t *testing.T, rig *podUpdateRig) *podUpdateTaskRig {
+	t.Helper()
+	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = rig.st.HasTaskClaim, rig.st.TaskProcessHeld
+	const worker = claim.RoleImplementer
+
+	take, err := rig.st.ReserveTaskTake(rig.ctx, podUpdateIssue, podUpdateTask, 5)
+	if err != nil {
+		t.Fatalf("reserve the task: %v", err)
+	}
+	if err := rig.st.RecordTaskTake(rig.ctx, take, custodyTestAttempt); err != nil {
+		t.Fatalf("record the taken task: %v", err)
+	}
+	client := &podUpdateTaskDispatch{store: rig.st, team: take.TeamRun, confirmed: map[uint64]report.Binding{},
+		placement: report.Placement{Workspace: "issue", PlaceKey: podUpdateIssue, Repository: podUpdateRepo}}
+	return &podUpdateTaskRig{podUpdateRig: rig, client: client,
+		workflow: &workflowRuntime{pool: rig.pool, bootStore: rig.st, dispatch: client, dispatchProject: "LEGION", projectID: podUpdateProject,
+			outbox: &outbox{supervisor: rig.sup}},
+		snapshot: dispatch.WorkflowSnapshot{Issue: podUpdateIssue, Project: "LEGION", Open: true,
+			Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: podUpdateTask, TeamRun: take.TeamRun, Current: true,
+				Definition: dispatch.WorkflowTask{ID: podUpdateTask, Role: string(worker), Agent: string(worker), Repository: podUpdateRepo}}}},
+		slot: dispatch.WorkflowTaskSlot{Key: podUpdateTask, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}}
 }
 
 func (r *podUpdateRig) readyGivenNoStart() {
@@ -285,6 +290,102 @@ func TestPodUpdateKeepsTheRetainedLegacyTaskBetweenTurns(t *testing.T) {
 	if n := len(rig.replacements()); n != 1 {
 		t.Fatalf("the due round replaced the pod %d time(s) after the retained task ended, want once", n)
 	}
+}
+
+func TestAnImportedLegacyTaskReleasesItsDuePodAfterTheDispatchReceipt(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	rig, _ := aWorkerWithItsLegacyPhaseTask(t, false)
+	rig.answersInsideItsTask(worker, func() { rig.drifts(podUpdateDrift) })
+	c := rig.claimOf(worker)
+	team, err := store.ReserveImportedTaskTeam(rig.ctx, rig.pool, c.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readLegacy := func() record.Run {
+		t.Helper()
+		run, err := store.ReadOnly(rig.ctx, rig.pool, "read the legacy run of the imported task", func(ctx context.Context, tx pgx.Tx) (record.Run, error) {
+			run, _, err := rig.records.RunOfEntry(ctx, tx, c.Issue, c.ServingGeneration, c.Token, worker, c.ServedEntry)
+			return run, err
+		})
+		if err != nil || run.Mark != record.RunOpen {
+			t.Fatalf("retained legacy entry %d = %+v, %v; want its original open row", c.ServedEntry, run, err)
+		}
+		return run
+	}
+	original := readLegacy()
+	if original.Kept.ID == "" {
+		t.Fatal("the retained run has no identity for its imported attempt")
+	}
+	launch := claim.TaskLaunch{Issue: c.Issue, Task: "imported-implementation", Attempt: original.Kept.ID, Launch: c.Generation}
+	bound := store.ImportedTaskProcess{TaskLaunch: launch,
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team, BindingID: "c584cd58-3e8d-4696-94f7-0b83e8616392"},
+		Claim:           string(c.Token), Session: c.Session, Generation: c.Generation}
+	if _, err := rig.pool.Exec(rig.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload)
+		values ($1, 'LEGION', $2, $3, '[]', '{}', '{}')`, c.Issue, bootStoreImportID, c.ServingGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteTaskWorkflowImport(rig.ctx, rig.pool, c.Issue, bootStoreImportID, []byte(`{}`), []store.ImportedTaskProcess{bound}); err != nil {
+		t.Fatal(err)
+	}
+	ends := &taskEnds{}
+	rig.s.plan.taskEnds = ends
+	workflow := &workflowRuntime{bootStore: rig.st, taskEnds: ends, outbox: &outbox{supervisor: rig.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: c.Issue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: launch.Attempt, TaskKey: launch.Task, TeamRun: bound.TeamRun, Current: true}}}
+	rig.clockAt(podUpdateStart.Add(72 * time.Hour))
+	rig.reportsNothingRunning(worker)
+	rig.sweepSettled()
+	if len(rig.replacements()) != 0 {
+		t.Fatal("a due round took the imported worker's pod before its task state was read")
+	}
+	if err := workflow.settleTaskDeliveries(rig.ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if !ends.boundOpen(c) {
+		t.Fatal("Dispatch's open imported attempt was not bound to the worker")
+	}
+	rig.sweepSettled()
+	if len(rig.replacements()) != 0 {
+		t.Fatal("a due round took the imported worker's pod before its Dispatch report")
+	}
+	snapshot.Attempts[0].Report = &report.Receipt{ID: "report", Issue: c.Issue, Run: launch.Attempt, Launch: launch.Launch,
+		Session: c.Session, Status: report.Accepted}
+	if err := workflow.settleTaskDeliveries(rig.ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	readLegacy()
+	unbegun := store.SavedTaskLaunch{Claim: c.Token, Session: c.Session, ProcessGeneration: c.Generation}
+	unbegun.TaskLaunch = claim.TaskLaunch{Issue: c.Issue, Task: podUpdateTask, Attempt: custodyTestAttempt, Launch: 1}
+	withNext := snapshot
+	withNext.Attempts = append(slices.Clone(snapshot.Attempts), dispatch.WorkflowAttempt{
+		ID: unbegun.Attempt, TaskKey: unbegun.Task, TeamRun: bound.TeamRun, Current: true})
+	ends.read(withNext, []store.SavedTaskLaunch{unbegun})
+	if !ends.boundOpen(c) {
+		t.Fatal("the next task does not exercise an open, unbegun launch on the same process")
+	}
+	rig.sweepSettled()
+	if got := len(rig.replacements()); got != 1 {
+		t.Fatalf("the due round replaced the pod %d times after Dispatch accepted the imported task's report, want one while the legacy row still stands open", got)
+	}
+	rig.awaitSwept(worker, "the imported worker's round to end with the replaced pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.reportsNothingRunning(worker)
+	next := selectedPodUpdateTask(t, rig)
+	next.snapshot.Attempts = append(next.snapshot.Attempts, snapshot.Attempts...)
+	rig.rt.ScriptPodLost(podUpdatePod)
+	nextProcess := rig.nextPodUpdateLocator(worker, podUpdateReplacementPod)
+	nextProcess.Sandbox.Name = sandbox.SandboxName(c.Token)
+	rig.displacedFor(worker, nextProcess)
+	next.reconcile("start the worker's next Dispatch task after its pod round")
+	rig.registerInto(worker, podUpdateReplacementPod)
+	if notice := rig.claimOf(worker).Pending; notice != nil && notice.Relaunch() && notice.TaskLaunch == nil {
+		testwait.Eventually(t, "the worker to be sent its relaunch notice", func() bool { return len(rig.workers[worker].Prompts()) == 1 })
+		rig.handle(worker, supervise.StreamTurnStart{Claim: c.Token, DeliveryID: notice.ID})
+		rig.handle(worker, supervise.StreamTurnEnd{Claim: c.Token})
+		rig.handle(worker, supervise.StreamPromptResult{Claim: c.Token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"})
+		rig.awaitClaim(worker, "the notice to retire", func(c supervise.Claim) bool { return c.Pending == nil })
+	}
+	next.boundAndGiven(1)
 }
 
 func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t *testing.T) {

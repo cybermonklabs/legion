@@ -344,7 +344,7 @@ func (r *projectReleaser) storedRound(ctx context.Context, token claim.Token, re
 	if !ok {
 		why = "the store holds it " + claimStanding(stored)
 	}
-	return unendedRound(token, stored.UpdateRound, why)
+	return unendedRound(token, stored.UpdateWireRound(), why)
 }
 
 func unendedRound(token claim.Token, round, why string) string {

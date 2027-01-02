@@ -2435,29 +2435,49 @@ func TestPodUpdateReadsStopsOutsideTheCurrentClaims(t *testing.T) {
 		{"different pod", podUpdatePreviousPod, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			member := releasedUnasked(claim.RoleImplementer)
-			rig := newPodUpdateRig(t, member)
-			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			rig.ownsKeptVolume(roundPodMadeAt)
-			token := rig.tokens[member.role]
-			stop := runtime.ExecutionScope{Claim: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Generation: 1,
-				Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}
-			if tc.uid != "" {
-				stop.Locator = podUpdateLocator(stop.Claim, stop.Issue, tc.uid)
+			const role = claim.RoleImplementer
+			withPendingStop := func(t *testing.T) *podUpdateRig {
+				t.Helper()
+				rig := newPodUpdateRig(t, releasedUnasked(role))
+				rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+				rig.ownsKeptVolume(roundPodMadeAt)
+				stop := runtime.ExecutionScope{Claim: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Generation: 1,
+					Project: podUpdateProject, Issue: podUpdateIssue, Tree: podUpdateIssue}
+				if tc.uid != "" {
+					stop.Locator = podUpdateLocator(stop.Claim, stop.Issue, tc.uid)
+				}
+				if err := rig.st.RequestExecutionScopeStop(rig.ctx, stop); err != nil {
+					t.Fatal(err)
+				}
+				return rig
 			}
-			if err := rig.st.RequestExecutionScopeStop(rig.ctx, stop); err != nil {
-				t.Fatal(err)
-			}
-			if err := rig.s.issueReplacementDue(stop.Issue, podUpdateRound, "", rig.clock.Now())(rig.ctx); errors.Is(err, errReplacementNotDue) != tc.hold || !tc.hold && err != nil {
-				t.Errorf("replacement by issue, hold %t: %v", tc.hold, err)
-			}
-			if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || replace == tc.hold {
-				t.Errorf("launch replacement = %t, %v, hold %t", replace, err, tc.hold)
-			}
-			if tc.hold {
-				sweepCapacityRound(rig)
-				wantNoCapacityPodAction(t, rig)
-			}
+			t.Run("replacement by issue", func(t *testing.T) {
+				rig := withPendingStop(t)
+				rig.s.replaceIssuePodForRound(rig.ctx, podReplacement{
+					issue: podUpdateIssue, round: podUpdateRound, wireRound: podUpdateRound,
+					pod: podUpdatePod, reasons: podUpdateDrift, by: viaIssue,
+				})
+				if asks := rig.byIssueAsks(); len(asks) != 1 || asks[0].PodUID != podUpdatePod {
+					t.Fatalf("replacement by issue made calls %v, want one against %s", asks, podUpdatePod)
+				}
+				if replaced := len(rig.issueReplacements()) == 1; replaced == tc.hold {
+					t.Errorf("replaced by issue = %t, want hold = %t", replaced, tc.hold)
+				}
+				if tc.hold && !strings.Contains(rig.logs.String(), "has not confirmed the stop") {
+					t.Error("the issue replacement did not name the unconfirmed stop")
+				}
+			})
+			t.Run("replacement at launch", func(t *testing.T) {
+				rig := withPendingStop(t)
+				token := rig.tokens[role]
+				if replace, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || replace == tc.hold {
+					t.Errorf("launch replacement = %t, %v, hold %t", replace, err, tc.hold)
+				}
+				if tc.hold {
+					sweepCapacityRound(rig)
+					wantNoCapacityPodAction(t, rig)
+				}
+			})
 		})
 	}
 }

@@ -74,7 +74,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		}
 		if withdrawn {
 			return refusePodUpdate(api.PodUpdatePodChanging,
-				"the update round %s of %s was withdrawn for cluster room and its claims are settling. Nothing was opened", open, issue)
+				"the update round %s of %s was withdrawn for cluster room and its claims are settling. Nothing was opened", wireRoundOf(group, open), issue)
 		}
 	}
 	round := supervise.PodRound(pod)
@@ -88,7 +88,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 				"the claims of %s record two pods: a replacement of the issue's pod is in flight, and a sweep reads it settled once that replacement ends. Nothing was opened; ask again then", issue)
 		case open != "":
 			return refusePodUpdate(api.PodUpdatePodChanging,
-				"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
+				"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", wireRoundOf(group, open), issue)
 		}
 		told = s.noticeGroup(group)
 		if pod == "" {
@@ -134,7 +134,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		}
 	}
 	if alreadyOpen {
-		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
+		return api.PodUpdateResponse{Round: wireRoundOf(group, open), Reasons: s.roundTerms(group, open)}, nil, nil
 	}
 	tokens := make([]claim.Token, len(asked))
 	for i, c := range asked {
@@ -240,7 +240,7 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 		return false, fmt.Errorf("read the claims of %s for the record of round %s: %w", issue, round, err)
 	}
 	return slices.ContainsFunc(claims, func(c supervise.Claim) bool {
-		return c.Issue == issue && memberOf(c, round)
+		return c.Issue == issue && round != "" && c.UpdateWireRound() == round
 	}), nil
 }
 

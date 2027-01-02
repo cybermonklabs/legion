@@ -97,16 +97,12 @@
     "directory": "/legion/workspaces/sjawhar/legion-smoke/legion-208",
     "executable": "/legion/scratch/state/implementer/legion-claude-code/g1/claude",
     "roleTextFile": "/var/run/legion/private/g1/system-prompt.md",
-    "pluginDirs": [
-      "/opt/legion/claude-envoy"
-    ],
+    "pluginDirs": ["/opt/legion/claude-envoy"],
     "toolServers": [
       {
         "name": "legion",
         "command": "/usr/local/bin/bun",
-        "args": [
-          "/opt/legion/claude-envoy/dist/envoy-channel.js"
-        ],
+        "args": ["/opt/legion/claude-envoy/dist/envoy-channel.js"],
         "env": {
           "CLAUDE_PLUGIN_DATA": "/legion/scratch/state/implementer/claude/envoy-plugin-data"
         }

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,6 +122,47 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundOverEachReadyRole(t *testing.
 	lines := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateLogLine+`"`)
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["opened"] != true {
 		t.Fatalf("lines %q = %v, want one naming %s and round %s opened", podUpdateLogLine, lines, podUpdateIssue, podUpdateRound)
+	}
+}
+
+func TestReplacePodAndStateNameTheSameReopenedRound(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role))
+	clusterRoomFor(rig, new(atomic.Int64))
+	route := newPodUpdateRoute(t, rig.s, rig.sup, rig.log)
+	operator := api.NewServer("127.0.0.1", 0, api.Options{
+		Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", OperatorToken: testOperatorToken, Log: rig.log,
+	}).Handler
+	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0); err != nil {
+		t.Fatal(err)
+	}
+	want := podUpdateRound + "/2"
+	for _, opened := range []bool{true, false} {
+		status, body := route.ask(podUpdateIssue)
+		var answer api.PodUpdateResponse
+		if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK {
+			t.Fatalf("replace_pod = HTTP %d, %s: %v", status, body, err)
+		}
+		c := rig.awaitRound(role, podUpdateRound)
+		state := api.ClaimViewOf(c)
+		if answer.Round != want || state.UpdateRound != want || answer.Opened != opened {
+			t.Errorf("replace_pod answered round %q opened=%t, read_state names %q; want %q opened=%t", answer.Round, answer.Opened, state.UpdateRound, want, opened)
+		}
+		res := httptest.NewRecorder()
+		operator.ServeHTTP(res, operatorStateRequest("/legion/v1/operator/claims?issue="+podUpdateIssue))
+		var claims api.OperatorClaims
+		if err := json.Unmarshal(res.Body.Bytes(), &claims); err != nil || res.Code != http.StatusOK || len(claims.Claims) != 1 {
+			t.Fatalf("claims = HTTP %d, %s: %v", res.Code, res.Body, err)
+		}
+		if claims.Claims[0].UpdateRound != want {
+			t.Errorf("claims names round %q, want %q", claims.Claims[0].UpdateRound, want)
+		}
+	}
+	for round, want := range map[string]bool{podUpdateRound: false, want: true} {
+		if got, err := rig.s.podRoundRecorded(rig.ctx, podUpdateIssue, round); err != nil || got != want {
+			t.Errorf("round %s recorded = %t, %v; want %t", round, got, err, want)
+		}
 	}
 }
 
@@ -565,8 +607,15 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	architect := rig.token(issue, claim.RoleArchitect)
-	died := *rig.claimOf(issue, claim.RoleArchitect).Locator
-	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(architect, issue, rig.pods[issue])})
+	previous := rig.claimOf(issue, claim.RoleArchitect)
+	died := *previous.Locator
+	if err := rig.rt.Stop(rig.ctx, died); err != nil {
+		t.Fatal(err)
+	}
+	next := podUpdateLocator(architect, issue, rig.pods[issue])
+	next.Sandbox.Generation = previous.Generation + 1
+	next.Incarnation = runtime.SandboxIncarnation(next.Sandbox.PodUID, next.Sandbox.Generation)
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: *next})
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseMachine := sync.OnceFunc(func() { close(release) })
 	rig.rt.HoldResume(func() {
@@ -575,14 +624,17 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 		<-release
 	})
 	defer releaseMachine()
+	resumed := make(chan error, 1)
 	go func() {
 		m, _ := rig.sup.Machine(architect)
-		_ = m.Handle(rig.ctx, supervise.RuntimeObservation{
-			Observation: runtime.Observation{Locator: died, Kind: runtime.Gone, Detail: "the process ended"},
+		resumed <- m.Handle(rig.ctx, supervise.RuntimeObservation{
+			Observation: runtime.Observation{Locator: died, Kind: runtime.Gone, At: rig.clock.Now(), Detail: "the process ended"},
 		})
 	}()
 	select {
 	case <-entered:
+	case err := <-resumed:
+		t.Fatalf("the architect's machine returned %v before reaching Resume", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the architect's machine never reached the Resume this test holds it in")
 	}

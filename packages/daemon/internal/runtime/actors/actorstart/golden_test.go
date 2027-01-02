@@ -62,10 +62,9 @@ func frameShapes() []struct {
 }
 
 // TestAnActorsStartFramesAreTheCommittedOnes renders the whole start frame of each backend's fresh
-// and resumed start in an actor, of an agent program and of the controller, and holds each to the
-// bytes in testdata/start-frames. A change to what an actor's role starts with shows there as a
-// change of a file. With LEGION_TEST_ACTOR_START_FRAMES naming a directory it writes the frames
-// there instead of comparing; the committed files were written that way.
+// and resumed start in an actor, of an agent program and of the controller. It compares the frame
+// bytes after applying the encoder's indentation to the committed JSON. With
+// LEGION_TEST_ACTOR_START_FRAMES naming a directory it writes the frames there instead.
 func TestAnActorsStartFramesAreTheCommittedOnes(t *testing.T) {
 	t.Parallel()
 	out := os.Getenv(actorStartFramesVariable)
@@ -97,7 +96,11 @@ func TestAnActorsStartFramesAreTheCommittedOnes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(committed, rendered.Bytes()) {
+			var normalized bytes.Buffer
+			if err := json.Indent(&normalized, committed, "", "  "); err != nil {
+				t.Fatalf("read the committed start frame %s: %v", path, err)
+			}
+			if !bytes.Equal(normalized.Bytes(), rendered.Bytes()) {
 				t.Errorf("the start frame of %s is not the one %s holds:\ncommitted:\n%s\nrendered:\n%s",
 					shape.name, path, committed, rendered.Bytes())
 			}
