@@ -833,12 +833,10 @@ function issueListingLine(
   );
 }
 
-function refusedListing(error: unknown): unknown {
-  const ofUpdatedSince =
+function refusedListing(error: unknown, updatedSince: string | undefined): unknown {
+  return updatedSince !== undefined &&
     error instanceof DispatchServiceError &&
-    error.code === "INVALID_QUERY" &&
-    error.message.startsWith("updated_from ");
-  return ofUpdatedSince
+    error.code === "INVALID_QUERY"
     ? new DispatchServiceError(
         "INVALID_UPDATED_SINCE",
         error.status,
@@ -883,7 +881,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           cut
         );
   const page = await reading.catch((error: unknown) => {
-    throw refusedListing(error);
+    throw refusedListing(error, updatedSince);
   });
   const { total, limit, offset } = page;
   const issues = page.items ?? [];
