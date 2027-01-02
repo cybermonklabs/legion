@@ -129,54 +129,88 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 }
 
 // A bot can start a Job of a push from a read made before another bot lost the push's run at its
-// test limit or replaced the push with a newer one. The journal refuses the Job's intent and its
-// create for such a push of a staging in flight (mergebot.ErrBuildRunEnded), so no Job of it runs
-// beside the next push's. It writes them for the newest push, and for a main build of a staging
-// that lands, whose push comes after the staging's last.
+// test limit, replaced the push with a newer one, or ended the staging. The journal refuses the
+// Job's intent and its create for such a push (mergebot.ErrBuildRunEnded), so no Job of it runs
+// beside the next push's or after its staging ended. It writes them for the newest push of a
+// staging in flight, and for a main build, whose push comes after the staging's last, of a staging
+// that lands or landed.
 func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 	t.Parallel()
+	sent := func(end func(*testing.T, *mergebotstore.Store, mergebot.Staging), push int) func(*testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
+		return func(t *testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
+			t.Helper()
+			s, _, g := sentBuildStaging(t)
+			end(t, s, g)
+			return s, g, push
+		}
+	}
+	landed := func(main bool) func(*testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
+		return func(t *testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
+			t.Helper()
+			s, _ := openStore(t)
+			g := confirmedBuildLanding(t, s, "acme/landed")
+			run, found, err := s.NextMainBuild(t.Context(), g.Repo)
+			if err != nil || !found {
+				t.Fatalf("NextMainBuild = %+v, %t, %v; want the landed staging's main build", run, found, err)
+			}
+			if ok, err := s.FinishLanding(t.Context(), g.Repo, g.ID); !ok || err != nil {
+				t.Fatalf("FinishLanding = %t, %v", ok, err)
+			}
+			if main {
+				return s, g, run.Push
+			}
+			return s, g, run.Push - 1
+		}
+	}
 	for _, tc := range []struct {
 		name    string
-		end     func(*testing.T, *mergebotstore.Store, mergebot.Staging)
-		push    int
+		start   func(*testing.T) (*mergebotstore.Store, mergebot.Staging, int)
 		refused bool
 	}{
-		{name: "the newest push", end: func(*testing.T, *mergebotstore.Store, mergebot.Staging) {}, push: 1},
-		{name: "a push whose run was lost at its test limit", end: func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
+		{name: "the newest push", start: sent(func(*testing.T, *mergebotstore.Store, mergebot.Staging) {}, 1)},
+		{name: "a push whose run was lost at its test limit", start: sent(func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
 			t.Helper()
 			build := &mergebot.UnendedBuild{Result: mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"}}
 			if lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, build); !lost || err != nil {
 				t.Fatalf("ObserveUnendedTest = %v, %v", lost, err)
 			}
-		}, push: 1, refused: true},
-		{name: "a push that a newer push replaced", end: func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
+		}, 1), refused: true},
+		{name: "a push that a newer push replaced", start: sent(func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
 			t.Helper()
 			ref := mergebot.StagingRefPrefix(mergebot.TesterBuild) + g.ID.String() + "/2"
 			if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 0, mergebot.StagingPush{N: 2, Ref: ref, Reason: mergebot.PushRunsAgain}); !ok || err != nil {
 				t.Fatalf("IntendPush = %v, %v", ok, err)
 			}
-		}, push: 1, refused: true},
-		{name: "a main build of a staging that lands", end: func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
+		}, 1), refused: true},
+		{name: "a push of a staging whose stalled end ended it", start: sent(func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
+			t.Helper()
+			judged := inFlight(t, s, g.Repo)
+			if ok, err := s.EndStalledStaging(t.Context(), g.Repo, g.ID, judged.Progress(), buildStallReason, mergebot.ModeLand, nil); !ok || err != nil {
+				t.Fatalf("EndStalledStaging = %v, %v", ok, err)
+			}
+		}, 1), refused: true},
+		{name: "a main build of a staging that lands", start: sent(func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
 			t.Helper()
 			if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 				t.Fatalf("EndStaging = %v, %v", ok, err)
 			}
-		}, push: 2},
+		}, 2)},
+		{name: "the last push of a staging that landed", start: landed(false), refused: true},
+		{name: "the main build of a staging that landed", start: landed(true)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s, _, g := sentBuildStaging(t)
-			tc.end(t, s, g)
+			s, g, push := tc.start(t)
 			for _, e := range []mergebot.BuildEvent{
 				{Kind: mergebot.BuildJobIntent, Job: "part-1", Role: mergebot.BuildRolePart, Part: 1, Token: "part-token"},
 				{Kind: mergebot.BuildJobCreated, Job: "part-1", Name: "part-1-x0001", UID: "uid-1"},
 			} {
-				e.Repo, e.Staging, e.Push, e.At = g.Repo, g.ID, tc.push, time.Now().UTC()
+				e.Repo, e.Staging, e.Push, e.At = g.Repo, g.ID, push, time.Now().UTC()
 				if err := s.AppendBuildEvent(t.Context(), e); tc.refused != errors.Is(err, mergebot.ErrBuildRunEnded) || !tc.refused && err != nil {
 					t.Fatalf("AppendBuildEvent(%s) = %v; want refused %t", e.Kind, err, tc.refused)
 				}
 			}
-			events, err := s.BuildEvents(t.Context(), g.Repo, g.ID, tc.push)
+			events, err := s.BuildEvents(t.Context(), g.Repo, g.ID, push)
 			if err != nil {
 				t.Fatal(err)
 			}
