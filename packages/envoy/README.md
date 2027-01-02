@@ -80,7 +80,7 @@ Build tags select suites that `go test ./...` does not build, including `natsliv
 A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15_4` to that server's absolute path; without it, each test that starts the server fails at once.
 For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
 A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
-On a pull request, GitHub's `ci` job runs the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+On a pull request, GitHub's `ci` job runs the small tests of each changed Bazel package and its medium tests tagged `requires-userns` or `requires-docker`, and the tests of other packages that `.github/scripts/ci-required.py` selects.
 On each of the merge bot's staging pushes it runs the affected `small` tests.
 The deployment runs the full suite, with the tests that need Docker, on `main` and on a schedule of its own: `docs/deployment.md`, "The full run of `main`".
 
