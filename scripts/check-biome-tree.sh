@@ -24,12 +24,12 @@ check() {
   fi
   printf 'check-biome-tree: %s\n' "$mode"
   "$biome" check "${flags[@]}" -- "$@" 2>&1 | tee "$log" || status=$?
-  if ((status != 0)); then
+  if ((status != 0 && status != 1)); then
     return "$status"
   fi
   if grep -Eq '^  [^ ]+ The size of the file is .*exceeds the configured maximum' "$log"; then
     echo 'check-biome-tree: Biome skipped a file for its size' >&2
-    return 1
+    return 2
   fi
   local count='[1-9][0-9]*'
   if [[ $mode == changed ]]; then
@@ -39,6 +39,11 @@ check() {
     echo 'check-biome-tree: Biome gave no usable checked-file count' >&2
     return 2
   fi
+  if ((status == 1)) && ! grep -Eq '^Found [1-9][0-9]* errors?\.$' "$log"; then
+    echo 'check-biome-tree: Biome failed without an error summary' >&2
+    return 2
+  fi
+  return "$status"
 }
 
 add_paths() {
@@ -104,6 +109,9 @@ if [[ $full == advisory ]]; then
   advisory=0
   check advisory "${paths[@]}" || advisory=$?
   printf 'check-biome-tree: advisory exit %d, required exit %d\n' "$advisory" "$required"
+  if ((advisory > 1)); then
+    exit "$advisory"
+  fi
   exit "$required"
 fi
 check full "${paths[@]}"

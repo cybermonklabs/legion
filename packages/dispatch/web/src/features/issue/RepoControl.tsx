@@ -14,10 +14,10 @@ import type { PageWords } from "../../components/tooltips";
 import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { badgeLow, badgePrimary, pageFailedText } from "../../theme/classes";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { PageField } from "../issue-page/PageField";
 import type { EVENT_FRESH } from "../refs/reference-queries";
-import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
 import {
   badgeReachHandlers,

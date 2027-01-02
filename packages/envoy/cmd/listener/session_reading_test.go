@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -80,9 +81,11 @@ func TestTheSessionRuleAnswersEachReadingOfEntryAndProbe(t *testing.T) {
 // more sessions than that are held at the probe until all of them have arrived, and no further one
 // arrives meanwhile. Every session's reading comes back in the order the ids name. A probe whose
 // turn comes once the list's context has ended is not sent, and one that context cut short heard
-// nothing either: each reads as no probe, never silent and never failed, while a probe that failed
-// on its own reads failed, and so does one that waited out a reconnect until that context ended,
-// since a reconnect says the listener cannot probe, whatever ended its wait.
+// nothing either: each reads as no probe, never silent and never failed. A published probe of the
+// first listProbeConcurrency had the whole of that context, so no reply to it is silence, and to a
+// later one it is not. A probe that failed on its own reads failed, and so does one that waited out
+// a reconnect until that context ended, since a reconnect says the listener cannot probe, whatever
+// ended its wait.
 func TestTheListProbesAtMostItsBoundAtOnce(t *testing.T) {
 	t.Parallel()
 	ids := make([]string, 2*listProbeConcurrency+1)
@@ -165,5 +168,25 @@ func TestTheListProbesAtMostItsBoundAtOnce(t *testing.T) {
 	}
 	if heard[2] != relayFailed || !errors.Is(errs[2], bus.ErrReconnecting) {
 		t.Fatalf("a probe whose reconnect wait its context ended heard %d with %v, want the failed probe naming %v", heard[2], errs[2], bus.ErrReconnecting)
+	}
+
+	window, end := context.WithCancel(t.Context())
+	var waitingFromTheStart sync.WaitGroup
+	waitingFromTheStart.Add(listProbeConcurrency - 1)
+	heard, _ = probeEach(window, ids[:listProbeConcurrency+1], func(ctx context.Context, id string) (relayProbe, error) {
+		switch id {
+		case ids[0]:
+			return relayAnswered, nil
+		case ids[listProbeConcurrency]:
+			waitingFromTheStart.Wait()
+			end()
+		default:
+			waitingFromTheStart.Done()
+		}
+		<-ctx.Done()
+		return relayFailed, fmt.Errorf("bus: %w: %w", bus.ErrNoReply, ctx.Err())
+	})
+	if heard[1] != relaySilent || heard[listProbeConcurrency] != relayUnprobed {
+		t.Fatalf("the window ended with no reply to a probe sent at its start, which heard %d, and to one sent once a slot was free, which heard %d; want silence and no probe", heard[1], heard[listProbeConcurrency])
 	}
 }

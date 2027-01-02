@@ -1,6 +1,7 @@
 /** @stack real The saved navigation state and issue claim require the signed-in harness. */
 import * as api from "./api";
 import { withIssuePage } from "./issue-page-option";
+import { pressChord } from "./keyboard";
 import { seedNavColumn } from "./nav-seed";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -103,7 +104,7 @@ async function expectMappedActions(page: Page) {
     [keys.agents, "/agents"],
     [keys.settings, "/settings"],
   ] as const) {
-    for (const key of chord.split(" ")) await page.keyboard.press(key);
+    await pressChord(page, ...chord.split(" "));
     await expect(page, `${chord} navigates to ${path}`).toHaveURL((url) => url.pathname === path);
     await page.goBack();
     await expect(page).toHaveURL((url) => url.pathname === projectIssues);

@@ -90,6 +90,7 @@ type workflowRuntime struct {
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
+	taskEndsRead                                            sync.Map
 	formerWaits                                             sync.Map
 	podRounds                                               sync.Map
 	stateDir                                                string

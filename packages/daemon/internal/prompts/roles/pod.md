@@ -82,6 +82,7 @@
   A settled check or your wait's deadline wakes you. <!-- task_by_command: no -->
   A shell script waiting for pull request checks can run `legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha FULL_SHA --timeout DURATION`.
   Use the repository spelling from GitHub and read the settlement JSON for check conclusions.
+  An answer without `check_run_details`, such as one with `merged: true`, does not show that every run passed.
   Use the command's exit status to distinguish a settlement, cancelled checks, a deadline or unavailable delivery.
   The timeout defaults to 10 minutes and accepts up to 24 hours, subject to the Envoy credential's expiry.
   To wait for a particular retry of the same SHA, match the run ID and attempt on the workflow completion event.
