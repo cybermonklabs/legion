@@ -58,9 +58,6 @@ func checkedCommit(a *TaskAttempt) string {
 
 func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
 	saved := w.byAttempt[a.ID].decision
-	if saved == report.TaskFail {
-		return true
-	}
 	return saved == report.TaskPass && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
 		return defect.Receipt == a.Report.ID
 	}))
