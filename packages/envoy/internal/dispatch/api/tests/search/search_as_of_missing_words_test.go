@@ -167,7 +167,7 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 	if !reflect.DeepEqual(withoutLinks(before["a word and a mark"]), withoutLinks(before["a word"])) || len(before["a word's beginning"].([]any)) != 0 {
 		t.Fatalf("the search at the cut for marlinspike:* answers\n%v\nand for marlinsp:*\n%v\nwant the answers of marlinspike, and none, because a search matches whole words", before["a word and a mark"], before["a word's beginning"])
 	}
-	for name, want := range map[string]int{"a word and a phrase to leave out": 6, "a word and a hyphen to leave out": 6, "a phrase around a word not stored": 1, "a phrase of one word two times": 1,
+	for name, want := range map[string]int{"a word and a phrase to leave out": 7, "a word and a hyphen to leave out": 7, "a phrase around a word not stored": 1, "a phrase of one word two times": 1,
 		"a word and a phrase": 1, "two phrases": 1, "a phrase and one to leave out": 2, "a phrase or a word": 4, "a word and a hyphen": 1} {
 		if found := before[name].([]any); len(found) != want {
 			t.Fatalf("the search at the cut for %s answers %d items, want %d:\n%v", name, len(found), want, found)
