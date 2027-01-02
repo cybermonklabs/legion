@@ -84,6 +84,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchsettings",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -103,7 +104,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/rerank",
-        "//packages/envoy/internal/dispatch/searchbound",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",

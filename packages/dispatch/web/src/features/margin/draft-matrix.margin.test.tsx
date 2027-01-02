@@ -1,10 +1,10 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -31,7 +31,6 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { SentRequest } from "../conversation/send-request";

@@ -1,6 +1,6 @@
+import type { CommentDelivery } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-import type { CommentDelivery } from "../../api/types";
 import type { ThreadAnswer } from "../conversation/conversation-model";
 import { failedMentions, withAnswer } from "../conversation/delivery";
 import { MentionFailures } from "../conversation/MentionFailures";

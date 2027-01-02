@@ -47,7 +47,7 @@ func (s *Server) ResolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
-		missing, err := requestkit.ResolveShortIDs(r.Context(), s.Database(), entry, r, r.SetPathValue, id, blockID, viewer.Projects,
+		missing, err := requestkit.ResolveShortIDs(r.Context(), s.Database(), entry, route.Hooks.ID, r, r.SetPathValue, id, blockID, viewer.Projects,
 			func(kind string, scope refs.Scope, prefix string) (string, error) {
 				whole, err := s.RequestWholeID(r, kind, scope, prefix, actor, viewer)
 				return whole, s.ambiguousDirectPostRefusal(r.Context(), actor, viewer, err)

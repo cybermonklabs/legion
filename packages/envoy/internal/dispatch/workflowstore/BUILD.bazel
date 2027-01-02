@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "continued_runs.go",
         "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
@@ -75,6 +76,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
@@ -134,6 +136,7 @@ go_test(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

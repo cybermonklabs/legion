@@ -4,7 +4,6 @@ import type {
   AcceptSuggestionResponse,
   Actor,
   Advised,
-  ApprovalRequestResponse,
   Artifact,
   ArtifactBlock,
   ArtifactReview,
@@ -126,6 +125,7 @@ import {
   retriesUnderKey,
   retryNoRoute,
   type Sleep,
+  sessionMoveReservationMethod,
   sleep,
   TEXT_REFUSAL_HEADER,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -133,10 +133,12 @@ import {
   WRITE_CONFLICT,
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
 import {
   type AcceptedCommentDelivery,
   type AgentStateRow,
   type AnswerAskStateInput,
+  type ApprovalRequestV2,
   type ArchitectureSource,
   type ArtifactUploadV2,
   type ArtifactV2,
@@ -154,9 +156,9 @@ import {
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
+  type IssueRuns,
   type IssueTreeRead,
   type MeInbox,
-  type MergeBotShadowV2,
   type MergeBotStagingsV2,
   type MilestoneInput,
   type MilestoneRead,
@@ -179,7 +181,6 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
-  type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
   type WorkflowRunReportInput,
@@ -581,12 +582,30 @@ function jsonHoldsCredential(payload: unknown, credentials: Iterable<string>): b
   return false;
 }
 
+function saysNoRoute(status: number, code: string | undefined, error: string | undefined): boolean {
+  return (
+    status === 404 &&
+    (code === "NOT_FOUND" || code === "NO_ROUTE") &&
+    error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
+  );
+}
+
+async function answersNoRoute(response: Response): Promise<boolean> {
+  if (response.status !== 404) {
+    void response.body?.cancel().catch(() => undefined);
+    return false;
+  }
+  try {
+    const { code, error } = asErrorShape(await response.json());
+    return saysNoRoute(response.status, code, error);
+  } catch {
+    return false;
+  }
+}
+
 export function isNoRoute(error: unknown): boolean {
   return (
-    error instanceof DispatchServiceError &&
-    error.status === 404 &&
-    (error.code === "NOT_FOUND" || error.code === "NO_ROUTE") &&
-    error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
+    error instanceof DispatchServiceError && saysNoRoute(error.status, error.code, error.message)
   );
 }
 
@@ -1455,13 +1474,7 @@ function answerEvent(
   if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE) {
     return canTellDeadToken ? "dead-token" : "unjudged";
   }
-  if (
-    status === 404 &&
-    (answer.code === "NOT_FOUND" || answer.code === "NO_ROUTE") &&
-    answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
-  ) {
-    return "no-route";
-  }
+  if (saysNoRoute(status, answer.code, answer.error)) return "no-route";
   if (status === 401 && answer.echoed) return "uncommitted-401";
   if (tokenNotCheckedAnswer(status, answer.code)) return "try-later";
   const textRefusal =
@@ -2508,10 +2521,10 @@ export class DispatchClient {
   async requestApproval(
     artifactID: string,
     input: { actor: Actor; summary: string; include_verification?: boolean }
-  ): Promise<WithWriteRecipients<ApprovalRequestResponse> & { recorded: boolean }> {
-    const answer = await this.#writeAnswer<ApprovalRequestResponse>(
+  ): Promise<WithWriteRecipients<ApprovalRequestV2> & { recorded: boolean }> {
+    const answer = await this.#writeAnswer<ApprovalRequestV2>(
       "POST",
-      ["api", "v1", "artifacts", artifactID, "approval-requests"],
+      ["api", "v2", "artifacts", artifactID, "approval-requests"],
       WRITE_ROWS.requestApproval,
       input
     );
@@ -2655,7 +2668,7 @@ export class DispatchClient {
   }
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
-    return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+    return this.#json("GET", ["api", "internal", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
   async issueTreeViewPage(
@@ -3692,15 +3705,8 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(
-    issue: string
-  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
-    const key = await this.#resolveIssue(issue);
-    const tasks = await this.#everyRow<StepTask>(
-      ["api", "v2", "issues", key, "step-tasks"],
-      ({ task }) => task
-    );
-    return { issue: key, tasks };
+  async listSteps(issue: string): Promise<IssueRuns> {
+    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(issue), "runs"]);
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
@@ -4229,7 +4235,7 @@ export class DispatchClient {
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
-    if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {
+    if (method === sessionMoveReservationMethod(path)) {
       let response: Response;
       try {
         ({ answer: response } = await this.#sendOnce(
@@ -4247,8 +4253,8 @@ export class DispatchClient {
           "Dispatch session move reservation got no HTTP response; it may have taken effect"
         );
       }
-      void response.body?.cancel().catch(() => undefined);
       const message = "Dispatch session move reservation response body omitted";
+      if (await answersNoRoute(response)) throw new Error(`${message} (HTTP 404 NO_ROUTE)`);
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
       return { status: response.status, payload: { message, status: response.status } };
     }
