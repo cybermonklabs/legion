@@ -19,6 +19,7 @@ import {
   type WaitingPlan,
   waitingPlansQuery,
 } from "../../api/waiting-plans";
+import { answerIssueSummaries } from "../going/plan-card/plan-bar-fixture";
 import { changePlan, changeRun, issueCall, planRow } from "../going/plan-card/plan-fixture";
 import { planTitle } from "../going/plan-card/plan-rows";
 import { resultWords } from "../going/plan-card/result-words";
@@ -159,6 +160,7 @@ function openSection(
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
   const spies = [
+    answerIssueSummaries(),
     spyOn(api, "getGoingCapability").mockResolvedValue({
       answer: { configured: false, model: "" },
       can_answer: false,
