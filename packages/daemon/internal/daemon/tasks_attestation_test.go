@@ -1592,11 +1592,9 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 				r.pullAnswers(w, req)
 				return
 			}
-		}
-		if rest, found := strings.CutPrefix(req.URL.Path, repository+"/commits/"); req.Method == http.MethodGet && found &&
-			strings.HasSuffix(rest, "/pulls") && r.answersCommitPulls() {
-			r.commitPullsAnswer(w, req, strings.TrimSuffix(rest, "/pulls"))
-			return
+			if r.commitPullsListed(w, req, repository) {
+				return
+			}
 		}
 		if r.repo.Handler(w, req) {
 			return

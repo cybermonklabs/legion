@@ -1,16 +1,10 @@
 package daemon
 
 import (
-	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -218,6 +212,11 @@ Review the work on the reviewed base.
 	work0 := s.take("work", claim.RoleImplementer, "", 0)
 	workBranch := s.branchOf(work0)
 	h0 := r.repo.Commit(t, workBranch, map[string]string{"work.txt": "first work\n"}, "Implement the work")
+	var hb1 string
+	if oneHead {
+		hb1 = r.repo.Commit(t, baseBranch, map[string]string{"base.txt": "reviewed base\n"}, "Correct the base")
+		h0 = mergeAttestationInput(r, workBranch, baseBranch)
+	}
 	s.openPull(workBranch, h0)
 	a0 := s.produce(work0, h0)
 	s.ci(h0, workBranch, "success")
@@ -232,7 +231,9 @@ Review the work on the reviewed base.
 	if base1.start.Run != baseReturned.ID {
 		t.Fatalf("the daemon launched the base's attempt %s, want the returned attempt %s", base1.start.Run, baseReturned.ID)
 	}
-	hb1 := r.repo.Commit(t, baseBranch, map[string]string{"base.txt": "reviewed base\n"}, "Correct the base")
+	if !oneHead {
+		hb1 = r.repo.Commit(t, baseBranch, map[string]string{"base.txt": "reviewed base\n"}, "Correct the base")
+	}
 	base1.submit(t, client, report.Facts{Summary: "Corrected the base.", Commit: hb1, Body: "{}"})
 	base1.worker.endTurn()
 
@@ -396,15 +397,7 @@ Review the work on the reviewed base.
 	recheck := s.take("old", claim.RoleReviewer, h2, 0, s.pull)
 	s.requirePinned(readTypedPlan(t, client, r.key), recheck.start.Run, h2, a2.Run)
 	s.requireStanding(s.pass(recheck, h2), h2, a2.Run)
-	delivered := h2
-	if oneHead {
-		delivered = mergeAttestationInput(r, workBranch, baseBranch)
-		moveAttestationPull(r, s.provider, s.pull, h2, delivered)
-		s.ci(delivered, workBranch, "success")
-		s.manual(delivered, "pass")
-		s.requireBuildPasses(delivered, "yes")
-	}
-	s.deliver("work", workBranch, delivered)
+	s.deliver("work", workBranch, h2)
 }
 
 func returnsTogetherOverlap(t *testing.T) {
@@ -691,7 +684,7 @@ func newReturnsScenario(t *testing.T) *returnsScenario {
 		r.githubApp.exactMints = true
 		r.githubApp.mu.Unlock()
 		r.githubMu.Lock()
-		r.answerCommitPulls = true
+		r.commitPulls = true
 		r.githubMu.Unlock()
 	})
 	s := &returnsScenario{r: r, client: client, provider: attestationProvider(r), listener: listener, base: r.repo.Head(t, "main")}
@@ -1018,16 +1011,18 @@ func (s *returnsScenario) deliver(task, branch, head string) {
 		return i >= 0 && (merging.Attempt != "" || merging.LaunchReady)
 	})
 	merger := s.take(merging.ID, claim.RoleMerger, head, s.pull)
-	merged := s.land(branch, head)
+	merged, _ := landFindingMerge(s.r, s.listener, branch, head, s.pull)
 	if before, err := s.client.ReadCloseState(t.Context(), s.r.key); err == nil {
 		t.Logf("after the protected merge %s and before any result at it, Dispatch holds %s %s: blockers %+v", merged, s.r.key, before.State, before.Blockers)
 	}
 	s.runs++
 	recordRetroCI(t, s.provider, s.r.key, merged, "main", s.runs, "success")
 	recordAttestationCheck(s.r, merged, "pass")
-	receipt := merger.submit(t, s.client, report.Facts{Summary: "Merged the change.", Commit: head,
-		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: s.pull, MergeCommit: merged}})
-	merger.worker.endTurn()
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to prove the protected delivery of "+task, func() bool {
+		ready := typedPlanSlot(t, readTypedPlan(t, s.client, s.r.key), task).DeliveryReady
+		return ready != nil && *ready
+	})
+	reportFindingMerge(s.r, s.client, merger, head, s.pull, merged)
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to confirm the delivery of "+task+" by pull #"+fmt.Sprint(s.pull), func() bool {
 		view := readTypedPlan(t, s.client, s.r.key)
 		a, found := taskAttemptOf(view, typedPlanSlot(t, view, task).Attempt)
@@ -1035,80 +1030,12 @@ func (s *returnsScenario) deliver(task, branch, head string) {
 			return p.Number == s.pull && p.State == "merged" && p.Protected && p.Merge == merged
 		})
 	})
-	t.Logf("Dispatch confirmed the delivery of %s by pull #%d at %s as merge %s, reported by merger %s in %s", task, s.pull, head, merged, merger.start.Run, receipt.ID)
+	t.Logf("Dispatch confirmed the delivery of %s by pull #%d at %s as merge %s, reported by merger %s", task, s.pull, head, merged, merger.start.Run)
 	var closing, checks any
 	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/close", nil, http.StatusOK, &closing)
 	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/checks", nil, http.StatusOK, &checks)
 	t.Logf("after the delivery, the close %s and the checks %s", returnsJSON(closing), returnsJSON(checks))
 	s.closeVerified(merged)
-}
-
-func (s *returnsScenario) land(branch, head string) string {
-	r := s.r
-	t := r.t
-	t.Helper()
-	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, s.pull)
-	var pull map[string]any
-	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &pull)
-	merged := mergeAttestationInput(r, "main", branch)
-	r.hub("merge", http.MethodPatch, pullPath, map[string]string{"state": "closed"}, http.StatusOK, nil)
-	r.githubMu.Lock()
-	r.merged[s.pull] = merged
-	r.githubMu.Unlock()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	pull["state"], pull["merged"], pull["merge_commit_sha"] = "closed", true, merged
-	pull["merged_at"], pull["closed_at"], pull["updated_at"] = now, now, now
-	pull["user"] = map[string]any{"login": "fixture-worker", "type": "User"}
-	payload, err := json.Marshal(map[string]any{
-		"action": "closed", "number": s.pull, "pull_request": pull,
-		"repository": map[string]any{"id": attestationRepositoryID, "full_name": liveRepo,
-			"name": "widgets", "default_branch": "main", "owner": map[string]string{"login": "acme"}},
-		"installation": map[string]int{"id": 77}, "sender": map[string]string{"login": "fixture-worker", "type": "User"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mac := hmac.New(sha256.New, []byte(findingWebhookSecret))
-	mac.Write(payload)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.listener.url+"/webhook/github", bytes.NewReader(payload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-GitHub-Event", "pull_request")
-	request.Header.Set("X-GitHub-Delivery", "land-"+uuid.NewString())
-	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("the signed webhook of merged %s#%d = %d %s", liveRepo, s.pull, response.StatusCode, body)
-	}
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the protected merge of pull #"+fmt.Sprint(s.pull)+" from the webhook", func() bool {
-		for _, event := range scratchEventsOf(t, r.dispatch.base, r.key) {
-			if event.Type != "pull_request.finalized" {
-				continue
-			}
-			var final struct {
-				Number    int    `json:"number"`
-				Head      string `json:"head"`
-				Merge     string `json:"merge"`
-				Protected bool   `json:"protected"`
-			}
-			if err := json.Unmarshal(event.Payload, &final); err != nil {
-				t.Fatal(err)
-			}
-			if final.Number == s.pull && final.Head == head && final.Merge == merged && final.Protected {
-				t.Logf("Dispatch recorded the protected merge of pull #%d at %s as merge %s in event %d", s.pull, head, merged, event.ID)
-				return true
-			}
-		}
-		return false
-	})
-	return merged
 }
 
 func (s *returnsScenario) closeVerified(merged string) {
@@ -1193,13 +1120,30 @@ func (s *returnsScenario) describe() string {
 		from workflow_task_carried_heads where issue_key = $1`, s.r.key).Scan(&carried); err != nil {
 		fmt.Fprintf(&b, "; carried heads unread: %v", err)
 	}
-	fmt.Fprintf(&b, "; carried %q; Dispatch log:", carried)
+	fmt.Fprintf(&b, "; carried %q", carried)
+	for _, query := range []string{
+		`select repo, number, head_sha, state, attribution_complete, base_ref from pull_request_heads where issue_key = $1`,
+		`select repo, default_branch, base_sha from merge_window_repositories where $1 <> ''`,
+		`select a.task_key, r.id, r.run_id, r.state, r.task_decision from workflow_run_reports r
+			join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id where r.issue_key = $1`,
+		`select task_key, attempt, result_attempt, cancelled, closed_at from workflow_task_slots where issue_key = $1`,
+		`select run_id, launch, review_base, placement from workflow_run_launches where issue_key = $1`,
+		`select * from workflow_task_failure_rounds where issue_key = $1`,
+	} {
+		var rows string
+		if err := s.provider.QueryRow(t.Context(), `select coalesce(json_agg(row_to_json(q)), '[]')::text from (`+query+`) q`, s.r.key).Scan(&rows); err != nil {
+			rows = err.Error()
+		}
+		_, from, _ := strings.Cut(query, " from ")
+		fmt.Fprintf(&b, "\n%s: %s", strings.Fields(from)[0], rows)
+	}
+	b.WriteString("\nDispatch log:")
 	var lines []string
 	for _, line := range strings.Split(s.r.dispatch.output.String(), "\n") {
 		if strings.Contains(line, "bind the durable") || strings.Contains(line, "outbox: publish event") {
 			continue
 		}
-		for _, word := range []string{"joined", "gate", "carr", "permission", "WARN", "ERROR"} {
+		for _, word := range []string{"joined", "gate", "carr", "permission", "stale", "WARN", "ERROR"} {
 			if strings.Contains(line, word) {
 				lines = append(lines, line[:min(len(line), 600)])
 				break
@@ -1218,41 +1162,4 @@ func returnsJSON(v any) string {
 		return err.Error()
 	}
 	return string(out[:min(len(out), 6000)])
-}
-
-func (r *tasksRig) answersCommitPulls() bool {
-	r.githubMu.Lock()
-	defer r.githubMu.Unlock()
-	return r.answerCommitPulls
-}
-
-func (r *tasksRig) commitPullsAnswer(w http.ResponseWriter, req *http.Request, sha string) {
-	listing, err := http.NewRequestWithContext(req.Context(), http.MethodGet, "/repos/"+liveRepo+"/pulls?state=all", nil)
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	listed := httptest.NewRecorder()
-	r.pullAnswers(listed, listing)
-	var pulls []map[string]any
-	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &pulls) != nil {
-		w.WriteHeader(http.StatusBadGateway)
-		return
-	}
-	contains := func(ancestor, commit string) bool {
-		_, err := r.git.Try(r.repo.Dir(), "git", "merge-base", "--is-ancestor", "--end-of-options", ancestor, commit)
-		return commit != "" && err == nil
-	}
-	held := []map[string]any{}
-	for _, pull := range pulls {
-		head, _ := pull["head"].(map[string]any)
-		base, _ := pull["base"].(map[string]any)
-		tip, _ := head["sha"].(string)
-		from, _ := base["sha"].(string)
-		if merge, _ := pull["merge_commit_sha"].(string); merge == sha || contains(sha, tip) && !contains(sha, from) {
-			held = append(held, pull)
-		}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(held)
 }
