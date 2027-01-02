@@ -28,12 +28,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case MessagePost:
 		if delivery := value.AssigneeDelivery; delivery != nil {
-			if delivery.DefectID < 0 || value.Artifact != nil || value.HookPrompts != nil ||
-				value.NoticeFallback || strings.TrimSpace(value.Body) == "" {
+			if value.Artifact != nil || value.HookPrompts != nil || value.NoticeFallback || strings.TrimSpace(value.Body) == "" {
 				return fmt.Errorf("an assignee message requires a body and carries no comment fallback, artifact or hook prompt")
 			}
-			if delivery.ProjectQuestion && (delivery.DefectID != 0 || strings.Contains(issue, "-")) {
-				return fmt.Errorf("a project upgrade question requires a project key and carries no issue defect")
+			if delivery.ProjectQuestion && strings.Contains(issue, "-") {
+				return fmt.Errorf("a project upgrade question requires a project key")
 			}
 		}
 		if artifact := value.Artifact; artifact != nil {

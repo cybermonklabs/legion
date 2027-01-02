@@ -800,16 +800,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow, told, dropsFence = rule.refused(r, row, value, cause)
 	case record.MessagePost:
-		if value.AssigneeDelivery != nil && value.AssigneeDelivery.DefectID > 0 {
-			follow = func(ctx context.Context, tx pgx.Tx) error {
-				return r.records.RecordCheckRepairUndelivered(ctx, tx, row.Issue, value.AssigneeDelivery.DefectID, "Dispatch repair question: "+kept)
-			}
-			told = func() {
-				r.logger().Error("outbox closed-root check repair message finished undelivered", "row", row.ID, "issue", row.Issue,
-					"check_failure", refusedPreview(value.Body), "error", kept)
-			}
-			break
-		}
 		if value.AssigneeDelivery != nil {
 			follow = func(ctx context.Context, tx pgx.Tx) error {
 				_, err := r.records.MarkProcessed(ctx, tx, "merge-read-upgrade-undelivered", row.Issue)

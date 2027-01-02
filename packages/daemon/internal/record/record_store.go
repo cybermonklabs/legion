@@ -358,7 +358,6 @@ type Store interface {
 
 	TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error)
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
-	RecordCheckRepairUndelivered(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string) error
 
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	LiveDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)

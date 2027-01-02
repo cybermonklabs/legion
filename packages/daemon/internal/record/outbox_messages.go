@@ -21,11 +21,9 @@ type MessagePost struct {
 	AssigneeDelivery *AssigneeMessageDelivery `json:"assignee_delivery,omitempty"`
 }
 
-// AssigneeMessageDelivery sends a message's body to the issue's assignee, or the project's default assignee, as an
-// issue message with notify_assignee. DefectID names a closed root's check defect the message asks about, and
-// ProjectQuestion a project's upgrade question.
+// AssigneeMessageDelivery marks a project's upgrade question (ProjectQuestion), which opens an ask block in the
+// project's document.
 type AssigneeMessageDelivery struct {
-	DefectID        int64      `json:"defect_id,omitempty"`
 	ProjectQuestion bool       `json:"project_question,omitempty"`
 	FirstAttemptAt  *time.Time `json:"first_attempt_at,omitempty"`
 }
