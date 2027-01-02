@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -216,6 +217,11 @@ func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 	}
 	if why := c.undeclared([]map[string]any{schema}, body, at, 0); why != "" {
 		return Operation{}, nil, fmt.Errorf("%s: %s", operation.Name, why)
+	}
+	for _, member := range slices.Sorted(maps.Keys(operation.Since.Sends)) {
+		if _, given := call.Body[member]; given {
+			return Operation{}, nil, fmt.Errorf("%s: body.%s is no member a plan gives: the write sends the one its row shows", operation.Name, member)
+		}
 	}
 	for _, member := range operation.Needs {
 		if _, named := members[member]; !named {

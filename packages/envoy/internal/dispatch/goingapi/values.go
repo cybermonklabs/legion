@@ -120,6 +120,70 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	return values
 }
 
+// Sent are the values of Sending that the row shows: each but an empty list.
+func (c Catalogue) Sent(operation Operation, shown json.RawMessage) []Value {
+	return slices.DeleteFunc(c.Sending(operation, shown), func(value Value) bool { return string(value.Value) == "[]" })
+}
+
+// Sending are the values a write sends beside its call's body, one for each body member of
+// Since.Sends by name: the value that shown, the members its Since read answered, holds for the
+// member it names, and an empty list for a list member that the read left out, as a read leaves an
+// empty list out. A list of records that each hold a name and a version says each name at its
+// version. The person never changes one at review. Where the read holds no value of another
+// kind, the value is null and says that the newest text of the record the write's path names is
+// not saved as one yet.
+func (c Catalogue) Sending(operation Operation, shown json.RawMessage) []Value {
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(shown, &members)
+	var properties map[string]any
+	var schema map[string]any
+	if json.Unmarshal(operation.Body, &schema) == nil {
+		properties, _ = c.Schema(schema)["properties"].(map[string]any)
+	}
+	var values []Value
+	for _, name := range slices.Sorted(maps.Keys(operation.Since.Sends)) {
+		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: members[operation.Since.Sends[name]]}
+		list := false
+		if member, declared := properties[name].(map[string]any); declared {
+			value.Type, _ = c.valueType(member)
+			list = slices.Contains(schemaTypes(c.Schema(member)["type"]), "array")
+		}
+		switch {
+		case (len(value.Value) == 0 || string(value.Value) == "null") && list:
+			value.Value = json.RawMessage("[]")
+		case len(value.Value) == 0 || string(value.Value) == "null":
+			noun := "record"
+			if named := placeholders(operation.Pattern); len(named) != 0 {
+				noun = cmp.Or(operation.Word(named[len(named)-1]), c.Noun(operation.Pattern, named[len(named)-1]), noun)
+			}
+			value.Value = json.RawMessage("null")
+			value.Shown = fmt.Sprintf("none: the %s's newest text is not saved as a %s yet", noun, cmp.Or(value.Label, name))
+		case list:
+			value.Shown = versionedWords(value.Value)
+		}
+		values = append(values, value)
+	}
+	return values
+}
+
+func versionedWords(raw json.RawMessage) string {
+	var records []struct {
+		Name    string `json:"name"`
+		Version int    `json:"version"`
+	}
+	if json.Unmarshal(raw, &records) != nil {
+		return ""
+	}
+	words := make([]string, len(records))
+	for at, record := range records {
+		if record.Name == "" || record.Version == 0 {
+			return ""
+		}
+		words[at] = fmt.Sprintf("%s version %d", record.Name, record.Version)
+	}
+	return strings.Join(words, ", ")
+}
+
 // TakesList is whether the query key's schema takes a list, so a call may send the key more than
 // once.
 func (c Catalogue) TakesList(parameter Parameter) bool {

@@ -136,6 +136,40 @@ func TestAutoReviewWritesOnlyTheChangesTheWordsAskFor(t *testing.T) {
 	}
 }
 
+// TestAMixedAutoReviewPlanWaitsForThePersonAfterItsAgentDied: where the agent died before it wrote
+// the rows Auto-review passed, the agent that claims the run again writes them, and the run waits
+// for the person with the rest of its plan, which the person then approves.
+func TestAMixedAutoReviewPlanWaitsForThePersonAfterItsAgentDied(t *testing.T) {
+	t.Parallel()
+	w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes", "row_1": "no"})
+	w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+	stern := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Paint the stern")
+	thruster := w.FileIssue(t, "Service the bow thruster")
+	r := w.ProposeReviewed(t, "rename the stern and the thruster",
+		apitest.AutoReviewRename(t, stern, "Painted stern"), apitest.AutoReviewRename(t, thruster, "Serviced thruster"))
+	if got := r.Released(); !slices.Equal(got, []int{0}) || !r.Answer.RowsWait {
+		t.Fatalf("the plan answer releases rows %v with rows_wait %t, want [0] and true", got, r.Answer.RowsWait)
+	}
+	w.ExpireLease(t, r.Request.Run)
+	w.PlannerCarriesOut(t, lastTryAtOnce)
+	if got := w.IssueTitle(t, stern); got != "Painted stern" {
+		t.Fatalf("the agent that claimed the run again left the passed rename as %q", got)
+	}
+	plan := w.ReadPlan(t, r.Path)
+	var state string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, r.Request.Run).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != agentwire.StateWaiting || plan.State != "waiting" || plan.Rows[0].State != "done" || plan.Rows[1].State != "waiting" {
+		t.Fatalf("after the agent died the run is %s, its plan %s and its rows %s and %s; want waiting, waiting, done and waiting",
+			state, plan.State, plan.Rows[0].State, plan.Rows[1].State)
+	}
+	apitest.RequireCommandStatus(t, "approve the rest", w.Review(t, r.Path, plan, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	if got := w.ReadPlan(t, r.Path).Rows[1].State; got != "approved" {
+		t.Fatalf("after the person's approval the rest is %s, want approved", got)
+	}
+}
+
 // TestAutoReviewPutsARowBackWhenAnAgentSessionWouldBeToldBeforeItsWrite: a row Auto-review passed
 // is checked again inside its write. Where its issue was routed to a role between the judgment and
 // the write, nothing is written, the row waits for the person with the reason agent_session, and

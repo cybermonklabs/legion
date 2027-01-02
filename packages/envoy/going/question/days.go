@@ -8,25 +8,7 @@ import (
 )
 
 func namedDays(words string, now time.Time) []time.Time {
-	named := text.NamedDays(words)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	days := make([]time.Time, 0, len(named))
-	for at := range named {
-		year := named[at].Year
-		for next := at + 1; year == 0 && next < len(named); next++ {
-			year = named[next].Year
-		}
-		if year == 0 {
-			year = today.Year()
-			if day, _ := named[at].In(year); day.After(today) {
-				year--
-			}
-		}
-		if day, real := named[at].In(year); real {
-			days = append(days, day)
-		}
-	}
-	return slices.Compact(days)
+	return slices.Compact(text.Days(words, now, true))
 }
 
 func (a *answer) namedSpans(spans map[string]span) {

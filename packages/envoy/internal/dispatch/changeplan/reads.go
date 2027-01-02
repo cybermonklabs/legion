@@ -69,7 +69,7 @@ func (s answerSource) Projects(context.Context) ([]string, bool, error) {
 // ReadPeople reads every page of the people of Dispatch through read (question.ReadList), up to
 // peoplePages of usersRead, and whether it read them all.
 func ReadPeople(ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error)) ([]Person, bool, error) {
-	users, whole, err := question.ReadList(ctx, read, question.PagedList[listedUser]{Path: usersPath, Limit: usersRead, Pages: peoplePages,
+	users, whole, err := question.ReadList(ctx, read, goingapi.PagedList[listedUser]{Path: usersPath, Limit: usersRead, Pages: peoplePages,
 		Key: func(user listedUser) string { return strings.ToLower(user.Login) }})
 	people := make([]Person, 0, len(users))
 	for _, user := range users {
@@ -325,17 +325,8 @@ func (f *filler) days() []day {
 			found = append(found, day{text: text, said: said})
 		}
 	}
-	for _, named := range text.NamedDays(f.said) {
-		year := named.Year
-		if year == 0 {
-			year = today.Year()
-			if at, _ := named.In(year); at.After(today) {
-				year--
-			}
-		}
-		if at, real := named.In(year); real {
-			add(at, "which `request` names")
-		}
+	for _, at := range text.Days(f.said, today, true) {
+		add(at, "which `request` names")
 	}
 	add(today, "today")
 	add(today.AddDate(0, 0, -1), "yesterday")

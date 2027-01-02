@@ -2,13 +2,25 @@ package question
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
 	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const listReads = 3
+
+// ListedRows is the most rows that one read of a list takes, in pages of at most ListedPage rows: a
+// plan's read of a list it chooses a record from, a row's read of the list that names a record, and
+// an answer's read of the agent roster. A read that stops there says that the list holds more.
+const (
+	ListedRows = 3000
+	ListedPage = 200
+)
 
 type pageList[T any] struct {
 	label  string
@@ -49,16 +61,28 @@ func ofAll(counted bool, total int) string {
 
 type pageReader func(ctx context.Context, label, path string, into any) (Read, bool, error)
 
-// PagedList is a list that a plan reads page by page, as an answer reads one: at Path with Values,
-// Limit rows a page and Pages pages at most, each row known by Key. After, where the list takes it, is
-// the query key that starts a page above a Key in byte order, in the order that Values give.
-type PagedList[T any] struct {
-	Path   string
-	Values url.Values
-	Limit  int
-	Pages  int
-	Key    func(T) string
-	After  string
+// ListOf is how a plan and a row read list at path with values: pages of the largest page the list
+// gives, at most ListedPage rows, up to ListedRows rows, each row known by its whole text. A list
+// that pages by After is read in the order of the member that its Of names, above the last row of
+// each page, each row known by that member.
+func ListOf(list goingapi.Operation, path string, values url.Values) goingapi.PagedList[map[string]any] {
+	paged := goingapi.PagedList[map[string]any]{Path: path, Values: values, Limit: goingapi.PageOf(list, ListedPage), Key: func(row map[string]any) string {
+		raw, _ := json.Marshal(row)
+		return string(raw)
+	}}
+	paged.Pages = ListedRows / paged.Limit
+	if list.After == "" {
+		return paged
+	}
+	member := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+	paged.Values = url.Values{}
+	maps.Copy(paged.Values, values)
+	paged.Values.Set("sort", member)
+	paged.After, paged.Key = list.After, func(row map[string]any) string {
+		key, _ := row[member].(string)
+		return key
+	}
+	return paged
 }
 
 // ReadList reads each page of l through read, and whether it read every row of the list. Each page
@@ -66,7 +90,7 @@ type PagedList[T any] struct {
 // read is read again, three times at most. It read not every row where a page could not be read, the
 // list moved in each reading, the list says neither its total nor whether more rows follow, or l.Pages
 // pages do not reach its end.
-func ReadList[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T]) ([]T, bool, error) {
+func ReadList[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l goingapi.PagedList[T]) ([]T, bool, error) {
 	got, err := readPages(ctx, func(ctx context.Context, _, path string, into any) (Read, bool, error) {
 		found, err := read(ctx, path, into)
 		return Read{}, found, err
@@ -82,7 +106,7 @@ func ReadList[T any](ctx context.Context, read func(ctx context.Context, path st
 // reaches id or a page ends the list, l.Pages pages at most, so rows that share all but their last
 // byte with id cannot hide it. It answers the row, whether the list holds it, and whether it read far
 // enough to know; a page that could not be read is not far enough.
-func FindListed[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T], id string) (T, bool, bool, error) {
+func FindListed[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l goingapi.PagedList[T], id string) (T, bool, bool, error) {
 	var none T
 	if id == "" || l.After == "" {
 		return none, false, false, nil
