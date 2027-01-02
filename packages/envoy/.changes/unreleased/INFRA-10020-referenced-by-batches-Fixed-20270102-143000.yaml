@@ -1,0 +1,5 @@
+kind: Fixed
+body: '"Referenced by" on an issue answers faster for a person who may read few of the links into it: the server finds the links it checks by their sources, and reads no more every link that any document holds.'
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-10020

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -18,8 +19,8 @@ import (
 // changed_by_run into the issue, which the view names by the document's ref_key and the batch by
 // its uuid (edgeFrom), the check of every candidate answers the rows of the whole read, which
 // sends no batch. The check names its sources twice, on other_id and on the view's own from_id
-// (edgeRowsStatement): a document keeps the first alone, and a test of from_id for a document
-// too drops its changed_by_run row.
+// (fromOneOf): a test of from_id that leaves out the document's ref_key drops its changed_by_run
+// row.
 func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
@@ -135,6 +136,48 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 		if scanned == 0 || scanned > float64(len(keys)) {
 			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want some, and at most one each:\n%s",
 				mode, scanned, len(keys), explaintest.Outline(t, plan))
+		}
+	}
+}
+
+// The check of a batch searches the links that refs stores by the sources it names. The test takes away the index of refs by
+// its target, which leaves the one that starts with the source: a check that excepts documents from the test of its sources
+// then reads every link that a document holds.
+func TestTheCheckSearchesTheStoredLinksByTheSourcesItNames(t *testing.T) {
+	t.Parallel()
+	fixture := newReferencedByArmsFixture(t)
+	ctx, who := context.Background(), referencedByBob.actor()
+	candidates, err := readReferencedByCandidates(ctx, fixture.database.Pool, candidatesStatement(), fixture.issue)
+	if err != nil {
+		t.Fatalf("read the candidates: %v", err)
+	}
+	keys := make([]inEdgeKey, len(candidates))
+	for index, candidate := range candidates {
+		keys[index] = candidate.key
+	}
+	argument, err := readerAccess(who)
+	if err != nil {
+		t.Fatalf("read the reader's access: %v", err)
+	}
+	sql, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: fixture.issue, list: checkRead(keys)})
+	if err != nil {
+		t.Fatalf("write the check's statement: %v", err)
+	}
+	bySourceAlone := []explaintest.Statement{{SQL: "drop index refs_to"}, {SQL: "set local enable_seqscan = off"}}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainAfter(t, ctx, fixture.database.Pool, bySourceAlone, explaintest.Statement{SQL: sql + edgeRowsOrder, Args: args}, mode, "json")
+		searches := 0
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			if !strings.HasPrefix(scan.Index, "refs_") {
+				continue
+			}
+			searches++
+			if !strings.Contains(scan.Cond, "from_id = ANY") {
+				t.Errorf("under %s the check searches %s by %q, want by the sources of its batch", mode, scan.Index, scan.Cond)
+			}
+		}
+		if searches == 0 {
+			t.Errorf("under %s the check searches no index of refs:\n%s", mode, explaintest.Outline(t, plan))
 		}
 	}
 }

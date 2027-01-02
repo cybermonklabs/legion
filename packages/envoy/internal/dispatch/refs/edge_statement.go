@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -117,6 +118,29 @@ func edgeFrom(alias string) string {
 	return `(case when ` + alias + `.from_kind = 'artifact' and ` + alias + `.kind = '` + graphstore.TupleChangedByRun + `'
 		then coalesce((select edge_artifact.id::text from artifacts edge_artifact where edge_artifact.ref_key = ` + alias + `.from_id), ` + alias + `.from_id)
 		else ` + alias + `.from_id end)`
+}
+
+// fromOneOf is whether the graph_edges row alias comes from a source that keys names. It names the
+// sources by the view's own from_id alone, so an index that starts with the source finds them: an
+// exception for each document would read every link that any document holds. A changed_by_run
+// names its document by the ref_key (edgeFrom), so the documents of those keys count by theirs too.
+func fromOneOf(alias string, keys []inEdgeKey, bind func(any) string) string {
+	ids, documents := make([]string, len(keys)), []uuid.UUID{}
+	for index, edge := range keys {
+		ids[index] = edge.fromID
+		if edge.kind != graphstore.TupleChangedByRun || edge.fromKind != graphstore.KindArtifact {
+			continue
+		}
+		if document, err := uuid.Parse(edge.fromID); err == nil {
+			documents = append(documents, document)
+		}
+	}
+	sources := bind(ids)
+	if len(documents) > 0 {
+		sources = `array(select unnest(` + sources + `::text[]) union all
+			select named.ref_key from artifacts named where named.id = any(` + bind(documents) + `::uuid[]))`
+	}
+	return alias + `.from_id = any(` + sources + `)`
 }
 
 // blockRefListed is whether the block_refs row alias is listed: the types test of a typed
@@ -398,12 +422,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			own += ` and not ` + repliesToABlockOf(item, "g", blocks)
 		}
 		if len(query.list.keys) > 0 {
-			ids := make([]string, len(query.list.keys))
-			for index, edge := range query.list.keys {
-				ids[index] = edge.fromID
-			}
-			args = append(args, ids)
-			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
+			own += ` and ` + fromOneOf("g", query.list.keys, binder(&args))
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own
