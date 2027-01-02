@@ -86,7 +86,10 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
       }),
     };
     const panes = Object.keys(paneEnv).length > 0 && { runtime: { tmux: { pane_env: paneEnv } } };
-    return [machineSettings, hub, key, panes || {}, own.github.config, own.settings].reduce(laidOver, base);
+    return [machineSettings, hub, key, panes || {}, own.github.config, own.settings].reduce(
+      laidOver,
+      base
+    );
   }
   const pods = {
     bind: addresses.daemonOwn,

@@ -44,7 +44,8 @@ MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every te
                            one machine, which is the daemon's pod. Whoever ends the daemon starts it again
   --share DIR,...          directories that COMMAND needs there, beside this checkout (tmux alone)
   --settings FILE          a piece of legion.yaml, laid over the copy's own
-  --mail WAY               how Envoy's messages reach an agent (open): open has one NATS server that
+  --mail WAY               how Envoy's messages reach an agent (open, and listener with
+                           --runtime tmux): open has one NATS server that
                            lets every client in. The other ways have three servers that ask the
                            broker, and run envoy-agent beside each agent: listener brings them over
                            the listener, mailbox over the agent's own mailbox, and moves starts as
@@ -71,7 +72,7 @@ const { values, positionals } = parseArgs({
   options: {
     binaries: text,
     settings: text,
-    mail: { ...text, default: "open" },
+    mail: text,
     "without-plugins": { type: "boolean" },
     program: { ...text, default: "omp" },
     runtime: { ...text, default: "kubernetes" },
@@ -97,7 +98,8 @@ const { values, positionals } = parseArgs({
 });
 const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program];
 const runtime = values.runtime as "kubernetes" | "tmux";
-const way = mailWays.find((each) => each === values.mail);
+const mail = values.mail ?? (runtime === "tmux" ? "listener" : "open");
+const way = mailWays.find((each) => each === mail);
 const objectFormat = values["object-format"];
 if (
   values.help ||
