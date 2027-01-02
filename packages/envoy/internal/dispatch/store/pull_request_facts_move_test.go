@@ -1,7 +1,6 @@
 package store
 
 import (
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const pullFactsMoveVersion = 20270102050000
+const (
+	pullFactsMoveVersion = 20270102050000
+	pullFactsDropVersion = 20270102070000
+)
 
 const (
 	factsRepo      = "Acme/Widgets"
@@ -125,7 +127,7 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 			}
 		}
 	}
-	migrateThrough(t, db, math.MaxInt)
+	migrateThrough(t, db, migrationBefore(t, pullFactsDropVersion))
 	for i, move := range moves {
 		for j, state := range states {
 			var got string
@@ -401,7 +403,7 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			share(pullOfTwoBuilds{T: t, db: openTestStore(t), number: 1})
+			share(pullOfTwoBuilds{T: t, db: openMigratedTestStore(t, migrationBefore(t, pullFactsDropVersion)), number: 1})
 		})
 	}
 }

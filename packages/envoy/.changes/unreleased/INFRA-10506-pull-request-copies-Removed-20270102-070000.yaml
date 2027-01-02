@@ -1,0 +1,16 @@
+kind: Removed
+body: |-
+  Dispatch drops the second copies of three facts about a pull request: whether its branch is in
+  a fork, the commit at which it was seen closed, and the issue that its text names. They stood in
+  the table `merge_bot_pull_request_claims` and in eight columns of `pull_request_window_facts`.
+  The row of the pull request in `pull_request_heads` has them, and every page, check and merge
+  reads them there.
+
+  The migrations compare the copies with the row first. If a row lacks a fact that a copy has,
+  they stop before they drop anything, and the error names the pull requests.
+
+  Deploy the release that moved these facts to every process first. An older process cannot run
+  beside this release, and a rollback goes no further back than that release.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-10506

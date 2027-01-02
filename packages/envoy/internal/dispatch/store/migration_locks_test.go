@@ -169,6 +169,19 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102050014_pull_request_heads_named_issue": {
 			"pull_request_heads": {"ShareUpdateExclusiveLock"},
 		},
+		"20270102070000_pull_request_facts_filled_once_more": {
+			"pull_request_heads": {"RowExclusiveLock"},
+		},
+		"20270102070001_pull_request_functions_read_the_row": {},
+		"20270102070002_drop_merge_bot_pull_request_claims": {
+			"pull_request_heads": {"AccessExclusiveLock"},
+		},
+		"20270102070003_drop_check_scope_owe_window_repository": {
+			"merge_window_repositories": {"AccessExclusiveLock"},
+		},
+		"20270102070004_drop_window_repository_and_sight": {
+			"pull_request_window_facts": {"AccessExclusiveLock"},
+		},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
