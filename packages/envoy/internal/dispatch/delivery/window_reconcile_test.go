@@ -88,7 +88,6 @@ type windowTestGitHub struct {
 	requests             atomic.Int64
 	reply                func(http.ResponseWriter, string, string) bool
 	recordRequest        func(*http.Request)
-	rulesETag            string
 	restRetry            bool
 	pulls                []map[string]any
 	pullsPerPage         int
@@ -473,7 +472,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
-		etag := state.rulesETag
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
 		rules, refused, fail := state.readinessBranchRules, state.rulesRefused, state.readinessRulesFail
 		state.mu.Unlock()
@@ -493,13 +491,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		if ruleTime != nil {
 			ruleTime(branch)
-		}
-		if etag != "" {
-			w.Header().Set("ETag", etag)
-			if req.Header.Get("If-None-Match") == etag {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
 		}
 		if rules != nil {
 			mustEncode(t, w, rules)
@@ -1050,7 +1041,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
 	seedPublicWindowRead(t, t.Context(), r.pool, repo)
 	fake.spelling = "acme/widgets"
-	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true
 	fake.pulls = append(fake.pulls, windowTestPull(11, "main"))
 	fake.rest[11] = map[string]any{
@@ -1062,7 +1052,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	const message = "dispatch: merge window reconcile pass"
-	const rules = "GET /repos/{owner}/{repo}/rules/branches/{branch}"
 	const pull = "GET /repos/{owner}/{repo}/pulls/{number}"
 	want := [][]githubapp.RequestCount{
 		{
@@ -1070,14 +1059,10 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 502, Count: 1},
 			{Endpoint: pull + "/commits", Repository: repo, Installation: "1", Answer: 200, Count: 1},
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: "POST /app/installations/{installation}/access_tokens", Repository: repo, Installation: "1", Answer: 201, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
-		{
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 304, Count: 1},
-			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
-		},
+		{{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2}},
 	}
 	for i, want := range want {
 		before := fake.requests.Load()
