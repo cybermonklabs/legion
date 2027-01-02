@@ -486,6 +486,16 @@ func TestAnEdgeListenerReadsWithNoWordThatMailWaits(t *testing.T) {
 	rig := &holderRig{relayRig: newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), service: holdermailtest.New(mailHolder, 7)}
 	fake := clocktest.New(time.Now())
 	rig.relays.cfg.clock = fake
+	publishes := rig.relays.cfg.keepPublish
+	rig.relays.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		ack, err := publishes(ctx, subject, item, msgID, keep)
+		select {
+		case <-ctx.Done():
+			return bus.StoredAck{}, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+		return ack, err
+	}
 	rig.mail = rig.reads(t, rig.relays, "ACME")
 	rig.onAnEdge(t)
 	rig.subscribe(t, consumerRegistration(mailHolder, "e1"))
