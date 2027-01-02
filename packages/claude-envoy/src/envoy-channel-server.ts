@@ -4340,7 +4340,7 @@ function installRelay(
     topics: readonly string[],
     unregistered: readonly string[] = topics,
     exactShortKeys: readonly string[] = [],
-    release?: { readonly exactTopics: boolean; readonly saved: Promise<void> },
+    closeSaved?: Promise<void>,
   ): Promise<void> {
     dropFromTopics(topics)
     topicTurns.remove(topics)
@@ -4348,17 +4348,17 @@ function installRelay(
     const sessionID = identity.id
     const send = () =>
       serialized(() => {
-        if (identity.id !== sessionID) {
+        if ((closeSaved !== undefined || exactShortKeys.length > 0) && identity.id !== sessionID) {
           throw new LoggableError("the session changed before unsubscribing")
         }
         const followed = new Set(followedTopics.topics())
         const released = noLongerFollowed(
-          release?.exactTopics === true ? unregistered : expandSubscriptionTopics(unregistered),
+          closeSaved === undefined ? expandSubscriptionTopics(unregistered) : unregistered,
           (topic) => followed.has(topic),
         )
         return releaseAtListener(released, exactShortKeys)
       })
-    return release === undefined ? send() : release.saved.then(send)
+    return closeSaved === undefined ? send() : closeSaved.then(send)
   }
 
   async function unsubscribeExactly(
@@ -6388,6 +6388,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     topics: readonly string[] | undefined,
     closedCard?: Parameters<ChannelSessionLater["unfollow"]>[1],
   ): Promise<UnsubscribeAnswer> => {
+    const isPending = closedCard?.registryFirst === true ? undefined : closedCard?.isPending
+    const isCloseWithdrawn = isPending !== undefined && (await isPending()) === false
     const requested =
       topics === undefined
         ? [...userTopics]
@@ -6403,8 +6405,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       inbox: vars.directSubject,
       role: vars.heldRole,
     }
-    if (closedCard?.registryFirst !== true && (await closedCard?.isPending?.()) === false)
-      return unsubscribeAnswer({ ...answered, removed: [] })
+    if (isCloseWithdrawn) return unsubscribeAnswer({ ...answered, removed: [] })
     if (closedCard?.registryFirst === true && requested.length > 0) {
       const sessionID = identity.id
       return await serialized(async () => {
@@ -6451,10 +6452,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
     vars.native?.changed(unregistered, "unfollow")
     const saved = Promise.withResolvers<void>()
-    const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys, {
-      exactTopics: closedCard !== undefined,
-      saved: saved.promise,
-    }).then(() => undefined, messageFor)
+    const unsubscribing = dropFromTopicsAndRegistry(
+      removed,
+      unregistered,
+      exactShortKeys,
+      closedCard === undefined ? undefined : saved.promise,
+    ).then(() => undefined, messageFor)
     const isSaved = await ledger
       .followedChanged(unregistered, exactShortKeys)
       .finally(saved.resolve)
