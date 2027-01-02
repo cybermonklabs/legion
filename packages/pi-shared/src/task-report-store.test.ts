@@ -466,7 +466,10 @@ test("an in-flight key keeps a background report pending under the same key", as
 
   session.answers(() => Response.json(session.receipt));
   session.wake();
-  await until("the in-flight report's receipt to settle", () => session.rows("settled_reports") > 0);
+  await until(
+    "the in-flight report's receipt to settle",
+    () => session.rows("settled_reports") > 0
+  );
   expect(new Set(session.sent.map(({ key }) => key))).toEqual(new Set([session.sent[0]?.key]));
 });
 
@@ -637,6 +640,57 @@ test("a restart sends only the newest report of a launch", async () => {
   await session.replay();
   const summaries = session.sent.slice(before).map(({ body }) => JSON.parse(body).summary);
   expect(summaries).toEqual(["The login breaks."]);
+});
+
+test("a newer report stops the send loop of a refused report that the agent repeated", async () => {
+  const session = "ses_newer_stops_loop";
+  const fixture = savedReport(session);
+  await fixture.store.replay({
+    dispatch: async () => fixture.dispatch(notRecorded),
+    signal: undefined,
+    tellAgent: () => {},
+    warn: () => {},
+  });
+  await until("the refusal to be told", () => !fixture.store.hasReplayablePending());
+  let now = 0;
+  let asks = 0;
+  const keys: Array<string | null> = [];
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const askedAgain = Promise.withResolvers<void>();
+  const repeat = await fixture.store.send(fixture.save(), "agent", {
+    dispatch: async () => {
+      asks += 1;
+      if (asks === 2) askedAgain.resolve();
+      return fixture.dispatch((key) => {
+        keys.push(key);
+        now += 120_000;
+        return keys.length === 1 ? unconfirmed() : Response.json(receiptFor(session));
+      });
+    },
+    signal: undefined,
+    tellAgent: undefined,
+    now: () => now,
+    sleep: async () => {
+      paused.resolve();
+      await resume.promise;
+    },
+  });
+  expect(repeat).toMatchObject({ unconfirmed: { reason: expect.stringContaining(UNCONFIRMED) } });
+  await settled("the repeated report to wait before its next send", paused.promise);
+
+  fixture.store.save(
+    fixture.identity,
+    "reports",
+    "Corrected.",
+    { launch: 1, binding_id: binding, summary: "Corrected.", pull_request: pull },
+    0
+  );
+  resume.resolve();
+  await settled("the repeated report's loop to go on", askedAgain.promise);
+  await setImmediate();
+  expect(keys).toHaveLength(1);
+  expect(fixture.open((db) => db.query("SELECT 1 FROM settled_reports").all())).toEqual([]);
 });
 
 test("shutdown after a parsed conflict leaves startup replay a fresh key", async () => {
