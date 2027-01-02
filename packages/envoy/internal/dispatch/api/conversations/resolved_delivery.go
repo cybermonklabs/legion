@@ -104,7 +104,6 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 
 const (
 	audienceUnreadText  = "could not read the receiving session's audience"
-	noLoginForPostText  = "not sent: no login of this session names a project that gives it this post"
 	noLoginForShownText = "not sent: this post shows words of an invited person, and this agent does not work in a project where it may read them. " +
 		"Write to it in a post of its own."
 )
@@ -123,7 +122,7 @@ func (s *Server) loginFailure(ctx context.Context, d resolvedDelivery) string {
 	case !lacks:
 		return ""
 	case d.byLimited:
-		return noLoginForPostText
+		return listenerwire.NoLoginForPost
 	}
 	return noLoginForShownText
 }
