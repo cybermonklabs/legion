@@ -14,7 +14,7 @@ of_waits='
   def refused: first(.[] | select(.kind == "result") | .text | capture("(^|\n)dispatch declare-wait: (?<why>refused[^\n]*)").why) // null;
   def taken($wait): if $wait == null then null else . as $said | first(range(length) as $at | select($said[$at] | (.kind == "result" or .kind == "message") and (from_legion | not) and (.text | contains($wait.id))) | $at) // null end;
   def words: gsub("\\s+"; " ") | .[:100];
-  $last[0] as $said |
+  ($last[0] | map(.text //= "")) as $said |
   [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
   ([$work[0].people.waits[]?.task_wait | values | select(.attempt | IN($attempts[].id))] | sort_by(.declared_at | time)) as $waits |
 '
@@ -209,7 +209,7 @@ test_wait() {
     work "$(waits_in "$(of_wait w1 00:00:11 00:02:10),$(of_wait w2 00:02:22 01:32:22 true)" "$(work_with "$(task a '' 3)")")"
   expect "judge_killed plain" ""
   expect "judge_killed job" ""
-  expect "judge_killed job" "" last "[$plain,$(background 140 async),$shell,$lost]"
+  expect "judge_killed job" "" last "[$plain,$(background 140 async),$(result_at 140 x | jq -c '.text = null'),$shell,$lost]"
   expect "judge_killed plain" "Dispatch did not take the wait: refused (409)" work "$(work_with "$(task a '')")" last "[$declaring,$(result_at 11 'dispatch declare-wait: refused (409)')]"
   expect "judge_killed plain" "UNKNOWN the agent declared no wait" work "$(work_with "$(task a '')")"
   expect "judge_killed job" "UNKNOWN the agent declared no wait for its own job" work "$(waits_in "$(of_wait w1 00:00:11 00:02:10)" "$(work_with "$(task a '' 3)")")"

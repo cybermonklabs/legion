@@ -133,6 +133,7 @@ test_silence() {
     work "$(waits_in "$kept" "$(work_with "$(task a r1)")")"
   expect "judge_quiet mark-1" ""
   expect "judge_quiet mark-1" "" last "[${job/run_in_background/async},$asked_first,$stop,$report]"
+  expect "judge_quiet mark-1" "" last "[$(result_at 9 x | jq -c '.text = null'),$job,$asked_first,$stop,$cancelled,$report]"
   expect "judge_quiet mark-1" "UNKNOWN the agent did not start long-job as a background job of its shell tool" last "[$(line_at 12 answer x),$asked_first,$stop,$cancelled,$report]"
   expect "judge_quiet mark-1" "UNKNOWN the turn in which the agent started its job has no end" last "[$(background 10 async)]"
   expect "judge_quiet mark-1" "UNKNOWN the agent declared its wait before anybody asked it" last "[$job,$waits,$stop,$cancelled,$report]"
