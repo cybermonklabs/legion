@@ -170,54 +170,59 @@ func TestAStoredReviewIsGivenAgainOnlyWhileItsPersonSeesItsSources(t *testing.T)
 
 func TestARepeatedRejectionGivesALimitedMemberWhoLostASourceTheFirstAnswer(t *testing.T) {
 	t.Parallel()
+	const refusal = "the ferry work changed before this write"
 	w := testserver.NewCommandWitness(t)
-	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
-	commented := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/FERRY-1/comments", map[string]any{"body": "The harbour code is " + apitest.HarbourCode}, "")
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	quay := w.NewChild(t, "Quay timetable", issue)
+	commented := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The harbour code is " + apitest.HarbourCode}, "")
 	apitest.RequireCommandStatus(t, "comment the harbour code", commented, http.StatusCreated)
 	comment := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, commented).ID
-	path, plan, given := w.PlanAfter(t, "what is FERRY-1 about", "close FERRY-1 and "+fileFromVault, closesAndFiles())
-	if !strings.Contains(given, apitest.HarbourCode) {
-		t.Fatalf("control: the first answer was not made from the comment:\n%s", given)
+	path, client := w.ProposeFrom(t, "Rename the ferry work and the quay work", []string{"/api/v2/comments/" + comment},
+		apitest.E4Rename(t, issue, "Winter ferry work"), apitest.E4Rename(t, quay, "Summer quay timetable"))
+	apitest.RequireCommandStatus(t, "approve both changes", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	w.AnswerWritesTo(issue, apicode.AdvancesRevision, refusal)
+	apitest.RequireCommandStatus(t, "Bob renames the quay work", apitest.DispatchRequest(t, w.Bob, http.MethodPatch,
+		"/api/v2/issues/"+quay, map[string]string{"title": "Bob's quay timetable"}, ""), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, w.ReadPlan(t, path).Run, []int{0, 1})
+	call := func(index int) (agentwire.CallAnswer, error) {
+		return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: index + 1,
+			Kind: agentwire.KindRoute, Row: &run.Rows[index].PlanRow, Tool: run.Rows[index].Tool, Arguments: run.Rows[index].Arguments})
 	}
-	closing := slices.IndexFunc(plan.Rows, func(row goingplan.Row) bool {
-		call, err := goingapi.ParseCall(row.Arguments)
-		return err == nil && call.Method == http.MethodPatch && call.Path == "/api/v2/issues/FERRY-1"
-	})
-	if closing < 0 || len(plan.Rows) != 2 {
-		t.Fatalf("the plan holds %+v, want a new issue and the close of FERRY-1", plan.Rows)
+	if answer, err := call(0); err != nil || answer.Status != http.StatusConflict {
+		t.Fatalf("the rename of the ferry work gets HTTP %d %s, %v, want it refused", answer.Status, answer.Body, err)
 	}
-	w.AnswerWritesTo("FERRY-1", apicode.IssueClosed, "the issue is closed")
-	tick := true
-	approved := apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/plan-review", apiMoveGoing.GoingReviewInputForTest{
-		Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: []goingplan.Tick{{Row: plan.Rows[closing].Number, Tick: &tick}}}, "")
-	apitest.RequireCommandStatus(t, "approve the close alone", approved, http.StatusOK)
-	testwait.Until(t, "the close to be refused", func() (string, bool) {
-		read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
-		row := apitest.DecodeBody[goingplan.Plan](t, read).Rows[closing]
-		return row.State + " " + row.Reason, row.State == "failed" && row.Reason != ""
-	})
-	var projects []string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select array_agg(key) from projects`).Scan(&projects); err != nil {
-		t.Fatal(err)
+	_, err := call(1)
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+	alice := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest, Proven: true}
+	hides := func() bool {
+		t.Helper()
+		hidden, err := api.ServerHidesRunWordsForTest(w.Server, t.Context(), alice, apitest.RunIDOf(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hidden
 	}
-	for _, project := range projects {
-		testserver.SeedMember(t, w.Db, *api.ServerDepsForTest(w.Server), apitest.CommandWitnessBob, "restricted", project)
+	if hides() {
+		t.Fatal("control: the plan's words are hidden from alice before the comment is deleted")
 	}
+	seedAliceOnEveryProject(t, w, "restricted")
 	if res := apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/comments/"+comment, nil, ""); res.Code/100 != 2 {
 		t.Fatalf("delete the comment: HTTP %d %s", res.Code, res.Body)
 	}
-	read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
-	apitest.RequireCommandStatus(t, "read the plan after bob lost the comment", read, http.StatusOK)
-	current := apitest.DecodeBody[goingplan.Plan](t, read)
+	if !hides() {
+		t.Fatal("control: the plan's words are still shown to alice after the comment they were made from was deleted")
+	}
+	shown := w.ReadPlan(t, path)
 	reject := func(stage string, kept bool) (string, goingplan.Plan) {
 		t.Helper()
 		req := apitest.NewDispatchRequest(t, http.MethodPut, path+"/plan-review",
-			apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: current.Number, Version: current.Version}, "")
+			apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: shown.Number, Version: shown.Version}, "")
 		req.Header.Set(contracts.IdempotencyKeyHeader, "reject-after-the-loss")
 		res := httptest.NewRecorder()
-		w.Bob.ServeHTTP(res, req)
+		w.Alice.ServeHTTP(res, req)
 		apitest.RequireCommandStatus(t, stage, res, http.StatusOK)
 		if apitest.Replayed(res) != kept {
 			t.Fatalf("%s is answered from the kept answer: %t, want %t", stage, !kept, kept)
@@ -225,9 +230,9 @@ func TestARepeatedRejectionGivesALimitedMemberWhoLostASourceTheFirstAnswer(t *te
 		body := res.Body.String()
 		return body, apitest.DecodeBody[goingplan.Plan](t, res)
 	}
-	first, shown := reject("the rejection after bob lost the comment", false)
-	if reason := shown.Rows[closing].Reason; reason != apiMoveGoing.GoingWordsHiddenForTest {
-		t.Fatalf("control: the first rejection tells the close's reason as %q, want it withheld as %q", reason, apiMoveGoing.GoingWordsHiddenForTest)
+	first, rejected := reject("the rejection after alice lost the comment", false)
+	if reason := rejected.Rows[0].Reason; reason != apiMoveGoing.GoingWordsHiddenForTest {
+		t.Fatalf("control: the first rejection tells the refused rename's reason as %q, want it withheld as %q", reason, apiMoveGoing.GoingWordsHiddenForTest)
 	}
 	if again, _ := reject("the same rejection again", true); again != first {
 		t.Errorf("the same rejection answers %s, want the first answer %s", again, first)
