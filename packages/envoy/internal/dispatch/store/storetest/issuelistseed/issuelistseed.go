@@ -1,12 +1,12 @@
-// Package issuelistseed writes the corpus Dispatch's issue list is measured and tested on
-// (dispatch://INFRA-7548, plan task 1): production's projects, issue trees, priorities and
-// per-issue fields at production's sizes of 2026-12-03 (Production) and at ten times the data
+// Package issuelistseed writes the corpus Dispatch's issue list is measured and tested on:
+// production's projects, issue trees, priorities and per-issue fields at production's sizes of
+// 2026-12-03 (Production), scaled to any count of issues (ProductionAt) and at ten times the data
 // (Tenfold), a tree of two projects, one of them private, for the access rule and the descendants
 // filter (AccessTree), and one project of any size in Production's per-issue shape for the
 // streamed listing (Scale). The api package's issue list tests and the built-server tests of
 // cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
-// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the tree
-// of the base commit, whose tests run against it there.
+// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the
+// tree of the base commit, whose tests run against it there.
 //
 // It writes every row by COPY or by set-based SQL (insert ... select over the rows it copied), in
 // the shapes the server's own writers write those rows, and through no Go writer of the server, so
@@ -14,21 +14,28 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). Scale alone fills
-// issue_resolved and priority_members through the functions their triggers call, in batches, and
-// session_titles in one statement, and the three hold the rows the triggers would write. The
-// fixture freezes the SQL and JSON shapes shared with the base server, without importing its
-// domain packages, so the same corpus builds against both versions.
+// progress as the boot's reconciliation leaves it (issueColumns). Production, Tenth, Scale, Sized
+// and the access trees fill issue_resolved and priority_members through the functions their
+// triggers call, in batches, and session_titles in one statement, and the three hold the rows the
+// triggers would write. The fixture freezes the SQL and JSON shapes shared with the base server,
+// without importing its domain packages, so the same corpus builds against both versions: on a
+// schema without issue_resolved_recompute the seed leaves every trigger on, and it turns off no
+// trigger that the schema lacks.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
-// parents, fields and moments, and events in the same order. The rows the routes write beside
-// these that no issue list reads are left out: no issue has a document, an ask or a comment, or
-// the graph node its create writes (graphstore), no project has its project.created event, no
-// architecture import appends its events, and no priority's write appends its ownerless
-// `priority.updated` (the store's own write appends none either). Seed vacuums nothing: a caller
-// that reads plans over the corpus runs `vacuum (analyze)` once it is written, as listseed's
-// callers do.
+// parents, fields and moments, and events in the same order. The routes write more beside these
+// rows than the seed does: no issue has a document, a comment but the thread of its check-in
+// (WriteBoard), or the graph node its create writes (graphstore), no check-in has its owner's place
+// in its thread (user_threads) or its check_in.changed event, no project has its project.created
+// event, no architecture import appends its events, and no priority's write appends its ownerless
+// `priority.updated` (the store's own write appends none either). No project has a controller, so
+// the triggers that write a controller's feeds (events_controller_feed) would write nothing, and a
+// profile that fills its tables in batches turns them off too, which saves their query for each
+// create, close and change of priority. The seed analyzes embeddings once the first issues are
+// written, because a trigger searches that table for each new issue and has planned the search
+// without statistics until then. Seed vacuums nothing: a caller that reads plans over the corpus
+// runs `vacuum (analyze)` once it is written, as listseed's callers do.
 package issuelistseed
 
 import (
@@ -59,7 +66,8 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// Profile is a corpus Seed writes: Production, Tenfold, Tenth, AccessTree, Scale(n) or Sized(n).
+// Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, Tenth, AccessTree,
+// SmallAccessTree, TinyAccessTree, Scale(n) or Sized(n).
 type Profile struct {
 	name   string
 	issues int
@@ -119,6 +127,13 @@ var (
 	// 32 links in PA, the deepest a write allows; one of the tree's leaves has no
 	// event. Its issues carry Production's per-issue fields.
 	AccessTree = Profile{name: "access-tree"}
+	// SmallAccessTree is AccessTree with 400 issues under its root in place of 900, still 6 levels
+	// deep and more than one page of 250 for the outsider: for a test that reads the whole list many
+	// times.
+	SmallAccessTree = Profile{name: "small-access-tree"}
+	// TinyAccessTree is AccessTree with 90 issues under its root in place of 900 and 4 levels deep,
+	// more than one page of 100 for the outsider: for a test that reads every statement of a list.
+	TinyAccessTree = Profile{name: "tiny-access-tree"}
 )
 
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
@@ -130,6 +145,15 @@ var (
 // written. In Seed's one transaction each event's title would walk every version of its session's
 // row that the events before it left, so that trigger's time grows with the square of the events.
 func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
+
+// ProductionAt is Production's shape at n issues (productionAtLayout): its 25 projects P01 to P25,
+// each holding its production size scaled from 17,502 to n, the sizes summing to n, and its open
+// issues, trees and priority lists Production's scaled to n as Scale's are. At Tenfold's 163,710
+// issues or more its two large subtrees are Tenfold's too, 8,690 and 5,250 issues below their
+// roots, and Seed writes the open asks, read marks and check-ins it writes on Tenfold's projects.
+// Its largest project's ranks keep their numbers' order up to maxRankedNumber (147,763) issues, and
+// Seed refuses an n whose P01 would hold more.
+func ProductionAt(n int) Profile { return Profile{name: "production-at", issues: n} }
 
 // Sized is Production's shape at n issues in its 25 projects, its trees at their sizes there.
 func Sized(n int) Profile { return Profile{name: "sized", issues: n} }
@@ -178,6 +202,8 @@ type Corpus struct {
 	Pinned           int       `json:"pinned"`
 	OpenAsks         int       `json:"open_asks,omitempty"`
 	ReadMarks        int       `json:"read_marks,omitempty"`
+	CheckInSession   string    `json:"check_in_session,omitempty"`
+	CheckIns         int       `json:"check_ins,omitempty"`
 
 	Root                 string `json:"root,omitempty"`
 	AboveHidden          string `json:"above_hidden,omitempty"`
@@ -232,26 +258,46 @@ type Window struct {
 // statement, writes each part in a statement of its own, so a failure names the part, and all of
 // them in one transaction.
 func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
-	var l *layout
-	switch {
-	case profile == Production:
-		l = productionLayout()
-	case profile == Tenfold:
-		l = tenfoldLayout()
-	case profile == Tenth:
-		l = tenthLayout()
-	case profile.name == "sized":
-		l = sizedLayout(profile)
-	case profile == AccessTree:
-		l = accessTreeLayout()
-	case profile.name == "scale" && profile.issues > maxRankedNumber:
-		return Corpus{}, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
-	case profile.name == "scale" && profile.issues > 0:
-		l = scaleLayout(profile.issues)
-	default:
-		return Corpus{}, fmt.Errorf("issuelistseed: no profile %s", profile)
+	l, err := layoutOf(profile)
+	if err != nil {
+		return Corpus{}, err
 	}
 	return seed(ctx, db, profile, l)
+}
+
+// Check refuses a profile that Seed refuses, with no database.
+func (p Profile) Check() error {
+	_, err := layoutOf(p)
+	return err
+}
+
+func layoutOf(profile Profile) (*layout, error) {
+	switch {
+	case profile == Production:
+		return productionLayout(), nil
+	case profile == Tenfold:
+		return tenfoldLayout(), nil
+	case profile == Tenth:
+		return tenthLayout(), nil
+	case profile.name == "sized":
+		return sizedLayout(profile), nil
+	case profile == AccessTree:
+		return accessTreeLayout(profile, accessTreeIssues), nil
+	case profile == SmallAccessTree:
+		return accessTreeLayout(profile, smallAccessTreeIssues), nil
+	case profile == TinyAccessTree:
+		return accessTreeLayout(profile, tinyAccessTreeIssues), nil
+	case profile.name == "scale" && profile.issues > maxRankedNumber:
+		return nil, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
+	case profile.name == "scale" && profile.issues > 0:
+		return scaleLayout(profile.issues), nil
+	case profile.name == "production-at" && profile.issues > 0 && productionAtSizes(profile.issues)[0] > maxRankedNumber:
+		return nil, fmt.Errorf("issuelistseed: %s's largest project holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
+	case profile.name == "production-at" && profile.issues > 0:
+		return productionAtLayout(profile.issues), nil
+	default:
+		return nil, fmt.Errorf("issuelistseed: no profile %s", profile)
+	}
 }
 
 func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error) {
@@ -278,7 +324,7 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		{"the priorities", l.writePriorities},
 		{"the events", l.writeEvents},
 		{"the pins", l.writePins},
-		{"the board's asks and read marks", l.writeBoard},
+		{"the board's asks, read marks and check-ins", l.writeBoard},
 		{"the derived tables", l.fillDerived},
 	} {
 		if err := step.write(ctx, tx); err != nil {
@@ -305,6 +351,8 @@ var derivedTriggers = []struct{ table, name string }{
 	{"issue_components", "issue_components_issue_resolved"},
 	{"priority_tuples", "priority_tuples_priority_members"},
 	{"events", "events_session_title"},
+	{"events", "events_controller_feed_lock"},
+	{"events", "events_controller_feed"},
 }
 
 const sessionTitlesStatement = `
@@ -326,6 +374,13 @@ func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 
 func setDerivedTriggers(ctx context.Context, tx pgx.Tx, state string) error {
 	for _, trigger := range derivedTriggers {
+		var kept bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_trigger where tgrelid = to_regclass($1) and tgname = $2)`, trigger.table, trigger.name).Scan(&kept); err != nil {
+			return fmt.Errorf("whether the schema has %s: %w", trigger.name, err)
+		}
+		if !kept {
+			continue
+		}
 		if _, err := tx.Exec(ctx, "alter table "+trigger.table+" "+state+" trigger "+trigger.name); err != nil {
 			return fmt.Errorf("%s %s: %w", state, trigger.name, err)
 		}
@@ -426,12 +481,14 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 	}
 	_, err := tx.Exec(ctx, `
 		with appended as (
-			insert into events (project_key, seq, type, actor, payload, notify, published_at, created_at)
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
 			select $1, change.seq, 'project.access_changed', $3::jsonb,
-			       jsonb_build_object('project', $1::text, 'change', change.name), false, change.at, change.at
+			       jsonb_build_object('project', $1::text, 'change', change.name), false, change.at
 			from (values (1, $4::text, $6::timestamptz), (2, $5::text, $6::timestamptz + interval '1 minute')) change (seq, name, at)
 			order by change.seq
-			returning id, seq
+			returning id, created_at, seq
+		), appended_delivery as (
+			insert into event_delivery_state (id, published_at) select id, created_at from appended
 		), project as (
 			update projects set last_seq = 2 where key = $1
 		)
@@ -549,8 +606,10 @@ func (l *layout) writeIssues(ctx context.Context, tx pgx.Tx) error {
 	if err := copyIssues(ctx, tx, before); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `discard plans`); err != nil {
-		return fmt.Errorf("plan the issue triggers again: %w", err)
+	for _, statement := range []string{"analyze embeddings", "discard plans"} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("plan the issue triggers again: %s: %w", statement, err)
+		}
 	}
 	return copyIssues(ctx, tx, after)
 }
@@ -572,10 +631,6 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 const taskProgressRule = "paragraph-task-markers-v1"
 
 func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
-	var stamps bool
-	if err := tx.QueryRow(ctx, `select to_regclass('issue_task_progress_rules') is not null`).Scan(&stamps); err != nil || !stamps {
-		return err
-	}
 	written, err := tx.Exec(ctx, `
 		insert into issue_task_progress_rules (issue_key, counted_version, rule)
 		select key, tasks_version, $2 from issues where project_key = any($1)`, l.corpus.ProjectKeys(), taskProgressRule)
@@ -709,42 +764,46 @@ func (l *layout) writeEvents(ctx context.Context, tx pgx.Tx) error {
 }
 
 const eventsStatement = `
-	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-	select p.issue_key, p.seq, p.type,
-	       case p.type when 'issue.claimed' then i.claimed_by when 'child.added' then c.created_by else i.created_by end,
-	       case p.type
-	           when 'child.added' then jsonb_build_object('child_key', p.child_key)
-	           when 'issue.claimed' then jsonb_build_object(
-	               'key', i.key, 'status', i.status, 'repo', i.repo, 'resolved_repo', coalesce(i.repo, pr.default_repo),
-	               'claim', jsonb_build_object('actor', i.claimed_by, 'at', i.claimed_at), 'reason', 'claimed')
-	           else jsonb_build_object(
-	               'key', i.key, 'project', i.project_key, 'number', i.number, 'title', i.title, 'status', p.status,
-	               'priority', i.priority, 'rank', i.rank, 'labels', to_jsonb(i.labels), 'parent', i.parent_key,
-	               'blocked_by', coalesce(links.keys, '[]'::jsonb), 'route', i.route, 'repo', i.repo,
-	               'assignee', i.assignee, 'claim', null, 'external_links', '[]'::jsonb,
-	               'components', case when ic.issue_key is null
-	                   then '{"mode":"inherit","ids":[],"unknown":[],"reason":null,"inherited_from":null}'::jsonb
-	                   else jsonb_build_object('mode', ic.mode, 'ids', coalesce(members.ids, '[]'::jsonb),
-	                       'unknown', '[]'::jsonb, 'reason', ic.reason, 'inherited_from', null) end,
-	               'due_date', null, 'created_by', i.created_by, 'created_at', i.created_at, 'updated_at', p.at,
-	               'closed_at', p.closed_at, 'primary_artifact_id', '', 'last_seq', p.seq)
-	               || case when p.changed is null then '{}'::jsonb else jsonb_build_object('changed', to_jsonb(p.changed)) end
-	       end,
-	       false, p.at, p.at
-	from issuelistseed_events p
-	join issues i on i.key = p.issue_key
-	join projects pr on pr.key = i.project_key
-	left join issues c on c.key = p.child_key
-	left join issue_components ic on ic.issue_key = i.key
-	left join lateral (
-		select jsonb_agg(l.target_key order by l.target_key) as keys
-		from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
-	) links on true
-	left join lateral (
-		select jsonb_agg(m.component_id order by m.component_id) as ids
-		from issue_component_members m where m.issue_key = i.key
-	) members on true
-	order by p.n`
+	with written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select p.issue_key, p.seq, p.type,
+		       case p.type when 'issue.claimed' then i.claimed_by when 'child.added' then c.created_by else i.created_by end,
+		       case p.type
+		           when 'child.added' then jsonb_build_object('child_key', p.child_key)
+		           when 'issue.claimed' then jsonb_build_object(
+		               'key', i.key, 'status', i.status, 'repo', i.repo, 'resolved_repo', coalesce(i.repo, pr.default_repo),
+		               'claim', jsonb_build_object('actor', i.claimed_by, 'at', i.claimed_at), 'reason', 'claimed')
+		           else jsonb_build_object(
+		               'key', i.key, 'project', i.project_key, 'number', i.number, 'title', i.title, 'status', p.status,
+		               'priority', i.priority, 'rank', i.rank, 'labels', to_jsonb(i.labels), 'parent', i.parent_key,
+		               'blocked_by', coalesce(links.keys, '[]'::jsonb), 'route', i.route, 'repo', i.repo,
+		               'assignee', i.assignee, 'claim', null, 'external_links', '[]'::jsonb,
+		               'components', case when ic.issue_key is null
+		                   then '{"mode":"inherit","ids":[],"unknown":[],"reason":null,"inherited_from":null}'::jsonb
+		                   else jsonb_build_object('mode', ic.mode, 'ids', coalesce(members.ids, '[]'::jsonb),
+		                       'unknown', '[]'::jsonb, 'reason', ic.reason, 'inherited_from', null) end,
+		               'due_date', null, 'created_by', i.created_by, 'created_at', i.created_at, 'updated_at', p.at,
+		               'closed_at', p.closed_at, 'primary_artifact_id', '', 'last_seq', p.seq)
+		               || case when p.changed is null then '{}'::jsonb else jsonb_build_object('changed', to_jsonb(p.changed)) end
+		       end,
+		       false, p.at
+		from issuelistseed_events p
+		join issues i on i.key = p.issue_key
+		join projects pr on pr.key = i.project_key
+		left join issues c on c.key = p.child_key
+		left join issue_components ic on ic.issue_key = i.key
+		left join lateral (
+			select jsonb_agg(l.target_key order by l.target_key) as keys
+			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+		) links on true
+		left join lateral (
+			select jsonb_agg(m.component_id order by m.component_id) as ids
+			from issue_component_members m where m.issue_key = i.key
+		) members on true
+		order by p.n
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 	rows := make([][]any, len(l.pins))
@@ -759,35 +818,54 @@ func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 // person-0 to person-6 therefore counts the same unread issues.
 const BoardReaders = 12
 
+// CheckInSession is the session that holds the most check-ins WriteBoard writes
+// (Corpus.CheckInSession). No issue of the corpus is claimed by it or routed to it, and the
+// listener knows no session of that id.
+const CheckInSession = "loadtest-check-ins"
+
+const busiestCheckInEvery = 250
+
 func (l *layout) writeBoard(ctx context.Context, tx pgx.Tx) error {
 	if !l.board {
 		return nil
 	}
-	var err error
-	l.corpus.OpenAsks, l.corpus.ReadMarks, err = writeBoard(ctx, tx, l.corpus.ProjectKeys())
-	return err
+	return writeBoard(ctx, tx, &l.corpus)
 }
 
-// WriteBoard writes over corpus's projects the open asks and read marks Seed writes on Tenfold's:
-// an open ask on each issue whose number is 7 in 85, about ten times the 194 open asks production
-// held on 2026-12-24 (GET /api/v1/projects), and for each of BoardReaders a read mark on each issue
-// whose number is 3 in 20, at its last_seq where the number is 3 in 40 and one below it otherwise.
-// An issue with no event (AccessTree's Eventless, at last_seq 0) gets no mark, so it stands for the
-// issue at 0 that unread=true answers to no reader. It writes in one transaction and answers corpus
-// with their counts.
+// WriteBoard writes over corpus's projects the open asks, read marks and check-ins Seed writes on
+// Tenfold's.
+//
+// It writes an open ask on each issue whose number is 7 in 85, about ten times the 194 open asks
+// production held on 2026-12-24 (GET /api/v1/projects), and for each of BoardReaders a read mark on
+// each issue whose number is 3 in 20, at its last_seq where the number is 3 in 40 and one below it
+// otherwise. An issue with no event (AccessTree's Eventless, at last_seq 0) gets no mark, so it
+// stands for the issue at 0 that unread=true answers to no reader.
+//
+// An issue whose number is 11 in 50 has a check-in, each in a thread of its own, half of them
+// paused and some on closed issues. CheckInSession holds those at 11 in 250, on Tenfold 303 issues
+// of P01 and 666 of all projects, more than a page of 250 on either list, and 40 other sessions hold
+// the rest, about 65 each. CheckInSession also has a removed check-in on each issue whose number is
+// 61 in 125, half of which have another session's check-in, so a reading that keeps the removed ones
+// counts too many. These shares stand for no measure of production. An active check-in on an open
+// issue comes due, and nothing of the load records a reminder, which only a session's plugin does,
+// so no check-in adds an event to the load.
+//
+// It writes in one transaction and answers corpus with their counts, CheckIns those of
+// CheckInSession that are not removed.
 func WriteBoard(ctx context.Context, db DB, corpus Corpus) (Corpus, error) {
 	tx, err := begin(ctx, db)
 	if err != nil {
 		return corpus, fmt.Errorf("issuelistseed: begin the board's write: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if corpus.OpenAsks, corpus.ReadMarks, err = writeBoard(ctx, tx, corpus.ProjectKeys()); err != nil {
-		return corpus, fmt.Errorf("issuelistseed: write the board's asks and read marks: %w", err)
+	if err := writeBoard(ctx, tx, &corpus); err != nil {
+		return corpus, fmt.Errorf("issuelistseed: write the board's asks, read marks and check-ins: %w", err)
 	}
 	return corpus, tx.Commit(ctx)
 }
 
-func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int, err error) {
+func writeBoard(ctx context.Context, tx pgx.Tx, corpus *Corpus) error {
+	keys := corpus.ProjectKeys()
 	asked, err := tx.Exec(ctx, `
 		insert into asks (issue_key, author, question, state)
 		select i.key, '{"kind":"session","id":"loadtest-asker"}'::jsonb, 'Which way does ' || i.key || ' go?', 'open'
@@ -795,7 +873,7 @@ func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int,
 		where i.project_key = any($1::text[]) and i.number % 85 = 7
 		order by i.key`, keys)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	logins := make([]string, BoardReaders)
 	for n := range logins {
@@ -808,9 +886,35 @@ func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int,
 		where i.project_key = any($1::text[]) and i.number % 20 = 3 and i.last_seq > 0
 		on conflict (login, issue_key) do update set last_read_seq = excluded.last_read_seq`, keys, logins)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
-	return int(asked.RowsAffected()), int(marked.RowsAffected()), nil
+	var held int
+	if err := tx.QueryRow(ctx, `
+		with planned as materialized (
+			select gen_random_uuid() as thread, i.key,
+			       $2::text || case when i.number % $3::int = 11 then '' else '-' || i.number / 50 % 50 end as session,
+			       case when i.number % 100 = 11 then 'active' else 'paused' end as state
+			from issues i where i.project_key = any($1::text[]) and i.number % 50 = 11
+			union all
+			select gen_random_uuid(), i.key, $2::text, 'removed'
+			from issues i where i.project_key = any($1::text[]) and i.number % 125 = 61
+		), threads as (
+			insert into comments (id, issue_key, author, body)
+			select p.thread, p.key, jsonb_build_object('kind', 'session', 'id', p.session), 'Where ' || p.key || ' stands.'
+			from planned p order by p.key, p.state
+		), written as (
+			insert into check_ins (issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+			select p.key, p.thread, $4, p.session, 'Report here.', 2, p.state, now(), now(), now()
+			from planned p order by p.key, p.state
+			returning session_id, state
+		)
+		select count(*) from written where session_id = $2::text and state <> 'removed'`,
+		keys, CheckInSession, busiestCheckInEvery, Login(0)).Scan(&held); err != nil {
+		return err
+	}
+	corpus.OpenAsks, corpus.ReadMarks = int(asked.RowsAffected()), int(marked.RowsAffected())
+	corpus.CheckInSession, corpus.CheckIns = CheckInSession, held
+	return nil
 }
 
 const changedAfterStatement = `

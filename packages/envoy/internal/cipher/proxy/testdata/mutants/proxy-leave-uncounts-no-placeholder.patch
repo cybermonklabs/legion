@@ -1,0 +1,20 @@
+# proxy-leave-uncounts-no-placeholder: a call that carries no placeholder, which the watch did not
+# count among the calls that carry the grant's values, lowers that count as it leaves. The watch then
+# reads no values for the call still open that carries one.
+# must fail: TestTheWatchStillReadsTheValuesOnceACallWithNoPlaceholderLeft
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -253,9 +253,8 @@
+ 	defer w.mu.Unlock()
+ 	call.left = true
+ 	call.lost.Stop()
+-	if call.info.takesValue() {
+-		call.handled.carrying--
+-	}
++	// MUTANT: every call that leaves lowers the count.
++	call.handled.carrying--
+ 	w.leaveLocked(call.presented, call)
+ 	if call.handled != call.presented {
+ 		w.leaveLocked(call.handled, call)

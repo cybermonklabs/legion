@@ -21,7 +21,7 @@ const controllerSessionFile = "/sessions/controller.jsonl"
 
 const (
 	agedOutLine = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
-	unagedLine  = "supervise: the controller's session id is no UUIDv7, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
+	unagedLine  = "supervise: the controller's session id is no UUIDv7 and no start of it is recorded, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
 )
 
 func sessionAged(now time.Time, age time.Duration) string {
@@ -29,18 +29,21 @@ func sessionAged(now time.Time, age time.Duration) string {
 	return fmt.Sprintf("%08x-%04x-7abc-8def-0123456789ab", ms>>16, ms&0xffff)
 }
 
-func keptController(t *testing.T, c supervise.Claim) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
+func keptController(t *testing.T, c supervise.Claim, options ...func(*supervisor)) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
 	t.Helper()
-	return keptControllerAged(t, c, 72*time.Hour)
+	return keptControllerAged(t, c, 72*time.Hour, options...)
 }
 
-func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
+func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration, options ...func(*supervisor)) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
 	t.Helper()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	sup.deps.Log = log
 	sup.deps.ControllerSessionMaxAge = maxAge
+	for _, option := range options {
+		option(sup)
+	}
 	token := claim.ControllerToken("legion")
 	c.Token, c.Project, c.Role, c.Generation = token, "legion", claim.RoleController, 1
 	c.SessionFile = controllerSessionFile
@@ -294,8 +297,8 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		dies := func() { controllerDies(t, sup, false) }
 		dies()
 		dies()
-		if c := m.Claim(); c.State != supervise.StateFailed || c.Session != "ses_fresh" {
-			t.Fatalf("the controller is %s on %q after two ends, want failed on ses_fresh kept", c.State, c.Session)
+		if c := m.Claim(); c.State != supervise.StateExhausted || c.Session != "ses_fresh" {
+			t.Fatalf("the controller is %s on %q after two ends, want exhausted on ses_fresh kept", c.State, c.Session)
 		}
 		lines := linesOf(t, logs, "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits")
 		if len(lines) != 1 || lines[0]["level"] != "ERROR" {

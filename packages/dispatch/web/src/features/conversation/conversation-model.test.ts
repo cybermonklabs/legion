@@ -1,5 +1,4 @@
 import { beforeAll, expect, test } from "bun:test";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
   Ask,
@@ -9,7 +8,8 @@ import type {
   IssueAskThreadRow,
   Message,
   MessageRead,
-} from "../../api/types";
+} from "@legion/contracts";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { activityDescription } from "../activity/activity-model";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -19,11 +19,11 @@ import {
   type Conversation,
   focusConversation,
   handoffFields,
-  isUnread,
   listedReplies,
   matchesFilter,
   sameConversation,
 } from "./conversation-model";
+import { isUnread } from "./tab-values";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -506,7 +506,7 @@ test("describes a status change out of Done as reopening the issue", () => {
     type: "issue.updated",
   } as DispatchEvent;
 
-  expect(activityDescription(reopened, "done")).toEqual(["reopened the issue into backlog"]);
+  expect(activityDescription(reopened, "done")).toEqual(["reopened the issue into Backlog"]);
 });
 
 const claimOf = (id: string, title: string) => ({

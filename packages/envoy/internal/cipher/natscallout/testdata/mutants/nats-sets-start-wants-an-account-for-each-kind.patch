@@ -1,0 +1,15 @@
+# nats-sets-start-wants-an-account-for-each-kind: the auth service starts only where each layout step has an account for each kind that it lists.
+# package: ./cmd/cipherd/
+# must fail: TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone
+--- a/packages/envoy/internal/cipher/natscallout/size.go
++++ b/packages/envoy/internal/cipher/natscallout/size.go
+@@ -198,6 +198,9 @@
+ 					}
+ 					clients = append(clients, admittedClient{subject, service, func(layout natslayout.Layout) (Decision, bool, error) {
+ 						decision, placed := serviceDecision(entry, user, grant, layout)
++						if !placed && user == entry.User() {
++							return Decision{}, false, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: user})
++						}
+ 						return decision, placed, nil
+ 					}})
+ 				}

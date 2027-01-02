@@ -179,9 +179,24 @@ func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 	}
 }
 
-// No release may carry a rule whose hold or general value rests on no patched build, whose hold
-// names a service that is none of the hub's, or names one of catch-up and fan-out without the
-// other, and this build's own rule is none of those.
+// The compiled rule lists builds and checks no service. So the gate of each passes a server that the
+// rule does not list, NATS's own 2.15.4 here, and a new build of the servers waits for no release of
+// catch-up.
+func TestTheCompiledRuleRefusesNoServiceAnUnlistedServer(t *testing.T) {
+	t.Parallel()
+	for _, service := range []Service{ServiceCatchUp, ServiceFanOut, ServiceRoleService} {
+		err := HubRefusal(t.Context(), service, func(context.Context) (HubBuild, error) {
+			return HubBuild{Version: "2.15.4", GitCommit: "0045630"}, nil
+		})
+		if err != nil {
+			t.Errorf("%s is refused a server that the rule does not list: %v", service, err)
+		}
+	}
+}
+
+// No release may carry a rule whose minimum is no NATS release, whose hold or general value rests
+// on no patched build, whose hold names a service that is none of the hub's, or names one of
+// catch-up and fan-out without the other, and this build's own rule is none of those.
 func TestARuleNoReleaseMayCarryIsInvalid(t *testing.T) {
 	t.Parallel()
 	listed := []HubBuild{{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}}
@@ -192,6 +207,10 @@ func TestARuleNoReleaseMayCarryIsInvalid(t *testing.T) {
 	}{
 		{"no rule", HubRule{}, ""},
 		{"a minimum alone", HubRule{Minimum: "2.15.5"}, ""},
+		{"a minimum whose patch is no number", HubRule{Minimum: "2.15.x"}, "is no NATS release"},
+		{"a minimum that is a pre-release", HubRule{Minimum: "2.15.5-RC.1"}, "is no NATS release"},
+		{"a minimum that names a line", HubRule{Minimum: "2.15"}, "is no NATS release"},
+		{"a minimum that is no release, beside a general patched list", HubRule{Minimum: "2.15.x", General: true, Patched: listed}, "is no NATS release"},
 		{"catch-up and fan-out held on a patched build", HubRule{Hold: []Service{ServiceCatchUp, ServiceFanOut}, Patched: listed}, ""},
 		{"the role service held on a patched build", HubRule{Hold: []Service{ServiceRoleService}, Patched: listed}, ""},
 		{"a general patched list", HubRule{General: true, Patched: listed}, ""},

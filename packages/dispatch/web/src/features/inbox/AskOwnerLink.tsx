@@ -1,8 +1,8 @@
+import type { InboxRow, MyReplyRow, OpenAskOwner } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { CardHeaderIssueTitle } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import {
   StripText,
   StripTitle,
@@ -20,6 +20,7 @@ import { threadOwner } from "./list-row";
 
 export function AskOwnerLink({
   askId,
+  cardTitle = false,
   className = "",
   elementTiming,
   fitStrip = false,
@@ -28,6 +29,7 @@ export function AskOwnerLink({
   sizedByKey = false,
 }: {
   askId?: string;
+  cardTitle?: boolean;
   className?: string;
   elementTiming?: string | undefined;
   fitStrip?: boolean;
@@ -41,11 +43,13 @@ export function AskOwnerLink({
   const issue = owner.issue;
   if (issue !== undefined) {
     const { key, title } = issue;
+    const name = `${key} ${title}`.trim();
     const link = (
       <Link
-        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
+        aria-label={cardTitle ? name : undefined}
+        className={`flex ${minWidth} items-baseline gap-x-2 text-sm ${linkText} ${linkHoverText} ${className} row-tight:flex-wrap row-tight:gap-x-0`}
         data-inbox-owner={marker}
-        title={fitStrip ? `${key} ${title}` : undefined}
+        title={fitStrip || cardTitle ? name : undefined}
         to={buildIssuePath(
           askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
         )}
@@ -56,14 +60,22 @@ export function AskOwnerLink({
             <span className="max-w-full shrink-0 truncate font-semibold" {...timing}>
               {key}
             </span>
-            {title === "" ? null : <StripText>{title}</StripText>}
+            {title === "" ? null : <StripText cutAtWord={cardTitle}>{title}</StripText>}
           </span>
         ) : (
           <>
-            <span className="shrink-0 font-semibold" {...timing}>
+            <span className="shrink-0 font-semibold row-tight:shrink" {...timing}>
               {key}
             </span>
-            <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
+            {cardTitle ? (
+              <CardHeaderIssueTitle title={title} />
+            ) : (
+              <TruncatedText
+                className={`${sizedByKey ? "w-0 grow" : ""} row-tight:w-0 row-tight:min-w-full`}
+              >
+                {title}
+              </TruncatedText>
+            )}
           </>
         )}
       </Link>
@@ -97,12 +109,14 @@ export function AskOwnerLink({
 
 export function InboxOwnerLink({
   ask,
+  cardTitle,
   elementTiming,
   fitStrip,
   rowOwner,
   sizedByKey = false,
 }: {
   ask: InboxRow;
+  cardTitle?: boolean;
   elementTiming?: string | undefined;
   fitStrip?: boolean;
   rowOwner: boolean;
@@ -136,6 +150,7 @@ export function InboxOwnerLink({
   return (
     <AskOwnerLink
       askId={ask.id}
+      cardTitle={cardTitle}
       className={fitStrip ? undefined : "grow"}
       elementTiming={elementTiming}
       fitStrip={fitStrip}
@@ -147,11 +162,13 @@ export function InboxOwnerLink({
 }
 
 export function ThreadOwnerLine({
+  cardTitle,
   className,
   elementTiming,
   sizedByKey = false,
   thread,
 }: {
+  cardTitle?: boolean;
   className: string;
   elementTiming?: string | undefined;
   sizedByKey?: boolean;
@@ -168,6 +185,7 @@ export function ThreadOwnerLine({
   const owner = threadOwner(thread);
   return owner === null ? null : (
     <AskOwnerLink
+      cardTitle={cardTitle}
       className="grow"
       elementTiming={elementTiming}
       owner={owner}

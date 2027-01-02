@@ -1,0 +1,15 @@
+# nats-session-list-refuses-the-token-request: a session whose list differs gets no token, so it reaches neither Dispatch nor its secrets.
+# package: ./internal/cipher/oauth/
+# must fail: TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds/another_list
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -65,6 +65,9 @@
+ 		told.Problem, differs, err = p.listProblem(read, claims.Session, list)
+ 	}
+ 	cancel()
++	if differs != nil {
++		return oauth2.ErrInvalidGrant
++	}
+ 	if err != nil {
+ 		if ctx.Err() == nil {
+ 			slog.Error("broker: a token request could not be told its session's mail path", append([]any{"session", claims.Session, "error", err, "pod_cluster_ms", answer.FromContext(ctx).PodClusterTime().Milliseconds()}, unreadFields(ctx, err)...)...)

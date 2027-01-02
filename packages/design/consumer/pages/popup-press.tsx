@@ -12,7 +12,6 @@ import {
   DialogTitle,
   DialogTrigger,
   Field,
-  Icon,
   Input,
   Menu,
   MenuItem,
@@ -27,6 +26,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Textarea,
 } from "@legion/design/ui";
 
 export const title = "Popup presses";
@@ -61,7 +61,6 @@ export function Page() {
       <Select<string> defaultValue="Normal">
         <SelectTrigger aria-label="Priority" sizing="content">
           <SelectValue />
-          <Icon name="chevron-down" />
         </SelectTrigger>
         <SelectPopup aria-label="Priorities" align="start">
           {PRIORITIES.map((priority) => (
@@ -100,6 +99,9 @@ export function Page() {
           <MenuItem>Italic</MenuItem>
         </MenuPopup>
       </Menu>
+      <Field label="Comment">
+        <Textarea />
+      </Field>
     </div>
   );
 }

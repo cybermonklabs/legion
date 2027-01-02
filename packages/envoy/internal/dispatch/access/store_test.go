@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package access
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,32 +14,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// inTx runs write in one transaction of database, committed when it answers no error.
-func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	return nil
-}
 
 // TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
 // appends one project.access_changed on that project, carrying the project, the change and the
 // project's visibility as the write left it alone, with the server's own record of the event
 // (project_access_changes) naming the person or group the change named - for an owner change, the
-// person the project was taken from - and the owner and visibility as the write left them; each
+// person the project was taken from, and for a removal, only one the list held - and the owner and
+// visibility as the write left them; each
 // write of a group appends one access_group.changed, and a group's delete also takes it off every
 // list that named it, with that list's own event.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
@@ -83,6 +70,13 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessVisibilityChanged, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
+		{"PUB is made private again, which takes it from nobody", func(tx pgx.Tx) ([]model.Event, error) {
+			access, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
+			if err == nil && (event.ID != 0 || access.Visibility != model.ProjectPrivate) {
+				err = fmt.Errorf("the write answered %+v and appended event %d, want the project as it is and no event", access, event.ID)
+			}
+			return nil, err
+		}, func(*testing.T, []model.Event) {}},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
 			return []model.Event{event}, err
@@ -95,6 +89,10 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			_, event, err := RemovePrincipal(ctx, tx, broker, "PUB", PrincipalPerson, alice, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessPersonRemoved, alice, model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
+		{"alice is removed from PUB again, whose list no longer names her, and the record names nobody", func(tx pgx.Tx) ([]model.Event, error) {
+			_, event, err := RemovePrincipal(ctx, tx, broker, "PUB", PrincipalPerson, alice, olgaActor)
+			return []model.Event{event}, err
+		}, projectChange("PUB", model.AccessPersonRemoved, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return len(a.People) == 0 })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
 			return []model.Event{event}, err
@@ -139,9 +137,21 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			step.checks(t, appended)
 			for _, event := range appended {
 				var stored string
-				if err := database.Pool.QueryRow(ctx, `select type from events where id = $1`, event.ID).Scan(&stored); err != nil || stored != event.Type {
+				var raw []byte
+				if err := database.Pool.QueryRow(ctx, `select type, payload from events where id = $1`, event.ID).Scan(&stored, &raw); err != nil || stored != event.Type {
 					t.Fatalf("event %d stored as %q, %v, want %s committed with the write", event.ID, stored, err, event.Type)
 				}
+				if change, err := model.ProjectAccessChanged.Payload(event); err == nil {
+					payloadcases.Require(t, "../model/testdata/event_payloads/project.access_changed-writer.json", raw, map[string]any{
+						"project": change.Project, "change": change.Change, "visibility": change.Visibility, "rank_revision": *change.RankRevision,
+					})
+					continue
+				}
+				change, err := model.AccessGroupChanged.Payload(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				payloadcases.Require(t, "../model/testdata/event_payloads/access_group.changed-writer.json", raw, map[string]any{"name": change.Name, "change": change.Change})
 			}
 		})
 	}
@@ -227,7 +237,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 	}
 }
 
-func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
+func TestAGroupRevocationRecordsWhatItsMembersSessionsReached(t *testing.T) {
 	ctx := context.Background()
 	for _, change := range []string{"remove member", "remove principal", "delete group"} {
 		t.Run(change, func(t *testing.T) {
@@ -237,7 +247,12 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `
 				insert into session_owners (session_id, login) values
 					('ses_limited', 'bob@other.example'), ('ses_full', 'dave@example.com'),
+					('ses_full_named', 'dave@example.com'), ('ses_full_placed', 'dave@example.com'),
 					('ses_retained', 'carol@example.com');
+				insert into agent_sessions (id, project_key, target_project_keys) values
+					('ses_limited', 'PUB', '{PUB}'), ('ses_full', 'PUB', '{PUB}'),
+					('ses_full_named', 'PUB', '{PUB,OTHER}'), ('ses_full_placed', 'OTHER', '{}'),
+					('ses_retained', 'OTHER', '{OTHER}');
 				insert into access_group_members (group_name, person) values ('crew', 'carol@example.com');
 				insert into project_access (project_key, principal_kind, principal, added_by)
 					values ('OTHER', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');
@@ -267,7 +282,9 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 				want            []string
 			}{
 				{"ses_limited", bob, []string{"OTHER"}},
-				{"ses_full", dave, []string{"OTHER"}},
+				{"ses_full", dave, []string{}},
+				{"ses_full_named", dave, []string{"OTHER"}},
+				{"ses_full_placed", dave, []string{"OTHER"}},
 				{"ses_retained", carol, []string{}},
 			} {
 				var reached []string
@@ -381,52 +398,4 @@ func countEvents(t *testing.T, database *store.Store) int {
 		t.Fatalf("count events: %v", err)
 	}
 	return count
-}
-
-// MemberKind and the membership answer read a person as the people table holds them: a full or
-// restricted member, and none for a login nobody has signed in as. The answer says whether the
-// person sees the project.
-func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	for _, test := range []struct {
-		person string
-		kind   model.MemberKind
-		answer string
-		sees   bool
-	}{
-		{bob, model.MemberRestricted, model.MemberAnswerRestricted, true},
-		{alice, model.MemberFull, model.MemberAnswerFull, false},
-		{"Carol@Example.com", model.MemberFull, model.MemberAnswerFull, true},
-		{newbie, model.MemberNone, model.MemberAnswerNone, false},
-	} {
-		kind, err := MemberKind(ctx, database.Pool, test.person)
-		if err != nil || kind != test.kind {
-			t.Errorf("MemberKind(%s) = %q, %v, want %q", test.person, kind, err, test.kind)
-		}
-		person, err := PersonAnswer(ctx, database.Pool, test.person)
-		if err != nil || person.MemberKind != test.answer || person.Person != model.CanonicalLogin(test.person) {
-			t.Errorf("PersonAnswer(%s) = %+v, %v, want member_kind %s", test.person, person, err, test.answer)
-		}
-		answer, err := Answer(ctx, database.Pool, "PRIV", test.person)
-		if err != nil {
-			t.Fatalf("Answer(PRIV, %s): %v", test.person, err)
-		}
-		want := model.AccessAnswer{
-			Project: "PRIV", Visibility: model.ProjectPrivate, Owner: olga, Person: model.CanonicalLogin(test.person),
-			MemberKind: test.answer, Visible: test.sees,
-		}
-		if answer.Project != want.Project || answer.Visibility != want.Visibility || answer.Owner != want.Owner || answer.Person != want.Person ||
-			answer.MemberKind != want.MemberKind || answer.Visible != want.Visible {
-			t.Errorf("Answer(PRIV, %s) = %+v, want %+v", test.person, answer, want)
-		}
-	}
-	// A person with no people row reads as the broker reads them, a full member, so a public
-	// project is visible to them.
-	if answer, err := Answer(ctx, database.Pool, "PUB", newbie); err != nil || !answer.Visible || answer.MemberKind != model.MemberAnswerNone {
-		t.Errorf("Answer(PUB, %s) = %+v, %v, want visible with member_kind none", newbie, answer, err)
-	}
-	if _, err := Answer(ctx, database.Pool, "NOPE", alice); !errors.Is(err, ErrProjectNotFound) {
-		t.Errorf("Answer(NOPE) = %v, want ErrProjectNotFound", err)
-	}
 }

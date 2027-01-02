@@ -7,7 +7,8 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { settled } from "@legion/test-fixtures/wait";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   createLegionDaemonClient,
   type OwedInput,
@@ -29,12 +30,14 @@ import {
   reminderText,
 } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
+import { TaskReportStore, taskReportWaits } from "./task-report-store";
 
 afterEach(() => {
   jest.useRealTimers();
 });
 
 const CONTRACT = 60;
+const reportState = temporaryDirectories("legion-reminder-report");
 
 const implementer = {
   sessionID: "ses_implementer",
@@ -370,6 +373,49 @@ test("a claim the daemon says owes nothing is reminded of nothing, at the contin
   expect(sent).toEqual([]);
   expect(asked()).toBe(3);
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+});
+
+test("work is reminded of nothing while its agent knows that its report waits for Dispatch", async () => {
+  const owed = async () => ({ ...OWES, workId: "task-1" });
+  const { reminder, sent, timers } = rig({ owed });
+  const session = implementer.sessionID;
+  const store = new TaskReportStore({ DISPATCH_STATE_DIR: reportState() }, session);
+  const work = { launch: 1, binding_id: "00000000-0000-4000-8000-000000000402" };
+  const run = "00000000-0000-4000-8000-000000000401";
+  const report = store.save(
+    [session, implementer.issue, run, work.launch, work.binding_id, null],
+    "reports",
+    "",
+    { ...work, summary: "Implemented." }
+  );
+  const { promise: retry, resolve: tryAgain } = Promise.withResolvers<void>();
+  let tries = 0;
+  const options = {
+    dispatch: async () => {
+      tries += 1;
+      if (tries === 1) throw new Error("Dispatch does not answer");
+      return undefined;
+    },
+    signal: undefined,
+    tellAgent: undefined,
+    sleep: () => retry,
+  };
+  const waiting = {
+    unconfirmed: { commit: undefined, reason: "Dispatch does not answer", hasPullRequest: false },
+  };
+  expect(await store.send(report, "replay", options)).toEqual(waiting);
+  expect(await rig({ owed }).reminder.settle(said("Started."))).toBe(
+    reminderText("Started.", WORK)
+  );
+  expect(await store.send(report, "agent", options)).toEqual(waiting);
+
+  expect(await reminder.settle(said("Reported."))).toBeUndefined();
+  await fireLast(timers);
+  expect(sent).toEqual([]);
+
+  tryAgain();
+  await until("the wait to end", () => !taskReportWaits(session, "task-1"));
+  expect(await reminder.settle(said("Still here."))).toBe(reminderText("Still here.", WORK));
 });
 
 test("an architect's claim is never asked what it owes, and a timer whose task read finds none sends nothing", async () => {
@@ -813,6 +859,20 @@ test("the architect notice names the work the daemon gave", async () => {
     reminders: 2,
     lastMessage: "Still pushing the change.",
   });
+});
+
+test("the architect notice's last message does not split a surrogate pair at the limit", async () => {
+  const emoji = String.fromCodePoint(0x1f600);
+  const long = `${"a".repeat(499)}${emoji}rest of message`;
+  const named = rig({});
+  expect(await named.reminder.settle(said("Pushed."))).toBeString();
+  expect(await named.reminder.settle(said(long))).toBeUndefined();
+  await fireLast(named.timers);
+  expect(named.published).toHaveLength(1);
+  const payload = JSON.parse(String(named.published[0]?.payload));
+  expect(payload.lastMessage).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(payload.lastMessage.length).toBeLessThanOrEqual(500);
+  expect(payload.lastMessage.startsWith("a".repeat(499))).toBe(true);
 });
 
 test("Oh My Pi's sender returns nothing, so the notice at the threshold does not wait for the turn its reminder starts", async () => {
@@ -1833,10 +1893,7 @@ test("a reply a turn overtook is sent nowhere, and a pending delivery's is named
       sent.filter((text) => text === recordedTask(TASK)),
       label
     ).toEqual([]);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([...forgets]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([...forgets]);
   }
 });
 
@@ -1853,10 +1910,7 @@ test("a failed send of a pending delivery's task names it back to the daemon to 
     });
     await reminder.armResumeReminder();
     await fireLast(timers);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([...forgets]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([...forgets]);
     expect(
       timers.map((timer) => timer.delayMs),
       label
@@ -2361,10 +2415,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (seen) await reminder.inputStarted(recordedTask(TASK));
     if (turnStarts) reminder.turnStarted();
     await fireLast(timers);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([]);
     expect(
       timers.map((timer) => timer.delayMs),
       label
@@ -2378,10 +2429,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (!turnStarts) {
       reminder.turnStarted();
       await drained();
-      expect(
-        listed(taskReads.map(carriedOf)),
-        label
-      ).toEqual(seen ? ["outbox:42"] : []);
+      expect(listed(taskReads.map(carriedOf)), label).toEqual(seen ? ["outbox:42"] : []);
     }
   }
 });

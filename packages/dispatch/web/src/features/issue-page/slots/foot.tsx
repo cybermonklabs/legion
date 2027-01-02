@@ -7,6 +7,7 @@ import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer
 import { IssueReadMark } from "../IssueReadMark";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
+import { STAGE_COLUMN } from "../page-structure";
 import type { SlotProps } from "../slot-props";
 
 export function FootSlot({ issue, route }: SlotProps): ReactNode {
@@ -42,7 +43,7 @@ const FootContents = memo(function FootContents({
       )}
       {threads ? null : (
         <div
-          className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
+          className={`${STAGE_COLUMN} sticky bottom-0 z-(--layer-page-bar) order-1 mt-auto max-[761px]:-mx-1 max-[761px]:w-auto`}
           ref={wrapper}
         >
           <IssueComposer

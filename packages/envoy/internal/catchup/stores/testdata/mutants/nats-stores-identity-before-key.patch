@@ -1,0 +1,48 @@
+# nats-stores-identity-before-key: a first write asks for the store before it reads its key, so it goes into a store made anew in between and is told under the old identity.
+# package: ./internal/catchup/stores/
+# must fail: TestAFirstWriteAsksForTheStoreAfterItsKey/marker_above_the_end
+# must fail: TestAFirstWriteAsksForTheStoreAfterItsKey/made_anew
+# must fail: TestAFirstWriteAsksForTheStoreAfterItsKey/made_anew_with_a_marker
+--- a/packages/envoy/internal/catchup/stores/records.go
++++ b/packages/envoy/internal/catchup/stores/records.go
+@@ -141,6 +141,16 @@
+ 	if err := s.sameConnection(at.connection); err != nil {
+ 		return RecordWrite{}, err
+ 	}
++	info, err := s.recordsInfo(ctx)
++	if err != nil {
++		return RecordWrite{}, err
++	}
++	if at.StoreID == "" || at.StoreID != info.ID {
++		return RecordWrite{}, bus.ErrStreamIdentityChanged
++	}
++	if at.Value.Seq > info.State.LastSeq {
++		return RecordWrite{}, bus.ErrStreamWentBack
++	}
+ 	revision, held := at.Value.Seq, false
+ 	_, absent := s.absences.of(at.Key, at.StoreID, s.connection())
+ 	if revision == 0 && !absent {
+@@ -149,13 +159,6 @@
+ 			return RecordWrite{}, err
+ 		}
+ 		revision, held = found.Seq, found.Listed && !found.Marker
+-	}
+-	info, err := s.recordsInfo(ctx)
+-	if err != nil {
+-		return RecordWrite{}, err
+-	}
+-	if at.StoreID == "" || at.StoreID != info.ID {
+-		return RecordWrite{}, bus.ErrStreamIdentityChanged
+ 	}
+ 	if held {
+ 		current, err := s.ReadRecord(ctx, at.Key)
+@@ -167,9 +170,6 @@
+ 		}
+ 		own := !deleting && !current.Value.Marker && bytes.Equal(current.Value.Data, value)
+ 		return RecordWrite{WriteOutcome: writeOutcome(jetstream.ErrKeyRevisionMismatch, own, priorUnanswered), Revision: current.Value.Seq, StoreID: at.StoreID, Current: current, WriteError: bus.ErrSubjectExists}, nil
+-	}
+-	if revision > info.State.LastSeq {
+-		return RecordWrite{}, bus.ErrStreamWentBack
+ 	}
+ 	publishing, cancel, err := publishContext(ctx, publishTimeout)
+ 	if err != nil {

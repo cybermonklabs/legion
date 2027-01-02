@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  An Envoy listener that cannot read the session of a role's holder in time no longer names that
+  session in its error. The `503` of `GET /v1/roles/<role>`, of a soft `POST /v1/roles/set`, of a
+  publish to a role and of a send Dispatch marks with a role now says
+  `read the holder session of role <role>`, for every caller. It used to hold the holder's session
+  id with no `holder_epoch`, except on an edge listener and for a broker token that private projects
+  are hidden from. The status and `Retry-After: 1` are the same. The id and the read's error are in
+  the log line `listener could not read the session of a role's holder; its answer names no holder`,
+  which replaces the two lines that the edge and the private rule wrote.
+  Two more `503`s of `POST /v1/roles/set` no longer name a session, for every caller: the one of code
+  `role_claim_not_written` when the claim's takeover record did not store, and the one of code
+  `handover_unrecorded` when the listener could not read whether the handover may run. Each `503` of
+  those causes, and of a handover record or a notice that did not store, now names the role and says
+  whether the claim stands, and to claim again. The status, the codes and `Retry-After: 1` are the
+  same. The sessions and the failure's own text, such as a full stream, are in the listener's log line
+  alone.
+  Once `GET /v1/roles/<role>`, `POST /v1/roles/set` or `POST /v1/roles/set-if-holder` has read the
+  claim, each other answer that it failed names at most the role too, whatever its status: when the
+  listener cannot check whether the caller may see the role's holder, when the claim landed but the
+  claimant's credential or scope was not recorded, which now says that the claim stands, and when the
+  role's topic could not be written on the claimant's interest record. The log lines have the session
+  and the cause. The `404` for a lapsed holder and a claim's `409` are no such failure, and still name
+  the holder, with the claim's `holder_epoch` where it has one, to a caller that may see it.
+time: 2026-12-28T18:20:00Z
+custom:
+    Issue: INFRA-7348

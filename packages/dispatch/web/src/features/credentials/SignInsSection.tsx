@@ -1,51 +1,40 @@
+import type { PersonSignInResp } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
-import { api } from "../../api/client";
-import type { PersonSignInResp } from "../../api/types";
-import { Timestamp } from "../../components/list/age";
-import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { api, revokeSignInRequest } from "../../api/client";
 import { shortThumbprint, signInsQuery } from "./logic/signins";
 import { type RevocableColumn, RevocableList } from "./RevocableList";
 
 const columns: readonly RevocableColumn<PersonSignInResp>[] = [
   {
-    cell: (signIn) => (
-      <>
-        {signIn.machine}
-        <span
-          className={`block font-mono text-xs font-normal ${textSecondaryOnSurface}`}
-          title={signIn.thumbprint}
-        >
-          key {shortThumbprint(signIn.thumbprint)}
-        </span>
-      </>
-    ),
+    cell: (signIn) => ({
+      text: signIn.machine,
+      under: [
+        {
+          mono: true,
+          text: `key ${shortThumbprint(signIn.thumbprint)}`,
+          title: signIn.thumbprint,
+        },
+      ],
+    }),
     header: "Machine",
   },
-  { cell: (signIn) => <Timestamp at={signIn.created_at} />, header: "Signed in" },
-  { cell: (signIn) => <Timestamp at={signIn.last_used_at} />, header: "Last used" },
+  { cell: (signIn) => ({ at: signIn.created_at }), header: "Signed in" },
+  { cell: (signIn) => ({ at: signIn.last_used_at }), header: "Last used" },
   { cell: (signIn) => (signIn.approve ? "approve" : null), header: "Approve scope" },
 ];
 
 export function SignInsSection(): ReactNode {
   const queryClient = useQueryClient();
-  const signIns = useQuery({ ...signInsQuery(), select: (data) => data.signins ?? [] });
+  const signIns = useQuery(signInsQuery());
 
   return (
     <RevocableList
-      className="mt-10"
+      className="mt-8"
       columns={columns}
       // The browser draws a confirm question as plain text, so the command is in quotes there.
       confirm={(signIn) =>
         `Revoke your sign-in on ${signIn.machine}? Every agent session running there loses Dispatch and its secrets at once, and the machine needs you to run “agent-secrets login” again.`
-      }
-      description={
-        <>
-          Every machine you have signed in on with <code>agent-secrets login</code>. Revoking one
-          ends it now: that machine gets nothing more as you, and the sessions running on it lose
-          their access. Your sign-ins on other machines are untouched.
-        </>
       }
       empty="No sign-ins."
       heading="Sign-ins"
@@ -53,9 +42,14 @@ export function SignInsSection(): ReactNode {
       noun="sign-ins"
       onRevoked={() => queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
       query={signIns}
+      request={(signIn) => revokeSignInRequest(signIn.signin_id)}
       revoke={(signIn, bounds) => api.revokeSignIn(signIn.signin_id, bounds)}
       rowKey={(signIn) => signIn.signin_id}
       rowName={(signIn) => `your sign-in on ${signIn.machine}`}
-    />
+    >
+      Every machine you have signed in on with <code>agent-secrets login</code>. Revoking one ends
+      it now: that machine gets nothing more as you, and the sessions running on it lose their
+      access. Your sign-ins on other machines are untouched.
+    </RevocableList>
   );
 }

@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-const probeRead = "/api/v1/whoami"
+const probeRead = "/api/v2/me"
 
 type commitReader func(ctx context.Context, nonce int64, markers []int64) ([]commitRow, error)
 
@@ -110,7 +110,7 @@ func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
 		"summary": "probe: back to the seed's revision token",
 		"actor":   sessionActor(sessionID(0)),
 	}
-	res = p.a.call(ctx, "POST", "/api/v1/artifacts/"+p.sf.Issues[0].ArtifactID+"/edits", who{}, body)
+	res = p.a.call(ctx, "POST", "/api/v2/artifacts/"+p.sf.Issues[0].ArtifactID+"/edits", who{}, body)
 	if !res.ok() {
 		return fmt.Sprintf("the spec of %s could not be put back to %s: %d %s %v", p.sf.Issues[0].Key, revisionToken(0), res.status, trunc(res.body), res.err)
 	}
@@ -118,12 +118,12 @@ func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
 }
 
 func runProbe(args []string) error {
-	fs := flag.NewFlagSet("probe", flag.ExitOnError)
+	fs := newCommandFlagSet("probe", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	mixFlag := fs.String("event-mix", defaultEventMix, "the step's write mix: a preset ("+eventMixPresetNames()+") or kind=weight,...; the probe writes each kind it gives a weight")
-	tokensPath := fs.String("tokens", "", "the people's agent tokens (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes)")
+	tokensPath := fs.String("tokens", "", "the people's agent tokens (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

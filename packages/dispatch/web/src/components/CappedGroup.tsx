@@ -1,7 +1,5 @@
+import { Button } from "@legion/design/ui";
 import { Children, isValidElement, type ReactNode, useId, useMemo, useState } from "react";
-
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../theme/classes";
-import { focusVisibleRing } from "../theme/shell-classes";
 
 export const LAYOUT_GROUP_MAX = 10;
 
@@ -41,6 +39,7 @@ export function CappedGroup({
   name,
   onOpenChange,
   open: heldOpen,
+  title,
   ...marks
 }: {
   children: ReactNode;
@@ -51,6 +50,7 @@ export function CappedGroup({
   list?: string;
   max?: number;
   name: string;
+  title?: string;
 } & CappedGroupOpenState): ReactNode {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = heldOpen ?? ownOpen;
@@ -64,23 +64,19 @@ export function CappedGroup({
   const shown = open || hidden <= 0 ? entries : entries.slice(0, max);
   const more =
     hidden <= 0 ? null : (
-      <button
+      <Button
         aria-controls={groupId}
         aria-expanded={open}
         aria-label={
           open ? `Show fewer ${label}` : `+${hidden}, show all ${entries.length} ${label}`
         }
-        className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         data-layout-more={list === undefined ? "" : undefined}
         onClick={() => setOpen(!open)}
-        type="button"
+        title={title}
+        variant="secondary-compact"
       >
-        <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${surfaceMutedStrongBg}`}
-        >
-          {open ? "Show fewer" : `+${hidden}`}
-        </span>
-      </button>
+        {open ? "Show fewer" : `+${hidden}`}
+      </Button>
     );
   const attributes = {
     ...marks,
@@ -89,6 +85,7 @@ export function CappedGroup({
     "data-layout-max": max === LAYOUT_GROUP_MAX ? undefined : max,
     "data-layout-open": open && hidden > 0 ? "" : undefined,
     id: groupId,
+    title,
   };
   if (list === undefined) {
     return (

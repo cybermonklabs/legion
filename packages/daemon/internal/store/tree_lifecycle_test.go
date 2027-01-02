@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -55,8 +56,8 @@ func TestRootArchitectCustodyDoesNotWaitOnUnrelatedLegacyTreeLock(t *testing.T) 
 	root := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
 	bound, err := st.AdmitClaim(ctx, root)
-	if err != nil || bound.TreeEpoch != 1 {
-		t.Fatalf("bind the original architect while an unrelated legacy transaction holds the barrier: epoch %d, %v", bound.TreeEpoch, err)
+	if err != nil || bound.OperatorTree {
+		t.Fatalf("bind the original architect while an unrelated legacy transaction holds the barrier: %+v, %v; want it in the workflow's tree", bound, err)
 	}
 	if err := st.CheckLaunch(ctx, bound); err != nil {
 		t.Fatalf("check the original architect's launch while the unrelated transaction holds the barrier: %v", err)
@@ -135,18 +136,167 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.CheckLaunch(ctx, root); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the delayed root claim once the cleanup is confirmed = %v, want the closed lifecycle's refusal", err)
+	}
 	opened, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil || opened.Epoch != 2 {
 		t.Fatalf("fresh workflow admission = %+v, err %v, want epoch 2", opened, err)
 	}
-	stale := root
-	stale.TreeEpoch = 1
-	if err := store.CheckLaunch(ctx, stale); !errors.Is(err, treelifecycle.ErrEpochStale) {
-		t.Fatalf("launch of the earlier epoch = %v, want ErrEpochStale", err)
-	}
 	bound, err := store.AdmitClaim(ctx, root)
-	if err != nil || bound.TreeEpoch != 2 {
-		t.Fatalf("root claim after confirmed cleanup = %+v, err %v", bound, err)
+	if err != nil || bound.OperatorTree {
+		t.Fatalf("root claim after confirmed cleanup = %+v, err %v; want it in the workflow's tree opened again", bound, err)
+	}
+	if err := store.CheckLaunch(ctx, bound); err != nil {
+		t.Fatalf("launch of the root claim the fresh admission bound = %v, want none", err)
+	}
+}
+
+// A claim keeps whether it joined its tree while the operator held it, and no epoch of that tree:
+// once the tree is cleaned up and opened again under the other authority, the claim does not launch
+// in it.
+func TestAClaimDoesNotLaunchInItsTreeOpenedAgainUnderTheOtherAuthority(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	cleanUp := func(when string) {
+		t.Helper()
+		var lifecycle treelifecycle.Lifecycle
+		var reserved bool
+		var err error
+		if when == "the workflow's tree" {
+			lifecycle, reserved, err = store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+		} else {
+			lifecycle, reserved, err = store.ReserveOperatorTreeCleanup(ctx, "legion", rootIssue)
+		}
+		if err != nil || !reserved {
+			t.Fatalf("reserve the cleanup of %s = %+v, reserved %t, err %v", when, lifecycle, reserved, err)
+		}
+		if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
+			t.Fatalf("clean up %s: %v", when, err)
+		}
+	}
+	workflow, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil || workflow.OperatorTree {
+		t.Fatalf("the workflow's architect = %+v, err %v; want it in the workflow's tree", workflow, err)
+	}
+	if err := store.CheckLaunch(ctx, workflow); err != nil {
+		t.Fatalf("launch of the workflow's architect in the workflow's tree = %v, want none", err)
+	}
+	cleanUp("the workflow's tree")
+	reopened, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator)
+	if err != nil {
+		t.Fatalf("the operator opens the tree again: %v", err)
+	}
+	if err := store.CheckLaunch(ctx, workflow); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the workflow's architect in the operator's tree = %v, want the closed lifecycle's refusal", err)
+	}
+	operator, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-reviewer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+	if err != nil || !operator.OperatorTree {
+		t.Fatalf("the operator's reviewer = %+v, err %v; want it in the operator's tree", operator, err)
+	}
+	var epoch uint64
+	if err := store.Pool().QueryRow(ctx, `select tree_epoch from claims where token = $1`, string(operator.Token)).Scan(&epoch); err != nil || epoch != reopened.Epoch {
+		t.Fatalf("the operator's reviewer holds epoch %d (%v), want %d, which a daemon of the release before checks after a rollback", epoch, err, reopened.Epoch)
+	}
+	if err := store.CheckLaunch(ctx, operator); err != nil {
+		t.Fatalf("launch of the operator's reviewer in the operator's tree = %v, want none", err)
+	}
+	cleanUp("the operator's tree")
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("the workflow opens the tree again: %v", err)
+	}
+	if err := store.CheckLaunch(ctx, operator); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the operator's reviewer in the workflow's tree = %v, want the closed lifecycle's refusal", err)
+	}
+}
+
+// The mark that a claim's tree was opened again belongs to that tree: a write that keeps the tree keeps
+// it, and a claim moved to its issue's new tree launches there.
+func TestAClaimMovedOutOfATreeOpenedAgainLaunchesInItsNewTree(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	worker, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-reviewer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve the cleanup of the first tree = %+v, reserved %t, err %v", lifecycle, reserved, err)
+	}
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
+		t.Fatal(err)
+	}
+	const moved = "LEGION-300"
+	for _, tree := range []string{rootIssue, moved} {
+		if _, err := store.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open %s: %v", tree, err)
+		}
+	}
+	if _, err := store.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckLaunch(ctx, worker); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the worker still in the tree opened again = %v, want the closed lifecycle's refusal", err)
+	}
+	worker.Tree = moved
+	if _, err := store.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckLaunch(ctx, worker); err != nil {
+		t.Fatalf("launch of the worker moved to %s = %v, want none", moved, err)
+	}
+}
+
+// A claim that joined an earlier lifetime of the operator's tree neither launches in the tree the
+// operator opened again nor stays in it once its issue has moved.
+func TestAClaimOfAnEarlierLifetimeOfTheOperatorsTreeNeitherLaunchesNorStaysInIt(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
+		t.Fatalf("the operator opens the tree: %v", err)
+	}
+	seedLingeringRoot(t, store, 1)
+	reviewer, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-reviewer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+	if err != nil || !reviewer.OperatorTree {
+		t.Fatalf("the operator's reviewer = %+v, err %v; want it in the operator's tree", reviewer, err)
+	}
+	lifecycle, reserved, err := store.ReserveOperatorTreeCleanup(ctx, "legion", rootIssue)
+	if err != nil || !reserved {
+		t.Fatalf("reserve the cleanup of the operator's tree = %+v, reserved %t, err %v", lifecycle, reserved, err)
+	}
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
+		t.Fatalf("clean up the operator's tree: %v", err)
+	}
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
+		t.Fatalf("the operator opens the tree again: %v", err)
+	}
+	if err := store.CheckLaunch(ctx, reviewer); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the reviewer of the earlier lifetime = %v, want the closed lifecycle's refusal", err)
+	}
+	const moved = "LEGION-300"
+	if _, err := store.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $2, $1, 'implementing', 1, 'in_progress', '', 1)`, childIssue, moved); err != nil {
+		t.Fatalf("record %s under %s: %v", childIssue, moved, err)
+	}
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", moved, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("the workflow opens %s: %v", moved, err)
+	}
+	reviewer.State = supervise.StateFailed
+	retried, err := store.AdmitClaim(ctx, reviewer)
+	if err != nil || retried.Tree != moved || retried.OperatorTree {
+		t.Fatalf("the retried reviewer = tree %s, operator %t, err %v; want it in its issue's tree %s", retried.Tree, retried.OperatorTree, err, moved)
+	}
+	if err := store.CheckLaunch(ctx, retried); err != nil {
+		t.Fatalf("launch of the retried reviewer in its issue's tree = %v, want none", err)
 	}
 }
 
@@ -198,8 +348,8 @@ func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) 
 		}
 	}
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
-	if bound, err := store.AdmitClaim(ctx, c); err != nil || bound.TreeEpoch != 1 {
-		t.Fatalf("claim after the unrunnable closes = %+v, err %v; want the open epoch 1", bound, err)
+	if bound, err := store.AdmitClaim(ctx, c); err != nil || bound.OperatorTree {
+		t.Fatalf("claim after the unrunnable closes = %+v, err %v; want it in the workflow's open tree", bound, err)
 	}
 }
 
@@ -227,8 +377,8 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 		t.Fatalf("reserve with a retro of the tree open = %+v, reserved %t, err %v; want nothing reserved and no error", lifecycle, reserved, err)
 	}
 	bound, err := store.AdmitClaim(ctx, agent)
-	if err != nil || bound.TreeEpoch != 1 {
-		t.Fatalf("the retro's agent while the retro is open = %+v, err %v; want it bound to the open epoch 1", bound, err)
+	if err != nil || bound.OperatorTree {
+		t.Fatalf("the retro's agent while the retro is open = %+v, err %v; want it in the workflow's open tree", bound, err)
 	}
 
 	exec("end the retro", `update run_retros set ended_at = now(), outcome = 'passed', ended_by = 'report' where issue = $1`, childIssue)
@@ -335,7 +485,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	openLingeringTree(t, store)
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
 	first, err := store.AdmitClaim(ctx, c)
-	if err != nil || first.TreeEpoch != 1 {
+	if err != nil {
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
 	first.State, first.Generation = supervise.StateLaunching, 1
@@ -368,8 +518,8 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 		t.Fatalf("cleanup of epoch %d's reservation once epoch 2 opened = %v after %d releases; want the confirmed cleanup's answer and no second release", lifecycle.Epoch, err, releaser.calls)
 	}
 	second, err := store.AdmitClaim(ctx, c)
-	if err != nil || second.TreeEpoch != 2 {
-		t.Fatalf("reactivated claim = %+v, err %v", second, err)
+	if err != nil || second.OperatorTree {
+		t.Fatalf("reactivated claim = %+v, err %v; want it in the workflow's tree opened again", second, err)
 	}
 }
 
@@ -405,8 +555,8 @@ func TestAdmissionMovesOnlyARetryToItsIssuesCurrentTree(t *testing.T) {
 	retry := revived
 	retry.Generation = 1
 	moved, err := store.AdmitClaim(ctx, retry)
-	if err != nil || moved.Tree != childIssue || moved.TreeEpoch != 1 || stored(c.Token) != childIssue {
-		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s at epoch 1", moved, err, childIssue)
+	if err != nil || moved.Tree != childIssue || stored(c.Token) != childIssue {
+		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s", moved, err, childIssue)
 	}
 	failed := supervise.Claim{Token: claim.Token("legion-legion-legion-209-tester"), Project: "legion", Tree: rootIssue, Issue: childIssue,
 		Role: claim.RoleTester, State: supervise.StateFailed}
@@ -576,20 +726,28 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 		fence      *fence
 		lifecycles map[string]string
 		want       string
+		rootStatus string
+		waits      bool
 	}{
-		{"a child of a live tree", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "open"}, rootIssue},
-		{"a child of a tree whose cleanup is releasing", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "releasing"}, rootIssue},
-		{"a child of a tree whose cleanup confirmed", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "confirmed"}, ""},
-		{"a child whose hand-over is pending", rootIssue, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, childIssue},
-		{"a child whose hand-over was cancelled", rootIssue, "in_progress", false, false, &fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "open"}, rootIssue},
-		{"a fence its child's record moved away from, to a live tree", otherTree, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open", otherTree: "open"}, otherTree},
-		{"a fence its child's record moved away from, to its own tree it left", childIssue, "backlog", true, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, ""},
-		{"a carried child waiting for admission", childIssue, "todo", true, false, nil, map[string]string{rootIssue: "confirmed"}, childIssue},
-		{"a carried child admitted into its own tree", childIssue, "in_progress", true, false, nil, map[string]string{childIssue: "open"}, childIssue},
-		{"a carried child that left the line for backlog", childIssue, "backlog", true, false, nil, nil, ""},
-		{"a carried child closed as done before admission", childIssue, "done", true, false, nil, nil, ""},
-		{"a carried child whose label was taken off", childIssue, "todo", false, false, nil, nil, ""},
-		{"a carried child that left the line, inside its own linger", childIssue, "done", true, true, nil, nil, childIssue},
+		{"a child of a live tree", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "open"}, rootIssue, "", false},
+		{"a child of a tree whose cleanup is releasing", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "releasing"}, rootIssue, "", false},
+		{"a child of a tree whose cleanup confirmed", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "confirmed"}, "", "", false},
+		{"a child whose hand-over is pending", rootIssue, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, childIssue, "", false},
+		{"a child whose hand-over was cancelled", rootIssue, "in_progress", false, false, &fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "open"}, rootIssue, "", false},
+		{"a fence its child's record moved away from, to a live tree", otherTree, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open", otherTree: "open"}, otherTree, "", false},
+		{"a fence its child's record moved away from, to its own tree it left", childIssue, "backlog", true, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, "", "", false},
+		{"a carried child waiting for admission", childIssue, "todo", true, false, nil, map[string]string{rootIssue: "confirmed"}, childIssue, "", true},
+		{"a carried child waiting for admission after its own tree's cleanup confirmed", childIssue, "todo", true, false, nil, map[string]string{childIssue: "confirmed"}, childIssue, "", true},
+		{"a carried child admitted into its own tree", childIssue, "in_progress", true, false, nil, map[string]string{childIssue: "open"}, childIssue, "", false},
+		{"a carried child that left the line for backlog", childIssue, "backlog", true, false, nil, nil, "", "", false},
+		{"a carried child closed as done before admission", childIssue, "done", true, false, nil, nil, "", "", false},
+		{"a carried child whose label was taken off", childIssue, "todo", false, false, nil, nil, "", "", false},
+		{"a carried child that left the line, inside its own linger", childIssue, "done", true, true, nil, nil, childIssue, "", false},
+		{"a child whose hand-over was cancelled, of a root that waits for its slot after its tree's cleanup confirmed", rootIssue, "in_progress", false, false,
+			&fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "confirmed"}, rootIssue, "todo", true},
+		{"a child of a root that waits for its slot and never had a tree", rootIssue, "in_progress", false, false, nil, nil, rootIssue, "todo", true},
+		{"a child of a root that left its wait for its slot for backlog", rootIssue, "in_progress", false, false,
+			&fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "confirmed"}, "", "backlog", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := store.Pool().Exec(ctx, `truncate handovers, tree_lifecycles, issues, issue_plans, step_starts cascade`); err != nil {
@@ -602,6 +760,10 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 			}
 			putRunIssue(t, store, record.Issue{Key: childIssue, Tree: tc.tree, Project: "LEGION", Title: "child", Phase: phase.Implementing,
 				Generation: 2, Status: tc.status, Rank: "B", LastDispatchSeq: 1, HandedOver: tc.handedOver, LingerUntil: lingerUntil})
+			if tc.rootStatus != "" {
+				putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Implementing,
+					Generation: 3, Status: tc.rootStatus, Rank: "A", LastDispatchSeq: 3, HandedOver: true})
+			}
 			if tc.fence != nil {
 				if _, err := store.Pool().Exec(ctx, `insert into handovers (issue, tree, linger_generation, cancelled) values ($1, $2, 1, $3)`,
 					childIssue, tc.fence.tree, tc.fence.cancelled); err != nil {
@@ -620,6 +782,22 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 			}
 			if got != tc.want {
 				t.Errorf("IssueSandboxHome = %q, want %q", got, tc.want)
+			}
+			homeLive, err := store.TreeLive(ctx, "legion", got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownLive, err := store.TreeLive(ctx, "legion", childIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			elsewhere, err := store.IssueRunsElsewhere(ctx, "legion", childIssue, got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := runtime.IssueHome{Tree: got, TreeLive: homeLive, OwnTreeLive: ownLive, TreeWaits: tc.waits, RunsElsewhere: elsewhere}
+			if read, err := store.ReadIssueHome(ctx, "legion", childIssue); err != nil || read != want {
+				t.Errorf("ReadIssueHome = %+v, %v; want %+v, what the separate reads answer, with TreeWaits %t", read, err, want, tc.waits)
 			}
 		})
 	}

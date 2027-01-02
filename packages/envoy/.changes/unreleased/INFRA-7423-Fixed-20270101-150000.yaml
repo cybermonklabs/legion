@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  One run of a change from the command bar counts the waits of all its tries together, so it holds up writes of free issues, documents and projects for 10 s at most.
+time: 2027-01-01T15:00:00Z
+custom:
+  Issue: INFRA-7423

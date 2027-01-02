@@ -1,11 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:export_data.bzl", "go_export_data")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-
-_SOURCE_WALK = [
-    "TestEveryHandlerThatLeavesAFactUnspentRetriesIt",
-    "TestUnspentPolicyWalkResolvesAliasedFactTypes",
-]
 
 go_library(
     name = "workflow",
@@ -40,10 +34,11 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
-        "//packages/daemon/internal/timewords",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/envoy/cicase",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -54,18 +49,15 @@ go_test(
     name = "workflow_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
-    args = [
-        "-test.skip",
-        anchored(_SOURCE_WALK),
-    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workflow/workflow_test.tsv",
     data = [
         "handoff_line_extract.txt",  # keep
         ":go_files",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
-        "//packages/daemon/internal/intake:all_files",  # keep
+        "//packages/daemon/internal/corerun/workflowcore:go_files",  # keep
+        "//packages/daemon/internal/intake:go_files",  # keep
+        "//packages/daemon/internal/intake:workflow_event_fixtures",  # keep
     ],
     deadline = 300,  # keep
     embed = [":workflow"],
@@ -90,7 +82,7 @@ go_test(
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/engine",
+        "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
@@ -121,13 +113,12 @@ go_test(
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow/workflowtest",
-        "//packages/envoy/testcheckout",
+        "//packages/envoy/dispatchwire/documents",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
-        "@org_golang_x_tools//go/packages",
     ],
 )
 
@@ -139,37 +130,12 @@ alias(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-go_export_data(
-    name = "workflow_source_exports",
-    testonly = True,
-    dep = ":workflow",
-)
-
-# keep
-go_test_part(
-    name = "workflow_source_walk_test",
-    size = "small",
-    timeout = "short",
-    of = "workflow_test",
-    args = [
-        "-test.run",
-        anchored(_SOURCE_WALK),
-    ],
-    data = [":workflow_source_exports"],
-    deadline = 60,
-    env = {"WORKFLOW_SOURCE_EXPORTS": "$(rlocationpath :workflow_source_exports)"},
-    services = [],
-    shared = True,
-    tags = [],
-    tools = ["jj"],
-)
-
 # keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":workflow_test"],
+    deps = [":workflow_test_shard_1"],
 )
 
 # keep

@@ -1,11 +1,11 @@
+import type { MyReplyRow } from "@legion/contracts";
 import type { MouseEvent, ReactNode } from "react";
-import type { MyReplyRow } from "../../api/types";
+import { isPlainClick } from "../../lib/plain-click";
 import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
-import { isPlainClick } from "../refs/picture-lightbox";
 import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
@@ -17,7 +17,8 @@ export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined 
     textSourceKind(thread.kind),
     thread.thread_id,
     thread.issue?.key,
-    thread.question_document
+    thread.question_document,
+    thread.root_author?.kind
   );
 }
 
@@ -38,10 +39,20 @@ export function ThreadLine({
       surface="inbox-thread-title"
       tree={thread.subject_tree}
     >
-      {children}
+      {(_, label) => children(label)}
     </PlainText>
   ) : (
     children(deletedLineText(deleted, text))
+  );
+}
+
+export function UnreadDot(): ReactNode {
+  return (
+    <span
+      aria-label="Unread"
+      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+      role="img"
+    />
   );
 }
 
@@ -112,13 +123,7 @@ export function ThreadTitle({
         className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
-      {thread.unread ? (
-        <span
-          aria-label="Unread"
-          className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-          role="img"
-        />
-      ) : null}
+      {thread.unread ? <UnreadDot /> : null}
     </>
   );
 }

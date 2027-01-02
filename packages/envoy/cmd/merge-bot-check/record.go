@@ -9,17 +9,20 @@ import (
 )
 
 type workflowRun struct {
-	ID             int64     `json:"id"`
-	Event          string    `json:"event"`
-	HeadBranch     string    `json:"head_branch"`
-	HeadSHA        string    `json:"head_sha"`
-	Attempt        int       `json:"run_attempt"`
-	Status         string    `json:"status"`
-	Conclusion     string    `json:"conclusion"`
-	Path           string    `json:"path"`
-	DisplayTitle   string    `json:"display_title"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID           int64     `json:"id"`
+	Event        string    `json:"event"`
+	HeadBranch   string    `json:"head_branch"`
+	HeadSHA      string    `json:"head_sha"`
+	Attempt      int       `json:"run_attempt"`
+	Status       string    `json:"status"`
+	Conclusion   string    `json:"conclusion"`
+	Path         string    `json:"path"`
+	DisplayTitle string    `json:"display_title"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	PullRequests []struct {
+		Number int `json:"number"`
+	} `json:"pull_requests,omitempty"`
 	HeadRepository struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`
@@ -33,6 +36,7 @@ type runActor struct {
 }
 
 type job struct {
+	HeadSHA     string    `json:"head_sha,omitempty"`
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
 	Status      string    `json:"status"`
@@ -86,11 +90,7 @@ type branchParameterFields struct {
 type requiredSetIdentity struct {
 	Repo                string             `json:"repo"`
 	Profile             string             `json:"profile"`
-	DispatchAppID       *int64             `json:"dispatch_app_id,omitempty"`
 	Target              *requiredSetTarget `json:"target,omitempty"`
-	BeforeTaken         *time.Time         `json:"before_taken,omitempty"`
-	RollbackStarted     *time.Time         `json:"rollback_started,omitempty"`
-	CIWorkflow          workflowFile       `json:"ci_workflow"`
 	MainRulesScope      *branchObservation `json:"main_rules_scope,omitempty"`
 	MainProtectionScope *branchObservation `json:"main_protection_scope,omitempty"`
 }
@@ -117,22 +117,21 @@ type protectionResponse struct {
 	} `json:"required_status_checks" strict:"optional"`
 }
 
-type workflowFile struct {
-	Repo string `json:"repo,omitempty"`
-	Path string `json:"path"`
-	Ref  string `json:"ref"`
-	SHA  string `json:"sha"`
-	Text string `json:"text"`
-}
-
 type stagingRecord struct {
-	Repo          string                  `json:"repo"`
-	ExpectedSHA   string                  `json:"expected_sha"`
-	Run           workflowRun             `json:"run"`
-	LatestAttempt int                     `json:"latest_attempt"`
-	Jobs          []job                   `json:"jobs"`
-	Caches        map[string]stagingCache `json:"caches"`
-	Window        *stagingWindowRecord    `json:"-"`
+	Actions       *stagingConfig `json:"actions,omitempty"`
+	ForbidJob     string         `json:"forbid_job,omitempty"`
+	Bot           *runActor      `json:"bot,omitempty"`
+	Repo          string         `json:"repo"`
+	ExpectedSHA   string         `json:"expected_sha"`
+	Run           workflowRun    `json:"run"`
+	LatestAttempt int            `json:"latest_attempt"`
+	Jobs          []job          `json:"jobs"`
+	// JobsTotal is GitHub's own total_count of the attempt's jobs. Without it a job missing from
+	// the record and a job that never ran read the same, so a split leg could vanish unseen.
+	JobsTotal   *int                    `json:"jobs_total_count,omitempty"`
+	Caches      map[string]stagingCache `json:"caches"`
+	SharedCache string                  `json:"shared_cache,omitempty"`
+	Window      *stagingWindowRecord    `json:"-"`
 }
 
 type pullRequest struct {
@@ -189,6 +188,10 @@ type stagingRead struct {
 	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`
 	Pushes    []stagingPushRead `json:"pushes"`
+	// MainRuns are the build service's runs of main that Dispatch records for a staging the build
+	// service tested. A record that holds none, not even an empty list, did not read them, so an
+	// empty list is kept when the record is written.
+	MainRuns []buildMainRead `json:"main_runs,omitzero" strict:"optional"`
 }
 
 type stagingPushRead struct {
@@ -199,6 +202,8 @@ type stagingPushRead struct {
 	SentAt     *time.Time         `json:"sent_at,omitempty"`
 	Run        int64              `json:"run"`
 	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
+	// Build is the build service's run of a push of a staging the build service tested.
+	Build *buildService `json:"build,omitempty"`
 }
 
 type goalJournalRow struct {
@@ -236,8 +241,10 @@ type runEvidence struct {
 }
 
 type mainBazelContext struct {
-	Run     int64                   `json:"run"`
-	Targets []mergebot.FailedTarget `json:"targets"`
+	Workflow string                  `json:"workflow,omitempty"`
+	Job      string                  `json:"job,omitempty"`
+	Run      int64                   `json:"run"`
+	Targets  []mergebot.FailedTarget `json:"targets"`
 }
 
 type landedRecord struct {
@@ -259,19 +266,36 @@ type recordPublication struct {
 }
 
 type goalRecord struct {
-	Repo            string           `json:"repo"`
-	From            time.Time        `json:"from"`
-	Days            int              `json:"days"`
-	FirstGroupAt    time.Time        `json:"first_group_at"`
-	PullRequests    []pullRequest    `json:"pull_requests"`
-	Merged          []int            `json:"merged"`
-	MergedBefore    []int            `json:"merged_before"`
-	MainHistory     *goalHistory     `json:"main_history"`
-	Groups          []groupRecord    `json:"groups"`
-	Runs            []workflowRun    `json:"runs"`
-	JobMinutes      json.RawMessage  `json:"job_minutes,omitempty"`
-	JobMinutesError string           `json:"job_minutes_error,omitempty"`
-	Stagings        []stagingRead    `json:"stagings"`
-	Journal         []goalJournalRow `json:"journal"`
-	Landed          []landedRecord   `json:"landed"`
+	Actions            *stagingConfig             `json:"actions,omitempty"`
+	MainCacheWorkflow  string                     `json:"main_cache_workflow,omitempty"`
+	MainCacheJob       string                     `json:"main_cache_job,omitempty"`
+	BuildStep          string                     `json:"build_step,omitempty"`
+	MainRecordWorkflow string                     `json:"main_record_workflow,omitempty"`
+	Repo               string                     `json:"repo"`
+	Branch             string                     `json:"branch,omitempty"`
+	BotLogin           string                     `json:"bot_login,omitempty"`
+	From               time.Time                  `json:"from"`
+	Days               int                        `json:"days"`
+	FirstGroupAt       time.Time                  `json:"first_group_at"`
+	FirstReadiness     map[int]goalFirstReadiness `json:"first_readiness"`
+	PullRequests       []pullRequest              `json:"pull_requests"`
+	Merged             []int                      `json:"merged"`
+	MainHistory        *goalHistory               `json:"main_history"`
+	Groups             []groupRecord              `json:"groups"`
+	Runs               []workflowRun              `json:"runs"`
+	Stagings           []stagingRead              `json:"stagings"`
+	Journal            []goalJournalRow           `json:"journal"`
+	Landed             []landedRecord             `json:"landed"`
+}
+
+type goalFirstReadiness struct {
+	FirstReadyAt       *time.Time `json:"first_ready_at"`
+	FirstReadyGroup    string     `json:"first_ready_group"`
+	Rank               *goalRank  `json:"rank"`
+	FirstUnknownAt     *time.Time `json:"first_unknown_at"`
+	FirstUnknownGroup  string     `json:"first_unknown_group"`
+	FirstUnknownReason string     `json:"first_unknown_reason"`
+	FirstRankAt        *time.Time `json:"first_rank_at"`
+	FirstRank          *goalRank  `json:"first_rank"`
+	HistoryIncomplete  bool       `json:"history_incomplete"`
 }

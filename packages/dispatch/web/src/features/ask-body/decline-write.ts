@@ -1,4 +1,6 @@
-import { useWriteSelection, useWrites, type Write, type Writes } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { isLive, isRefused, lastMadeOf, type Write } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 
 export function declineSubject(askId: string): string {
   return `decline:${askId}`;
@@ -8,19 +10,8 @@ export interface HeldDecline {
   readonly refusal: Error;
   readonly note: string;
   readonly discard: () => void;
+  readonly retry: () => void;
   readonly supersede: () => void;
-}
-
-function newestOf(
-  rows: readonly Write[],
-  subject: string,
-  wanted: (row: Write) => boolean
-): Write | undefined {
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    const each = rows[i];
-    if (each?.subject === subject && wanted(each)) return each;
-  }
-  return undefined;
 }
 
 function noteOf(writes: Writes, row: Write): string {
@@ -33,15 +24,18 @@ export function useHeldDecline(askId: string): HeldDecline | undefined {
   const writes = useWrites();
   const subject = declineSubject(askId);
   const row = useWriteSelection(subject, [{ subject }], (rows) =>
-    newestOf(rows, subject, (each) => each.status === "refused")
+    lastMadeOf(rows.filter(isRefused))
   );
-  if (row?.status !== "refused") return undefined;
+  if (row === undefined) return undefined;
   return {
     discard: () => {
       writes.discard(row.id);
     },
     note: noteOf(writes, row),
     refusal: row.refusal,
+    retry: () => {
+      writes.retry(row.id);
+    },
     supersede: () => {
       writes.supersede(row.id);
     },
@@ -49,18 +43,23 @@ export function useHeldDecline(askId: string): HeldDecline | undefined {
 }
 
 export interface DeclineOut {
+  readonly late: { readonly stopping: boolean } | undefined;
   readonly note: string;
+  readonly stop: () => void;
 }
 
 export function useDeclineOut(askId: string): DeclineOut | undefined {
   const writes = useWrites();
   const subject = declineSubject(askId);
   const row = useWriteSelection(`out:${subject}`, [{ subject }], (rows) =>
-    newestOf(
-      rows,
-      subject,
-      (each) => each.status === "queued" || each.status === "sending" || each.status === "late"
-    )
+    lastMadeOf(rows.filter(isLive))
   );
-  return row === undefined ? undefined : { note: noteOf(writes, row) };
+  if (row === undefined) return undefined;
+  return {
+    late: row.status === "late" ? { stopping: row.stopping } : undefined,
+    note: noteOf(writes, row),
+    stop: () => {
+      writes.stop(row.id);
+    },
+  };
 }

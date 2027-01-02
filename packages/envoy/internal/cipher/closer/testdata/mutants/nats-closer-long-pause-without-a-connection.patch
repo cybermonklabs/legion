@@ -1,0 +1,14 @@
+# nats-closer-long-pause-without-a-connection: the pauses grow to half a minute also while the closer holds no connection, so the connections that end just after the hub is back stay for that long.
+# package: ./internal/cipher/closer/
+# must fail: TestAnEndedConnectionIsGoneWithinTenSecondsOfTheHubsReturn
+--- a/packages/envoy/internal/cipher/closer/closer.go
++++ b/packages/envoy/internal/cipher/closer/closer.go
+@@ -132,7 +132,7 @@
+ 	var over <-chan time.Time
+ 	if unheld := len(c.unheld()); unheld > 0 {
+ 		if unheld == len(c.o.Servers) {
+-			pause = redialWait
++			pause = min(pause, redialPause)
+ 		}
+ 		timer := c.o.Clock.NewTimer(pause)
+ 		defer timer.Stop()

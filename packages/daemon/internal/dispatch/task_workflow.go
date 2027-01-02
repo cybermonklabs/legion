@@ -2,7 +2,7 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,8 +17,40 @@ type TaskLaunchExecutionClient interface {
 	PutTaskLaunchExecution(context.Context, string, string, uint64, report.LaunchExecution) error
 }
 
-type TaskWorkflowClient interface {
+// TaskHandbackClient gives a held task back open in one Dispatch write, after its team stops before
+// the one launch it reserved starts. The act is the open of the task with the hand_back member.
+type TaskHandbackClient interface {
+	HandBackTaskRelease(context.Context, string, string, TaskReleaseHandback) (TaskRelease, error)
+}
+
+// taskHandbackMismatchCode is Dispatch's refusal of a hand back whose held attempt, launches or
+// binding differ from what the team names. Dispatch wrote nothing.
+const taskHandbackMismatchCode = "TASK_HANDBACK_MISMATCH"
+
+// taskReleaseConflictCode is Dispatch's refusal of a task release whose state differs. A Dispatch
+// that serves the hand back never answers it to the act while the team holds the task.
+const taskReleaseConflictCode = "RUN_REPORT_CONFLICT"
+
+// HandbackMismatch reports whether Dispatch refused a hand back because its held state differs.
+func HandbackMismatch(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == taskHandbackMismatchCode
+}
+
+// HandbackUnread reports whether Dispatch answered a hand back with RUN_REPORT_CONFLICT. A Dispatch
+// that predates the act ignores the hand_back member and reads a plain open, which it refuses so
+// for a task the team holds open under another release. Dispatch did not run the hand back.
+func HandbackUnread(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == taskReleaseConflictCode
+}
+
+type WorkflowSnapshotReader interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
+}
+
+type TaskWorkflowClient interface {
+	WorkflowSnapshotReader
 	TakeTask(context.Context, string, string, TaskTake) (TaskGrant, error)
 	ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error)
 	TaskLaunchEligible(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (bool, error)
@@ -32,40 +64,23 @@ type TaskIssueClient interface {
 }
 
 type TaskPlanClient interface {
-	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
+	WorkflowSnapshotReader
 	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
 }
 
-type PlanTaskCancellation struct {
-	Task   string `json:"task"`
-	Reason string `json:"reason"`
-}
-
-type PlanTaskTransfer struct {
-	Task    string `json:"task"`
-	Binding string `json:"binding"`
-}
-
-type PlanTaskArchive struct {
-	Task       string `json:"task"`
-	Repository string `json:"repository"`
-	Tag        string `json:"tag"`
-	Commit     string `json:"commit"`
-}
-
 type TaskPlanWrite struct {
-	Generation          uint64  `json:"generation"`
-	Source              string  `json:"source"`
-	Group               string  `json:"plan_group,omitempty"`
-	PreviousVersion     *int    `json:"previous_version,omitempty"`
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
-	PlanAttempt         string  `json:"plan_attempt,omitempty"`
-	ArchitectSession    string  `json:"architect_session,omitempty"`
+	Generation        uint64 `json:"generation"`
+	Source            string `json:"source"`
+	Group             string `json:"plan_group,omitempty"`
+	PreviousVersion   *int   `json:"previous_version,omitempty"`
+	PassesOverVersion *int   `json:"passes_over_version,omitempty"`
+	PlanAttempt       string `json:"plan_attempt,omitempty"`
+	ArchitectSession  string `json:"architect_session,omitempty"`
 	*PlanDocument
-	Tasks         []WorkflowTask         `json:"tasks"`
-	Cancellations []PlanTaskCancellation `json:"cancellations,omitempty"`
-	Transfers     []PlanTaskTransfer     `json:"transfers,omitempty"`
-	Archives      []PlanTaskArchive      `json:"archives,omitempty"`
+	Tasks         []WorkflowTask                `json:"tasks"`
+	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
+	Transfers     []report.PlanTaskTransfer     `json:"transfers,omitempty"`
+	Archives      []report.TaskArchive          `json:"archives,omitempty"`
 }
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
@@ -106,6 +121,7 @@ type WorkflowSnapshot struct {
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
+	Lifecycle              *report.TaskLifecycle           `json:"lifecycle,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -151,6 +167,14 @@ func (s WorkflowSnapshot) PositionalPlan() bool {
 		!slices.ContainsFunc(s.Plan.Tasks, func(task WorkflowTask) bool { return task.Role != "" })
 }
 
+// NativePlan returns the selected plan when Dispatch owns task custody.
+func (s WorkflowSnapshot) NativePlan() *WorkflowPlan {
+	if s.PositionalPlan() {
+		return nil
+	}
+	return s.Plan
+}
+
 type WorkflowAdmission struct {
 	Eligible  bool     `json:"eligible"`
 	Rank      *string  `json:"rank"`
@@ -162,7 +186,6 @@ type WorkflowPlan struct {
 	Generation          int64                `json:"generation"`
 	Source              string               `json:"source"`
 	Group               string               `json:"plan_group"`
-	ProductionCheckRole string               `json:"production_check_role,omitempty"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`
 	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
@@ -220,10 +243,25 @@ type WorkflowTaskGuidance struct {
 	Docs   string `json:"docs"`
 }
 
+// WorkflowTaskCancellation names the committed plan write that cancelled a slot: the plan and the
+// version of it whose registration cancelled the task. Dispatch clears it when a later version
+// restores the slot, so it is absent on a slot that is not cancelled. Version zero is a default
+// plan's own version, so a nil Version, never a zero one, is a version Dispatch did not name.
+type WorkflowTaskCancellation struct {
+	PlanID  string `json:"plan_id"`
+	Version *int64 `json:"version"`
+}
+
+// WorkflowTaskSlot is a task of the workflow. ChildClosedSeq is the sequence of the issue.closed
+// event that closed its done Child, which names that one closure; an older Dispatch leaves it nil.
 type WorkflowTaskSlot struct {
 	ID                     string                    `json:"id"`
 	Key                    string                    `json:"key"`
 	Role                   string                    `json:"role"`
+	TakeRepository         string                    `json:"take_repository,omitempty"`
+	Authored               bool                      `json:"authored,omitempty"`
+	State                  string                    `json:"state,omitempty"`
+	LastMovedAt            *time.Time                `json:"last_moved_at,omitempty"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`
@@ -236,44 +274,51 @@ type WorkflowTaskSlot struct {
 	DeliveryReady          *bool                     `json:"delivery_ready,omitempty"`
 	Cancelled              bool                      `json:"cancelled"`
 	CancelReason           *string                   `json:"cancel_reason"`
+	Cancellation           *WorkflowTaskCancellation `json:"cancellation,omitempty"`
 	Ready                  bool                      `json:"ready"`
 	LaunchReady            bool                      `json:"launch_ready"`
 	Child                  *WorkflowIssueState       `json:"child"`
+	ChildClosedSeq         *int64                    `json:"child_closed_seq,omitempty"`
 	DependencyInputs       []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
 }
 
 type WorkflowAttempt struct {
-	ID                string            `json:"id"`
-	Task              string            `json:"task"`
-	TaskKey           string            `json:"task_key"`
-	TeamRun           string            `json:"team_run"`
-	TeamProject       string            `json:"team_project"`
-	TeamIssue         string            `json:"team_issue,omitempty"`
-	PlanID            string            `json:"plan_id"`
-	PlanVersion       int               `json:"plan_version"`
-	Definition        WorkflowTask      `json:"definition"`
-	RoleType          string            `json:"role_type,omitempty"`
-	Previous          string            `json:"previous_attempt,omitempty"`
-	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
-	FixCheck          string            `json:"fix_check,omitempty"`
-	Inputs            []WorkflowInput   `json:"inputs"`
-	Launches          []WorkflowLaunch  `json:"launches"`
-	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
-	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
-	Report            *report.Receipt   `json:"report,omitempty"`
-	Decision          string            `json:"decision,omitempty"`
-	CheckSerial       int64             `json:"check_serial,omitempty"`
-	Current           bool              `json:"current"`
-	PassStands        bool              `json:"pass_stands"`
-	Delivered         bool              `json:"delivered"`
-	Independent       []string          `json:"independent_for"`
-	Findings          []string          `json:"findings"`
+	ID                string                 `json:"id"`
+	Task              string                 `json:"task"`
+	TaskKey           string                 `json:"task_key"`
+	TeamRun           string                 `json:"team_run"`
+	TeamProject       string                 `json:"team_project"`
+	TeamIssue         string                 `json:"team_issue,omitempty"`
+	PlanID            string                 `json:"plan_id"`
+	PlanVersion       int                    `json:"plan_version"`
+	Definition        WorkflowTask           `json:"definition"`
+	RoleType          string                 `json:"role_type,omitempty"`
+	Previous          string                 `json:"previous_attempt,omitempty"`
+	HeldWork          *string                `json:"held_work,omitempty"`
+	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
+	FixCheck          string                 `json:"fix_check,omitempty"`
+	Inputs            []WorkflowInput        `json:"inputs"`
+	Launches          []WorkflowLaunch       `json:"launches"`
+	StartedAt         *time.Time             `json:"started_at,omitempty"`
+	PreparedPlacement *report.Placement      `json:"prepared_placement,omitempty"`
+	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
+	Report            *report.Receipt        `json:"report,omitempty"`
+	Decision          string                 `json:"decision,omitempty"`
+	CheckSerial       int64                  `json:"check_serial,omitempty"`
+	TestedCommit      string                 `json:"tested_commit,omitempty"`
+	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty"`
+	FailureRound      string                 `json:"failure_round,omitempty"`
+	RoundState        *report.TaskRoundState `json:"round_state,omitempty"`
+	Current           bool                   `json:"current"`
+	PassStands        bool                   `json:"pass_stands"`
+	Delivered         bool                   `json:"delivered"`
+	Independent       []string               `json:"independent_for"`
+	Findings          []string               `json:"findings"`
+
+	BoundPull *report.ResultPullRequest `json:"bound_pull,omitempty"`
 }
 
-type WorkflowInput struct {
-	Attempt string `json:"attempt"`
-	Attests bool   `json:"attests"`
-}
+type WorkflowInput = report.AttemptInput
 
 type WorkflowLaunch struct {
 	Number           uint64            `json:"number"`
@@ -284,18 +329,12 @@ type WorkflowLaunch struct {
 	EndedAt          *time.Time        `json:"ended_at,omitempty"`
 	ScopeEndedAt     *time.Time        `json:"scope_ended_at,omitempty"`
 	BindingID        string            `json:"binding_id,omitempty"`
+	RoleType         string            `json:"role_type,omitempty"`
 	EndResult        string            `json:"result,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
 
-type WorkflowFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs"`
-	Members  []string `json:"members"`
-	Failed   []string `json:"failed"`
-	Reports  []string `json:"reports"`
-	Released []string `json:"released"`
-}
+type WorkflowFailureRound = report.TaskFailureRound
 
 type WorkflowCheckSet struct {
 	Repository string          `json:"repository"`
@@ -363,24 +402,13 @@ type WorkflowDefect struct {
 	Receipt string `json:"receipt"`
 }
 
-type WorkflowCIFailure struct {
-	Source     string  `json:"source"`
-	Fix        string  `json:"fix"`
-	Round      string  `json:"round"`
-	Repository string  `json:"repository"`
-	Head       string  `json:"head"`
-	Check      string  `json:"check"`
-	JobName    *string `json:"job_name"`
-	LogURL     *string `json:"log_url"`
-	Serial     int64   `json:"serial"`
-}
+type WorkflowCIFailure = report.TaskCIFailure
 
 type WorkflowPeople struct {
-	Status    WorkflowStatus     `json:"status"`
-	Approvals []WorkflowApproval `json:"approvals"`
-	Asks      []WorkflowAsk      `json:"asks"`
-	Waits     []WorkflowWait     `json:"waits"`
-	Notices   []WorkflowNotice   `json:"notices"`
+	Status  WorkflowStatus   `json:"status"`
+	Asks    []WorkflowAsk    `json:"asks"`
+	Waits   []WorkflowWait   `json:"waits"`
+	Notices []WorkflowNotice `json:"notices"`
 }
 
 type WorkflowStatus struct {
@@ -428,21 +456,6 @@ type WorkflowAskResolution struct {
 	At     time.Time `json:"at"`
 }
 
-type WorkflowApproval struct {
-	ArtifactID    string                  `json:"artifact_id"`
-	LatestVersion int                     `json:"latest_version"`
-	Review        *Approval               `json:"review"`
-	Sequence      *int64                  `json:"sequence"`
-	Retired       bool                    `json:"retired"`
-	Gates         []WorkflowPublishedGate `json:"gates"`
-}
-
-type WorkflowPublishedGate struct {
-	Step        string     `json:"step"`
-	Holds       *bool      `json:"holds"`
-	PublishedAt *time.Time `json:"published_at"`
-}
-
 type WorkflowWait struct {
 	ID                  string                 `json:"id"`
 	AskID               string                 `json:"ask_id"`
@@ -486,6 +499,7 @@ type TaskTake struct {
 	HeldAttempt       string                    `json:"held_attempt,omitempty"`
 	Capability        *TaskCapability           `json:"capability,omitempty"`
 	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
+	Retry             *report.TaskRetry         `json:"retry,omitempty"`
 }
 
 type TaskCapability struct {
@@ -506,9 +520,20 @@ type TaskReleaseClose struct {
 }
 
 type TaskReleaseOpen struct {
-	TeamRun   string          `json:"team_run,omitempty"`
-	ReleaseID string          `json:"release_id"`
-	Ended     []TaskLaunchEnd `json:"ended"`
+	TeamRun   string               `json:"team_run,omitempty"`
+	ReleaseID string               `json:"release_id"`
+	Ended     []TaskLaunchEnd      `json:"ended"`
+	HandBack  *report.TaskHandback `json:"hand_back,omitempty"`
+}
+
+// TaskReleaseHandback names the five fields of a hand back: HandBackTaskRelease sends them as an
+// open with an empty ended list and the hand_back member.
+type TaskReleaseHandback struct {
+	TeamRun   string
+	Attempt   string
+	Launch    uint64
+	BindingID string
+	ReleaseID string
 }
 
 type TaskRelease struct {
@@ -556,9 +581,15 @@ func (c *HTTPClient) OutsideTaskGrants(ctx context.Context, project string) ([]O
 	return response.Grants, nil
 }
 
+func (c *HTTPClient) taskWorkflowRequest(ctx context.Context, method, path string, body, into any) error {
+	headers := http.Header{report.TaskReturnModeHeader: {report.GroupedTaskReturnMode}}
+	_, err := c.exchangeWithHeaders(ctx, c.httpClient, method, path, "", body, into, headers)
+	return err
+}
+
 func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (WorkflowSnapshot, error) {
 	var snapshot WorkflowSnapshot
-	if err := c.request(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
+	if err := c.taskWorkflowRequest(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
 		return WorkflowSnapshot{}, err
 	}
 	if issue == "" || snapshot.Issue != issue || snapshot.Project == "" || snapshot.Revision < 0 {
@@ -567,9 +598,49 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 	return snapshot, nil
 }
 
+// IssuePullRequest is one pull request Dispatch credits to an issue, under one spelling of its
+// name, with that spelling's state: open, closed or merged.
+type IssuePullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+// IssuePullRequests reads every pull request Dispatch credits to the issue, closed ones included.
+// It names a pull request attributed to the issue that no task names yet, which the workflow
+// snapshot leaves out. Each page names the revision of the whole list it was cut from, and the
+// read starts again when a page names another revision than the first page did.
+func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]IssuePullRequest, error) {
+	path := workflowIssuePath(issue) + "/pull-requests"
+	for range listWalks {
+		pulls, whole, err := c.issuePullRequestPages(ctx, path)
+		if err != nil || whole {
+			return pulls, err
+		}
+	}
+	return nil, failedRead(path, "the list changed while its pages were read",
+		fmt.Errorf("read the Dispatch list %s: its revision changed between two of its pages in each of %d reads", path, listWalks))
+}
+
+type legacyTaskTakeKey struct{}
+
+// WithLegacyTaskTake keeps an ordinary Take reserved before grouped Return support on its original wire contract.
+func WithLegacyTaskTake(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacyTaskTakeKey{}, true)
+}
+
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
+	path := workflowIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take"
+	if take.Retry != nil {
+		path += "?return=true"
+	}
+	var err error
+	if take.Retry == nil && ctx.Value(legacyTaskTakeKey{}) == true {
+		err = c.request(ctx, http.MethodPost, path, take, &grant)
+	} else {
+		err = c.taskWorkflowRequest(ctx, http.MethodPost, path, take, &grant)
+	}
 	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
 		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
@@ -611,26 +682,45 @@ func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt strin
 	return result, nil
 }
 
+// TaskLaunchTextClient reads what Dispatch holds of a launch's task text beside its word on the
+// launch. The answers of the launcher of an agent run need both: a launcher may start no task whose
+// text Dispatch has not saved.
+type TaskLaunchTextClient interface {
+	TaskLaunchText(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (TaskLaunchWord, error)
+}
+
+// TaskLaunchWord is what Dispatch says of one launch: whether it may receive work, and what it holds
+// of its task text. A Dispatch that keeps no task texts names no text, and so does a launch whose
+// text was never saved.
+type TaskLaunchWord struct {
+	Eligible bool
+	TaskText *report.SavedTaskText
+}
+
 func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
+	word, err := c.TaskLaunchText(ctx, launch, session, proof)
+	return word.Eligible, err
+}
+
+// TaskLaunchText asks Dispatch about one launch and keeps what it says of the launch's task text.
+func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (TaskLaunchWord, error) {
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
-		return false, fmt.Errorf("the current claim has no exact task launch proof")
+		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")
 	}
 	headers := http.Header{}
 	headers.Set("X-Dispatch-Task-Session", session)
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
-	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
-		return false, err
+		return TaskLaunchWord{}, err
 	}
-	var answer struct {
-		Eligible bool `json:"eligible"`
+	var answer report.TaskLaunchEligibility
+	if err := c.decode(payload, &answer); err != nil {
+		return TaskLaunchWord{}, fmt.Errorf("decode the task launch authorization: %w", err)
 	}
-	if err := json.Unmarshal(payload, &answer); err != nil {
-		return false, fmt.Errorf("decode the task launch authorization: %w", err)
-	}
-	return answer.Eligible, nil
+	return TaskLaunchWord{Eligible: answer.Eligible, TaskText: answer.TaskText}, nil
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {
@@ -639,6 +729,15 @@ func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, c
 
 func (c *HTTPClient) OpenTaskRelease(ctx context.Context, issue, task string, open TaskReleaseOpen) (TaskRelease, error) {
 	return c.taskRelease(ctx, issue, task, "open", open)
+}
+
+// HandBackTaskRelease asks for the hand-back act: the task's open with the hand_back member. A
+// Dispatch that predates the act ignores the member; see HandbackUnread.
+func (c *HTTPClient) HandBackTaskRelease(ctx context.Context, issue, task string, handback TaskReleaseHandback) (TaskRelease, error) {
+	return c.taskRelease(ctx, issue, task, "open", TaskReleaseOpen{
+		TeamRun: handback.TeamRun, ReleaseID: handback.ReleaseID, Ended: []TaskLaunchEnd{},
+		HandBack: &report.TaskHandback{Attempt: handback.Attempt, Launch: int64(handback.Launch), BindingID: handback.BindingID},
+	})
 }
 
 func (c *HTTPClient) taskRelease(ctx context.Context, issue, task, operation string, input any) (TaskRelease, error) {

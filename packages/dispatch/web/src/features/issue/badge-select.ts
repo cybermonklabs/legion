@@ -1,24 +1,18 @@
 import type { SyntheticEvent } from "react";
 
-import { hasFocusVisibleRing } from "../../theme/classes";
+const badgeSelectFrame =
+  "relative inline-flex min-h-11 max-w-full items-center rounded-md md:min-h-8";
 
-const badgeSelectFrame = "relative inline-flex min-h-11 shrink-0 items-center rounded-sm";
-
-export const badgeSelectWrapper = `${badgeSelectFrame} md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
-export const badgeSelectHeaderWrapper = `relative inline-flex min-h-6 min-w-0 max-w-full items-center rounded-sm has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectWrapper = `${badgeSelectFrame} shrink-0`;
+export const badgeSelectPageWrapper = `${badgeSelectFrame} min-w-0`;
+export const HEADER_TOUCH_ROOM = "any-pointer-coarse:my-2";
+const HEADER_MOUSE_ROOM =
+  "max-xl:not-any-pointer-coarse:[&>button]:relative max-xl:not-any-pointer-coarse:[&>button]:before:absolute max-xl:not-any-pointer-coarse:[&>button]:before:inset-x-0 max-xl:not-any-pointer-coarse:[&>button]:before:-inset-y-2.5";
+export const badgeSelectHeaderWrapper = `relative inline-flex min-h-6 min-w-0 max-w-full items-center rounded-sm ${HEADER_TOUCH_ROOM} ${HEADER_MOUSE_ROOM}`;
 export const badgeSelectBadge =
-  "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold";
-export const badgeSelectTruncatedBadge =
-  "inline-block max-w-full truncate rounded-sm px-1.5 py-0.5 align-middle text-xs font-semibold";
-const badgeSelectPageFrame =
-  "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm";
-export const badgeSelectPageWrapper = `${badgeSelectPageFrame} md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+  "inline-flex min-h-5 items-center rounded-md px-1 text-xs font-semibold";
+export const badgeSelectCutBadge = "min-h-5 content-center rounded-md px-1 text-xs font-semibold";
 export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wrap:anywhere]`;
-const badgeSelectTriggerFrame =
-  "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
-export const badgeSelectTrigger = `${badgeSelectTriggerFrame} md:max-xl:-my-1.5`;
-export const badgeSelectPageTrigger = `${badgeSelectTrigger} min-w-0 max-w-full`;
-export const badgeSelectHeaderTrigger = `${badgeSelectTriggerFrame} min-w-0 max-w-full max-xl:-my-2.5`;
 
 export function badgeReachHandlers(want?: () => void) {
   return {

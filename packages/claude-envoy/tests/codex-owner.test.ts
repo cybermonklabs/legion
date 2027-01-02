@@ -41,6 +41,7 @@ import {
   watchRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
+import { codexServerReceived } from "../src/codex/codex-standby"
 import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -142,10 +143,11 @@ describe("the owner of a codex process's Envoy session", () => {
     const owner = await registerServer(directory, 101, "s101")
     const sibling = await registerServer(directory, 102, "s102")
     const standby = await registerServer(directory, 103, "s103", undefined, undefined, true)
-    expect(sibling).toStrictEqual({ pid: 102, seq: sibling.seq, started: "s102" })
+    const received = codexServerReceived(process.env)
+    expect(sibling).toStrictEqual({ pid: 102, seq: sibling.seq, started: "s102", received })
     expect(standby).toStrictEqual({ pid: 103, seq: standby.seq, started: "s103", standby: true })
     expect(readFileSync(join(directory, `${sibling.seq}.json`), "utf8")).toBe(
-      '{"pid":102,"started":"s102"}',
+      JSON.stringify({ pid: 102, started: "s102", received }),
     )
     expect(readFileSync(join(directory, `${standby.seq}.json`), "utf8")).toBe(
       '{"pid":103,"started":"s103","standby":true}',

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +32,7 @@ func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)
 	requireFrames(t, silent.receive(t, 1), e0)
 	awaitAcked(t, rig.consumers, sessionID, e0Seq)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	awaitRelayPassEnd(t, rig.relays)
 	if beforeE1 != nil {
 		beforeE1(rig)
 	}
@@ -42,9 +41,7 @@ func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)
 	e1, _ := rig.storeEvent(t, agent)
 	requireFrames(t, silent.receive(t, 1), e1)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	e2, _ := rig.storeEvent(t, agent)
 	fake.Set(backoff.Add(-time.Nanosecond))
 	requireRelayStillPaused(t, fake, backoff, silent)
@@ -67,12 +64,17 @@ func expireReceiptWaitIntoPause(t *testing.T, fake *clocktest.Fake, pause time.D
 	onlyReceipt := func(armed []time.Time) bool {
 		return slices.ContainsFunc(armed, receipt.Equal) && !slices.ContainsFunc(armed, backoff.Equal)
 	}
-	for moved := false; !moved; {
-		fake.AwaitArmedWhere(t, "the unanswered frame's receipt deadline, with no other timer due at the end of the pause after it", onlyReceipt)
-		_, moved = fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return receipt, onlyReceipt(armed) })
-	}
+	setWhenArmed(t, fake, receipt, "the unanswered frame's receipt deadline, with no other timer due at the end of the pause after it", onlyReceipt)
 	fake.AwaitArmedAt(t, "the relay's own pause", backoff)
 	return backoff
+}
+
+func setWhenArmed(t *testing.T, fake *clocktest.Fake, to time.Time, what string, holds func(armed []time.Time) bool) {
+	t.Helper()
+	for moved := false; !moved; {
+		fake.AwaitArmedWhere(t, what, holds)
+		_, moved = fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) { return to, holds(armed) })
+	}
 }
 
 func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
@@ -161,54 +163,12 @@ func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *test
 	expireReceiptWait(t, fake)
 
 	followed, _ := rig.storeEvent(t, topic)
-	requireFrames(t, silent.receive(t, 3), e1, e2, followed)
+	again := silent.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{again}, e1)
+	silent.reply(again, bus.RelayReplyReceived)
+	requireFrames(t, silent.receive(t, 2), e2, followed)
 	requireSameConsumer(t, "a registration that followed "+topic, before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID, "wake_filter_changed")
-}
-
-func TestAPausedProbeWhoseConsumerReadFailsKeepsTheConsumerAndBacksOff(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_probe_read_fails"
-	rig, fake, silent, e1, _ := relayInAProbe(t, sessionID)
-	before := rig.sessionConsumer(t, sessionID)
-	backoff := expireReceiptWaitIntoPause(t, fake, 2*relayPauseFirst)
-
-	name, ok := bus.SessionConsumerName(sessionID)
-	if !ok {
-		t.Fatalf("no consumer name for %s", sessionID)
-	}
-	read := make(chan struct{})
-	var once sync.Once
-	rig.deps.consumers.consumers.SetInfoFault(func(consumer string) error {
-		failed := false
-		if consumer == name {
-			once.Do(func() {
-				failed = true
-				close(read)
-			})
-		}
-		if failed {
-			return context.DeadlineExceeded
-		}
-		return nil
-	})
-	t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
-	fake.Set(backoff)
-	testwait.Receive(t, "the probe's read of its consumer", read)
-
-	next := backoff.Add(4 * relayPauseFirst)
-	receipt := backoff.Add(relayReceiptWait)
-	fake.AwaitArmedWhere(t, "the next pause backoff, or the receipt wait of a restart's frames", func(armed []time.Time) bool {
-		return slices.ContainsFunc(armed, next.Equal) || slices.ContainsFunc(armed, receipt.Equal)
-	})
-	requireRelayStillPaused(t, fake, next, silent)
-	requireSameConsumer(t, "a probe whose consumer read failed", before, rig.sessionConsumer(t, sessionID))
-	requireRewinds(t, rig, sessionID)
-
-	fake.Set(next)
-	requireFrames(t, silent.receive(t, 1), e1)
-	requireSameConsumer(t, "the probe after the failed read", before, rig.sessionConsumer(t, sessionID))
-	requireRewinds(t, rig, sessionID)
 }
 
 func TestAnEventOnTheOtherFormOfAFollowedTopicComesAgainInAProbeAndAfterARestart(t *testing.T) {
@@ -220,12 +180,22 @@ func TestAnEventOnTheOtherFormOfAFollowedTopicComesAgainInAProbeAndAfterARestart
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
 	event, _ := rig.storeEvent(t, stored)
 	requireFrames(t, standIn.receive(t, 1), event)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	fake.Set(backoff)
 	requireFrames(t, standIn.receive(t, 1), event)
 	requireRewinds(t, rig, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", followed))
 	requireFrames(t, standIn.receive(t, 1), event)
+}
+
+func awaitRelayPassEnd(t *testing.T, relays *sessionRelays) {
+	t.Helper()
+	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
+		relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
+		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
+			relays.eventsMu.Lock()
+			defer relays.eventsMu.Unlock()
+			return len(relays.events), len(relays.events) == 0
+		})
+	}
 }

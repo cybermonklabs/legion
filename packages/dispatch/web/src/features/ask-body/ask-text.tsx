@@ -1,5 +1,6 @@
+import type { DisplayTree } from "@legion/contracts";
 import { memo, type ReactNode } from "react";
-import type { DisplayTree } from "../../api/types";
+import { usePaintMark } from "../../components/list/paint-mark";
 import type { PageWords } from "../../components/tooltips";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -15,7 +16,11 @@ export type AskTextSurface =
   | "resolved-ask";
 
 export interface AskText {
+  readonly inheritBlockProse?: boolean;
+  readonly keepsPlace?: boolean;
   readonly markdown: string;
+  readonly onCurrentRendered?: () => void;
+  readonly pictures?: "framed" | undefined;
   readonly source?: TextSource;
   readonly surface: AskTextSurface;
   readonly tree?: DisplayTree;
@@ -25,16 +30,31 @@ export interface AskText {
 export type AskTextRenderer = (text: AskText) => ReactNode;
 
 function DrawAskText(text: AskText): ReactNode {
+  const mark = usePaintMark();
   switch (text.surface) {
     case "answered-ask":
-      return <MarkdownBody {...text} surface="answered-ask" taskComments={WHOLE_TEXT} wholeText />;
+      return (
+        <MarkdownBody
+          {...text}
+          elementTiming={mark}
+          surface="answered-ask"
+          taskComments={WHOLE_TEXT}
+          wholeText
+        />
+      );
     case "ask-answer-history":
       return (
         <MarkdownBody {...text} surface="ask-answer-history" taskComments={WHOLE_TEXT} wholeText />
       );
     case "ask-card-question":
       return (
-        <MarkdownBody {...text} surface="ask-card-question" taskComments={WHOLE_TEXT} wholeText />
+        <MarkdownBody
+          {...text}
+          elementTiming={mark}
+          surface="ask-card-question"
+          taskComments={WHOLE_TEXT}
+          wholeText
+        />
       );
     case "ask-edit-history":
       return (
@@ -54,15 +74,27 @@ function DrawAskText(text: AskText): ReactNode {
         />
       );
     case "resolved-ask":
-      return <MarkdownBody {...text} surface="resolved-ask" taskComments={WHOLE_TEXT} wholeText />;
+      return (
+        <MarkdownBody
+          {...text}
+          elementTiming={mark}
+          surface="resolved-ask"
+          taskComments={WHOLE_TEXT}
+          wholeText
+        />
+      );
   }
 }
 
 const StableAskText = memo(
   DrawAskText,
   (before, after) =>
+    before.inheritBlockProse === after.inheritBlockProse &&
+    before.keepsPlace === after.keepsPlace &&
     before.markdown === after.markdown &&
+    before.onCurrentRendered === after.onCurrentRendered &&
     before.tree === after.tree &&
+    before.pictures === after.pictures &&
     before.surface === after.surface &&
     before.variant === after.variant &&
     before.source?.kind === after.source?.kind &&

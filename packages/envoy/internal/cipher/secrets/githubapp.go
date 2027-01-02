@@ -59,7 +59,9 @@ type githubInstallationToken struct {
 	Permissions         map[string]string `json:"permissions"`
 	RepositorySelection string            `json:"repository_selection"`
 	Repositories        []struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
 	} `json:"repositories"`
 }
 
@@ -304,7 +306,7 @@ func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID 
 		m.logger().Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
-	if revokeErr := m.revokeInstallationToken(ctx, mint, token, installationID); revokeErr != nil {
+	if revokeErr := m.revokeInstallationToken(withMintCallLine(ctx, m.logger(), appID, installationID), mint, token, installationID); revokeErr != nil {
 		m.logger().Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
 	}
 }
@@ -315,7 +317,7 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 		if installation.Token == "" {
 			continue
 		}
-		if err := m.revokeInstallationToken(ctx, mint, installation.Token, installation.InstallationID); err != nil {
+		if err := m.revokeInstallationToken(withMintCallLine(ctx, m.logger(), "", installation.InstallationID), mint, installation.Token, installation.InstallationID); err != nil {
 			m.logger().Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
 		}
 	}
@@ -366,6 +368,70 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	return m.mintInstallations(ctx, req, m.Retry.startApp(req.Type, secret.AppID), secret.AppID, &appJWT{token: jwt})
 }
 
+// ErrRepositoryUnreadable is MintRepositoryRead's answer when GitHub answers the token request
+// 422: the repository ID is not one the installation can read, and asking again does not change
+// it. A 404 is not this error: GitHub gives it for an installation ID the App cannot see, which is
+// a fault of the caller's configuration, not of the repository.
+var ErrRepositoryUnreadable = errors.New("GitHub reports that the installation cannot read the repository")
+
+// MintRepositoryRead mints a broker-only token for the given installation and numeric repository.
+// It also returns the repository's full name as GitHub reports it for that ID. An error wraps
+// ErrRepositoryUnreadable when GitHub reports that the installation cannot read that repository.
+func (m GitHubApp) MintRepositoryRead(ctx context.Context, source, kind, value, owner string, installation, repository int64) (token, fullName string, err error) {
+	if installation <= 0 || repository <= 0 || !githubname.ValidLogin(owner) ||
+		(kind != typeGitHubApp && kind != typeGitHubAppKMS) {
+		return "", "", ErrAppNotBound
+	}
+	parsed, err := ParseValue(kind, value)
+	if err != nil {
+		return "", "", err
+	}
+	appID := parsed.GitHubApp.AppID
+	if kind == typeGitHubAppKMS {
+		appID = parsed.GitHubAppKMS.AppID
+	}
+	jwt, err := m.operationJWT(ctx, source, kind, parsed)
+	if err != nil {
+		return "", "", err
+	}
+	permissions := map[string]string{"actions": "read", "contents": "read", "metadata": "read"}
+	body, err := json.Marshal(struct {
+		Repositories []int64           `json:"repository_ids"`
+		Permissions  map[string]string `json:"permissions"`
+	}{[]int64{repository}, permissions})
+	if err != nil {
+		return "", "", err
+	}
+	m.HTTP = m.withoutRedirects()
+	mint := m.Retry.startApp(kind, appID)
+	minted, err := m.installationToken(ctx, mint, jwt.token, appID, installation, body, false)
+	var status *mintStatusError
+	if jwt.again != nil && errors.As(err, &status) && status.code == http.StatusUnauthorized {
+		if renewed, renewErr := jwt.again(ctx); renewErr == nil {
+			minted, err = m.installationToken(ctx, mint, renewed, appID, installation, body, false)
+		}
+	}
+	if err != nil {
+		if errors.As(err, &status) && status.code == http.StatusUnprocessableEntity {
+			return "", "", errors.Join(ErrRepositoryUnreadable, err)
+		}
+		return "", "", err
+	}
+	if minted.RepositorySelection != "selected" || len(minted.Repositories) != 1 || minted.Repositories[0].ID != repository ||
+		!maps.Equal(minted.Permissions, permissions) || !installationToken(minted.Token) || !m.now().Before(minted.ExpiresAt) {
+		err := errors.New("GitHub did not verify the exact repository read token scope")
+		m.giveBackUnusable(ctx, mint, appID, installation, minted.Token, err)
+		return "", "", err
+	}
+	repoOwner, name, ok := strings.Cut(minted.Repositories[0].FullName, "/")
+	if !ok || !strings.EqualFold(repoOwner, owner) || !githubname.ValidRepositoryName(name) {
+		err := errors.New("GitHub did not verify the configured repository owner")
+		m.giveBackUnusable(ctx, mint, appID, installation, minted.Token, err)
+		return "", "", err
+	}
+	return minted.Token, minted.Repositories[0].FullName, nil
+}
+
 var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope it mints", ErrMintRefused)
 
 func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error) {
@@ -406,15 +472,13 @@ func (m GitHubApp) kmsAppOf(req MintRequest) (*GitHubScope, GitHubAppKMSValue, e
 	return scope, secret, nil
 }
 func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint *mintRetry, appID string, jwt *appJWT) (_ Minted, err error) {
+	ctx = withMintCallLine(ctx, m.logger(), appID, 0)
 	scope := req.GitHub
-	installations, listed := req.Listed.of(appID)
-	if !listed {
+	installations, err := m.installations(ctx, mint, appID, jwt.token)
+	if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
+		return Minted{}, renewErr
+	} else if again {
 		installations, err = m.installations(ctx, mint, appID, jwt.token)
-		if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
-			return Minted{}, renewErr
-		} else if again {
-			installations, err = m.installations(ctx, mint, appID, jwt.token)
-		}
 	}
 	if err != nil {
 		return Minted{}, err
@@ -634,13 +698,11 @@ func (m GitHubApp) logger() *slog.Logger {
 // Where none is held, where it is that old, or where it holds no usable installation on an
 // account the scope names, Metadata lists the App's installations again, as Mint lists them,
 // every page of them, and holds that listing in its place. So a miss is read again once and
-// answered from what GitHub says now. A listing it made is answered too (Metadata.Listed), so the
-// mint its release makes after it (CheckMints) lists nothing again.
+// answered from what GitHub says now.
 //
 // A scope whose value is app answers no installation and asks GitHub nothing: the App's JSON Web
-// Token is one string the airlock's proxy signs for itself. A scope that names repositories
-// answers CheckMints, since GitHub says whether an installation reaches a repository only to a
-// token request; its caller mints once instead, and hands on the token it minted.
+// Token is one string the airlock's proxy signs for itself. GitHub says whether an installation
+// reaches a repository the scope names only to a token request, so Metadata does not answer it.
 func (m GitHubApp) Metadata(ctx context.Context, req MintRequest) (Metadata, error) {
 	scope, secret, err := m.appOf(req)
 	if err != nil {
@@ -676,50 +738,39 @@ func (m GitHubApp) MetadataKMS(ctx context.Context, req MintRequest) (Metadata, 
 func (m GitHubApp) installationMetadata(ctx context.Context, scope *GitHubScope, appID string, sign func(context.Context, *mintRetry) (*appJWT, error)) (Metadata, error) {
 	read := m.now()
 	installations, held := m.Listings.held(appID, read)
-	var listed *InstallationListing
 	if !held || missesAnAccount(scope, installations) {
 		mint := m.Retry.startUncounted()
 		jwt, err := sign(ctx, mint)
 		if err != nil {
 			return Metadata{}, err
 		}
-		installations, err = m.installations(ctx, mint, appID, jwt.token)
+		listing := withMintCallLine(ctx, m.logger(), appID, 0)
+		installations, err = m.installations(listing, mint, appID, jwt.token)
 		if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
 			return Metadata{}, renewErr
 		} else if again {
-			installations, err = m.installations(ctx, mint, appID, jwt.token)
+			installations, err = m.installations(listing, mint, appID, jwt.token)
 		}
 		if err != nil {
 			return Metadata{}, err
 		}
 		m.Listings.keep(appID, read, installations)
-		listed = &InstallationListing{appID: appID, installations: installations}
 	}
 	each, err := selectInstallations(appID, scope, installations)
 	if err != nil {
 		return Metadata{}, err
 	}
 	accounts, leftOut := accountsOf(each)
-	return Metadata{
-		Installations: installationsOf(each),
-		Accounts:      accounts,
-		LeftOut:       leftOut,
-		CheckMints:    len(scope.Repositories) > 0,
-		Listed:        listed,
-	}, nil
+	return Metadata{Installations: installationsOf(each), Accounts: accounts, LeftOut: leftOut}, nil
 }
 
 func (m GitHubApp) base() string {
 	return cmp.Or(strings.TrimSuffix(m.Base, "/"), githubAPIBase)
 }
 
-// gitHubCall is mintCall to GitHub's API that also writes, for each attempt GitHub answers 403 or
-// 429, the lines Dispatch writes for it (githubrate.LogRefusal), under budget and the mint's App.
-// No githubrate counter observes the broker's own calls, and the refusal log metric reads those
-// lines from every process.
 func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
-	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(status int, header http.Header, body []byte, whole bool) {
-		githubrate.LogRefusal(m.logger(), budget, mint.app, request.URL.Path, status, header, body, whole, m.now())
+	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(response *http.Response, body []byte, whole bool) {
+		logGitHubMintAnswer(request, response, budget, mint.app, body, whole, m.now())
 	})
 }
 
@@ -731,7 +782,7 @@ func installationBudget(id int64) string {
 }
 
 func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID int64) (bool, error) {
-	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
+	request, err := githubRequest(withMintCallLine(ctx, m.logger(), "", installationID), http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
 		return false, err
 	}
@@ -740,14 +791,12 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID i
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
 	defer answer.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
+	logGitHubMintAnswer(request, answer, installationBudget(installationID), "", body, readErr == nil && len(body) <= mintResponseLimit, m.now())
 	switch answer.StatusCode {
 	case http.StatusOK, http.StatusUnauthorized:
-		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
 		return answer.StatusCode == http.StatusOK, nil
 	}
-	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
-	whole := readErr == nil && len(body) <= mintResponseLimit
-	githubrate.LogRefusal(m.logger(), installationBudget(installationID), "", request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
 	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
 }
 
@@ -793,7 +842,7 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, appID, jw
 
 func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, appID string, installationID int64, body []byte, check bool) (githubInstallationToken, error) {
 	const what = "mint GitHub App installation token"
-	request, err := githubRequest(ctx, http.MethodPost, m.base()+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", jwt, body)
+	request, err := githubRequest(withMintCallLine(ctx, m.logger(), appID, installationID), http.MethodPost, m.base()+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", jwt, body)
 	if err != nil {
 		return githubInstallationToken{}, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}

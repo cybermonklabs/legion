@@ -73,7 +73,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 // The fixture writes old data with readers that still require these columns.
 var planColumnMigrations = map[int]bool{
 	20261224115612: true, 20261224115613: true, 20261224115614: true, issueStoppedByMigration: true, 20261228153523: true,
-	migrations.MergeHeadConfirmation: true,
+	migrations.MergeHeadConfirmation: true, 20270101215501: true,
 }
 
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {
@@ -120,7 +120,7 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 		}
 		issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: key, Title: "root", Phase: phase.Testing, Generation: 1, Status: "in_progress", HandedOver: true}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase}); err != nil {
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		for i, task := range tasks {
@@ -185,10 +185,12 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 			"want it held: waiting for its agent, nothing started, its mark naming the one start obligation the core holds open", stepWait, mark, starts(), opened)
 	}
 
-	applyCompletion(t, pool, "x-tested", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: k, Task: "x",
+	agent := requireCapturedAgentWait(t, pool, key, "y", 2, key+"/y/2/tester/agent-wait", mark)
+	requirePositionalCompletionRefused(t, pool, "x-tested", intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: k, Task: "x",
 		Verdict: "pass", Summary: "tested", Commit: "head-x", HandoffRecord: "test-x", HandoffVersion: 1}, engine)
 
-	if stepWait, _ := wait(); stepWait != "" || starts() != 1 {
-		t.Fatalf("after x's pass y's row waits for %q with %d starts queued, want its step started once: k is free", stepWait, starts())
+	if stepWait, after := wait(); stepWait != string(record.StepWaitAgent) || after != mark || starts() != 0 {
+		t.Fatalf("the positional report left y waiting for %q at %d with %d starts, want its agent wait at %d and no starts", stepWait, after, starts(), mark)
 	}
+	checkTasksTakeTurnsOnAgent(t, agent)
 }

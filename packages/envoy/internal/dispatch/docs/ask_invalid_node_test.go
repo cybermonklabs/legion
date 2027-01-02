@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -48,7 +49,7 @@ func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 	if got := blockByID(liveTree(t, service, artifactID), "ship").Attrs.Block["invalid"]; got != reason {
 		t.Fatalf("the live tree's invalid on the block that fails the strict read = %#v, want %q", got, reason)
 	}
-	if value, held, err := graphstore.CurrentValue(context.Background(), service.store.Pool, graphstore.KindAsk, ask.ID, "invalid"); err != nil || !held || value != reason {
+	if value, held, err := graphstoretest.CurrentValue(context.Background(), service.store.Pool, graphstore.KindAsk, ask.ID, "invalid"); err != nil || !held || value != reason {
 		t.Fatalf("the ask node's invalid = %q, held %v (%v), want %q", value, held, err, reason)
 	}
 
@@ -57,7 +58,7 @@ func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 	if got, held := blockByID(liveTree(t, service, artifactID), "ship").Attrs.Block["invalid"]; held {
 		t.Fatalf("the repaired block still shows invalid %#v in the live tree, want the old reason gone", got)
 	}
-	if value, held, err := graphstore.CurrentValue(context.Background(), service.store.Pool, graphstore.KindAsk, ask.ID, "invalid"); err != nil || held {
+	if value, held, err := graphstoretest.CurrentValue(context.Background(), service.store.Pool, graphstore.KindAsk, ask.ID, "invalid"); err != nil || held {
 		t.Fatalf("the repaired ask's node holds invalid %q, held %v (%v), want it retracted", value, held, err)
 	}
 	if values := askInvalidValues(t, service, ask.ID); len(values) != 2 || !values[0].Asserted || values[1].Asserted || values[1].ToID != reason {

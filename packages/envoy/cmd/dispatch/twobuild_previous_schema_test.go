@@ -5,6 +5,8 @@ package main
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // The previous release serves beside this tree's migrations while a release rolls, and it serves
@@ -13,6 +15,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
 	b := &twoBuilds{dispatchPair: newPair(t), build: build}
+	facts.DropHandWrittenRows(t, b.database.Pool)
 	previous := b.startPrevious(t, nil)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -22,11 +25,11 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	waitReadyz(t, previous)
 	t.Logf("the build of %s is ready", shortCommit(build.commit))
 	issue, document := seedThroughTheEarlierBuild(t, previous, b.databaseURL(t))
-	previous.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"prev","title":"Written by the previous release"}`, http.StatusCreated)
+	previous.call(t, http.MethodPost, "/api/v2/priorities", `{"id":"prev","title":"Written by the previous release"}`, http.StatusCreated)
 	for _, page := range []string{
 		"/",
 		"/api/v1/inbox",
-		"/api/v1/broadcasts",
+		"/api/v2/broadcasts",
 		"/api/v1/priorities",
 		"/api/v1/projects",
 		"/api/v1/projects/" + seedProject + "/artifacts",

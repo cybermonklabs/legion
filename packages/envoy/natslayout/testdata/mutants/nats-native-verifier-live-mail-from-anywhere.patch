@@ -1,0 +1,14 @@
+# nats-native-verifier-live-mail-from-anywhere: each account may offer a session live mail.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/the-role-services-stores-offer-live-mail
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -954,7 +954,7 @@
+ 			}
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			offered := j.onNewServers() && a.Name == natslayout.ClientsAccount && i.From == natslayout.SessionAccount && i.Subject == crossing
++			offered := j.onNewServers() && i.From == natslayout.SessionAccount && i.Subject == crossing
+ 			if !offered && natsgrant.SubjectsOverlap(i.Subject, live) {
+ 				j.refuse(RuleCatchupLiveExport, a.Name, i.Subject, "the service import from %s reaches %s, which crosses only as a stream", i.From, live)
+ 			}

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
-from casecap.bun_timeouts import check, parse_sources
+from casecap.bun_timeouts import applies, check, parse_sources
 
 
 class BunTimeoutMoveTest(TestCase):
@@ -29,7 +29,7 @@ class BunTimeoutMoveTest(TestCase):
             rules += [(f"{file.split('.')[0]}_again", file) for file in twice]
             return RuleGraph([json.dumps({"type": "RULE", "rule": {
                 "name": f"//test:{name}", "ruleClass": "sh_test",
-                "ruleInput": [f"//test:{file}"],
+                "ruleInput": [f"//test:{file}", "//test:.keep"],
                 "attribute": [{"name": "args", "stringListValue": args}],
             }}) for name, file in rules])
 
@@ -104,6 +104,64 @@ class BunTimeoutMoveTest(TestCase):
             "q": ("50_000", 'if (globalThis.q) setDefaultTimeout(5_000);\ntest("q", () => {});\n'),
             "n": ("40_000", 'describe("n", () => {\n  setDefaultTimeout(5_000);\n});\ntest("n", () => {});\n'),
         }
+        jest = 'import {jest, test} from "bun:test";\nconst setTimeout = "setTimeout" as const;\n'
+        jest_default = jest + "jest[setTimeout](5_000);\n" + row("existing")
+        jest_call_key = (
+            'import {jest, test} from "bun:test";\n'
+            'function pick() { return "setTimeout" as const }\n'
+            'const setTimeout = pick();\njest[setTimeout](5_000);\n'
+            'test("existing", async () => { await Bun.sleep(5500) });\n'
+        )
+        spec = 'import {test as spec} from "bun:test";\n'
+        slow_row = '("two", async () => { await Bun.sleep(5500) }, 5_000);\n'
+        inline_if = spec + "spec.serial.if(true)" + slow_row
+        parenthesized_each = (
+            header + '(test.serial.each([(setDefaultTimeout(5_000), 1)]))("two", () => {});\n'
+        )
+        namespace_row = 'import * as bun from "bun:test";\nconst test = "test" as const;\nbun[test]("two", () => {}, 5_000);\n'
+        describe_table = (
+            'import {beforeEach, describe, setDefaultTimeout, test} from "bun:test";\n'
+            'setDefaultTimeout(60_000);\nbeforeEach(() => {});\n'
+        )
+        other = {"other.test.ts": 'import {test} from "bun:test";\n' + row("other")}
+        each = 'test.each([1])("nested %s", () => {});\n'
+        each_reset = each.replace("[1]", "[(setDefaultTimeout(5_000), 1)]")
+        slow_body = "async () => { await Bun.sleep(5500) }"
+        held = 'import {setDefaultTimeout, test as spec} from "bun:test";\nsetDefaultTimeout(60_000);\n'
+        reset = "setDefaultTimeout(5_000);\n"
+        namespace = (
+            'import * as bun from "bun:test";\nfunction pick() { return "test" as const }\n'
+            "const test = pick();\nbun.setDefaultTimeout(60_000);\n"
+        )
+        def handed(file, line, *factories):
+            return [f"test/{file}:{line}: call {factory} where it is made: this scan cannot follow it further"
+                    for factory in factories]
+
+        def unread(file, line):
+            return f"test/{file}:{line}: computed Bun test method is not allowed"
+
+        made = "const register = spec.serial.if(true);\n"
+        call = f'("two", {slow_body});\n'
+        indirect = {
+            "object.test.ts": "const suite = {register: spec.serial.if(true)};\nsuite.register" + call,
+            "array.test.ts": "const suite = [spec.serial.if(true)];\nsuite[0]" + call,
+            "made.test.ts": "const make = () => spec.serial.if(true);\nmake()" + call,
+            "passed.test.ts": f"const run = (register) => register{call[:-2]};\nrun(spec.serial.if(true));\n",
+            "ternary.test.ts": "const register = globalThis.flag ? spec.serial.if(true) : spec.concurrent.if(true);\nregister" + call,
+            "shorthand.test.ts": made + "const suite = {register};\nsuite.register" + call,
+            "exported.test.ts": made + 'export {register};\nawait import("./registers-two");\n',
+            "hoisted.test.ts": "function define() {\n  const run = register;\n  run" + call + "}\n" + made + "define();\n",
+        }
+        computed = {
+            "jestkey.test.ts": (
+                'import {jest, test} from "bun:test";\n'
+                'function pick() { return "setTimeout" as const }\n'
+                "const setTimeout = pick();\nconst delay = 5_000;\njest[setTimeout](delay);\n"
+                f'test("existing", {slow_body});\n'
+            ),
+            "nskey.test.ts": namespace + "const delay = 5_000;\n" + f'bun[test]("two", {slow_body}, delay);\n',
+        }
+        deferred = held + 'spec.each([{fn: () => setDefaultTimeout(5_000)}])("case", () => {});\n'
         scenarios = [
             ("a true move, each new file with its own default and hook", old, split, {}, []),
             ("an added declaration with a changed value", old, {
@@ -224,6 +282,130 @@ class BunTimeoutMoveTest(TestCase):
                 rose("b.test.ts", 3, "hook", hook, 5000, 60000),
                 rose("b.test.ts", 4, "row", two, 5000, 60000),
             ]),
+            ("a new file whose only row is a cast", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")),
+                "b.test.ts": source("60_000") + '(test as typeof test)("fresh", () => {});\n',
+            }, {}, [
+                rose("b.test.ts", 2, "default", default, 5000, 60000),
+                rose("b.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("b.test.ts", 4, "row", '["fresh",1]', 5000, 60000),
+            ]),
+            ("a reset inside an each table, dropped in the move", {"old.test.ts": source(
+                "60_000", 'test.each([(setDefaultTimeout(5_000), 1)])("nested %s", () => {});\n', row("existing"),
+            )}, {
+                "one.test.ts": source("60_000", row("existing")),
+                "two.test.ts": source("60_000") + 'test.each([1])("nested %s", () => {});\n',
+            }, {}, [
+                rose("one.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("one.test.ts", 4, "row", '["existing",1]', 5000, 60000),
+                rose("two.test.ts", 2, "default", default, 5000, 60000),
+                rose("two.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("two.test.ts", 4, "row", '["nested %s","each",1]', 5000, 60000),
+            ]),
+            ("a head file TypeScript cannot read", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")) + "/* unterminated\n",
+            }, {}, [
+                ("test/a.test.ts:7: TypeScript cannot read this file (TS1010: '*/' expected.), so the Bun "
+                 "registrations of this file are unknown and this comparison reads none of them"),
+            ]),
+            ("an opaque timeout whose helper changed", {"old.test.ts": source(
+                "60_000", row("two", ", wait()"),
+            ) + "function wait() { return 5_000; }\n"}, {"old.test.ts": source(
+                "60_000", row("two", ", wait()"),
+            ) + "function wait() { return 90_000; }\n"}, {}, [
+                'test/old.test.ts:4: Bun row ["two",1]: timeout must be a positive integer literal, got wait()',
+            ]),
+            ("a computed member of the bun:test namespace", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")),
+                "c.test.ts": 'import * as bun from "bun:test";\nconst name = "test";\nbun[name]("x", () => {});\n',
+            }, {}, [
+                "test/c.test.ts:3: computed Bun test method is not allowed",
+            ]),
+            ("a file that reaches bun:test through require", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")),
+                "r.test.ts": 'const {setDefaultTimeout, test} = require("bun:test");\n'
+                             "setDefaultTimeout(60_000);\n" + 'test("req", () => {});\n',
+            }, {}, [
+                rose("r.test.ts", 2, "default", default, 5000, 60000),
+                rose("r.test.ts", 3, "row", '["req",1]', 5000, 60000),
+            ]),
+            ("an edited default through a const-bound Jest member",
+             {"one.test.ts": jest_default}, {"one.test.ts": jest_default.replace("5_000", "60_000")}, {}, [
+                rose("one.test.ts", 3, "default", '["jest",1]', 5000, 60000),
+                rose("one.test.ts", 4, "row", '["existing",1]', 5000, 60000),
+            ]),
+            ("an unrecognized Jest member and a known Jest helper",
+             {"one.test.ts": jest + "jest.unknown(5_000);\n" + row("existing")},
+             {"one.test.ts": jest + "jest.unknown(60_000);\njest.fn(() => {});\n" + row("existing")}, {}, [
+                "test/one.test.ts:3: unknown Bun test method: jest.unknown",
+            ]),
+            ("an edited row through a const-bound namespace member",
+             {"one.test.ts": namespace_row}, {"one.test.ts": namespace_row.replace("5_000", "60_000")}, {}, [
+                unread("one.test.ts", 3),
+                rose("one.test.ts", 3, "row", two, 5000, 60000),
+            ]),
+            ("a reset inside a describe table, dropped in the move", {
+                "old.test.ts": describe_table + each_reset.replace("test.each", "describe.each") + row("existing"),
+            }, {"one.test.ts": describe_table + row("existing")}, {}, [
+                rose("one.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("one.test.ts", 4, "row", '["existing",1]', 5000, 60000),
+            ]),
+            ("a move that neither graph runs", {**other, **old}, {**other, "a.test.ts": old["old.test.ts"]},
+             {"unselected": {"old.test.ts"}, "head_unselected": {"a.test.ts"}}, [
+                rose("a.test.ts", 2, "default", default, 5000, 60000),
+                rose("a.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("a.test.ts", 4, "row", one, 5000, 60000),
+                rose("a.test.ts", 5, "row", two, 5000, 60000),
+            ]),
+            ("a reset before registration inside the last each table",
+             {"one.test.ts": source("60_000", each_reset)}, {"one.test.ts": source("60_000", each)}, {}, [
+                rose("one.test.ts", 4, "row", '["nested %s","each",1]', 5000, 60000),
+            ]),
+            ("an edited default through a Jest member returned by a function",
+             {"one.test.ts": jest_call_key}, {"one.test.ts": jest_call_key.replace("5_000", "60_000")}, {}, [
+                unread("one.test.ts", 4),
+            ]),
+            *((name, {"one.test.ts": registration}, {"one.test.ts": registration.replace("5_000", "60_000")},
+               {}, [*handed("one.test.ts", 2, f"spec.{factory}"), rose("one.test.ts", 3, "row", key, 5000, 60000)])
+              for name, factory, key in (
+                  ("an edited row registered by an aliased serial.if", "serial.if(true)", two),
+                  ("an edited row registered by an aliased serial.each", "serial.each([1])", '["two","each",1]'),
+                  ("an edited row registered by an aliased concurrent.if", "concurrent.if(true)", two),
+              )
+              for registration in [spec + f"const register = spec.{factory};\nregister" + slow_row]),
+            ("an edited row registered by an inline serial.if",
+             {"one.test.ts": inline_if}, {"one.test.ts": inline_if.replace("5_000", "60_000")}, {}, [
+                rose("one.test.ts", 2, "row", two, 5000, 60000),
+            ]),
+            ("a reset inside a parenthesized each table before registration",
+             {"one.test.ts": parenthesized_each},
+             {"one.test.ts": parenthesized_each.replace("(setDefaultTimeout(5_000), 1)", "1")}, {}, [
+                rose("one.test.ts", 3, "row", '["two","each",1]', 5000, 60000),
+            ]),
+            ("a reset removed above a registration that is handed on",
+             {name: held + reset + body for name, body in indirect.items()},
+             {name: held + body for name, body in indirect.items()}, {}, [
+                problem for name in indirect for problem in handed(
+                    name, {"passed.test.ts": 4, "hoisted.test.ts": 7}.get(name, 3), "spec.serial.if(true)",
+                    *(["spec.concurrent.if(true)"] if name == "ternary.test.ts" else []))
+            ]),
+            ("a renamed import beside a registration that is handed on",
+             {"one.test.ts": held + reset + indirect["object.test.ts"]},
+             {"one.test.ts": (held + indirect["object.test.ts"]).replace("spec", "other")}, {},
+             handed("one.test.ts", 3, "other.serial.if(true)")),
+            ("an edited binding behind a computed Bun call", computed,
+             {name: text.replace("5_000", "60_000") for name, text in computed.items()}, {},
+             [unread("jestkey.test.ts", 5), unread("nskey.test.ts", 6)]),
+            ("a reset dropped from the first of two modifiers",
+             {"one.test.ts": held + 'spec.if((setDefaultTimeout(5_000), true)).each([1])("nested", () => {});\n' + 'spec' + call},
+             {"one.test.ts": held + 'spec.if((setDefaultTimeout(9_000), true)).each([1])("nested", () => {});\n' + 'spec' + call}, {}, [
+                "test/one.test.ts:3: set the Bun default in a statement of its own, not in a modifier's arguments",
+            ]),
+            ("a default set inside a table's function, beside a removed limit",
+             {"one.test.ts": deferred + f'spec("two", {slow_body}, 5_000);\n'},
+             {"one.test.ts": deferred + f'spec("two", {slow_body});\n'}, {}, [
+                "test/one.test.ts:3: set the Bun default in a statement of its own, not in a modifier's arguments",
+            ]),
         ]
         parsed = {}
         scanner_calls = []
@@ -251,6 +433,7 @@ class BunTimeoutMoveTest(TestCase):
             contextlib.chdir(directory),
             mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
             mock.patch("casecap.bun_timeouts.parse_sources", side_effect=shared_parse),
+            mock.patch("casecap.bun_timeouts.applies", wraps=applies) as matches,
         ):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
@@ -278,7 +461,8 @@ class BunTimeoutMoveTest(TestCase):
                     if "tables" in options else contextlib.nullcontext()
                 )
                 with contextlib.redirect_stdout(io.StringIO()), bounds:
-                    check(graph(head, options.get("timeout"), options.get("twice", ())), "HEAD",
+                    check(graph(head.keys() - options.get("head_unselected", set()), options.get("timeout"),
+                                options.get("twice", ())), "HEAD",
                           graph(base.keys() - options.get("unselected", set()), options.get("timeout")), problems)
                 results[name] = problems
         for name, _, _, _, expected in scenarios:
@@ -307,6 +491,8 @@ class BunTimeoutMoveTest(TestCase):
             self.assertIn(rose("n.test.ts", 4, "row", two, 5000, 61000), results["the same copy with a 61 s limit"])
         with self.subTest(case="the scanner runs once"):
             self.assertEqual(len(scanner_calls), 1, scanner_calls)
+        with self.subTest(case="move detection does not match unrelated dependencies against Bun commands"):
+            self.assertNotIn("test/.keep", {call.args[0] for call in matches.call_args_list})
 
 
 if __name__ == "__main__":

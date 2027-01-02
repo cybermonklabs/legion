@@ -1,15 +1,21 @@
+//go:build testhooks
+
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,19 +28,6 @@ func waitRecordFieldsRevision(t *testing.T, s *Store, revision uint64) {
 		row, ok := s.cached(verifyRecordKey)
 		return row, ok && row.Revision >= revision
 	})
-}
-
-type recordFieldsRequests struct {
-	natsgo.KeyValue
-	puts atomic.Int64
-}
-
-func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
-	revision, err := kv.KeyValue.Put(key, value)
-	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
-		kv.puts.Add(1)
-	}
-	return revision, err
 }
 
 func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T) {
@@ -71,7 +64,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			var statusAt string
 			if scenario == "a status returning to success needs one more answer" {
 				statusAt = "2026-11-22T00:05:00Z"
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", statusAt)); err != nil || !changed {
+				if changed, err := writer.RecordHeadEvidence(t.Context(), verifyHead, nil, []contracts.StatusObservation{h.status("ci/x", "success", statusAt)}); err != nil || !changed {
 					t.Fatalf("record the initial success: changed %v, %v", changed, err)
 				}
 				afterWriter()
@@ -210,7 +203,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			for _, state := range []string{"failure", "success"} {
 				fake.Advance(time.Second)
 				statusAt = fake.Now().Format(time.RFC3339)
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", state, statusAt)); err != nil || !changed {
+				if changed, err := writer.RecordHeadEvidence(t.Context(), verifyHead, nil, []contracts.StatusObservation{h.status("ci/x", state, statusAt)}); err != nil || !changed {
 					t.Fatalf("record %s: changed %v, %v", state, changed, err)
 				}
 				st, _ := recordRunsStored(t, s)
@@ -270,7 +263,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			case "a verify answer":
 				answer(t, writer, 1, s)
 			case "a newer status in the same state":
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", "2026-11-22T00:06:00Z")); err != nil || !changed {
+				if changed, err := writer.RecordHeadEvidence(t.Context(), verifyHead, nil, []contracts.StatusObservation{h.status("ci/x", "success", "2026-11-22T00:06:00Z")}); err != nil || !changed {
 					t.Fatalf("newer status: changed %v, %v", changed, err)
 				}
 			case "a listener claim refresh":
@@ -419,8 +412,9 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 			run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 			putRecord(t, s, h, func(st *State) {
 				st.Checks = map[string]Check{"build": {Name: run.CheckName, CheckRunID: 1, URL: run.URL, Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt}}
-				st.Suites = map[string]Suite{"suite": {ID: "suite", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T00:05:00Z"}}
+				st.Suites = map[string]Suite{"suite": {ID: "suite", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T00:05:00Z", LatestRuns: countedNoRuns}}
 				st.Statuses = map[string]Status{"ci/x": {Context: "ci/x", State: "success", CreatedAt: "2026-11-22T00:05:00Z"}}
+				st.RunsWhole = true
 				st.LastEventAt = fake.Now().UnixMilli()
 				st.SettledEmitted = true
 				st.SettledHash = st.Hash()
@@ -454,7 +448,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				case "a suite listing alone":
 					suite.SuiteListsNoPullRequest = true
 				}
-				if changed, err := writer.RecordSuite(t.Context(), suite); err != nil || !changed {
+				if changed, err := writer.RecordHeadEvidence(t.Context(), verifyHead, []contracts.CIObservation{suite}, nil); err != nil || !changed {
 					t.Fatalf("record the suite: changed %v, %v", changed, err)
 				}
 			case "a status in a new state", "a new status context", "a status newer in the same state":
@@ -464,7 +458,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				} else if tc.name == "a new status context" {
 					status.Context = "ci/y"
 				}
-				if changed, err := writer.RecordStatus(t.Context(), status); err != nil || !changed {
+				if changed, err := writer.RecordHeadEvidence(t.Context(), verifyHead, nil, []contracts.StatusObservation{status}); err != nil || !changed {
 					t.Fatalf("record the status: changed %v, %v", changed, err)
 				}
 			case "a verify answer":
@@ -557,6 +551,100 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 	}
 }
 
+func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, kv := wrapStore(t, conn, 0)
+	writer := dispatchWriter(t, conn, WithWriterClock(standingFake()), WithWriterBucketWrap(func(bus.KeyValue) bus.KeyValue {
+		return s.kv()
+	}))
+	writer.store.testHooks.queueHook = s.testHooks.queueHook
+
+	h := head{"example-org", "example-repo", "42", "dddddddddddddddddddddddddddddddddddddddd"}
+	held := contracts.CIObservation{
+		Owner:      h.owner,
+		Repo:       h.repo,
+		Number:     h.number,
+		SHA:        h.sha,
+		CheckName:  "build",
+		CheckRunID: 7,
+		URL:        "https://github.com/example-org/example-repo/runs/7",
+		Status:     "completed",
+		Conclusion: "success",
+		ObservedAt: "2026-09-07T03:01:00Z",
+	}
+	if changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{held}); err != nil || !changed {
+		t.Fatalf("seed the record with the check the burst finds it already holding: changed = %v, %v", changed, err)
+	}
+	newRun := held
+	newRun.CheckName = "ci-ok"
+	newRun.CheckRunID = 8
+	newRun.ObservedAt = "2026-09-07T03:02:00Z"
+	newSuite := h.suite("9001", "completed", "success", "2026-09-07T03:02:05Z")
+	recordSuite := func() (bool, error) {
+		decision, err := writer.store.RecordSuite(ctx, newSuite)
+		return decision == DecisionNew, err
+	}
+
+	callers := []func() (bool, error){
+		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
+		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
+		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
+		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
+		recordSuite,
+		recordSuite,
+	}
+	const wantChanged = 2
+
+	answers := make([]bool, len(callers))
+	entered, release := kv.holdNextWrite()
+	releaseWrite := sync.OnceFunc(release)
+	defer releaseWrite()
+	batch := newCalls(t, writer.store, kv, h.key(), len(callers), func(i int) error {
+		changed, err := callers[i]()
+		answers[i] = changed
+		return err
+	})
+	batch.behind(entered, len(callers))
+	releaseWrite()
+	requireNoErrors(t, "the six concurrent callers of one head", batch.wait("the six concurrent callers of one head"))
+	if writes := kv.writeCalls(); writes != 2 {
+		t.Fatalf("the six concurrent callers made %d writes, want the first caller's write and one coalesced write", writes)
+	}
+
+	changed := 0
+	for _, answer := range answers {
+		if answer {
+			changed++
+		}
+	}
+	if changed != wantChanged {
+		t.Fatalf("%d of the %d concurrent callers report a change, want %d: only the new run and the new suite were not in the record (%v)",
+			changed, len(callers), wantChanged, answers)
+	}
+	if answers[2] || answers[3] {
+		t.Fatalf("a caller whose run the record already held reports a change: %v", answers)
+	}
+	if answers[0] == answers[1] || answers[4] == answers[5] {
+		t.Fatalf("each pair sending one new observation must hold exactly one change: %v", answers)
+	}
+
+	state := getRecord(t, s, h.key()).state
+	if len(state.Checks) != 2 || len(state.Suites) != 1 {
+		t.Fatalf("the record holds %+v, want the two checks and the one suite the burst wrote", state)
+	}
+	for _, name := range []string{held.CheckName, newRun.CheckName} {
+		if _, ok := state.Checks[name]; !ok {
+			t.Fatalf("the record holds no %s check: %+v", name, state.Checks)
+		}
+	}
+	if _, ok := state.Suites[newSuite.SuiteID]; !ok {
+		t.Fatalf("the record holds no %s suite: %+v", newSuite.SuiteID, state.Suites)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
 	t.Parallel()
@@ -579,7 +667,7 @@ func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
 			if tc.generationMoved {
 				st.Generation++
 			}
-			raw, err := sealRecord(verifyRecordKey, &st, tc.existing, hash, 7)
+			raw, _, err := sealRecord(verifyRecordKey, &st, tc.existing && st.Hash() != hash, 7)
 			if err != nil {
 				t.Fatalf("seal the record: %v", err)
 			}
@@ -675,4 +763,34 @@ func TestARecordWithoutAConcludedRunHashesAsTheReleaseBefore(t *testing.T) {
 			t.Errorf("%s of the concluded run moved the snapshot %v, want %v", tc.name, moved, tc.moves)
 		}
 	}
+}
+
+func (kv *recordFieldsRequests) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &recordFieldsRequestsJS{KeyValue: inner, kv: kv}
+}
+
+type recordFieldsRequestsJS struct {
+	jetstream.KeyValue
+	kv *recordFieldsRequests
+}
+
+func (j *recordFieldsRequestsJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	revision, err := j.KeyValue.Put(ctx, key, value)
+	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
+		j.kv.puts.Add(1)
+	}
+	return revision, err
+}
+
+type recordFieldsRequests struct {
+	natsgo.KeyValue
+	puts atomic.Int64
+}
+
+func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
+	revision, err := kv.KeyValue.Put(key, value)
+	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
+		kv.puts.Add(1)
+	}
+	return revision, err
 }

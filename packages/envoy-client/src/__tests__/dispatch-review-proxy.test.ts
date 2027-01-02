@@ -23,7 +23,7 @@ const ROUTE: ApproveRoute = {
   caCertificate: AUTHORITY,
   hosts: ["dispatch.example"],
 };
-const REVIEW = routeAnswer("POST /api/v1/artifacts/{id}/versions/{number}/reviews", {
+const REVIEW = routeAnswer("POST /api/v2/artifacts/{id}/reviews", {
   artifact_id: "artifact-1",
   version: 3,
   state: "approved",
@@ -72,7 +72,7 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   expect(review as unknown).toEqual(REVIEW);
   expect(fetchImpl.sent).toHaveLength(1);
   const [sent] = fetchImpl.sent;
-  expect(sent?.url).toBe("https://dispatch.example/api/v1/artifacts/artifact-1/versions/3/reviews");
+  expect(sent?.url).toBe("https://dispatch.example/api/v2/artifacts/artifact-1/reviews");
   expect(sent?.init.method).toBe("POST");
   const proxy = new URL(sent?.init.proxy ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
@@ -82,7 +82,7 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   const headers = new Headers(sent?.init.headers);
   expect(headers.get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
   expect(headers.get("DPoP")).toBeNull();
-  expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor });
+  expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor, version: 3 });
 });
 
 test("a legacy approve route uses the placeholder for both the proxy password and Authorization", async () => {
@@ -250,6 +250,25 @@ test("the proxy's own refusal, before anything left it, names the proxy and its 
   expect(refusal.message).toContain("a new `dispatch review` trades a new grant");
   expect(refusal.message).not.toContain("Dispatch URL");
   expect(refusal.message).not.toContain(PLACEHOLDER);
+});
+
+test("a refusal by the broker's approve rule names the address that the rule must hold, and no new try", async () => {
+  const fetchImpl = scriptedFetch([() => proxyAnswer(403, "REQUEST_NOT_ALLOWED", "false")]);
+  const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
+    writeRetry: NO_WAIT,
+  });
+
+  const refused = await client.reviewArtifact("artifact-1", 3, { state: "approved" }).then(
+    () => null,
+    (error: unknown) => error
+  );
+
+  expect(fetchImpl.sent).toHaveLength(1);
+  const { message } = refused as DispatchServiceError;
+  expect(message).toContain("nothing reached Dispatch");
+  expect(message).toContain("`approve` rule must hold POST /api/v2/artifacts/");
+  expect(message).toContain("a new `dispatch review` is refused in the same way");
+  expect(message).not.toContain("trades a new grant");
 });
 
 test("a proxy refusal redacts the placeholder, the proxy URL's password, and its Basic credential", async () => {

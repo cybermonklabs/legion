@@ -1,15 +1,21 @@
+//go:build testhooks
+
 package refs
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type storeUnread struct{ t *testing.T }
@@ -61,11 +67,13 @@ func heldVersions(t *testing.T, c *VersionTexts) []int {
 func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000001"
-	installed := pmdoc.SchemaVersion()
+	installed := pmdoc.ServedSchema()
 	key := func(version int) versionKey {
 		return versionKey{artifactID: document, version: version, schema: installed}
 	}
-	texts := func(version int) map[string]string { return map[string]string{"b": "version " + strconv.Itoa(version)} }
+	texts := func(version int) versionBlocks {
+		return versionBlocks{texts: map[string]string{"b": "version " + strconv.Itoa(version)}}
+	}
 	var cache VersionTexts
 	for version := 1; version <= versionTextsHeld+1; version++ {
 		cache.put(key(version), texts(version))
@@ -99,11 +107,132 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 		t.Fatalf("the cache parsed %d versions, want none: every version was put or held", parses)
 	}
 
-	other := versionKey{artifactID: document, version: versionTextsHeld + 3, schema: installed + 1}
+	other := versionKey{artifactID: document, version: versionTextsHeld + 3, schema: pmdoc.Schema{}}
 	cache.put(other, texts(other.version))
 	asked := 0
 	if text, _, err := cache.BlockText(ctx, storeAsked{&asked}, document, other.version, "b"); err == nil || asked != 1 {
-		t.Fatalf("block b of version %d, held under schema version %d alone, answers %q, error %v, after %d statements; want the one read of the store that a version not held under schema version %d makes",
-			other.version, other.schema, text, err, asked, installed)
+		t.Fatalf("block b of version %d, held under another schema alone, answers %q, error %v, after %d statements; want the one read of the store that a version not held under the served schema makes",
+			other.version, text, err, asked)
+	}
+}
+
+type storedVersionRow struct {
+	number int
+	text   string
+}
+
+func (r storedVersionRow) Scan(targets ...any) error {
+	if len(targets) != 5 {
+		return fmt.Errorf("a stored version scans 5 columns, not %d", len(targets))
+	}
+	text := r.text
+	*targets[0].(*int), *targets[1].(**string), *targets[2].(*bool), *targets[3].(*int), *targets[4].(**int) = r.number, &text, false, 0, nil
+	return nil
+}
+
+type storeOfOneVersion struct{ row storedVersionRow }
+
+func (s storeOfOneVersion) QueryRow(context.Context, string, ...any) pgx.Row { return s.row }
+
+func (s storeOfOneVersion) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("the store is not read here")
+}
+
+func TestAVersionThatCannotBeReadIsNeverAVersionWithoutTheBlock(t *testing.T) {
+	t.Parallel()
+	const document = "00000000-0000-4000-8000-000000000003"
+	unreadableStore := storeOfOneVersion{row: storedVersionRow{number: 4, text: "<div>\nblock HTML\n</div>\n"}}
+	var cache VersionTexts
+	for _, when := range []string{"read from the store", "read from the cache"} {
+		_, held, err := cache.BlockText(context.Background(), unreadableStore, document, 4, "b")
+		var unreadable *UnreadableVersionError
+		if held || !errors.As(err, &unreadable) || unreadable.ArtifactID != document || unreadable.Version != 4 || unreadable.Cause == nil {
+			t.Fatalf("a block of an unreadable version, %s, answers held %t and %v; want an error that names version 4 of %s and why it cannot be read",
+				when, held, err, document)
+		}
+	}
+	if parses := cache.Parses(); parses != 1 {
+		t.Errorf("the cache parsed the unreadable version %d times, want once", parses)
+	}
+}
+
+func renderedBlockText(t *testing.T, markdown, blockID string) string {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range offsets {
+		if offset.ID == blockID {
+			return rendered[offset.From:offset.To]
+		}
+	}
+	t.Fatalf("the rendering holds no block %s", blockID)
+	return ""
+}
+
+// A block's text read from a version after a schema install that keeps the schema's version and
+// respells the block answers the installed schema's rendering of the block.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestABlockTextReadAfterASchemaInstallAnswersTheInstalledSchemasRendering(t *testing.T) {
+	const document = "00000000-0000-4000-8000-000000000002"
+	const markdown = ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph.\n"
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	versionStore := storeOfOneVersion{row: storedVersionRow{number: 1, text: markdown}}
+	var cache VersionTexts
+	before, held, err := cache.BlockText(context.Background(), versionStore, document, 1, "c1")
+	if err != nil || !held || before != renderedBlockText(t, markdown, "c1") {
+		t.Fatalf("block c1 before the install answers %q, held %t, error %v; want %q", before, held, err, renderedBlockText(t, markdown, "c1"))
+	}
+	installed := pmdoc.SchemaVersion()
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+		t.Fatalf("install the schema that makes callout's kind creatable: %v", err)
+	}
+	want := renderedBlockText(t, markdown, "c1")
+	if pmdoc.SchemaVersion() != installed || want == before {
+		t.Fatalf("the install moved the schema version from %d to %d and the block's rendering from %q to %q; want the same version and another rendering",
+			installed, pmdoc.SchemaVersion(), before, want)
+	}
+	if got, held, err := cache.BlockText(context.Background(), versionStore, document, 1, "c1"); err != nil || !held || got != want {
+		t.Errorf("block c1 after the install answers %q, held %t, error %v; want the installed schema's %q", got, held, err, want)
+	}
+}
+
+type storeThatClears struct {
+	storeOfOneVersion
+	cache *VersionTexts
+}
+
+func (s storeThatClears) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	s.cache.Clear()
+	return s.storeOfOneVersion.QueryRow(ctx, sql, args...)
+}
+
+// A read that began before Clear keeps no text for a later read: after a restore, the same version
+// can come again with other markdown. The third read shows that a read begun after Clear keeps its text.
+func TestAVersionTextReadBegunBeforeClearKeepsNoText(t *testing.T) {
+	t.Parallel()
+	const document = "00000000-0000-4000-8000-000000000003"
+	const old, restored = "Text from the previous row.", "Text from the seed."
+	stored := func(text string) storeOfOneVersion {
+		return storeOfOneVersion{row: storedVersionRow{number: 1, text: ":::requirement{#r1}\n" + text + "\n:::\n"}}
+	}
+	var cache VersionTexts
+	read := func(q store.Queryer, want string) {
+		t.Helper()
+		if text, held, err := cache.BlockText(context.Background(), q, document, 1, "r1"); err != nil || !held || !strings.Contains(text, want) {
+			t.Fatalf("block r1 answers %q, held %t, error %v; want %q", text, held, err, want)
+		}
+	}
+	read(storeThatClears{storeOfOneVersion: stored(old), cache: &cache}, old)
+	read(stored(restored), restored)
+	read(storeUnread{t}, restored)
+	if parses := cache.Parses(); parses != 2 {
+		t.Errorf("the cache parsed %d versions, want the one of the read that Clear overtook and the one after it", parses)
 	}
 }

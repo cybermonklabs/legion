@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -14,6 +15,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/fold"],
 )
+
+_AIRLOCK_CORPUS = glob(["testdata/fuzz/FuzzAirlock/**"])
 
 _TEST_DATA = glob(["testdata/**"])
 
@@ -35,8 +38,9 @@ go_test(
         "-test.skip",
         anchored(MODEL_TESTS),
     ],  # keep
-    data = _TEST_DATA,
+    data = _AIRLOCK_CORPUS,  # keep
     embed = [":proxyrules"],
+    shards = 1,  # keep
     shared_inner = True,
     deps = [
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
@@ -64,7 +68,7 @@ with_tools_test(
         ":proxyrules_test_inner",
         "//:MODULE.bazel",
         "//bazel/go:test2json",
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",
     ],
     env = _GO_COMPARISON.env | {"MODELS_GO_TEST_BINARY": json.encode({
@@ -82,7 +86,7 @@ with_tools_test(
         "cpu:16",
         "go-case-cap",
         "resources:memory:8000",
-    ],
+    ] + part_of("proxyrules_test"),
     test = "//bazel/sh:checkout.sh",
     tools = [
         "git",
@@ -96,9 +100,6 @@ with_tools_test(
 # keep
 filegroup(
     name = "manifest_paths",
-    srcs = ["airlock.go"] + glob([
-        "lean/**",
-        "testdata/fuzz/FuzzAirlock/**",
-    ]),
+    srcs = ["airlock.go"] + glob(["lean/**"]) + _AIRLOCK_CORPUS,
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

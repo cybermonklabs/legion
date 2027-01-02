@@ -34,18 +34,31 @@ type Went struct {
 // role or the program ends, the client waits for bound at most.
 func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (out Outcome) {
 	t.Helper()
-	synctest.Test(t, func(*testing.T) {
+	return PlayOn(t, runs, run, bound, start, nil)
+}
+
+// PlayOn is Play against the Service that serve starts, and against the model where serve is nil. A script with the
+// step own_name is for the model alone: no service refuses a claim in the name of its own session and process.
+func PlayOn(t *testing.T, runs Runs, run Run, bound time.Duration, start Start, serve StartService) (out Outcome) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
 		w := &world{
 			data: runs, bound: bound, run: run, begin: time.Now(), make: start, rights: "full",
 			of: map[string]*role{}, beat: map[string]time.Time{}, count: map[string]int{}, acted: map[string]int{},
 			record: map[string]Answer{}, asked: map[string]int{},
 		}
 		for l := range runs.World.Roles {
-			w.of[l] = &role{}
+			w.of[l] = &role{lossesAt: map[uint64]uint64{}}
 		}
 		w.forget()
+		if serve != nil {
+			w.real = serve(t, w.pushReal)
+		}
 		var over atomic.Bool
 		w.every(&over, runs.World.PushAgainEvery.d(), func() {
+			if w.real != nil && w.otherCame && !w.otherGone {
+				w.real.Beat(otherSession, "other", false)
+			}
 			for _, l := range []string{"a", "b"} {
 				w.push(l)
 			}
@@ -146,18 +159,62 @@ func (w *world) step(s Step) {
 		}
 	case "gap":
 		w.of[l].gapAt = uint64(now.UnixMilli())
+		w.of[l].lossesAt[w.of[l].gapAt] = w.of[l].losses
+		if w.real != nil {
+			w.real.Expire(w.Named(l))
+			w.looks()
+		}
+	case "lose_mail":
+		if w.losesMail(l, uint64(s.Count)); w.real != nil {
+			w.real.LoseMail(w.Named(l), uint64(s.Count))
+			w.looks()
+		}
 	case "lose_leases":
 		for _, r := range w.of {
 			r.lease = nil
 		}
 		w.leasesLost = now.Add(s.For.d())
+		if w.real != nil {
+			w.real.LoseLeases()
+			w.looks()
+		}
+	case "own_name":
+		for _, r := range w.of {
+			r.lease = nil
+		}
+		w.ownUntil = now.Add(s.For.d())
+	case "claims_wait":
+		w.claimsWait = now.Add(s.For.d())
+		if w.real != nil {
+			w.real.HoldClaims(true)
+			w.later(s.For.d(), func() { w.real.HoldClaims(false) })
+		}
+	case "other_ends":
+		if w.otherGone = true; w.real != nil {
+			w.real.Beat(otherSession, "other", true)
+		}
+	case "hand_back":
+		if x := w.of[l].lease; x != nil && x.session == otherSession && !x.handedBack {
+			if x.handedBack, x.backAt = true, now; w.real != nil {
+				w.otherGives(l, native.RoleReleaseModeHandBack)
+			}
+		}
 	case "take":
-		other := &lease{session: otherSession, process: "other", epoch: w.nextEpoch(), at: now}
-		w.of[l].lease = other
+		w.otherCame, w.otherGone = true, false
+		if w.real != nil {
+			w.otherTakes(l, otherSession, "other")
+		} else {
+			w.writes(l, &lease{session: otherSession, process: "other", epoch: w.nextEpoch(), at: now})
+		}
+		other := w.of[l].lease
 		w.later(time.Second, func() {
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			if w.of[l].lease != other || other.released {
+			if other == nil || w.of[l].lease != other || other.released {
+				return
+			}
+			if w.real != nil {
+				w.otherReads(l)
 				return
 			}
 			for _, m := range w.of[l].mail {
@@ -166,18 +223,29 @@ func (w *world) step(s Step) {
 				}
 			}
 		})
+	case "own_lease_back":
+		w.comesBack(l, true)
+	case "other_lease_back":
+		w.comesBack(l, false)
 	case "take_own":
-		w.beat[w.session()+"other process"] = now
-		w.of[l].lease = &lease{session: w.session(), process: "other process", epoch: w.nextEpoch(), at: now}
+		if w.beat[w.session()+"other process"] = now; w.real != nil {
+			w.otherTakes(l, w.session(), "other process")
+		} else {
+			w.of[l].lease = &lease{session: w.session(), process: "other process", epoch: w.nextEpoch(), at: now}
+		}
 	case "end_own":
-		delete(w.beat, w.session()+"other process")
+		if delete(w.beat, w.session()+"other process"); w.real != nil {
+			w.real.Beat(w.session(), "other process", true)
+		}
 	case "open":
 		if len(w.run.Faults) == 0 && w.run.Stuck == "" && len(w.of[l].open) != s.Count {
 			w.fail("the limits", "the host has %d calls of role %s open, and it should have %d", len(w.of[l].open), l, s.Count)
 		}
 	case "let_go":
 		if x := w.of[l].lease; x != nil && x.session == otherSession {
-			x.released = true
+			if x.released = true; w.real != nil {
+				w.otherGives(l, native.RoleReleaseModeRelease)
+			}
 		}
 	case "host_claim":
 		w.moves(l)
@@ -188,7 +256,6 @@ func (w *world) step(s Step) {
 		w.of[l].wanted = true
 		if s.ByForce {
 			w.asks(l, native.RoleClaimModeHard)
-			w.of[l].forced = now
 		}
 		w.judgeWish(l)
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
@@ -199,13 +266,19 @@ func (w *world) step(s Step) {
 		w.givesUp(l, true)
 		after = func() { client.HandBack(w.Named(l)); w.gaveUp(l) }
 	case "stop":
-		w.stopping, w.stoppedOn, w.stoppedAt = true, -1, now
-		if w.up && w.beaten {
-			w.stoppedOn = w.conn
+		w.stopping, w.stoppedOn, w.stoppedAt, w.within = true, standing{conn: -1}, now, s.Within.d()
+		if w.up {
+			w.stoppedOn = w.standing()
+		}
+		for l := range w.of {
+			w.heldAtStop[l] = w.of[l].told == ToldHeld
+			w.moves(l)
 		}
 		after = func() { client.Stop(s.Within.d()) }
 		if s.Within > 0 && running {
 			w.goneAfter(s.Within.d())
+		} else if running {
+			w.judgeStop()
 		}
 	case "break":
 	case "crash":
@@ -217,6 +290,7 @@ func (w *world) step(s Step) {
 		w.movesAll()
 		for _, r := range w.of {
 			r.barred, r.shut, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, false, true, false
+			r.notAllowedAt = time.Time{}
 		}
 		w.giveUpOpen()
 		after = func() { client.Rights(s.Rights) }

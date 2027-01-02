@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -30,7 +31,7 @@ type neededBase struct {
 
 func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" {
-		if err := conflicts.CheckRepo(repoFlag); err != nil {
+		if err := dispatchsettings.CheckRepo(repoFlag); err != nil {
 			return neededSet{}, 0, fmt.Errorf("invalid --repo: %w", err)
 		}
 	}
@@ -67,7 +68,7 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 		return neededSet{}, 0, fmt.Errorf("decode questions JSON: %w", err)
 	}
 
-	if err := conflicts.CheckRepo(needed.Repo); err != nil {
+	if err := dispatchsettings.CheckRepo(needed.Repo); err != nil {
 		return neededSet{}, 0, fmt.Errorf("invalid questions repo: %w", err)
 	}
 	if repoFlag != "" && repoFlag != needed.Repo {
@@ -109,7 +110,7 @@ func (o *readOnlyOrigin) close() {
 }
 
 func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOrigin, error) {
-	if err := conflicts.CheckRepo(repo); err != nil {
+	if err := dispatchsettings.CheckRepo(repo); err != nil {
 		return nil, fmt.Errorf("invalid repo for origin: %w", err)
 	}
 	absGit, err := filepath.Abs(gitPath)
@@ -167,6 +168,12 @@ func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOr
 		return nil, errors.New("resolved --git objects directory does not exist")
 	}
 
+	formatOut, err := runIsolatedGit(ctx, absGit, homeDir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return nil, errors.New("resolve --git object format: git rev-parse failed")
+	}
+	format := strings.TrimSpace(string(formatOut))
+
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
 		return nil, errors.New("invalid repo format")
@@ -175,7 +182,7 @@ func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOr
 	if err := os.MkdirAll(filepath.Dir(bareDir), 0o700); err != nil {
 		return nil, fmt.Errorf("create temporary origin repo dir: %w", err)
 	}
-	if _, err := runIsolatedGit(ctx, serverDir, homeDir, "init", "--quiet", "--bare", bareDir); err != nil {
+	if _, err := runIsolatedGit(ctx, serverDir, homeDir, "init", "--quiet", "--bare", "--object-format="+format, bareDir); err != nil {
 		return nil, errors.New("initialize temporary bare origin: git init failed")
 	}
 	if _, err := runIsolatedGit(ctx, bareDir, homeDir, "config", "uploadpack.allowFilter", "true"); err != nil {

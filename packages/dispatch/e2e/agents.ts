@@ -1,4 +1,12 @@
-import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
+import {
+  DELIVERY_CAPABILITIES,
+  type IssueCollaborators,
+  type LegionRole,
+  type Message,
+  roleToken,
+  type TmuxPlace,
+} from "@legion/contracts";
+import type { BroadcastCreated, CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
 import {
   type BrowserContext,
   expect,
@@ -6,14 +14,6 @@ import {
   type Page,
   type Response as PlaywrightResponse,
 } from "@playwright/test";
-
-import type {
-  BroadcastCreated,
-  CreateBroadcastInput,
-  IssueCollaborators,
-  Message,
-  TmuxPlace,
-} from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -25,6 +25,7 @@ import {
   createMessage,
   createProject,
   patchIssue,
+  publishAgentStreamFrame,
   putIssueRoleHolders,
   replyToMessageDelivery,
 } from "./api";
@@ -127,6 +128,20 @@ export async function setSessionSendDelay(sessionID: string, ms: number): Promis
   await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", {
     send_delay_ms: ms,
   });
+}
+
+export async function seedCommands(
+  session: FakeSession,
+  commands: readonly Readonly<Record<string, unknown>>[],
+  beside: readonly FakeSession[] = []
+): Promise<void> {
+  await setLiveSessions([...beside, session]);
+  const { session_id } = session;
+  await publishAgentStreamFrame(
+    session_id,
+    { frames: [{ commands, kind: "commands", seq: 1, v: 1 }], session_id, v: 1 },
+    "replay"
+  );
 }
 
 export type SessionRecord = "present" | "absent" | "unreadable";
@@ -447,7 +462,7 @@ export async function getBusEvents(session?: string): Promise<BusEvent[]> {
   });
 }
 
-export function isBroadcastInput(body: unknown): body is CreateBroadcastInput {
+export function isBroadcastInput(body: unknown): body is CreateBroadcastV2Input {
   return (
     typeof body === "object" &&
     body !== null &&
@@ -461,15 +476,15 @@ export function isBroadcastInput(body: unknown): body is CreateBroadcastInput {
   );
 }
 
-export function postedBroadcasts(page: Page): KeyedWrite<CreateBroadcastInput>[] {
-  return watchWrites(page, "POST", "/api/v1/broadcasts", isBroadcastInput);
+export function postedBroadcasts(page: Page): KeyedWrite<CreateBroadcastV2Input>[] {
+  return watchWrites(page, "POST", "/api/v2/broadcasts", isBroadcastInput);
 }
 
-export function broadcastSends(page: Page): KeyedWrite<CreateBroadcastInput>[] {
-  const sends: KeyedWrite<CreateBroadcastInput>[] = [];
+export function broadcastSends(page: Page): KeyedWrite<CreateBroadcastV2Input>[] {
+  const sends: KeyedWrite<CreateBroadcastV2Input>[] = [];
   const owed = new Set<string | undefined>();
   const isBroadcastPost = (request: { method(): string; url(): string }) =>
-    request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/broadcasts";
+    request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/broadcasts";
   page.on("request", (request) => {
     if (!isBroadcastPost(request)) return;
     const send = keyedWrite(request, isBroadcastInput);
@@ -494,7 +509,7 @@ export const QUEUED = (name: string) =>
 
 export async function refuseBroadcasts(page: Page): Promise<{ allow: () => void }> {
   let refusing = true;
-  await page.route("**/api/v1/broadcasts", (route) =>
+  await page.route("**/api/v2/broadcasts", (route) =>
     refusing && route.request().method() === "POST"
       ? route.fulfill({
           body: JSON.stringify({ code: "BROADCAST_EMPTY", error: BROADCAST_REFUSED }),

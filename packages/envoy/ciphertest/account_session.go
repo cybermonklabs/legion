@@ -3,20 +3,23 @@ package ciphertest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 )
 
 type (
-	AccountSessionRig    = accountsessiontest.Rig
-	AccountSessionTunnel = accountsessiontest.Tunnel
+	AccountSessionRig    = accountsession.Rig
+	AccountSessionTunnel = accountsession.Tunnel
 )
 
-const AccountSessionWriterService = accountsessiontest.WriterService
+const (
+	AccountSessionWriterService = accountsession.WriterService
+	AccountSessionWriterAccount = accountsession.WriterAccount
+)
 
 func NewAccountSessionRig(t testing.TB, account string) *AccountSessionRig {
-	return accountsessiontest.NewRig(t, account)
+	return accountsession.NewRig(t, account)
 }
 
 func NewProcessAccountSessionRig(t testing.TB, account string) *AccountSessionRig {
-	return accountsessiontest.NewProcessRig(t, account)
+	return accountsession.NewProcessRig(t, account)
 }

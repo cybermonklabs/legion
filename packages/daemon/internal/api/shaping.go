@@ -126,6 +126,11 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 				return refusal.Failure, took
 			}
 			return refusal, took
+		case GoalTasksRefusal:
+			if strip < entryNumber(planMovesContract) {
+				return claim.Refusal{Message: refusal.Error}, took
+			}
+			return refusal, took
 		default:
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
@@ -189,6 +194,7 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if restore < entryNumber(claimWordsContract) && action.stored != "" {
 			action.State = string(action.stored)
 		}
+		action.State = claimStateAt(action.State, restore)
 		return action, took
 	case answerUnparsed:
 		return body, took

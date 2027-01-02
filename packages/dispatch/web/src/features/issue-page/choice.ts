@@ -3,12 +3,17 @@ import { useCallback } from "react";
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
+import { conversationIsTree } from "../refs/page-routes";
 import { newPageIssue } from "./new-page-parameter";
 import type { IssuePageChoice } from "./stored-choice";
 
 function writeChoice(choice: IssuePageChoice): string {
   return choice;
+}
+
+export function drawnIssuePage(choice: IssuePageChoice, search: string): IssuePageChoice {
+  return conversationIsTree(search) ? "tabs" : choice;
 }
 
 export function useIssuePageChoice(): [IssuePageChoice, (next: IssuePageChoice) => void] {
@@ -29,5 +34,5 @@ export function useIssuePageChoice(): [IssuePageChoice, (next: IssuePageChoice) 
     [login, store]
   );
   const opened = login !== undefined && newPageIssue(pathname, search) !== undefined;
-  return [opened ? "outline" : choice, choose];
+  return [drawnIssuePage(opened ? "outline" : choice, search), choose];
 }

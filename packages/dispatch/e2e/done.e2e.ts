@@ -2,7 +2,8 @@
  *  changes, agreement marks and pagination read against a real server. */
 import type { Frame } from "@playwright/test";
 
-import { getAsk, listMyReplies } from "./api";
+import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
+import { coveredPresses } from "./design-audits";
 import {
   answerEvents,
   type DoneItems,
@@ -15,6 +16,7 @@ import {
   seedDoneItems,
   seedDoneMembers,
 } from "./done-seed";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   closeAssigneeFilter,
   hidePhoneOptions,
@@ -60,7 +62,7 @@ const WORDS = {
   change: "Change answer",
   throughToken: "answered through your token",
   agentFilter: /^An agent, through your token/,
-  approval: "An approval can't be changed",
+  approval: "An approval request's answer can't be changed",
   closed: "Closed, so it can't be changed",
   reopened: "Open again: answer it from the Inbox",
   replaced: "Changed since",
@@ -518,6 +520,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [],
       `${at}: the browser answer: the route holds no mark once it is off`
     );
+    await expect(
+      agreeOf(row(page, seed.browser)),
+      `${at}: the browser answer: Agree takes a press again`
+    ).not.toHaveAttribute("aria-disabled");
     await takeInHand(page, seed.browser);
     await page.keyboard.press("a");
     await expect(
@@ -688,6 +694,73 @@ async function pointerChange(
   await expectPlaceKept(page, askId, before, acted, what);
 }
 
+// SLOW(>=2s): a whole Done seed, then one answered card opened at 1440 px.
+test("the answered card's act line and record stand at the card body's inset", async ({
+  browser,
+}) => {
+  const items = await seedDoneItems();
+  const { context, page } = await aliceAt(browser, WIDE);
+  try {
+    await page.goto("/?show=done");
+    await selectRow(page, items.changed);
+    const card = answerCard(page, items.changed);
+    await expect(card.locator("[data-ask-body]").first()).toBeVisible();
+    await expect(agreeOf(card)).toBeVisible();
+    await expect(card.locator("[data-done-record] h3")).toBeVisible();
+    const insets = await card.evaluate((node) => {
+      const boxOf = (selector: string) => node.querySelector(selector)?.getBoundingClientRect();
+      const body = boxOf("[data-ask-body]");
+      const act = node.querySelector("[data-done-act-line]")?.firstElementChild;
+      const record = boxOf("[data-done-record]");
+      const heading = boxOf("[data-done-record] h3");
+      if (body === undefined || act == null || record === undefined || heading === undefined)
+        throw new Error("the answered card draws no body, act line or record");
+      return {
+        act: act.getBoundingClientRect().left - body.left,
+        heading: heading.left - body.left,
+        recordLeft: record.left - body.left,
+        recordRight: record.right - body.right,
+      };
+    });
+    expect(insets, "the act line and the record keep the card body's inset").toEqual({
+      act: 0,
+      heading: 0,
+      recordLeft: 0,
+      recordRight: 0,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a whole Done seed, then one answered card opened at 1440 px.
+test("the answered card draws no replies rule while it holds no reply", async ({ browser }) => {
+  const items = await seedDoneItems();
+  const { context, page } = await aliceAt(browser, WIDE);
+  try {
+    await page.goto("/?show=done");
+    await selectRow(page, items.browser);
+    const card = answerCard(page, items.browser);
+    await expect(agreeOf(card)).toBeVisible();
+    const replies = await card.evaluate((node) => {
+      const section = node.querySelector("[data-ask-thread]");
+      if (section == null) throw new Error("the answered card draws no replies section");
+      return {
+        borderTop: getComputedStyle(section).borderTopWidth,
+        height: Math.round(section.getBoundingClientRect().height),
+        reply: node.querySelector("[data-held-foot] textarea") !== null,
+      };
+    });
+    expect(replies, "an empty replies section draws no rule and takes no room").toEqual({
+      borderTop: "0px",
+      height: 0,
+      reply: true,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
 // If this test fails because it is brittle, delete it.
 test("done items at 1440x900", async ({ browser }) => {
@@ -779,6 +852,89 @@ test("done members at 1440x900", async ({ browser }) => {
 // If this test fails because it is brittle, delete it.
 test("done members at 390x844 @phone @phone-only", async ({ browser }) => {
   await doneMembers(browser, PHONE);
+});
+
+// SLOW(>=2s): two questions asked and answered through the server, then Done drawn once.
+test("no press square of an answered row's Agree and Change answer covers the row's links", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release train" });
+  const answered: string[] = [];
+  for (const question of ["Which release path?", "Which colour?"]) {
+    const ask = await createAsk(issue.key, {
+      options: [{ label: SHIP }, { label: HOLD }],
+      question,
+    });
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [SHIP] });
+    answered.push(ask.id);
+  }
+  const { context, page } = await aliceAt(browser, WIDE, { hasTouch: true });
+  try {
+    await page.goto("/?show=done");
+    for (const id of answered) {
+      await expect(agreeOf(row(page, id))).toBeVisible();
+      await expect(changeOf(row(page, id))).toBeInViewport({ ratio: 1 });
+      expect(await coveredPresses(page, `[data-inbox-row="${id}"]`), `the row of ${id}`).toEqual(
+        []
+      );
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): one question asked and answered through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
+test("Done, Agreed, New message and the More menu's Done draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release train" });
+  const ask = await createAsk(issue.key, {
+    options: [{ label: SHIP }, { label: HOLD }],
+    question: "Which release path?",
+  });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [SHIP] });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, WIDE, async (page) => {
+    await page.goto("/?show=done");
+    const agree = agreeOf(row(page, ask.id));
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
+    await agree.dispatchEvent("click");
+    await expect(agree).toHaveAttribute("aria-pressed", "true");
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
+    const wide = await blankPlaces([
+      ["Done at 1440 px", page.locator("[data-inbox-head] [data-done-control]")],
+      ["Agreed at 1440 px", agree],
+      [
+        "New message at 1440 px",
+        page.locator("[data-inbox-head]").getByRole("button", { exact: true, name: "New message" }),
+      ],
+    ]);
+    await page.setViewportSize(SPLIT);
+    await setExpanded(
+      "the Inbox's More menu",
+      page.locator("[data-inbox-head]").getByRole("button", { exact: true, name: "More" }),
+      "open"
+    );
+    const narrow = await blankPlaces([
+      [
+        "Done in the More menu at 1024 px",
+        page
+          .getByRole("menu", { name: "More" })
+          .getByRole("menuitemcheckbox", { exact: true, name: "Done" }),
+      ],
+    ]);
+    expect(
+      [...wide, ...narrow],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });
 
 // If this test fails because it is brittle, delete it.

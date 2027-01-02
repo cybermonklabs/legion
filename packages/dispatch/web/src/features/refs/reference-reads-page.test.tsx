@@ -1,15 +1,4 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { type ReactNode, StrictMode } from "react";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { referenceTargetsQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactWithTrees,
   Ask,
@@ -20,7 +9,17 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
   Version,
-} from "../../api/types";
+} from "@legion/contracts";
+import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { memo, type ReactNode, StrictMode } from "react";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { referenceTargetsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import {
@@ -31,6 +30,7 @@ import {
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { useReferenceQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   IndependentReadTogether,
@@ -39,8 +39,9 @@ import {
   ReadTogether,
   useHoldReadsTogether,
   usePageReadsPending,
+  useReadsTogether,
 } from "./reference-reads-together";
-import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
+import { askQuery, commentQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
@@ -301,6 +302,128 @@ test("a route change closes the old loader without opening the next document ear
   }
 });
 
+test("a change of tab or record on one issue keeps that issue's reads together, so a margin card is not drawn again", () => {
+  let draws = 0;
+  const Card = memo(function Card(): ReactNode {
+    useReadsTogether();
+    draws += 1;
+    return null;
+  });
+  const tree = (page: string) => (
+    <PageReadTogether page={page}>
+      <MarginReadTogether gathered>
+        <Card />
+      </MarginReadTogether>
+    </PageReadTogether>
+  );
+  const view = render(tree("/issues/CORE-1"));
+  try {
+    for (const page of [
+      "/issues/CORE-1/conversation",
+      "/issues/CORE-1/activity",
+      "/issues/CORE-1/threads",
+      "/issues/CORE-1/asks/0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b",
+    ]) {
+      view.rerender(tree(page));
+    }
+    expect(draws, "a tab or a record of the same issue drew the card again").toBe(1);
+    view.rerender(tree("/issues/CORE-2/conversation"));
+    expect(draws, "another issue keeps the first issue's reads").toBe(2);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const opened of [true, false]) {
+  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec tab holds the reads that become ready in separate tasks and sends them together`, async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reads = answerReads();
+    const tree = (page: string, records: readonly string[], held: boolean) => (
+      <QueryClientProvider client={client}>
+        <PageReadTogether page={page}>
+          {opened && page.endsWith("/threads") ? (
+            <ReadTogether interactive waiting={false}>
+              {null}
+            </ReadTogether>
+          ) : null}
+          <MarginReadTogether gathered>
+            <Hold held={held} />
+            {records.map((id) => (
+              <Record id={id} key={id} />
+            ))}
+          </MarginReadTogether>
+        </PageReadTogether>
+      </QueryClientProvider>
+    );
+    const view = render(tree("/issues/CORE-1/threads", [], false));
+    try {
+      await afterLoaderTurn();
+      view.rerender(tree("/issues/CORE-1/spec", ["first"], true));
+      await waitFor(() =>
+        expect(client.getQueryState(["comment", "first"])?.fetchStatus).toBe("fetching")
+      );
+      await afterLoaderTurn();
+      view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], true));
+      await waitFor(() =>
+        expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
+      );
+      await afterLoaderTurn();
+      expect(reads, "a read the Spec tab holds").not.toHaveBeenCalled();
+      view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], false));
+      await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
+      expect(reads.mock.calls).toEqual([[["/api/v1/comments/first", "/api/v1/comments/second"]]]);
+    } finally {
+      view.unmount();
+      client.clear();
+      reads.mockRestore();
+    }
+  });
+}
+
+test("the issue's reads go at once while any of its threads stays open, and a hold applies again once the last one closes", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = answerReads();
+  const tree = (threads: number, records: readonly string[], held = true) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/threads">
+        {Array.from({ length: threads }, (_, at) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the threads differ only by their place.
+          <ReadTogether interactive key={at} waiting={false}>
+            {null}
+          </ReadTogether>
+        ))}
+        <MarginReadTogether gathered>
+          <Hold held={held} />
+          {records.map((id) => (
+            <Record id={id} key={id} />
+          ))}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(2, []));
+  try {
+    view.rerender(tree(1, ["first"]));
+    await waitFor(() => expect(view.getByLabelText("first").textContent).toBe("first"));
+    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]]]);
+    view.rerender(tree(0, ["first", "second"]));
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
+    );
+    await afterLoaderTurn();
+    expect(reads.mock.calls, "a read held once no thread is open").toEqual([
+      [["/api/v1/comments/first"]],
+    ]);
+    view.rerender(tree(0, ["first", "second"], false));
+    await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
+    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]], [["/api/v1/comments/second"]]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    reads.mockRestore();
+  }
+});
+
 test("an event's refetch of cached data goes through a reader's hold without releasing its wave", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comment", "cached"], {
@@ -351,7 +474,7 @@ test("an event's refetch of cached data goes through a reader's hold without rel
 const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
 
 function faceBytes(number: number): string {
-  return `${FACE_READ}/versions/${number}`;
+  return `/api/v2/artifacts/artifact-face/versions/${number}`;
 }
 
 function faceVersion(number: number): Version {
@@ -772,7 +895,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
           "href",
           pin.summaryRead === refused
             ? `/issues/${pin.key}/spec#b-${pin.id}`
-            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
       expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
@@ -785,7 +908,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
         expect(link(pin.reference)?.textContent).toBe(pin.pinned);
         expect(link(pin.reference)).toHaveAttribute(
           "href",
-          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
     });

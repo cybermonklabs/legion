@@ -23,6 +23,8 @@ const settlementResumeAge = time.Minute
 
 const settlementResumeBatch = 50
 
+const fullDocumentResumeWait = 10 * time.Minute
+
 const settlementResumptionLease = "settlement-resumption"
 
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases, interval time.Duration) {
@@ -41,14 +43,15 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, `
 		select p.artifact_id::text from doc_settlements_pending p
-		where p.marked_at <= now() - make_interval(secs => $1)
+		where coalesce(p.retry_at <= $3, p.marked_at <= now() - make_interval(secs => $1))
+			and (p.tried_at is null or p.tried_at <= now())
 			and not exists (
 				select from artifact_deletions d
 				where d.artifact_id = p.artifact_id and d.deleted_at is not null
 			)
 		order by p.tried_at is not null, p.tried_at, p.marked_at
 		limit $2
-	`, age.Seconds(), settlementResumeBatch)
+	`, age.Seconds(), settlementResumeBatch, s.clock.Now())
 	if err != nil {
 		return fmt.Errorf("read owed document settlements: %w", err)
 	}
@@ -62,35 +65,54 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 	rows, err = s.store.Pool.Query(ctx, `
 		with picked as (
 			select artifact_id from doc_settlements_pending
-			where artifact_id = any($1::uuid[]) and marked_at <= now() - make_interval(secs => $2)
+			where artifact_id = any($1::uuid[])
+				and coalesce(retry_at <= $3, marked_at <= now() - make_interval(secs => $2))
+				and (tried_at is null or tried_at <= now())
 			for update skip locked
 		)
 		update doc_settlements_pending p set tried_at = now()
 		from picked where p.artifact_id = picked.artifact_id
-		returning p.artifact_id::text
-	`, candidates, age.Seconds())
+		returning p.artifact_id::text, p.retry_at
+	`, candidates, age.Seconds(), s.clock.Now())
 	if err != nil {
 		return fmt.Errorf("pick owed document settlements: %w", err)
 	}
 	var rooms []string
+	var due []*time.Time
 	for rows.Next() {
 		var room string
-		if err := rows.Scan(&room); err != nil {
+		var retryAt *time.Time
+		if err := rows.Scan(&room, &retryAt); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan owed document settlement: %w", err)
 		}
-		rooms = append(rooms, room)
+		rooms, due = append(rooms, room), append(due, retryAt)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("pick owed document settlements: %w", err)
 	}
-	for _, room := range rooms {
-		s.scheduleSettle(room)
+	for index, room := range rooms {
+		s.scheduleSettleAfter(room, func(state *roomState) {
+			if due[index] != nil && state.settleNext.IsZero() {
+				state.settleNext = *due[index]
+			}
+		})
 	}
 	if len(rooms) > 0 {
 		s.hooks.countSettlementResumption(rooms, s.clock.Now())
 		s.log().Info("dispatch: resumed owed document settlements", "documents", len(rooms))
 	}
 	return nil
+}
+
+func (s *Service) postponeFullDocument(ctx context.Context, room string) {
+	if err := pgx.BeginFunc(ctx, s.store.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			update doc_settlements_pending set tried_at = now() + make_interval(secs => $2) where artifact_id = $1
+		`, room, fullDocumentResumeWait.Seconds())
+		return err
+	}); err != nil {
+		s.log().Warn("dispatch: the next resumption tries a full document again, because its wait could not be stored", "room", room, "error", err)
+	}
 }

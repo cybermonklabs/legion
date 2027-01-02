@@ -5,6 +5,7 @@
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createArtifactComment, createIssue, createProject, createProjectDocument } from "./api";
 import { literal } from "./dashboard-support";
+import { openFootConversation } from "./inbox-pane";
 import {
   asSession,
   openThread,
@@ -20,7 +21,7 @@ function headAround(messages: Locator, body: string, name: string): Locator {
   return messages
     .filter({ hasText: body })
     .getByRole("link", { name, exact: true })
-    .locator("xpath=..");
+    .locator("xpath=ancestor::*[@data-reply-byline][1]");
 }
 
 // SLOW(>=2s): two issues, a live session and a thread are seeded before one cold load of the
@@ -105,7 +106,8 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
   const askId = await seedAskThread(issue.key, "Ship the replay change?", reply);
 
   const pane = await openThread(page, askId);
-  const inboxReply = pane.locator("[data-reply]").filter({ hasText: reply });
+  await openFootConversation(pane);
+  const inboxReply = pane.locator("[data-held-foot] [data-reply]").filter({ hasText: reply });
   await expect(inboxReply).toHaveCount(1);
   const named = `${issue.key} ${issue.title}`;
   const key = inboxReply.getByRole("link", { name: named, exact: true });

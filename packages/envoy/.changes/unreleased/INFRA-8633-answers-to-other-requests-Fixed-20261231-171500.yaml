@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The guard that reads a subject before a first write, such as a role claim, checks that the answer
+  is about its own stream, and asks again within its four requests where it is not. A stored read
+  through the bus whose answer holds no message ends with an error, not with the program.
+time: 2026-12-31T17:15:00Z
+custom:
+  Issue: INFRA-8633

@@ -171,6 +171,7 @@ for (const landed of [false, true]) {
         const line = `![shot.png](${stored})`;
         const addresses: string[] = [];
         aliceHandle.setInsertHost({
+          menus: true,
           receiveFiles(insertions) {
             addresses.push(...insertions.map(({ picture }) => picture.address));
           },
@@ -206,6 +207,8 @@ for (const landed of [false, true]) {
           src: landed ? stored : pending,
           alt: "shot.png",
           title: "",
+          link: null,
+          linkTitle: null,
         });
         expect(addresses).toHaveLength(1);
       },

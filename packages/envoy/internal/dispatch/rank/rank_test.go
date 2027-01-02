@@ -272,3 +272,36 @@ func TestSpreadTakesTheLongestKeysOfARunOfZeros(t *testing.T) {
 		t.Fatalf("Spread(K, K0000, 2) = %q, %t, want %q", spread, ok, want)
 	}
 }
+
+// A key fits everywhere but where next is prev followed by one '0', or where the bounds are out of
+// order; anywhere it fits, Between's is strictly between the bounds and made of the alphabet. Checked
+// on every pair of keys of up to three characters of 0, 1, U and z.
+func TestAKeyFitsWhereverTheBoundsLeaveRoom(t *testing.T) {
+	t.Parallel()
+	keys := []string{""}
+	for _, last := range []int{0, 1, 2} {
+		for _, key := range keys {
+			if len(key) == last {
+				for _, char := range "01Uz" {
+					keys = append(keys, key+string(char))
+				}
+			}
+		}
+	}
+	for _, prev := range keys {
+		for _, next := range keys {
+			ordered := prev == "" || next == "" || prev < next
+			fits := Fits(prev, next)
+			if want := ordered && next != prev+"0"; fits != want {
+				t.Fatalf("Fits(%q, %q) is %t, want %t", prev, next, fits, want)
+			}
+			if !fits {
+				continue
+			}
+			key := Between(prev, next)
+			if key == "" || prev != "" && key <= prev || next != "" && key >= next || strings.Trim(key, alphabet) != "" {
+				t.Fatalf("Between(%q, %q) is %q: not between them, or outside the alphabet", prev, next, key)
+			}
+		}
+	}
+}

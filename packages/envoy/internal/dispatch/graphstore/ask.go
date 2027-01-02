@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -14,6 +16,7 @@ const (
 	TupleAnswer      = "answer"
 	TupleSelected    = "selected"
 	TupleAnsweredAt  = "answered_at"
+	TupleAnswerAct   = "answer_act"
 	TupleResolution  = "resolution"
 	TupleAnsweredBy  = "answered_by"
 	TupleDecidedBy   = "decided_by"
@@ -68,22 +71,14 @@ func AskFacts(id, project string, parties []string, author model.Actor, at time.
 	return nodes, tuples, marked
 }
 
-func AskClaims(id string, places AskPlaces, who model.Actor, at time.Time, event int64) []Claim {
-	relations := askRelations(places)
-	claims := make([]Claim, 0, len(relations))
-	for _, relation := range relations {
-		claims = append(claims, Claim{
-			FromKind: KindAsk, FromID: id, Kind: relation.kind,
-			ToKind: KindArtifact, ToID: relation.address,
-			At: at, Who: who, SourceEvent: event,
-		})
-	}
-	return claims
+type askRelation struct {
+	kind    LinkKind
+	address string
 }
 
-func askRelations(places AskPlaces) [3]struct{ kind, address string } {
-	return [3]struct{ kind, address string }{
-		{TupleAnchoredTo, places.Anchor}, {TupleOwnedBy, places.Owner}, {TuplePartOf, places.Document},
+func askRelations(places AskPlaces) [3]askRelation {
+	return [3]askRelation{
+		{LinkAnchoredTo, places.Anchor}, {LinkOwnedBy, places.Owner}, {LinkPartOf, places.Document},
 	}
 }
 
@@ -93,4 +88,63 @@ func AskRowNode(id string, marked bool) (nodeKind, nodeAddress *string) {
 	}
 	kind := KindAsk
 	return &kind, &id
+}
+
+// PlacedUnder is the part_of tuple that stands an ask or a comment under the node of its issue's
+// conversation tree it was written under: the issue itself, or an ask, a comment, a message or
+// another node of that issue. An ask's other part_of is the document its block stands in
+// (askRelations), which an ask in a document's text holds; such an ask takes no place in the tree.
+func PlacedUnder(kind, id, toKind, toID string, who model.Actor, at time.Time, event int64) Tuple {
+	return Tuple{
+		FromKind: kind, FromID: id, Kind: LinkPartOf, ToKind: toKind, ToID: toID,
+		At: at, Who: who, SourceEvent: event, Asserted: true,
+	}
+}
+
+// TupleRespondsTo is the link from an ask or a comment to the earlier ask or comment of its issue
+// that it responds to, which stood right under the same node of the conversation tree when the
+// link was written. A row holds one link: its newest responds_to tuple, where that is asserted.
+const TupleRespondsTo = "responds_to"
+
+// RespondedTo is the responds_to tuple from the ask or comment kind/id to the ask or comment
+// toKind/toID.
+func RespondedTo(kind, id, toKind, toID string, who model.Actor, at time.Time, event int64) Tuple {
+	return Tuple{
+		FromKind: kind, FromID: id, Kind: LinkRespondsTo, ToKind: toKind, ToID: toID,
+		At: at, Who: who, SourceEvent: event, Asserted: true,
+	}
+}
+
+// RespondsToSQL reads the ask or comment that the row kind/id responds to, as to_kind and to_id:
+// no row where its newest responds_to tuple is not asserted or it has none.
+func RespondsToSQL(kind, id string) string {
+	return `select v.to_kind, v.to_id from (
+			select t.to_kind, t.to_id, t.asserted from graph_tuples t
+			where t.from_kind = ` + kind + ` and t.from_id = ` + id + ` and t.kind = '` + TupleRespondsTo + `'
+			order by t.seq desc limit 1
+		) v where v.asserted`
+}
+
+// RespondsToOf reads the link (TupleRespondsTo) of each node of ends that holds one: the ask or
+// comment it names, by the node.
+func RespondsToOf(ctx context.Context, q store.Queryer, ends [][2]string) (map[[2]string][2]string, error) {
+	kinds, ids := make([]string, len(ends)), make([]string, len(ends))
+	for i, end := range ends {
+		kinds[i], ids[i] = end[0], end[1]
+	}
+	rows, err := q.Query(ctx, `select e.kind, e.id, r.to_kind, r.to_id
+		from unnest($1::text[], $2::text[]) e(kind, id)
+		cross join lateral (`+RespondsToSQL(`e.kind`, `e.id`)+`) r`, kinds, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the links of %d nodes: %w", len(ends), err)
+	}
+	links := map[[2]string][2]string{}
+	var from, to [2]string
+	if _, err := pgx.ForEachRow(rows, []any{&from[0], &from[1], &to[0], &to[1]}, func() error {
+		links[from] = to
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the links of %d nodes: %w", len(ends), err)
+	}
+	return links, nil
 }

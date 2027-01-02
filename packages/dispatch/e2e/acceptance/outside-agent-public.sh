@@ -66,6 +66,7 @@ other_repository=${OUTSIDE_OTHER_REPOSITORY:-example-owner/example-repo}
 event_seconds=${OUTSIDE_GITHUB_EVENT_SECONDS:-900}
 
 work=''
+secrets=''
 tmux_socket=''
 background=''
 # shellcheck disable=SC2329 # run by the EXIT trap below
@@ -73,6 +74,7 @@ cleanup() {
   reap
   [ -z "$tmux_socket" ] || stop_tmux "$tmux_socket"
   [ -z "$work" ] || rm -rf "$work"
+  [ -z "$secrets" ] || rm -rf "$secrets"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -80,13 +82,15 @@ trap 'exit 143' TERM
 nonce=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
 [ -n "$nonce" ] || nonce=$$
 probe_session="outside-e2e-probe-$nonce"
-work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-public.XXXXXX") || work=''
+secrets=$(mktemp -d -p /dev/shm outside-agent-public.XXXXXX) || secrets=''
+[ -z "$secrets" ] || work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-public.XXXXXX") || work=''
 home="$work/home"
 session_dir=''
-if [ -n "$work" ]; then
-  mkdir -p "$home" "$work/outside-e2e-$nonce"
-  session_dir=$(cd "$work/outside-e2e-$nonce" && pwd -P)
+if [ -n "$work" ] && ! { mkdir -p "$home/.config" "$work/outside-e2e-$nonce" && ln -s "$secrets" "$home/.config/legion"; }; then
+  rm -rf "$work"
+  work=''
 fi
+[ -z "$work" ] || session_dir=$(cd "$work/outside-e2e-$nonce" && pwd -P)
 tools_problem=''
 [ -z "$work" ] || tools_problem=$(real_tools "$work/tools" bun omp tmux)
 
@@ -166,7 +170,7 @@ want1="@sjawhar/pi-envoy ${version:-<OUTSIDE_PI_ENVOY_VERSION>} installed by omp
 if [ -z "$target" ] && [ -z "$version" ]; then
   row P1 "$want1" "OUTSIDE_PI_ENVOY_VERSION is unset" UNKNOWN
 elif [ -z "$work" ]; then
-  row P1 "$want1" "mktemp -d made no scratch directory" UNKNOWN
+  row P1 "$want1" "mktemp -d made no scratch directory, or none in /dev/shm for the sign-in" UNKNOWN
 elif problem=$(tool_problem omp bun) && [ -n "$problem" ]; then
   row P1 "$want1" "$problem" UNKNOWN
 elif [ -n "$tools_problem" ]; then
@@ -543,7 +547,7 @@ else
   fi
 fi
 
-want7="POST /api/v1/me/agent-tokens and POST /api/v1/credential-requests/<id>/approve with the agent's token: 403 OAUTH_SCOPE_REQUIRED each"
+want7="POST /api/v2/me/agent-tokens and POST /api/v1/credential-requests/<id>/approve with the agent's token: 403 OAUTH_SCOPE_REQUIRED each"
 problem=$(lacking OUTSIDE_DISPATCH_URL)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then

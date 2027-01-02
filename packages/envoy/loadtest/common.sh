@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 
+PROJECT_KEY_PATTERN='[A-Z][A-Z0-9]{1,9}'
+ISSUE_KEY_PATTERN="$PROJECT_KEY_PATTERN-[1-9][0-9]*"
+
 die() {
   printf '%s: %s\n' "${0##*/}" "$*" >&2
   if [ -n "${LOADTEST_DIE_FILE:-}" ]; then
@@ -8,7 +11,7 @@ die() {
   exit 1
 }
 
-note() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
+note() { printf '%s: %s\n' "${0##*/}" "$*" >&2 || :; }
 
 abs_file() {
   [ -f "$2" ] || die "$1 names $2, which is not a file"
@@ -19,9 +22,16 @@ sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
+print_header() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+
 usage() {
-  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
+  print_header >&2
   exit 2
+}
+
+help_text() {
+  print_header
+  exit 0
 }
 
 resolve_paths() {
@@ -56,7 +66,7 @@ pg_bindir() {
 
 check_pg_data() {
   local bin=$1 data=$ROOT/pg/data recorded="" version="" major
-  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Existing roots). Do not reuse this data directory."
+  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Requirements). Do not reuse this data directory."
   if [ -f "$data/PG_VERSION" ]; then
     major=$(cat -- "$data/PG_VERSION")
     [ "$major" = 18 ] ||
@@ -99,16 +109,15 @@ sql_dispatch() {
 }
 
 
-PORT_KEYS=(postgres proxy proxy_stats nats nats_monitor listener dispatch pprof metrics envoy_proxy)
+PORT_KEYS=(postgres proxy proxy_stats nats nats_monitor listener dispatch pprof envoy_proxy)
 declare -A PORT_VAR=(
   [postgres]=LOADTEST_PG_PORT [proxy]=LOADTEST_PROXY_PORT [proxy_stats]=LOADTEST_PROXY_STATS_PORT
   [nats]=LOADTEST_NATS_PORT [nats_monitor]=LOADTEST_NATS_MONITOR_PORT
   [listener]=LOADTEST_LISTENER_PORT [dispatch]=LOADTEST_DISPATCH_PORT
-  [pprof]=LOADTEST_PPROF_PORT [metrics]=LOADTEST_METRICS_PORT
-  [envoy_proxy]=LOADTEST_ENVOY_PROXY_PORT
+  [pprof]=LOADTEST_PPROF_PORT [envoy_proxy]=LOADTEST_ENVOY_PROXY_PORT
 )
 declare -A PORT_OFFSET=(
-  [postgres]=0 [proxy]=1 [nats]=2 [nats_monitor]=3 [listener]=4 [dispatch]=5 [pprof]=6 [metrics]=7
+  [postgres]=0 [proxy]=1 [nats]=2 [nats_monitor]=3 [listener]=4 [dispatch]=5 [pprof]=6
   [proxy_stats]=8 [envoy_proxy]=9
 )
 PORT_BASE_DEFAULT=10000
@@ -683,14 +692,16 @@ in_tree_go_module() {
   fi
 }
 
+covered_versions() { sed -n 's/^-- pgmigrate:covers 0*\([0-9][0-9]*\)_.*/\1/p'; }
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
     [ -f "$file" ] || continue
-    file=${file##*/}
-    [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
+    [[ ${file##*/} =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
     printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
-  done
+    [[ $file != *_baseline.up.sql ]] || covered_versions <"$file"
+  done | sort -nu
 }
 
 commit_migration_versions() {
@@ -700,7 +711,10 @@ commit_migration_versions() {
   while IFS= read -r file; do
     [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
     printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
-  done <<<"$files"
+    [[ $file != *_baseline.up.sql ]] ||
+      git -C "$repo" cat-file -p "$commit:packages/envoy/internal/dispatch/store/migrations/$file" | covered_versions ||
+      die "cannot read the versions that Dispatch $commit's $file covers in $repo"
+  done <<<"$files" | sort -nu
 }
 
 migration_set() {
@@ -753,7 +767,7 @@ seed_reuse_check() {
     elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
       continue
     fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Finishing the seed's one-time fills)"
+    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template. An old replay dump needs its fills finished first (README.md, Replay)"
   done
 }
 
@@ -943,7 +957,7 @@ SEED_COUNTS_SQL="select json_build_object(
 export SEED_COUNTS_SQL
 
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed issue-lists)
+SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 
 dispatch_seed_tree() {
   local tree
@@ -962,7 +976,10 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 asks_census=$3 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  local corpus=$1 polls=$2 asks_census=$3 tree issues boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" = issue-list-scale ]; then
+    issues=$(issue_list_scale_issues) || exit 1
+  fi
   if [ -n "$dump_in" ]; then
     boot=$(corpus_boot_seconds) || exit 1
     seed_step restore-corpus "$dump_in"
@@ -984,6 +1001,13 @@ seed_writes() {
       seed_step dump-corpus "$dump_out" after-boot
       seed_step start-dispatch
     fi
+  fi
+  if [ "$corpus" = issue-list-scale ]; then
+    seed_step seed-issue-lists --issues "$issues"
+    seed_step seed-tokens
+    seed_step seed-finish
+    seed_step stop-dispatch
+    return
   fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
@@ -1050,15 +1074,34 @@ corpus_boot_seconds() {
   printf '%s\n' "$seconds"
 }
 
+issue_list_scale_options_check() {
+  local min_events=$1 polls=$2 asks_census=$3 option=""
+  [ -z "$min_events" ] || option=--min-events
+  [ "$polls" != true ] || option=--polls
+  [ -z "$asks_census" ] || option=--asks-census
+  [ -z "${LOADTEST_ISSUE_LIST_PROFILE:-}" ] || option=LOADTEST_ISSUE_LIST_PROFILE
+  [ -z "$option" ] ||
+    die "the corpus issue-list-scale is the issue list's alone, at LOADTEST_ISSUE_LIST_ISSUES issues: seed does not take $option with it"
+}
+
+issue_list_scale_issues() {
+  [[ ${LOADTEST_ISSUE_LIST_ISSUES:-} =~ ^[1-9][0-9]*$ ]] ||
+    die "--corpus issue-list-scale needs LOADTEST_ISSUE_LIST_ISSUES, the issues of its corpus, a positive whole number, not '${LOADTEST_ISSUE_LIST_ISSUES:-}'"
+  printf '%s\n' "$LOADTEST_ISSUE_LIST_ISSUES"
+}
+
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
   [ -r "${DISPATCH_TOKEN_FILE:-}" ] || die "DISPATCH_TOKEN_FILE does not name a readable file: set it to download the replay's parts, or pass --from-dir"
-  local token
+  local token artifact api=${DISPATCH_URL%/}/api/v2
   token=$(<"$DISPATCH_TOKEN_FILE")
   token=${token//[$'\r\n\t ']/}
   note "downloading dispatch://$2/artifact/$3 version $4"
+  artifact=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl -q -fsSL --retry 3 --max-time 900 -H @- "$api/issues/$2/artifacts?slug=$3" |
+    jq -er --arg slug "$3" '.items[] | select(.slug == $slug) | .id') || return 1
   printf 'Authorization: Bearer %s\n' "$token" |
-    curl -q -fsSL --retry 3 --max-time 900 -H @- -o "$1" "${DISPATCH_URL%/}/api/v1/issues/$2/artifacts/$3/versions/$4"
+    curl -q -fsSL --retry 3 --max-time 900 -H @- -o "$1" "$api/artifacts/$artifact/versions/$4"
 }
 
 replay_fetch_part() {
@@ -1090,6 +1133,25 @@ replay_fetch_part() {
   fi
   mv -f -- "$tmp" "$dst"
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
+}
+
+REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
+REPLAY_UNINDEXABLE_ARTIFACTS=(
+  6d24d231-20c9-41b1-9d43-8ac68d79b843
+  8d394b39-3288-41c8-b7c9-b3ddd3374ae6
+  ab484197-58f4-4279-bcbb-ec453dbb47ac
+  ec571e3c-d70e-4ea1-abdb-997dc40d3321
+)
+replay_unindexable_ids_sql() {
+  [ "$1" = "$REPLAY_UNINDEXABLE_SEED_SHA256" ] || return 0
+  local ids
+  ids=$(printf "'%s'," "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  printf '%s\n' "${ids%,}"
+}
+replay_block_index_skip() {
+  local ids
+  ids=$(replay_unindexable_ids_sql "$1")
+  [ -z "$ids" ] || printf ' and artifact_id not in (%s)\n' "$ids"
 }
 
 replay_fetch_parts() {

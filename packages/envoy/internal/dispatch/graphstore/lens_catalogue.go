@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -46,8 +46,8 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
-		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
+	if err := lockLensKind(ctx, tx, kind.ID); err != nil {
+		return "", err
 	}
 	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {
 		return "", fmt.Errorf("read whether the catalogue holds lens kind %s: %w", kind.ID, err)
@@ -56,13 +56,13 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	}
 	source := uuid.NewString()
 	constraint := Node{
-		Kind: KindConstraint, ID: source, Supertag: KindConstraint,
+		Type: TypeConstraint, ID: source,
 		Visibility: VisibilityProject, State: StateLive,
 		Attributes: ConstraintAttributes{Standard: kind.Source, Reference: kind.Reference},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
 	}
 	lensKind := Node{
-		Kind: KindLensKind, ID: kind.ID, Supertag: KindLensKind,
+		Type: TypeLensKind, ID: kind.ID,
 		Visibility: VisibilityProject, State: StateLive,
 		Attributes: LensKindAttributes{Words: kind.Words},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
@@ -76,13 +76,20 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		tuples = append(tuples, stated...)
 	}
 	tuples = append(tuples, Tuple{
-		FromKind: KindLensKind, FromID: kind.ID, Kind: TupleConstrainedBy, ToKind: KindConstraint, ToID: source,
+		FromKind: KindLensKind, FromID: kind.ID, Kind: LinkConstrainedBy, ToKind: KindConstraint, ToID: source,
 		At: at, Who: lensKindWriter, SourceEvent: NoEvent, Asserted: true,
 	})
 	if err := Write(ctx, tx, []Node{constraint, lensKind}, tuples); err != nil {
 		return "", err
 	}
 	return source, nil
+}
+
+func lockLensKind(ctx context.Context, tx pgx.Tx, id string) error {
+	if _, err := advisorystore.LockLensKind(id).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("take the lock of lens kind %s: %w", id, err)
+	}
+	return nil
 }
 
 func checkLensKind(kind LensKind) error {

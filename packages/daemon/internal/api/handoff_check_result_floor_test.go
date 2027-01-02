@@ -23,7 +23,7 @@ import (
 
 const floorMerge = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 
-func seedReassessment(t *testing.T, h *harness, key string, last bool) {
+func seedReassessment(t *testing.T, h *harness, key string) {
 	t.Helper()
 	wait, err := json.Marshal(record.StoredWait{NextChange: &record.WaitChange{Generation: 2, Since: checkOpenedAt.Add(-time.Hour),
 		Reasons: []record.WaitReason{{ID: 1, Kind: record.DefectKindProduction, Text: "production still fails", Head: floorMerge, Since: checkOpenedAt.Add(-time.Hour)}}}})
@@ -37,7 +37,7 @@ func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 	check := record.ProductionCheck{
 		Issue: key, Project: testProject, Tree: key, Repo: "acme/widgets", Number: 42, MergeSHA: floorMerge,
 		OpenedAt: checkOpenedAt, BoundAt: checkOpenedAt.Add(48 * time.Hour), Role: claim.RoleTester, Looks: 2, LookOpen: true, LookWakeAt: &woke,
-		LastWakeKind: "result", LastWakeDetail: "c-after", LastWakeAt: &woke, Last: last,
+		LastWakeKind: "result", LastWakeDetail: "c-after", LastWakeAt: &woke,
 		LookID: checkLookID, LookIDLook: 2, LookIDOpenedAt: checkOpenedAt, Generation: 2, OpenedGeneration: 2, RelookSeq: 5,
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -68,50 +68,31 @@ func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		reassessment bool
-		last         bool
 		verdict      string
-		wake         bool
 		refuse       bool
 		outcome      record.CheckOutcome
 	}{
 		{name: "an ordinary check's fail", verdict: "fail", refuse: true},
 		{name: "an ordinary check's pass", verdict: "pass", outcome: record.CheckRecorded},
-		{name: "an ordinary check's earlier pending", verdict: "pending", wake: true},
-		{name: "an ordinary check's last pending", last: true, verdict: "pending", outcome: record.CheckNotRun},
+		{name: "an ordinary check's pending", verdict: "pending", outcome: record.CheckNotRun},
 		{name: "an assessment's fail", reassessment: true, verdict: "fail", refuse: true},
 		{name: "an assessment's pass", reassessment: true, verdict: "pass", outcome: record.CheckRecorded},
-		{name: "an assessment's earlier pending", reassessment: true, verdict: "pending", wake: true},
-		{name: "an assessment's last pending", reassessment: true, last: true, verdict: "pending", refuse: true},
+		{name: "an assessment's pending", reassessment: true, verdict: "pending", outcome: record.CheckNotRun},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			if tc.reassessment {
-				seedReassessment(t, h, "LEGION-208", tc.last)
+				seedReassessment(t, h, "LEGION-208")
 			} else {
 				seedIssueAt(t, h, "LEGION-208", phase.Done)
-				seedCheck(t, h, "LEGION-208", claim.RoleTester, false, tc.last)
+				seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			}
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			h.handoffs.readFails = map[string]error{"LEGION-208": errors.New("Dispatch is unavailable")}
 
-			check := recordedCheck(t, h, "LEGION-208")
-			now := time.Now().UTC().Truncate(time.Microsecond)
-			check.BoundAt = now.Add(2 * time.Hour)
-			if tc.last {
-				check.BoundAt = now
-			}
-			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				return record.NewStore().PutProductionCheck(ctx, tx, check)
-			}); err != nil {
-				t.Fatalf("set the check's bound: %v", err)
-			}
 			before := recordedCheck(t, h, "LEGION-208")
 			report := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "production reads " + tc.verdict,
 				Verdict: tc.verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
-			if tc.wake {
-				wake := now.Add(time.Hour)
-				report.WakeAt = &wake
-			}
 
 			response := h.complete(report)
 			if tc.refuse {
@@ -126,11 +107,7 @@ func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 			if got.LookOpen || got.Looks != before.Looks {
 				t.Fatalf("the accepted report left the look = %+v, want look %d ended", got, before.Looks)
 			}
-			if tc.wake {
-				if !got.Open() || got.Outcome != "" || got.WakeAt == nil || !got.WakeAt.Equal(*report.WakeAt) {
-					t.Fatalf("the earlier pending left the check = %+v, want it open with no outcome and its next wake at %s", got, *report.WakeAt)
-				}
-			} else if got.Open() || got.Outcome != tc.outcome || got.WakeAt != nil {
+			if got.Open() || got.Outcome != tc.outcome || got.WakeAt != nil {
 				t.Fatalf("the accepted report left the check = %+v, want it closed as %s with no next wake", got, tc.outcome)
 			}
 		})
@@ -157,16 +134,14 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			facts := &factRecorder{}
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{facts}, o.Handlers...) })
-			seedReassessment(t, h, "LEGION-208", true)
+			seedReassessment(t, h, "LEGION-208")
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			before := recordedCheck(t, h, "LEGION-208")
 			tc.fault(h.handoffs)
-			for _, verdict := range []string{"fail", "pending"} {
-				refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "production reads " + verdict, Verdict: verdict,
-					CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusBadGateway, "DISPATCH_READ_FAILED")
-				if got := recordedCheck(t, h, "LEGION-208"); !reflect.DeepEqual(got, before) {
-					t.Fatalf("the refused %s report changed the check:\nbefore %+v\nafter %+v", verdict, before, got)
-				}
+			refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "production reads fail", Verdict: "fail",
+				CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusBadGateway, "DISPATCH_READ_FAILED")
+			if got := recordedCheck(t, h, "LEGION-208"); !reflect.DeepEqual(got, before) {
+				t.Fatalf("the refused fail report changed the check:\nbefore %+v\nafter %+v", before, got)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts after the refused reports = %#v, want none", got)
@@ -191,7 +166,7 @@ func TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies(t *testin
 	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 	h.handoffs.issues = map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "done", LastSeq: 63}}
 	read := func(ctx context.Context) (check *record.ProductionCheck) {

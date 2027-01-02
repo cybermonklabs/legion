@@ -1,18 +1,21 @@
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
+import { Skeleton } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
-import type { Definition } from "../../api/types";
+import { sameRead } from "../../api/read-purpose";
+import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
-import { useTooltips } from "../../components/tooltips";
+import { PanelCard } from "../../components/PanelCard";
+import { whenDialogOpens } from "../../components/panel-nesting";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
-import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
+import { pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,
-  card,
   linkHoverText,
   linkText,
   liveDotBg,
@@ -20,7 +23,6 @@ import {
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
-  skeletonBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -29,6 +31,7 @@ import {
   buildReferencePath,
   type DispatchReferenceRoute,
   type PagedReferenceRoute,
+  pagedRoute,
   parseNodeReference,
   shortForm,
 } from "../refs/routes";
@@ -49,11 +52,10 @@ function pressOf(running: RunningDefine): ModelAidPress {
 
 const ON_PAGE = {
   agentRule: pageHairBorder,
-  frame: `${pageHairBorder} ${pagePaperBg}`,
+  frame: pageHairBorder,
   link: `${pageInkText} underline max-w-full [overflow-wrap:anywhere]`,
   prose: `${pageMutedText} max-w-full [overflow-wrap:anywhere]`,
   quiet: pageQuietText,
-  skeleton: pageHairBg,
 } as const;
 
 const AGENT_POLL_MS = 1_000;
@@ -69,12 +71,16 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
+export function selectedWordsIn(
+  root: HTMLElement | null,
+  question: HTMLElement | null = null
+): SelectedWords | null {
   const selection = window.getSelection();
   if (root === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed)
     return null;
   const range = selection.getRangeAt(0);
-  if (!root.contains(range.commonAncestorContainer)) return null;
+  const inside = (node: Node) => root.contains(node) || question?.contains(node) === true;
+  if (!inside(range.startContainer) || !inside(range.endContainer)) return null;
   const words = selection.toString().replace(/\s+/g, " ").trim();
   if (words === "") return null;
   const box = root.getBoundingClientRect();
@@ -109,8 +115,9 @@ type Answered =
 
 async function citedText(route: DispatchReferenceRoute) {
   if (route.kind === "spec") {
+    const same = sameRead();
     const issue = await api.getIssue(route.key, { referenced_by_count: "none" });
-    return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
+    return same(() => api.getArtifactTextWithBlocks(issue.primary_artifact_id));
   }
   if (route.kind === "artifact" && "key" in route) {
     return api.getIssueArtifactTextWithBlocks(route.key, route.slug);
@@ -133,10 +140,11 @@ function useCitationName(route: PagedReferenceRoute): string {
 
 function DefinitionLink({ href, onFollow }: { href: string; onFollow: () => void }): ReactNode {
   const route = parseNodeReference(href);
-  return route === undefined || route.kind === "person" ? (
+  const paged = route === undefined ? undefined : pagedRoute(route);
+  return paged === undefined ? (
     <WebDefinitionLink href={href} />
   ) : (
-    <ReferenceDefinitionLink onFollow={onFollow} route={route} />
+    <ReferenceDefinitionLink onFollow={onFollow} route={paged} />
   );
 }
 
@@ -228,6 +236,7 @@ export function DefinePopover({
   const answer = answered?.press === rect ? answered : undefined;
   const draft = useRunningDefineDraft(pending?.press === rect ? pending.run : undefined);
   const shownDraft = draft?.filter(({ meaning }) => meaning.trim() !== "");
+  const draftKeys = occurrenceKeys(shownDraft ?? [], ({ words }) => words);
   const first = answer?.definition;
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
@@ -246,9 +255,7 @@ export function DefinePopover({
 
   const [scrolled, setScrolled] = useState<{ box: DOMRect; press: DOMRect } | null>(null);
   const at = scrolled?.press === rect ? scrolled.box : rect;
-  const [position, setPosition] = useState({ left: rect.left, top: rect.bottom + GAP });
-  useLayoutEffect(() => {
-    const height = panelRef.current?.offsetHeight ?? 0;
+  const anchor = useMemo(() => {
     const width = Math.min(WIDTH, window.innerWidth - 32);
     const low = Math.max(16, column.left);
     const high = Math.min(window.innerWidth - 16, column.right) - width;
@@ -258,21 +265,17 @@ export function DefinePopover({
         : at.left - low < SNAP
           ? low
           : Math.min(at.left, high);
-    const below = at.bottom + GAP;
-    const top =
-      below + height > window.innerHeight - 8 && at.top - GAP - height >= 8
-        ? at.top - GAP - height
-        : below;
-    setPosition((current) =>
-      current.left === left && current.top === top ? current : { left, top }
-    );
-  });
+    const words = new DOMRect(left, at.top, width, at.height);
+    return { getBoundingClientRect: () => words };
+  }, [at, column.left, column.right]);
+
+  const layer = useMemo(() => floatLayer("define", range.commonAncestorContainer), [range]);
 
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
       close.current();
@@ -283,24 +286,34 @@ export function DefinePopover({
     };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
+    const stopHearing = whenDialogOpens(() => close.current());
     return () => {
+      stopHearing();
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, []);
+  useLayoutEffect(() => {
+    const opened = shownBox(range);
+    if (opened !== null) setScrolled({ box: opened, press: rect });
+  }, [range, rect]);
   useEffect(() => {
-    const onScroll = (event: Event) => {
+    const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       const box = shownBox(range);
       if (box === null) close.current();
       else setScrolled({ box, press: rect });
     };
-    window.addEventListener("scroll", onScroll, true);
-    return () => window.removeEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", follow);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      window.removeEventListener("resize", follow);
+      window.removeEventListener("scroll", follow, true);
+    };
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `text-sm leading-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
@@ -321,18 +334,16 @@ export function DefinePopover({
         : "words"
   );
   const defining = `Defining “${words}”…`;
-  return createPortal(
-    <div
+  const popup = (
+    <PanelCard
       aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      anchor={anchor}
+      className={`w-(--anchor-width) p-3 ${tooltips ? "" : ON_PAGE.frame}`}
       data-define-popover=""
+      layer={layer}
       ref={panelRef}
       role="dialog"
-      style={{
-        left: position.left,
-        top: position.top,
-        width: Math.min(WIDTH, window.innerWidth - 32),
-      }}
+      sideOffset={GAP}
     >
       {definition === undefined ? (
         failure !== undefined ? (
@@ -340,22 +351,18 @@ export function DefinePopover({
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
         ) : shownDraft?.length ? (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
-            {shownDraft.map(({ meaning: text, words: selection }, index) => (
-              <p className={prose} data-definition-meaning="" key={`${index}:${selection}`}>
+          <div aria-label={defining} className="space-y-2" role="status">
+            {shownDraft.map(({ meaning: text }, index) => (
+              <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}
               </p>
             ))}
           </div>
         ) : (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+          <div aria-label={defining} className="space-y-2" role="status">
             <p className={prose}>{defining}</p>
-            <div
-              className={`h-3 w-full animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-            <div
-              className={`h-3 w-4/5 animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
+            <Skeleton />
+            <Skeleton className="w-4/5" />
           </div>
         )
       ) : meaning === undefined ? (
@@ -379,12 +386,12 @@ export function DefinePopover({
       )}
       {!agentShown || agent?.session === undefined ? null : (
         <div
-          className={`mt-2.5 border-t pt-2.5 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
+          className={`mt-2 border-t pt-2 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
           data-define-agent={agent.state}
         >
           {}
           <p
-            className={`flex items-center gap-1.5 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            className={`flex items-center gap-1 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
           >
             <span
               aria-hidden="true"
@@ -413,7 +420,7 @@ export function DefinePopover({
           )}
         </div>
       )}
-    </div>,
-    document.body
+    </PanelCard>
   );
+  return <PagePalette>{popup}</PagePalette>;
 }

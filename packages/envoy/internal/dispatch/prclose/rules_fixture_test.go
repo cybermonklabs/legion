@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,7 +48,7 @@ type rulesRig struct {
 	ctx    context.Context
 	pool   *store.Pool
 	broker *events.Broker
-	envoy  *envoy.Client
+	envoy  envoy.Directory
 	client *githubapp.Client
 	github *rulesGitHub
 	now    time.Time
@@ -155,7 +156,7 @@ func (r *rulesRig) observe(key, field string, value any) {
 	}
 	raw, err := json.Marshal(value)
 	must(r.t, err)
-	r.exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`, project, key, field, raw, r.now)
+	r.exec(legionseed.One, project, key, field, raw, r.now)
 }
 
 func (r *rulesRig) admission(key string, admission legion.Admission) {
@@ -243,7 +244,7 @@ func registry(t *testing.T, state string) *envoy.Client {
 		encodeFixture(t, w, map[string]string{"session_id": "holder", "state": state})
 	}))
 	t.Cleanup(s.Close)
-	return envoy.New(s.URL, envoy.WithHTTPClient(s.Client()))
+	return envoy.New(s.URL)
 }
 
 func must(t *testing.T, err error) {

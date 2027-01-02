@@ -18,3 +18,12 @@ go_binary(
     embed = [":operatorcensus_lib"],
     visibility = ["//packages/envoy/infra/census/integration:__pkg__"],
 )
+
+# keep
+go_binary(
+    name = "operatorcensus_hubruletest",
+    testonly = True,
+    embed = [":operatorcensus_lib"],
+    gotags = ["hubruletest"],
+    visibility = ["//packages/envoy/infra/census/integration:__pkg__"],
+)

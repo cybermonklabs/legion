@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { holdPageModal } from "@legion/design/ui";
 
 import { canHoldFocus } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -8,10 +9,6 @@ const SAVE = '<button type="button">Save</button>';
 
 function closedDetails(inside: string): string {
   return `<aside ${DETAILS_ATTRIBUTE} hidden style="display: none">${inside}</aside>`;
-}
-
-function shutGroup(inside: string): string {
-  return `<div data-bound hidden style="display: none">${inside}</div>`;
 }
 
 const drawn: HTMLElement[] = [];
@@ -100,6 +97,22 @@ test.each([
   expect(usableControl(button), "the button takes a press").toBe(false);
 });
 
+test("a button that an open dialog hides from a screen reader takes a press, and one that the page hides takes none", () => {
+  const save = drawButton(`<header>${SAVE}</header>`);
+  const copy = drawButton(`<div aria-hidden="true">${SAVE}</div>`);
+  const dialog = document.createElement("div");
+  document.body.append(dialog);
+  drawn.push(dialog);
+  const close = holdPageModal(dialog);
+  try {
+    expect(save.closest('[aria-hidden="true"]'), "the dialog hides nothing").not.toBeNull();
+    expect(usableControl(save), "the button behind the dialog takes no press").toBe(true);
+    expect(usableControl(copy), "the page's own hidden button takes a press").toBe(false);
+  } finally {
+    close();
+  }
+});
+
 test("a button in the closed Details drawer can hold no focus and takes a press", () => {
   const button = drawButton(closedDetails(SAVE));
   expect(canHoldFocus(button), "the button can hold the focus").toBe(false);
@@ -178,39 +191,3 @@ test("a button under a hidden element can hold no focus within a bound beside it
   if (beside === null) throw new Error("the case drew nothing beside the button");
   expect(canHoldFocus(button, beside), "the button can hold the focus").toBe(false);
 });
-
-test("a button in a shut group takes a press only where the group is named as its bound", () => {
-  const button = drawButton(shutGroup(SAVE));
-  expect(
-    usableControl(button, marked(button, "bound")),
-    "the button takes no press within the shut group named as its bound"
-  ).toBe(true);
-  expect(usableControl(button), "the button takes a press with no bound named").toBe(false);
-});
-
-test.each([
-  [
-    "an aria-disabled button",
-    '<button aria-disabled="true" data-shut type="button">Save</button>',
-    "aria-disabled",
-  ],
-  [
-    "a button under an aria-hidden element",
-    `<div aria-hidden="true" data-shut>${SAVE}</div>`,
-    "aria-hidden",
-  ],
-  ["a button under a hidden element", `<div data-shut hidden>${SAVE}</div>`, "hidden"],
-  ["a button under an inert element", `<div data-shut inert>${SAVE}</div>`, "inert"],
-] as const)(
-  "%s in a shut group named as its bound takes no press",
-  (_element, inside, attribute) => {
-    const button = drawButton(shutGroup(inside));
-    const bound = marked(button, "bound");
-    expect(usableControl(button, bound), "the button takes a press").toBe(false);
-    marked(button, "shut").removeAttribute(attribute);
-    expect(
-      usableControl(button, bound),
-      `the button takes no press once its ${attribute} is taken off`
-    ).toBe(true);
-  }
-);

@@ -62,11 +62,11 @@ type countedJudgment struct {
 
 // countedBinary builds this package's test binary with coverage counters in countedPackages into
 // t's temporary directory and returns its path: `go test -c` with -covermode=atomic, the one mode
-// a GOFLAGS of -race, which reaches this build, allows. The build reads the environment and none
-// of the flags this build was given (-race, -tags), and it reads the packages it counts from their
-// files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage build
-// applies none to the packages it puts counters in), so a change of the code under test, such as a
-// planted walk, is made in the tree.
+// a GOFLAGS of -race, which reaches this build, allows. The build reads the environment and, of the
+// flags this build was given, only -tags (testcheckout.Tags), and it reads the packages it counts
+// from their files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage
+// build applies none to the packages it puts counters in), so a change of the code under test, such
+// as a planted walk, is made in the tree.
 func countedBinary(t *testing.T) string {
 	t.Helper()
 	if root := os.Getenv("TEST_SRCDIR"); root != "" {
@@ -77,7 +77,7 @@ func countedBinary(t *testing.T) string {
 		return filepath.Join(root, filepath.FromSlash(rel))
 	}
 	binary := filepath.Join(t.TempDir(), "specform.test")
-	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
+	countedGo(t, "the build of the counted test binary", "test", "-c", "-tags", testcheckout.Tags, "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
 	return binary
 }
@@ -88,7 +88,7 @@ func countedBinary(t *testing.T) string {
 // (text), golang.org/x/text and the rest.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
-	listed := countedGo(t, "go list of the packages this one imports", "list", "-deps",
+	listed := countedGo(t, "go list of the packages this one imports", "list", "-tags", testcheckout.Tags, "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	var packages []string
 	for _, line := range strings.Split(listed, "\n") {
@@ -238,14 +238,20 @@ func profileCounts(path string) (countedJudgment, error) {
 	return counted, lines.Err()
 }
 
+func TestMain(m *testing.M) {
+	if os.Getenv(countedRowEnv) == "" {
+		testwait.SkipChildTests("TestCountedWorkOfOneJudgment")
+	}
+	os.Exit(testwait.Run(m))
+}
+
 // TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it
 // builds the text of the row countedRowEnv names at the n countedSizeEnv names, judges it when
-// countedJudgeEnv is "1", and writes countedMark with what it answered. With no row named it
-// skips.
+// countedJudgeEnv is "1", and writes countedMark with what it answered.
 func TestCountedWorkOfOneJudgment(t *testing.T) {
 	name := os.Getenv(countedRowEnv)
 	if name == "" {
-		t.Skipf("%s is unset: the work table runs this test in its counted test binary", countedRowEnv)
+		t.Fatalf("%s is unset: the work table runs this test in its counted test binary", countedRowEnv)
 	}
 	rows := workTable()
 	index := slices.IndexFunc(rows, func(row workRow) bool { return row.name == name })

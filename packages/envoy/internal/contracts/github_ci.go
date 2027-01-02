@@ -3,7 +3,6 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,14 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 )
-
-// GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
-// sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
-// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
-// check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
-// other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
-// is also published as job.<run_id>.completed.
-const GithubCIKind = "ci"
 
 const GitHubCIReceiptKind = "receipt"
 
@@ -58,6 +49,8 @@ type GitHubCIReceipt struct {
 	RawStream    string                    `json:"raw_stream,omitempty"`
 	RawSequence  uint64                    `json:"raw_sequence"`
 	RawEpoch     int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
+	// ReceiptSequence is set in a copy's reference alone. It is where the notification stream holds the copy's receipt.
+	ReceiptSequence uint64 `json:"receipt_sequence,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
@@ -144,8 +137,6 @@ func githubCIReceiptSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+GitHubCIReceiptKind)
 }
 
-var receiptHead = regexp.MustCompile(CommitIDPattern)
-
 func (r GitHubCIReceipt) validate(subject string) error {
 	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
 	_, kind := githubCICopyActions[r.Kind]
@@ -157,7 +148,7 @@ func (r GitHubCIReceipt) validate(subject string) error {
 	if !split || owner == "" || repo == "" || strings.Contains(repo, "/") || !matchesTopic {
 		return fmt.Errorf("GitHub CI receipt does not name the subject's repository")
 	}
-	if !kind || !receiptHead.MatchString(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
+	if !kind || !ValidCommitID(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
 		return fmt.Errorf("GitHub CI receipt lacks kind, head, delivery or raw sequence")
 	}
 	if r.RawStream != "" && r.RawStream != cievidence.CopiesStream {
@@ -208,24 +199,52 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-func GitHubCICopyReference(copy, receipt Envelope) Envelope {
+// GitHubCICopyReference is what the notification stream holds for copy: the content of receipt, which the stream holds
+// at receiptSequence, and that place. A reference with a receiptSequence of 0 names no place.
+func GitHubCICopyReference(copy, receipt Envelope, receiptSequence uint64) (Envelope, error) {
+	var named GitHubCIReceipt
+	if err := json.Unmarshal([]byte(receipt.Payload), &named); err != nil {
+		return Envelope{}, fmt.Errorf("read the receipt of a GitHub CI copy: %w", err)
+	}
+	named.ReceiptSequence = receiptSequence
+	payload, err := json.Marshal(named)
+	if err != nil {
+		return Envelope{}, err
+	}
 	receipt.Topic = copy.Topic
 	receipt.EventID = copy.EventID
 	receipt.DedupeKey = copy.DedupeKey
 	receipt.PayloadSummary = "CI copy reference"
-	return receipt
+	receipt.Payload = string(payload)
+	return receipt, nil
+}
+
+func githubCICopySubjectParts(subject string) (owner, repo, delivery string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
+	parts := strings.SplitN(rest, ".", 4)
+	if !ok || len(parts) != 4 || parts[2] != GithubCIKind || !strings.Contains(parts[3], ".") {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[3], true
 }
 
 func GitHubCICopyReferenceStreamSubject(subject string) string {
-	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
+	owner, repo, delivery, ok := githubCICopySubjectParts(subject)
 	if !ok {
 		return ""
 	}
-	parts := strings.SplitN(rest, ".", 4)
-	if len(parts) != 4 || parts[2] != GithubCIKind || !strings.Contains(parts[3], ".") {
+	return cievidence.CopiesSubjectPrefix + owner + "." + repo + "." + delivery
+}
+
+// GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
+// reference is on subject. subject has the name that the reference gives its repository, since no
+// receipt is stored under another one. A subject that is no copy's has none.
+func GitHubCICopyReceiptSubject(subject string) string {
+	owner, repo, _, ok := githubCICopySubjectParts(subject)
+	if !ok {
 		return ""
 	}
-	return cievidence.CopiesSubjectPrefix + parts[0] + "." + parts[1] + "." + parts[3]
+	return githubCIReceiptSubject(owner, repo)
 }
 
 func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIReceipt, bool) {
@@ -241,15 +260,66 @@ func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIRec
 		reference.validate(githubCIReceiptSubject(owner, repo)) == nil
 }
 
+const githubCIBodyNotStored = "no longer stored"
+
+// GitHubCICopyWithoutBody is the copy that reference stands for, once its body is no longer stored.
+// It has the copy's own source, event id, delivery and dedupe key, so a reader that has handled the
+// copy whole knows it as the same message. Its payload is a GithubCIMarker of what named holds,
+// with no BodyBytes. named gives a pull request by its number and a status by its context, so the
+// ObjectID of both is left empty, and the summary has the number.
+func GitHubCICopyWithoutBody(reference Envelope, named GitHubCIReceipt) Envelope {
+	token := reference.Topic[strings.LastIndexByte(reference.Topic, '.')+1:]
+	marker := GithubCIMarker{
+		BodyOmitted:  githubCIBodyNotStored,
+		Event:        named.Kind,
+		Action:       token,
+		Delivery:     named.DeliveryGUID,
+		Repository:   named.Repository.FullName,
+		RepositoryID: githubIDText(named.Repository.ID),
+		ObjectID:     githubIDText(named.ObjectID),
+		ObjectName:   named.Context,
+		RunAttempt:   githubIDText(named.Attempt),
+		HeadSHA:      named.HeadSHA,
+	}
+	object := marker.ObjectID
+	switch named.Kind {
+	case "status":
+		object, marker.Action = first(named.Context, 90), ""
+	case "pull_request":
+		object, marker.ObjectID = "#"+marker.ObjectID, ""
+	}
+	payload, _ := json.Marshal(marker)
+	reference.Source, reference.Payload = "github", string(payload)
+	reference.PayloadSummary = OneLineSummary(fmt.Sprintf("%s %s %s: %s; body left out, %s", named.Kind, token, marker.Repository,
+		strings.TrimSpace(object+" at "+named.HeadSHA), githubCIBodyNotStored))
+	return reference
+}
+
+func githubIDText(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatUint(id, 10)
+}
+
 const GithubReadinessKind = "readiness"
 
 // GithubBodyKind is the kind of the subject notifications.github.<owner>.<repo>.body, on which the
-// listener publishes one copy of each delivery's envelope that carries GitHub's body
-// (GithubEnvelopes), for the readers of the whole body. Like every named-only kind, no wildcard
-// topic takes it.
+// listener publishes one copy of each pull request's, review's and push's envelope that carries
+// GitHub's body (GithubEnvelopes), for the readers of the whole body. An issue, a comment and a
+// sub-issue change carry their whole body on their own envelopes and have no copy. Like every
+// named-only kind, no wildcard topic takes it.
 const GithubBodyKind = "body"
 
-var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
+// GithubPullRequestWorkflowKind is the kind of the subjects
+// notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>
+// (GithubPullRequestWorkflowSubject), on which the listener publishes each workflow run that
+// GitHub associates with pull request <n>, for at most the first two pull requests the run lists
+// (GithubEnvelopes). Like every named-only kind, no wildcard topic takes it, so a topic on a pull
+// request or on a whole repository does not receive these runs.
+const GithubPullRequestWorkflowKind = "pr_workflow"
+
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind, GithubPullRequestWorkflowKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
 // only by naming it (githubKindsNamedOnly).
@@ -277,8 +347,9 @@ func IsGithubBodySubject(subject string) bool {
 	return ok && !more && kind == GithubBodyKind
 }
 
-// NamesGithubNamedOnlyKind reports whether a topic names the CI, Event Streams, readiness or body
-// kind literally instead of matching it through a wildcard.
+// NamesGithubNamedOnlyKind reports whether a topic names a named-only kind (the CI, Event Streams,
+// readiness, body or pull request workflow kind) literally instead of matching it through a
+// wildcard.
 func NamesGithubNamedOnlyKind(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
 	return ok && GithubKindNamedOnly(kind)
@@ -382,9 +453,10 @@ func GithubCICopyDedupeKey(delivery string) string {
 }
 
 // GithubCICopy is the copy GitHub's lane carries of one delivery of a CI event, and whether the
-// delivery has one (githubCICopyToken). Its payload is the signed body as GitHub sent it. Its
-// dedupe key distinguishes it from the normalized envelope of the same delivery.
-func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
+// delivery has one (githubCICopyToken). Its payload is body: the listener stores the fields of the
+// signed body that Dispatch reads (githubbody.ProjectCICopy), and Dispatch reads a whole body the
+// same way. Its dedupe key distinguishes it from the normalized envelope of the same delivery.
+func GithubCICopy(input GithubEnvelopeInput, body []byte) (Envelope, bool) {
 	token := githubCICopyToken(input.Event, input.Body)
 	if token == "" {
 		return Envelope{}, false
@@ -392,7 +464,7 @@ func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
 	owner, repo := githubRepo(input.Body)
 	item := githubCIEnvelope(input, GithubCICopySubject(owner, repo, input.Event, token), githubCISummary(input.Event, token, input.Body))
 	item.DedupeKey = GithubCICopyDedupeKey(input.Delivery)
-	item.Payload = string(raw)
+	item.Payload = string(body)
 	return item, true
 }
 
@@ -405,9 +477,10 @@ func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes in
 	return item
 }
 
-// GithubCIMarker is the payload of a marker envelope (GithubCICopyMarker, GithubCIMarkerEnvelope):
-// the delivery it stands for, named without its body. BodyOmitted says why the body is left out; a
-// reader that needs a fact of the body reads the named object from GitHub once. Action is GitHub's,
+// GithubCIMarker is the payload of a marker envelope (GithubCICopyMarker, GithubCIMarkerEnvelope,
+// GitHubCICopyWithoutBody): the delivery it stands for, named without its body. BodyOmitted says why
+// the body is left out; a reader that needs a fact of the body reads the named object from GitHub
+// once. BodyBytes is left out where the body's size is not known. Action is GitHub's,
 // which a status has none of. ObjectID, ObjectName and HeadSHA are the delivery's object's id, name
 // and head commit (githubCIObject): a status's object is its context at its commit, which GitHub
 // reads by that name, so ObjectName is the context; every other object is read by its id, and
@@ -416,10 +489,12 @@ func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes in
 // keys a run by its repository, id and attempt reads the attempt here. CheckRun keeps the fields
 // needed to place a check run whose body was omitted. RepositoryID and RepositoryNodeID are
 // GitHub's ids of the repository, as every payload of a delivery carries them beside its
-// owner/name (githubRepositoryIDs), each left out where GitHub sent none.
+// owner/name (githubRepositoryIDs), each left out where GitHub sent none. GitHubCICopyWithoutBody
+// knows only what the copy's reference names, so its marker never has a RepositoryNodeID or a
+// CheckRun, and a pull request's has an empty ObjectID.
 type GithubCIMarker struct {
 	BodyOmitted      string         `json:"body_omitted"`
-	BodyBytes        int            `json:"body_bytes"`
+	BodyBytes        int            `json:"body_bytes,omitempty"`
 	Event            string         `json:"event"`
 	Action           string         `json:"action"`
 	Delivery         string         `json:"delivery"`

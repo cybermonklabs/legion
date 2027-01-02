@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -17,11 +18,11 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	writer := model.Actor{Kind: "user", ID: "alice"}
 	document := newParentDocument(t, database, "BASE", "base-attribute-md")
 
-	whole := blockDoc{markdown: "aa\nbb\n", blocks: []model.ArtifactBlock{
+	whole := blockDoc{markdown: "aa\nbb\n", blocks: []pmdoc.BlockOffset{
 		{ID: "a", Type: "paragraph", From: 0, To: 3},
 		{ID: "b", Type: "paragraph", From: 3, To: 6},
 	}}
-	without := blockDoc{markdown: "aa\n", blocks: []model.ArtifactBlock{
+	without := blockDoc{markdown: "aa\n", blocks: []pmdoc.BlockOffset{
 		{ID: "a", Type: "paragraph", From: 0, To: 3},
 	}}
 
@@ -64,7 +65,7 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 	for _, tuple := range history {
 		stated = append(stated, tuple.ToID)
 	}
-	want := []string{graphstore.StateLive, graphstore.StateGone, graphstore.StateLive}
+	want := []string{graphstore.StateGone, graphstore.StateLive}
 	if len(stated) != len(want) {
 		t.Fatalf("the log holds %v for the block's state, want %v: a value a write stated is missing from it",
 			stated, want)
@@ -74,9 +75,9 @@ func TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld(t *testing.T) {
 			t.Fatalf("the log holds %v for the block's state, want %v", stated, want)
 		}
 	}
-	if history[1].SourceEvent != dropping.event || history[2].SourceEvent != dropping.event {
+	if history[0].SourceEvent != dropping.event || history[1].SourceEvent != dropping.event {
 		t.Errorf("the two values stated under one event carry causes %d and %d, want %d for both",
-			history[1].SourceEvent, history[2].SourceEvent, dropping.event)
+			history[0].SourceEvent, history[1].SourceEvent, dropping.event)
 	}
 
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, BlockNodeKind, address)

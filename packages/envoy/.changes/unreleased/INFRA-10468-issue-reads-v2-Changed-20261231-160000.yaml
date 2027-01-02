@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The help that Dispatch serves for `dispatch issue-update --label` says that a row of a Going plan
+  does not exempt the issue's own `repo:` label from the limits.
+
+  The web app exempts the issue's own `repo:` label in each spelling that the server takes as the same.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-10468

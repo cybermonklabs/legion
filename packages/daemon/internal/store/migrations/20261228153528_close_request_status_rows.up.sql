@@ -15,10 +15,79 @@
 -- the write fence 20261222035058_tree_fence gave it,
 -- for the release before, which writes an identity before each todo of a next change. It puts no
 -- deleted row back: a set-back undid a status write of its time, and the release before queues a
--- next change's todo again when it starts one. A close row this release queued stays a close row
--- that release writes as done, so let the queued close rows run before the rollback and, after it,
--- release each issue that release keeps in the workflow while Dispatch shows it done
--- (docs/rollbacks/20261228153528_close_request_status_rows.md). Stop the daemons first.
+-- next change's todo again when it starts one.
+--
+-- A close row this release queued stays a close row that release writes as done: this release asks
+-- Dispatch's verified close (POST /api/v2/issues/{key}/close), which closes an issue only where
+-- Dispatch's own rules allow it, and the release before runs a close row as a plain status write of
+-- done. An issue whose close request is in flight stays at its phase, and leaves the workflow only
+-- when Dispatch's issue.closed reaches the daemon. The release before takes an issue out of the
+-- workflow when it queues its own done, and keeps it in the workflow when Dispatch's done came from
+-- the daemon's own write while its record still had the issue in the workflow (closeRootWriteAhead
+-- in packages/daemon/internal/workflow/close_root.go of that release). So the steps below come in
+-- three groups:
+-- let the queued close rows run; read them again with every daemon stopped, before the ways
+-- back; and release each issue that release keeps in the workflow while Dispatch shows it done. Run each read
+-- they give in a read-only transaction:
+--   PGPASSFILE=<pgpass file> PGOPTIONS='-c default_transaction_read_only=on' psql '<postgres_url>' -X -v ON_ERROR_STOP=1
+-- <PROJECT> is the project's key, the part of each of its issue keys before the hyphen.
+--
+-- with this release still running, read what the
+-- project's outbox still holds of its close requests:
+--   select count(*) filter (where kind = 'dispatch_status' and payload->>'kind' = 'close') as close_requests,
+--     count(*) filter (where kind = 'notice' and payload->>'kind' = 'close-refused') as close_refusals
+--   from outbox
+--   where split_part(issue, '-', 1) = '<PROJECT>';
+-- close_requests counts the queued close requests: rows of kind dispatch_status whose payload's kind
+-- is close (record.CloseRequest), which the release before runs as a plain status write of done, not
+-- as a verified close. close_refusals counts the notices of a refused close not yet sent to the
+-- issue's architect; the release before knows no notice kind close-refused (record.validNoticeKinds
+-- there), so it fails such a row at every attempt. While either count is not 0, keep this release
+-- running and read again: the outbox asks Dispatch to close the issue of each close request; where
+-- Dispatch closes the issue, this release takes the close from Dispatch's issue.closed and the issue
+-- leaves the workflow; where Dispatch refuses, the outbox queues a close-refused notice to the
+-- issue's architect and sends it. Once both counts are 0, stop the daemons. With every daemon stopped, before the ways back, read the counts again.
+-- Where close_requests is not 0, start this release again and go back to the first read. Where only
+-- close_refusals is not 0, delete those notices, which the release before cannot send:
+--   delete from outbox
+--   where kind = 'notice' and payload->>'kind' = 'close-refused' and split_part(issue, '-', 1) = '<PROJECT>';
+-- The architect of each such issue then gets no notice that Dispatch refused its close, and the
+-- issue stays open in Dispatch.
+--
+-- The steps below need the daemons of the release before running. By then an issue can still be in its workflow
+-- while Dispatch shows it done: where a close request was still queued at the rollback, or where
+-- Dispatch's issue.closed of a close this release asked for had not reached this release before it
+-- stopped. The release before keeps such an issue at its phase, and its status repair passes over an
+-- issue that Dispatch shows done (correctStatuses in packages/daemon/internal/workflow/status_repair.go
+-- of that release), so nothing takes the issue out of the workflow. At its boot it reads each issue
+-- of the project from Dispatch (workflowRuntime.reconcile there) and takes Dispatch's done, so from
+-- then on this read lists each such issue:
+--   select key, phase, status
+--   from issues
+--   where split_part(key, '-', 1) = '<PROJECT>'
+--     and dispatch_status = 'done'
+--     and status not in ('triage', 'icebox', 'backlog', 'done')
+--     and phase <> 'done'
+--   order by key;
+-- dispatch_status is the status the daemon last took from Dispatch. The two conditions after it are
+-- the release before's rule for an issue in the workflow (record.InWorkflow there): a status other
+-- than triage, icebox, backlog and done, and a phase other than done. Release each issue it lists:
+-- 1. A person, signed in to Dispatch as themselves, sets the issue to icebox. Do not write it from an
+--    agent session: the release before can set a session's status on a running issue back
+--    (sessionStatusWrite there).
+-- 2. Read the issue: select status, dispatch_status from issues where key = '<KEY>'
+--    Once both read icebox, the release before has taken the write and taken the issue out of the
+--    workflow.
+-- 3. The person sets the issue to done.
+-- A done alone does not release the issue: Dispatch already shows done, and the release before keeps
+-- an issue whose Dispatch status it already holds (dispatchIssue there). Use icebox, not backlog:
+-- where the release before already holds the issue at done, a person's backlog can record that the
+-- issue's work never merged (closedHistoryMove there). In the release before, the icebox ends the
+-- issue's run and suspends its roles, as a person's icebox does on any issue in the workflow (leave
+-- there). The done then ends each open defect of the issue that a person may end (doneOnClosed
+-- there), and Dispatch shows the close as the person's, not as a verified close.
+--
+-- Stop the daemons first.
 -- internal/store's TestTheCloseRequestMigrationAndItsWayBack runs this block.
 --
 -- begin;

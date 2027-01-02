@@ -29,7 +29,7 @@ func settlerReader(t *testing.T, conn *natsgo.Conn) *Reader {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := OpenReader(conn, js, WithSettlerLookup(), WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	reader, err := OpenReader(t.Context(), conn, js, WithSettlerLookup(), WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the settler's reader: %v", err)
 	}
@@ -39,23 +39,14 @@ func settlerReader(t *testing.T, conn *natsgo.Conn) *Reader {
 func headKeysCallers(t *testing.T, conn *natsgo.Conn, h head) []headKeysCaller {
 	t.Helper()
 	reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
-	return []headKeysCaller{
-		{"Reader.Head", func() error {
-			_, _, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
+	callers := make([]headKeysCaller, 0, len(listedRecordReads))
+	for _, read := range listedRecordReads {
+		callers = append(callers, headKeysCaller{read.name, func() error {
+			_, err := read.read(ctx, reader, writer, h)
 			return err
-		}},
-		{"Writer.CarriesHead", func() error {
-			_, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha)
-			return err
-		}},
-		{"Writer.HasRecord", func() error {
-			_, _, err := writer.HasRecord(ctx, h.owner, h.repo, h.number, h.sha)
-			return err
-		}},
-		{"Writer.recordOtherSpellings", func() error {
-			return writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), nil)
-		}},
+		}})
 	}
+	return callers
 }
 
 func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {
@@ -143,7 +134,7 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			}
 
 			other := head{"Example-Org", h.repo, h.number, h.sha}
-			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), nil); err != nil {
+			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), HeadListing{}); err != nil {
 				t.Fatalf("recordOtherSpellings of %s beside the marker of %s: %v", other.key(), h.key(), err)
 			}
 			if err := record(store, other.check("lint", 903, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {

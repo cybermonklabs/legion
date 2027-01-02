@@ -78,7 +78,7 @@ func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			js := lookupAnswers{JetStreamContext: client.JS(), answer: row.answer}
-			streamErr := client.ensureStream(t.Context(), client.readsOwnRefusals(client.Conn, js), heldNoConsumer, capsAnUnsetStream, atStart)
+			streamErr := client.ensureStream(t.Context(), client.readsOwnRefusals(client.Conn, plainCalls{js}), heldNoConsumer, capsAnUnsetStream, atStart)
 			_, bucketErr := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
 			for _, open := range []struct {
 				what string
@@ -291,4 +291,68 @@ func TestTheCIStreamReadNamesAMissingTableStoresMaker(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With StreamsOperatorMadeEnvVar set, the read that the retention steps decide on names a stream
+// deleted while the client runs and the step that makes it, as the client's StreamInfo does.
+func TestAnOperatorMadeRetentionStepNamesAMissingStreamsMaker(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := *streamCfg
+	made.Replicas = 1
+	if _, err := adminJS.AddStream(&made); err != nil {
+		t.Fatalf("make the notification stream: %v", err)
+	}
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(operatorMadeEnvironment))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	client.retention.enabled.Store(true)
+	step := func() error { return client.switchRetention(answeredStart(t), client.servedJS(), false) }
+	if err := step(); err != nil {
+		t.Fatalf("the retention step while the hub holds the stream: %v", err)
+	}
+	if err := adminJS.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	err = step()
+	var missing *StoreNotMadeError
+	if !errors.As(err, &missing) || missing.Stream != Stream || !missing.ProcessMakesIt || !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("the retention step on a deleted stream = %v, want %s named as missing with its maker, over the server's answer", err, Stream)
+	}
+}
+
+type armedStreamInfo struct {
+	nats.JetStreamContext
+	before bool
+	arm    func()
+}
+
+func (j armedStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if j.before {
+		j.arm()
+	}
+	info, err := j.JetStreamContext.StreamInfo(stream, opts...)
+	if !j.before {
+		j.arm()
+	}
+	return info, err
+}
+
+type armedLookup struct {
+	nats.JetStreamContext
+	arm func()
+}
+
+func (j armedLookup) KeyValue(bucket string) (nats.KeyValue, error) {
+	kv, err := j.JetStreamContext.KeyValue(bucket)
+	j.arm()
+	return kv, err
 }

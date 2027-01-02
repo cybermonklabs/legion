@@ -5,6 +5,7 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 
+import { logFields } from "../scripts/dispatch-log-line";
 import { baseUrl, getArtifactText } from "./api";
 import { type ClientClockRange, type DocumentFrame, documentFrame } from "./document-frames";
 import {
@@ -14,7 +15,7 @@ import {
   installEditorHandles,
 } from "./editor";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
-import { processLogFields, processLogLines } from "./process-control";
+import { processLogLines } from "./process-control";
 import { processRequest } from "./process-hooks";
 import { expect } from "./test";
 import { signIn } from "./users";
@@ -201,7 +202,7 @@ export function lastFrameIndexThrough(transport: DocumentTransport, socket: numb
 
 export function refusalLogLines(target: DispatchProcess, room: string): string[] {
   return processLogLines(target).filter((line) => {
-    const fields = processLogFields(line);
+    const fields = logFields(line);
     return fields?.message === REFUSAL_MESSAGE && fields.room === room;
   });
 }
@@ -209,9 +210,22 @@ export function refusalLogLines(target: DispatchProcess, room: string): string[]
 export async function servingCommits(): Promise<Record<DispatchProcess, string>> {
   const required = process.env.DISPATCH_E2E_REQUIRE_COMMIT === "1";
   const commit = async (target: DispatchProcess) => {
-    const answer = await processRequest(target, "GET", "/healthz");
-    expect(answer.status, `GET /healthz on Dispatch ${target.toUpperCase()}`).toBe(200);
-    const { commit } = JSON.parse(answer.body) as { commit: unknown };
+    let body = "";
+    await expect
+      .poll(
+        async () => {
+          const answer = await processRequest(target, "GET", "/healthz");
+          body = answer.body;
+          return answer.status;
+        },
+        {
+          intervals: [100],
+          message: `GET /healthz on Dispatch ${target.toUpperCase()}`,
+          timeout: 0,
+        }
+      )
+      .toBe(200);
+    const { commit } = JSON.parse(body) as { commit: unknown };
     if (commit === null && !required) return "unstamped";
     expect(commit, `Dispatch ${target.toUpperCase()} names the commit it was built from`).toMatch(
       /^[0-9a-f]{40}$/u

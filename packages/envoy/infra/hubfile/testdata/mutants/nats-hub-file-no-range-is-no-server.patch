@@ -1,0 +1,14 @@
+# nats-hub-file-no-range-is-no-server: a StatefulSet that names no replica count is said to declare no server, where Kubernetes runs one.
+# package: ./infra/hubfile/
+# must fail: TestAStatefulSetWithoutARangeDeclaresOneServer
+--- a/packages/envoy/infra/internal/kubeclient/client.go
++++ b/packages/envoy/infra/internal/kubeclient/client.go
+@@ -38,7 +38,7 @@
+ // DeclaredRange is the range of ordinals that a StatefulSet declares: count servers, from first on. It
+ // is the one server 0 where the StatefulSet gives neither.
+ func DeclaredRange(held *appsv1.StatefulSet) (first, count int) {
+-	count = 1
++	count = 0
+ 	if held.Spec.Replicas != nil {
+ 		count = int(*held.Spec.Replicas)
+ 	}

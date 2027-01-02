@@ -7,16 +7,16 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The write counts' triggers on embeddings are the server's to install, not a migration's: CREATE
 // TRIGGER takes SHARE ROW EXCLUSIVE on embeddings, which waits for every SHARE UPDATE EXCLUSIVE
 // holder, and Postgres cancels none of the long ones for it - a vacuum to prevent wraparound, a
-// manual VACUUM such as the HNSW freeze's, a concurrent index build. A migration behind one for
-// longer than the runner's retry budget (pgmigrate.LockTimeoutRetryBudget, three minutes) fails the
-// boot. The maintenance sweep instead makes one attempt each pass (api's maintenancePass), which
+// manual VACUUM, a concurrent index build. A migration run ends the server's own (GiveWayKeys), and
+// one behind another for longer than the runner's retry budget (pgmigrate.LockTimeoutRetryBudget,
+// three minutes) fails the boot. The maintenance sweep instead makes one attempt each pass (api's maintenancePass), which
 // gives up within EmbeddingsWriteCountsTriggersLockTimeout, so such a holder delays the counts and
 // never the boot. A routine autovacuum holds it off too: Postgres cancels one for a lock request
 // only after deadlock_timeout (1 s by default), and an attempt gives up before then. While the
@@ -103,18 +103,6 @@ func complete(present []string, start time.Time) bool {
 	return len(present) == len(writeCountsTriggerSet) && !start.IsZero()
 }
 
-// EmbeddingsWriteCountsTriggersInstalled reports whether embeddings carries the three triggers with
-// one recorded coverage start, and that start: the counts hold every committed write of a
-// transaction that started at or after it. It reads the catalog alone and takes no lock on
-// embeddings.
-func EmbeddingsWriteCountsTriggersInstalled(ctx context.Context, pool *Pool) (coverageStart time.Time, installed bool, err error) {
-	present, start, err := writeCountsTriggers(ctx, pool)
-	if err != nil || !complete(present, start) {
-		return time.Time{}, false, err
-	}
-	return start, true, nil
-}
-
 // InstallEmbeddingsWriteCountsTriggers is one attempt to install the three triggers, and answers
 // their coverage start and whether this attempt changed them. A read of the catalog before any lock
 // that finds them complete (complete) ends it with nothing changed. Otherwise the attempt is one
@@ -146,8 +134,7 @@ func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (cove
 		return time.Time{}, false, fmt.Errorf("bound the install's lock waits: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table public.embeddings in share row exclusive mode`); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return time.Time{}, false, ErrEmbeddingsWriteCountsTriggersHeld
 		}
 		return time.Time{}, false, fmt.Errorf("lock embeddings for the write counts' triggers: %w", err)

@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func excerptLeases(t *testing.T, database *store.Store) *store.LeasePool {
@@ -68,5 +72,47 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 	})
 	if isOwed(t, database, document) {
 		t.Fatal("the document's mention is still owed after both passes")
+	}
+}
+
+type stallingReads struct {
+	unreadableDocumentStore
+	stall func()
+}
+
+func (s stallingReads) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
+	if s.unreadable[room] {
+		s.stall()
+	}
+	return s.unreadableDocumentStore.DocumentStamp(ctx, room)
+}
+
+func TestTheRetryReadOfAFormerExcerptHolderDeletesNoBackoff(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	settled := createProjectDocument(t, database, "# Document\n\nNo mention.\n")
+	if err := refs.DeferExcerptsAt(ctx, database.Pool, settled, 1, time.Minute, time.Hour, nil); err != nil {
+		t.Fatalf("defer the document: %v", err)
+	}
+	service := newExcerptService(t, database, nil)
+	holder := func() context.Context {
+		fence, err := duty.AdvanceGeneration(ctx, database.Pool, ReferenceExcerptLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, end := duty.WithFence(ctx, fence)
+		testcleanup.Add(t, end)
+		return held
+	}
+	former, successor := holder(), holder()
+
+	service.reconcileExcerptPass(former, referenceExcerptSchedule)
+	if version, _ := backoffAttempts(t, database, settled); version != 1 {
+		t.Error("the former holder's pass deleted the backoff row, want it left to its successor")
+	}
+	service.reconcileExcerptPass(successor, referenceExcerptSchedule)
+	if version, _ := backoffAttempts(t, database, settled); version != 0 {
+		t.Errorf("after its successor's pass the document that owes nothing holds a backoff row at version %d, want none", version)
 	}
 }

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `//packages/envoy/infra/gcp:gcp_test` declares the `curl` and `jq` its tests run (the cloud-init
+  key and seed fetches, the tailnet join wait and the Front Door certificate scripts), and the
+  `required_cases_check` of it and of `//packages/envoy/infra/provider:provider_test` judges the
+  report with a Go program in its runfiles instead of the machine's `python3`. The shards and the
+  check passed only where the machine that ran them carried the three programs; under remote
+  execution on an executor image without them, 35 tests and the check failed.
+time: 2026-12-31T09:11:16Z
+custom:
+  Issue: INFRA-9366

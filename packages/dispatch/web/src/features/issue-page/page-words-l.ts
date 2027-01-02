@@ -172,6 +172,8 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   },
   send_refusals: COMPOSER_WORDS.refusals,
   stopped: {
+    doubted:
+      "Dispatch has not confirmed this message, which may be delivered, and a Retry may deliver it a second time.",
     expired:
       "Dispatch has not confirmed this message and no longer holds its key, so a Retry sends it anew and may deliver it a second time.",
     interrupted: {
@@ -191,6 +193,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   stopping_reason: STOPPING_REASON,
   titles_joiner: TITLES_JOINER,
   upload: {
+    gone: "The document this file replaces was changed or deleted while the file uploaded, so a Retry reads it again and uploads the file.",
     other:
       "The file was not uploaded, since Dispatch refused it or did not answer, and your words are kept.",
     refused: {
@@ -200,6 +203,8 @@ export const COMPOSER_ANSWER_WORDS = freeze({
         "Dispatch needs to know which version this file replaces, so open the document and upload again.",
     },
     stopped: {
+      doubted:
+        "Dispatch has not confirmed the file, which may be stored, and a Retry may store it a second time.",
       expired:
         "Dispatch has not confirmed the file and no longer holds its key, so a Retry uploads it anew and may store it a second time.",
       unconfirmed: {
@@ -216,6 +221,7 @@ export const BOX_PICKER_NAMES = freeze({
     agent: "Agent",
     ask: "Question",
     "ask-part": "Question part",
+    check: "Check",
     comment: "Comment",
     "comment-block": "Comment part",
     component: "Component",
@@ -225,6 +231,7 @@ export const BOX_PICKER_NAMES = freeze({
     message: "Message",
     "message-block": "Message part",
     person: "Person",
+    requirement: "Requirement",
     role: "Role",
   },
   label: "References",
@@ -289,7 +296,6 @@ export default {
       mode_btw: MODE_LABELS.btw,
       mode_send: MODE_LABELS.steer,
       stop_trying: STOP_TRYING_LABEL,
-      target_end_mark: "×",
       target_separator: "·",
     },
   },

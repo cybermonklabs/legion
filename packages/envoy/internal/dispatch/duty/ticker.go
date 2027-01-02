@@ -98,19 +98,47 @@ func runLeased(ctx context.Context, c clock.Clock, logger *slog.Logger, leases L
 	}
 }
 
-func RunLeasedAfterEachPass(ctx context.Context, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
-	RunLeasedAfterEachPassOn(ctx, clock.Real(), nil, leases, name, interval, pass)
+// BetweenTicks is what a loop does between two of its ticks when it is woken, under the lease of the
+// ticks. Its passes take no part in the period that the ticks of all processes share.
+type BetweenTicks struct {
+	// Wake keeps one signal while a pass runs. Nil is a loop of ticks alone.
+	Wake <-chan struct{}
+	// Retry, plus up to a tenth, is the wait before the next attempt after one that left work.
+	Retry time.Duration
+	// Pass does what the wake is for and answers whether it left some of it. An attempt that did not
+	// get the lease left all of it: the pass that holds the lease may have read before the wake.
+	Pass func(context.Context) (left bool)
 }
 
-func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
-	RunLeasedAfterEachPassOn(ctx, clock.Real(), logger, leases, name, interval, pass)
+func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, between BetweenTicks, pass func(context.Context, time.Duration) time.Duration) {
+	RunLeasedAfterEachPassOn(ctx, clock.Real(), logger, leases, name, interval, between, pass)
 }
 
-func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
+func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, between BetweenTicks, pass func(context.Context, time.Duration) time.Duration) {
 	c = orReal(c)
 	period := interval
 	due := c.Now()
-	var timer clock.Timer
+	var timer, retry clock.Timer
+	var again <-chan time.Time
+	defer func() {
+		if retry != nil {
+			retry.Stop()
+		}
+	}()
+	wokenPass := func() {
+		left := true
+		Exclusive(ctx, logger, leases, name, time.Time{}, 0, func(ctx context.Context) { left = between.Pass(ctx) })
+		again = nil
+		if !left {
+			return
+		}
+		if retry == nil {
+			retry = c.NewTimer(Jittered(between.Retry))
+		} else {
+			retry.Reset(Jittered(between.Retry))
+		}
+		again = retry.C()
+	}
 	for ctx.Err() == nil {
 		wait := interval
 		Exclusive(ctx, logger, leases, name, due, period, func(ctx context.Context) {
@@ -125,11 +153,18 @@ func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.L
 		} else {
 			timer.Reset(wait)
 		}
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case due = <-timer.C():
+		for ticked := false; !ticked; {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case due = <-timer.C():
+				ticked = true
+			case <-between.Wake:
+				wokenPass()
+			case <-again:
+				wokenPass()
+			}
 		}
 	}
 }

@@ -48,7 +48,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				end $$`); err != nil {
 				t.Fatal(err)
 			}
-			writer, err := db.Pool.Begin(ctx)
+			writer, err := connectForTest(t, ctx, db).Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}

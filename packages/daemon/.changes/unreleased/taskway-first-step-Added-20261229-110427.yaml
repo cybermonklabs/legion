@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    A deployment can run Claude Code implementers through the pod launcher with `acp_roles`.
+    They read their current task with `dispatch task start`, which asks Dispatch directly.
+    The daemon saves the task text before it can be read, tells the session to read it,
+    and binds a task that arrived during a turn when the agent becomes idle.
+    The launcher supplies login and model credentials, resumes the recorded conversation,
+    saves reports until Dispatch gives a final answer, and records each turn end once.
+    Living processes keep their recorded mode across setting changes and daemon restarts;
+    roles without the setting keep their existing behavior.
+    The store migration is `20261230032324_taskway_runs_and_turn_ends`.
+time: 2026-12-30T01:16:25Z
+custom:
+    Issue: INFRA-8609

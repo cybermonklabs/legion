@@ -1,23 +1,231 @@
 package gcp
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
 const dispatchBrokerCADir = "/etc/dispatch/broker-ca"
 
 var configMapNameRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
+var dispatchGitHubReadBrokerLabel = regexp.MustCompile(`^[a-zA-Z0-9_]([-a-zA-Z0-9_]*[a-zA-Z0-9_])?$`)
 
 type dispatchBroker struct {
 	url, proxyURL, caConfigMap, serviceAccount string
+}
+
+type dispatchGitHubRead struct {
+	profile, repository, service, contentsProfile string
+}
+
+func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
+	read := dispatchGitHubRead{
+		profile:         strings.TrimSpace(args.GitHubReadBrokerProfile),
+		repository:      strings.TrimSpace(args.GitHubReadRepository),
+		service:         strings.TrimSpace(args.GitHubReadBrokerService),
+		contentsProfile: strings.TrimSpace(args.MergeWindowContentsBrokerProfile),
+	}
+	if args.GitHubReadBrokerProfile == "" && args.GitHubReadRepository == "" && args.GitHubReadBrokerService == "" {
+		if args.MergeWindowContentsBrokerProfile != "" {
+			return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile needs the broker-backed GitHub reader")
+		}
+		return dispatchGitHubRead{}, nil
+	}
+	for _, in := range []struct{ name, value string }{
+		{"githubReadBrokerProfile", read.profile},
+		{"githubReadRepository", read.repository},
+		{"githubReadBrokerService", read.service},
+		{"agentSecretsUrl", args.AgentSecretsUrl},
+		{"agentSecretsAudience", args.AgentSecretsAudience},
+	} {
+		if in.value == "" {
+			return dispatchGitHubRead{}, core.InputErrorf(in.name, "%s is required for broker-backed GitHub reads", in.name)
+		}
+	}
+	if err := refuseDispatchGitHubProfile("githubReadBrokerProfile", read.profile); err != nil {
+		return dispatchGitHubRead{}, err
+	}
+	if holdsSpaceOrControl(args.AgentSecretsAudience) {
+		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsAudience",
+			"agentSecretsAudience must name one broker audience, with no whitespace and no control character")
+	}
+	owner, name, _ := strings.Cut(read.repository, "/")
+	nameWithoutGitSuffix := strings.TrimSuffix(strings.ToLower(name), ".git")
+	target, err := cipherclient.NewGitHubRepositoryTarget(read.repository)
+	if err != nil || nameWithoutGitSuffix == "" || nameWithoutGitSuffix == "." || nameWithoutGitSuffix == ".." {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadRepository", "githubReadRepository must be a GitHub repository name (owner/name) with a valid name before any trailing .git")
+	}
+	if _, err := policy.ParseGitHubLogin(owner); err != nil {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadRepository", "githubReadRepository must name a repository with an unreserved GitHub owner")
+	}
+	if !record.ValidService(read.service) {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must be a valid broker service name")
+	}
+	if read.service == policy.OwnerShared || read.service == "person" {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must name an unreserved broker service")
+	}
+	if args.Hostname == "default" {
+		return dispatchGitHubRead{}, core.InputErrorf("hostname", "hostname must name a dedicated Kubernetes service account for broker-backed GitHub reads")
+	}
+	if args.AppPrivateKeySecretName != "" || args.AppPrivateKeySecretKey != "" {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile cannot be used with a GitHub App private key")
+	}
+	for _, repo := range args.MergeWindowRepos {
+		owner, name, _ := strings.Cut(repo, "/")
+		if !target.Matches(owner, name) {
+			return dispatchGitHubRead{}, core.InputErrorf("mergeWindowRepos", "mergeWindowRepos must name only the repository the broker-backed GitHub reader may read")
+		}
+	}
+	for _, mode := range args.MergeBotModes {
+		if mode != "off" {
+			return dispatchGitHubRead{}, core.InputErrorf("mergeBotModes", "mergeBotModes must be off for a broker-backed read-only merge window")
+		}
+	}
+	if len(args.MergeWindowCIGateRepos) > 0 {
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowCIGateRepos", "the merge window's GitHub labels need a writer; leave mergeWindowCIGateRepos unset with the read-only broker reader")
+	}
+	switch {
+	case len(args.MergeWindowRepos) > 0 && read.contentsProfile == "":
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile is required for a broker-backed merge window")
+	case len(args.MergeWindowRepos) == 0 && args.MergeWindowContentsBrokerProfile != "":
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile needs a configured merge window")
+	case read.contentsProfile == read.profile:
+		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile must differ from githubReadBrokerProfile")
+	}
+	if read.contentsProfile != "" {
+		if err := refuseDispatchGitHubProfile("mergeWindowContentsBrokerProfile", read.contentsProfile); err != nil {
+			return dispatchGitHubRead{}, err
+		}
+	}
+	return read, nil
+}
+
+func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
+	if strings.Contains(raw, "$(") || strings.Contains(raw, "$$") {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must not contain Kubernetes environment expansion syntax for broker-backed GitHub reads (not echoed)")
+	}
+	if !validDispatchGitHubReadBrokerHost(parsed) {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address with a consistent HTTP authority for broker-backed GitHub reads (not echoed)")
+	}
+	if !cipherclient.TrustedBrokerURL(raw) {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")
+	}
+	if port := parsed.Port(); port != "" || strings.HasSuffix(parsed.Host, ":") {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must omit the port or specify a port from 1 to 65535 for broker-backed GitHub reads (not echoed)")
+		}
+	}
+	return nil
+}
+
+func validDispatchGitHubReadBrokerHost(parsed *url.URL) bool {
+	host := parsed.Hostname()
+	if strings.HasPrefix(parsed.Host, "[") {
+		_, _, err := net.SplitHostPort(net.JoinHostPort(host, "0"))
+		return err == nil && httpguts.ValidHostHeader(parsed.Host) && strings.Count(host, "%") <= 1
+	}
+	if strings.ContainsFunc(host, func(c rune) bool { return c > unicode.MaxASCII }) {
+		host = dispatchGitHubReadBrokerDNSHost(parsed)
+	} else if !httpguts.ValidHostHeader(parsed.Host) {
+		return false
+	}
+	if strings.Trim(host, "0123456789.") == "" {
+		_, err := netip.ParseAddr(host)
+		return err == nil
+	}
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) > 63 || !dispatchGitHubReadBrokerLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+type dispatchBrokerDialAddress string
+
+func (dispatchBrokerDialAddress) Error() string {
+	return "stopped before connecting to the Dispatch broker"
+}
+
+func dispatchGitHubReadBrokerDNSHost(parsed *url.URL) string {
+	request := &http.Request{
+		Method: http.MethodGet,
+		URL:    &url.URL{Scheme: parsed.Scheme, Host: parsed.Host},
+		Header: make(http.Header),
+	}
+	var wire bytes.Buffer
+	if err := request.Write(&wire); err != nil {
+		return ""
+	}
+	written, err := http.ReadRequest(bufio.NewReader(&wire))
+	if err != nil {
+		return ""
+	}
+	wireHost := (&url.URL{Host: written.Host}).Hostname()
+	transport := &http.Transport{
+		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			return nil, dispatchBrokerDialAddress(address)
+		},
+	}
+	_, err = transport.RoundTrip(request)
+	dial, ok := errors.AsType[dispatchBrokerDialAddress](err)
+	if !ok {
+		return ""
+	}
+	dialHost, _, err := net.SplitHostPort(string(dial))
+	if err != nil || dialHost != wireHost {
+		return ""
+	}
+	return dialHost
+}
+
+func refuseDispatchGitHubProfile(input, profile string) error {
+	if _, err := policy.NameToSlug(profile); err != nil {
+		return core.InputErrorf(input, "%s: %v", input, err)
+	}
+	if _, _, word := policy.WordName(profile); word || profile == oauthwire.AirlockResultsName {
+		return core.InputErrorf(input, "%s must name an unreserved broker profile that releases GitHub installation details directly", input)
+	}
+	return nil
+}
+
+func (r dispatchGitHubRead) env() corev1.EnvVarArray {
+	if r.profile == "" {
+		return nil
+	}
+	env := corev1.EnvVarArray{
+		valueEnv("DISPATCH_GITHUB_READ_BROKER_PROFILE", r.profile),
+		valueEnv("DISPATCH_GITHUB_READ_REPOSITORY", r.repository),
+		valueEnv("DISPATCH_GITHUB_READ_BROKER_SERVICE", r.service),
+	}
+	if r.contentsProfile != "" {
+		env = append(env, valueEnv("DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE", r.contentsProfile))
+	}
+	return env
 }
 
 func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {

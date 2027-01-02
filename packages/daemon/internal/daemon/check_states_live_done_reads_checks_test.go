@@ -143,7 +143,7 @@ func (r *statesProof) doneReadsChecks() {
 }
 
 func (d *statesDoneRun) mint(login string) string {
-	req, err := http.NewRequest(http.MethodPost, d.dispatch.base+"/api/v1/me/agent-tokens", strings.NewReader(`{"name":"done-checks","scopes":["person"]}`))
+	req, err := http.NewRequest(http.MethodPost, d.dispatch.base+"/api/v2/me/agent-tokens", strings.NewReader(`{"name":"done-checks","scopes":["person"]}`))
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -235,8 +235,12 @@ func (d *statesDoneRun) k2() string {
 }
 
 func (d *statesDoneRun) verification(issue *statesIssue, checks string) {
-	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
-		map[string]string{"name": "verification.md", "content": "# Verification\n\n" + checks}, http.StatusCreated, nil)
+	upload := map[string]any{"name": "verification.md", "content": "# Verification\n\n" + checks}
+	document := &personHandoverRig{t: d.t, baseURL: d.dispatch.base}
+	if token := document.documentToken(issue.key, "verification.md"); token != "" {
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts", upload, http.StatusCreated, nil)
 }
 
 type statesDoneIssueStatus struct {
@@ -403,7 +407,11 @@ func (d *statesDoneRun) edited() {
 	d.readCheck(d.issue, "k2", "no", "fail", 72, d.merged.head, true)
 	d.readCheck(d.issue, "k6", "yes", "", 72, d.merged.head, true)
 	d.close("edited-before-removal", d.issue, d.person, false, false, http.StatusConflict, statesDoneNotPassing, "k2 (no, fail)")
-	d.write("owner-removes-check", "doc-edit", "--issue", d.issue.key, "--artifact", "verification-md", "--ops-json", `[{"op":"delete","block":"k2"}]`)
+	read := d.write("owner-reads-checks", "doc-read", "--issue", d.issue.key, "--artifact", "verification-md")
+	_, trailer, _ := strings.Cut(read, "\nDocument token: ")
+	token, _, _ := strings.Cut(trailer, "\n")
+	d.write("owner-removes-check", "doc-edit", "--issue", d.issue.key, "--artifact", "verification-md",
+		"--ops-json", `[{"op":"delete","block":"k2"}]`, "--precondition-json", fmt.Sprintf(`{"document":%q}`, token))
 	if _, found := statesAppCheck(d.appResults(d.issue), "k2"); found {
 		d.fail("owner-removes-check", "%s still lists k2 after the edit", d.issue.key)
 	}

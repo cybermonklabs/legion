@@ -1,3 +1,4 @@
+import { ToolbarButton } from "@legion/design/ui";
 import {
   Fragment,
   type KeyboardEvent,
@@ -12,14 +13,13 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { useFloatEdges } from "../hooks/useColumnEdges";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
-import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
   armAtRowMarks,
@@ -29,7 +29,6 @@ import {
   focusedOutOfSight,
   focusNoScroll,
   focusOwnStop,
-  LONE_MODIFIERS,
   landNearest,
   outOfSight,
   pressIsArmedOwn,
@@ -45,6 +44,7 @@ import {
 } from "./focus-place";
 import { PanelTrigger } from "./PanelTrigger";
 import { ROW_SELECTOR } from "./row-marker";
+import { StepButton } from "./StepButton";
 
 const MORE_SELECTION_ACTIONS = "More selection actions";
 
@@ -53,31 +53,46 @@ export interface SelectionOverflow {
   readonly focus: (selector: string) => void;
 }
 
-interface PhoneOverflowAction {
-  readonly id: string;
-  readonly draw: (close: () => void) => ReactNode;
+export type SelectionBarPlace =
+  | { readonly at: "lead" | "line" }
+  | { readonly at: "overflow"; readonly close: () => void; readonly id: string };
+
+interface SelectionBarPhone {
+  readonly lead?: boolean;
+  readonly overflowAction?: { readonly label: string; readonly run: () => void };
+  readonly overflowActions?: readonly string[];
+  readonly overflowRef?: RefObject<SelectionOverflow | null>;
 }
 
-export interface SelectionBarProps {
+type SelectionBarContent =
+  | {
+      readonly children: (place: SelectionBarPlace) => ReactNode;
+      readonly phone?: SelectionBarPhone;
+    }
+  | {
+      readonly children: ReactNode;
+      readonly phone?: Pick<SelectionBarPhone, "overflowAction"> & {
+        readonly [placed in Exclude<keyof SelectionBarPhone, "overflowAction">]?: undefined;
+      };
+    };
+
+export type SelectionBarProps = SelectionBarContent & {
   readonly barRef?: RefObject<HTMLElement | null>;
-  readonly children: ReactNode;
   readonly count: number;
-  readonly countAction?: ReactNode;
+  readonly countAction?: {
+    readonly label: string;
+    readonly pending?: boolean;
+    readonly run: () => void;
+  };
   readonly label: string;
   readonly marked: () => readonly Element[];
-  readonly notice?: ReactNode;
-  readonly phone?: {
-    readonly leading?: ReactNode;
-    readonly overflowAction?: { readonly label: string; readonly run: () => void };
-    readonly overflowActions?: readonly PhoneOverflowAction[];
-    readonly overflowRef?: RefObject<SelectionOverflow | null>;
-  };
+  readonly notice?: string;
   readonly returnFocus?: () => HTMLElement | null;
   readonly roomProperty?: string;
   readonly rows?: () => readonly Element[];
   readonly size?: ControlSize;
-  readonly state?: ReactNode;
-}
+  readonly state?: string;
+};
 
 export interface MarkedList {
   readonly order: () => readonly string[];
@@ -516,7 +531,7 @@ const READER_ACTS = ["pointerdown", "keydown", "wheel"] as const;
 
 function readerActed(event: Event): boolean {
   if (event.type !== "wheel" && pressIsArmedOwn(event.target)) return false;
-  return !(event instanceof globalThis.KeyboardEvent && LONE_MODIFIERS[event.key] === true);
+  return !(event instanceof globalThis.KeyboardEvent && MODIFIER_KEYS[event.key] === true);
 }
 
 function afterAnswer(
@@ -690,7 +705,7 @@ export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactN
 
 const BAR_LINE: Record<ControlSize, string> = {
   comfortable: "flex-nowrap overflow-x-auto",
-  compact: "flex-wrap [&>*]:max-w-full xl:any-pointer-coarse:gap-y-4",
+  compact: "flex-wrap [&>*]:max-w-full",
   toolbar: "flex-nowrap overflow-x-auto",
 };
 
@@ -796,7 +811,7 @@ function DrawnBar({
     const { id, press, trigger } = pending;
     if (trigger !== document.activeElement || press !== pressOfWrite()) {
       overflowPress.current = null;
-    } else if (!overflowActions?.some((action) => action.id === id)) {
+    } else if (!overflowActions?.includes(id)) {
       overflowPress.current = null;
       trigger.blur();
       wentHolding.current = trigger;
@@ -812,13 +827,16 @@ function DrawnBar({
     }
   };
   const selectionText = state ?? `${count} selected`;
+  const drawAt = (place: SelectionBarPlace) =>
+    typeof children === "function" ? children(place) : place.at === "line" ? children : null;
   return (
     <div
       aria-label={label}
       className={
         phone === undefined
-          ? `fixed top-14 right-[var(--column-end,0.5rem)] left-[var(--column-start,0.5rem)] z-30 mx-auto flex w-fit max-w-[calc(100%_-_var(--column-start,0.5rem)_-_var(--column-end,0.5rem))] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
-          : `sticky top-0 z-30 flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          ? // biome-ignore lint/plugin/literal-style: the bar lies over the head of a table, whose own layers are 20 and 30, over the design's layer for a bar of the page
+            `fixed top-14 right-[var(--column-end,0.5rem)] left-[var(--column-start,0.5rem)] z-30 mx-auto flex w-fit max-w-[calc(100%_-_var(--column-start,0.5rem)_-_var(--column-end,0.5rem))] flex-col gap-2 rounded-lg border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          : `sticky top-0 z-(--layer-page-bar) flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.lead === true ? "" : "gap-1"} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
       }
       data-control={CONTROL.selectionBar}
       {...(phone === undefined ? undefined : { [BAR_AT_TOP]: "" })}
@@ -842,26 +860,25 @@ function DrawnBar({
           ) : (
             <span className="flex flex-wrap items-center gap-2">
               <span className="mr-1 font-semibold">{selectionText}</span>
-              {countAction}
+              <StepButton onClick={countAction.run} pending={countAction.pending}>
+                {countAction.label}
+              </StepButton>
             </span>
           )}
-          {children}
+          {drawAt({ at: "line" })}
         </div>
       ) : (
         <>
           {}
-          {phone.leading}
-          <span
-            className="min-w-0 flex-1 truncate font-semibold"
-            title={typeof state === "string" ? state : undefined}
-          >
+          {phone.lead === true ? drawAt({ at: "lead" }) : null}
+          <span className="min-w-0 flex-1 truncate font-semibold" title={state}>
             {selectionText}
           </span>
-          {children}
+          {drawAt({ at: "line" })}
           {overflowAction === undefined && !overflowActions?.length && !hasPhoneNotice ? null : (
             <PanelTrigger
               align="right"
-              appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
+              appearance={{ kind: "bar", look: { icon: "dots" } }}
               focusOnOpen={more === "actions"}
               label={MORE_SELECTION_ACTIONS}
               onOpenChange={(open) => setMore(open ? "actions" : "closed")}
@@ -876,20 +893,19 @@ function DrawnBar({
                       {notice}
                     </p>
                   ) : null}
-                  {overflowActions?.map(({ id, draw }) => (
-                    <Fragment key={id}>{draw(() => closeOverflow(close, id))}</Fragment>
+                  {overflowActions?.map((id) => (
+                    <Fragment key={id}>
+                      {drawAt({ at: "overflow", close: () => closeOverflow(close, id), id })}
+                    </Fragment>
                   ))}
                   {overflowAction === undefined ? null : (
-                    <button
-                      className="min-h-11 whitespace-nowrap px-2"
+                    <ToolbarButton
+                      label={overflowAction.label}
                       onClick={() => {
                         closeOverflow(close);
                         overflowAction.run();
                       }}
-                      type="button"
-                    >
-                      {overflowAction.label}
-                    </button>
+                    />
                   )}
                 </div>
               )}

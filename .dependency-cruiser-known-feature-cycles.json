@@ -1,0 +1,1646 @@
+[
+  {
+    "rule": "feature-cycle",
+    "from": "activity",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "activity",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "activity",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "activity",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agent-view",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agent-view",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agent-view",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agent-view",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agent-view",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agent-view",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agent-view",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "machines",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "agents",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "architecture",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "architecture",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "architecture",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "architecture",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "architecture",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "architecture",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "margin",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "artifacts",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "ask-body",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "conversation-tree",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "margin",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "decision-card",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "steps",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "conversation-tree",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "credentials",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "credentials",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "credentials",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "decision-card",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "dashboard",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "decision-card",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "decision-card",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "decision-card",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "decision-card",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "decision-card",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "margin",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "doc",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "search",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "document",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "going",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "going",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "going",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "credentials",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "document",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "margin",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "inbox",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "activity",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "architecture",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "artifacts",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "conversation",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "conversation-tree",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "dashboard",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "decision-card",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "doc",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "inbox",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "issue-threads",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "plan",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "priorities",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "project",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "refs",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "search",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "settings",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "shell",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "threads",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "verification",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue",
+    "to": "writes",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "activity",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "agent-view",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "agents",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "artifacts",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "ask-body",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "conversation",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "dashboard",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "decision-card",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "doc",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "inbox",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "issue-threads",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "margin",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "plan",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "priorities",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "refs",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "shell",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "steps",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "threads",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-page",
+    "to": "writes",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "dashboard",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "margin",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "issue-threads",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "kept-edits",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "kept-edits",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "machines",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "machines",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "machines",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "machines",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "activity",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "conversation-tree",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "decision-card",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "document",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "margin",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "plan",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "plan",
+    "to": "conversation-tree",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "plan",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "plan",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "plan",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "plan",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "plan",
+    "to": "steps",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
+    "to": "activity",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "priorities",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "architecture",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "priorities",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "search",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "project",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "push",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "push",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "conversation-tree",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "search",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "refs",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "conversation-tree",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "document",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "going",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "search",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "credentials",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "push",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "search",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "settings",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "shell",
+    "to": "conversation-tree",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "shell",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "shell",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "shell",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "shell",
+    "to": "search",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "shell",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "steps",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "threads",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "threads",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "threads",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "threads",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "threads",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "threads",
+    "to": "writes",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "verification",
+    "to": "artifacts",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "verification",
+    "to": "issue-page",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "verification",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "agent-view",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "agents",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "conversation-tree",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "doc",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "inbox",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "issue",
+    "owner": "INFRA-1196"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "priorities",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
+    "to": "threads",
+    "owner": "INFRA-7732"
+  }
+]

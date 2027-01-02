@@ -1,13 +1,14 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
+import type { DefineInput, Definition } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../../api/client";
-import type { Ask, DefineInput, Definition } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { useDocumentDefine } from "./document-define";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -28,7 +29,7 @@ function DocumentHost({
   retryKey: string;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { define, popover } = useDocumentDefine(root, place, asks, retryKey);
+  const { define, definition } = useDocumentDefine(root, place, asks, retryKey);
   return (
     <div>
       <button onClick={define} type="button">
@@ -44,7 +45,7 @@ function DocumentHost({
           <p data-testid="block-2">Second block question.</p>
         </div>
       </div>
-      {popover}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
     </div>
   );
 }

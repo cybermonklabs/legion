@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,7 +20,7 @@ import (
 const defaultKeepInterval = 30 * time.Second
 
 func WithKeepInterval(interval time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.keepInterval = interval })
+	return clientOption(func(o *connectOpts) { o.keepInterval = cmp.Or(interval, defaultKeepInterval) })
 }
 
 func WithKeepClock(c clock.Clock) ConnectOption {
@@ -41,17 +43,39 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }
 
-func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+func (c *Client) startKeeper(cfg nats.StreamConfig, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})
-	go c.keep(c.keeperDone, cfg, buckets, interval)
+	go c.keep(c.keeperDone, cfg, interval)
 }
 
-func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+// KeepBucket adds bucket to the ones this client's keeper raises back to the deployment's replica
+// count every period (WithKeptBuckets), from the next pass on: a program that opens a bucket only
+// once something else succeeded - the listener opens the listener state bucket only when its NATS
+// user may (openListenerState) - names it here rather than at its connect, where a pod without
+// the grant would have the keeper refused on it every period. A bucket the client already keeps
+// is not added twice. A client that runs no keeper (it does not own the stream) keeps the name
+// and raises nothing.
+func (c *Client) KeepBucket(bucket string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slices.Contains(c.keptBuckets, bucket) {
+		return
+	}
+	c.keptBuckets = append(slices.Clone(c.keptBuckets), bucket)
+}
+
+func (c *Client) buckets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.keptBuckets
+}
+
+func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, interval time.Duration) {
 	defer close(done)
 	ticks := clock.NewTicker(c.keepClock, interval, false)
 	defer ticks.Stop()
@@ -66,7 +90,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 			return
 		}
 		if c.Connected() {
-			c.keepPass(&cfg, buckets)
+			c.keepPass(&cfg, c.buckets())
 			c.keepPasses.Add(1)
 		}
 		ticks.Next()
@@ -77,7 +101,7 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
-	js := c.JS()
+	js := c.servedJS()
 	var restored []string
 	if err == nil {
 		if err := c.keeperStep(ctx, func(ctx context.Context) error {
@@ -115,10 +139,10 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 	}
 	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
-	return run(ctx)
+	return run(withReadLimit(context.WithValue(ctx, durableWaitKey{}, RequestTimeout)))
 }
 
-func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
+func (c *Client) keepBuckets(ctx context.Context, js servedJetStream, buckets []string, replicas int) {
 	if replicas <= 1 {
 		return
 	}
@@ -134,11 +158,14 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		}
 		var info *nats.StreamInfo
 		var from int
-		var readBefore time.Time
+		var readBefore atomic.Pointer[time.Time]
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
-				readBefore = c.bucketRefusalDeadline(read)
-				return readBucketStream(ctx, c.log(), js, bucket)
+			info, err = readBucketStream(ctx, c.log(), js, bucket, func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
+				return probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+					before := c.bucketRefusalDeadline(read)
+					readBefore.Store(&before)
+					return send()
+				})
 			})
 			if err != nil {
 				return err
@@ -169,7 +196,10 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
 		}
 		if refused {
-			before := readBefore
+			var before time.Time
+			if sent := readBefore.Load(); sent != nil {
+				before = *sent
+			}
 			if deniedKey.kind == bucketStreamUpdate {
 				before = updateBefore
 			}
@@ -220,13 +250,12 @@ func (c *Client) awaitKeeper() {
 	}
 }
 
-func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
-	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return readServedStream(js, Stream) })
+func keepStream(ctx context.Context, logger *slog.Logger, js servedJetStream, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
+	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	eventline.APIError("keepStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}
-	info := served.info
 	if leavesStreamAsItIs(ctx, info) {
 		return nil, nil
 	}
@@ -243,7 +272,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 		}
 		return keptStream(current, cfg, defaultsAnUnsetCap), true
 	}
-	update, err := updateStream(ctx, logger, js, info, served.settings, keep, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, keep, func(again *nats.StreamInfo) bool {
 		kept, write := keep(again)
 		return write && reflect.DeepEqual(kept, again.Config)
 	})

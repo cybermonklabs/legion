@@ -1,12 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { IssueSummary } from "../../api/types";
-import { issuePageOf } from "./issue-page-fixture";
+import { refreshQueries } from "../../api/query-refresh";
+import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { answeredWhole, readsInPages, useListingRead } from "./issues-table-data";
 
 const restores: (() => void)[] = [];
@@ -44,26 +45,35 @@ test("only the work under one priority and the work in flight under none are rea
   ).toBe(false);
 });
 
-const rows = Array.from(
-  { length: 450 },
-  (_, index) => ({ key: `CORE-${index + 1}` }) as IssueSummary
-);
+const row = (number: number, rank = number) =>
+  ({
+    key: `CORE-${number}`,
+    rank: String(rank).padStart(3, "0"),
+    status: "todo",
+  }) as IssueSummary;
+const rows = Array.from({ length: 450 }, (_, index) => row(index + 1));
 const keys = (issues: readonly IssueSummary[] | undefined) => issues?.map((issue) => issue.key);
 
-function answerReads(wholes: (() => Promise<IssueSummary[]>)[]) {
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(rows, options)
-  );
-  const reads = spyOn(api, "listIssues").mockImplementation(async () => {
-    const next = wholes.shift();
-    if (next === undefined) throw new Error("no more whole reads were expected");
-    return next();
+type WholeRead = (offset: number) => Promise<readonly IssueSummary[]>;
+
+function answerReads(wholes: WholeRead[]) {
+  const unexpected: WholeRead = async () => {
+    throw new Error("no more whole reads were expected");
+  };
+  let read = unexpected;
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    if (!readsWhole(options)) return issuePageOf(rows, options);
+    if (options.offset === 0) read = wholes.shift() ?? unexpected;
+    return issuePageOf(await read(options.offset), options);
   });
-  restores.push(() => {
-    pages.mockRestore();
-    reads.mockRestore();
-  });
-  return { pages, reads };
+  restores.push(() => pages.mockRestore());
+  return () => {
+    const { first, whole } = pageRequests(pages);
+    return {
+      first: first.map(({ offset }) => offset),
+      whole: whole.map(({ offset }) => offset),
+    };
+  };
 }
 
 const refused = () => Promise.reject(new Error("refused"));
@@ -83,52 +93,97 @@ function renderPages(
 
 test("a paged read sends the first page and one whole read together, then swaps to the whole list", async () => {
   const whole = Promise.withResolvers<IssueSummary[]>();
-  const { pages, reads } = answerReads([() => whole.promise]);
+  const asked = answerReads([() => whole.promise]);
   const { result } = renderPages();
   await waitFor(() => expect(result.current.data?.length).toBe(200));
-  expect(pages.mock.calls.map(([options]) => [options.limit, options.offset])).toEqual([[200, 0]]);
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked()).toEqual({ first: [0], whole: [0] });
   expect(result.current.allIn).toBe(false);
   expect(result.current.total).toBe(450);
   await act(async () => whole.resolve(rows));
   await waitFor(() => expect(result.current.allIn).toBe(true));
   expect(keys(result.current.data)).toEqual(keys(rows));
   expect(result.current.total).toBe(450);
-  expect(pages).toHaveBeenCalledTimes(1);
+  expect(asked()).toEqual({ first: [0], whole: [0, 249] });
 });
 
 test("a whole read that fails is read no more often than the client retries it, says so over the first page, and Retry reads it again", async () => {
-  const { reads } = answerReads([refused, async () => rows]);
+  const asked = answerReads([refused, async () => rows]);
   const { result } = renderPages();
   await waitFor(() => {
     expect(result.current.isError).toBe(true);
     expect(result.current.data?.length).toBe(200);
   });
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked().whole).toEqual([0]);
   expect(result.current.allIn).toBe(false);
   await act(async () => result.current.refetch());
   await waitFor(() => expect(result.current.allIn).toBe(true));
   expect(result.current.isError).toBe(false);
-  expect(reads).toHaveBeenCalledTimes(2);
+  expect(asked().whole).toEqual([0, 0, 249]);
   expect(keys(result.current.data)).toEqual(keys(rows));
 });
 
 test("a refresh while the whole read is in flight reads it again after it lands, and never the first page once it is in", async () => {
   const first = Promise.withResolvers<IssueSummary[]>();
-  const { pages, reads } = answerReads([() => first.promise, async () => rows, async () => rows]);
+  const asked = answerReads([() => first.promise, async () => rows, async () => rows]);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const { result } = renderPages(client);
   await waitFor(() => expect(result.current.data?.length).toBe(200));
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked().whole).toEqual([0]);
   const refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
-  expect(reads).toHaveBeenCalledTimes(1);
+  expect(asked().whole).toEqual([0]);
   expect(result.current.allIn).toBe(false);
   await act(async () => first.resolve(rows.slice(0, 449)));
   await act(async () => refreshed);
-  await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(asked().whole).toEqual([0, 249, 0, 249]));
   await waitFor(() => expect(result.current.data?.length).toBe(450));
-  const pagesBefore = pages.mock.calls.length;
+  const firstPages = asked().first;
   await act(async () => client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] }));
-  await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
-  expect(pages.mock.calls.length).toBe(pagesBefore);
+  await waitFor(() => expect(asked().whole).toEqual([0, 249, 0, 249, 0, 249]));
+  expect(asked().first).toEqual(firstPages);
+});
+
+test("several events while a page of the whole read is out lead to one more whole read, and the rows of the one before stay until its last page is in", async () => {
+  const before = Promise.withResolvers<void>();
+  const after = Promise.withResolvers<void>();
+  const changed = [row(451, 0), ...rows.filter(({ key }) => key !== "CORE-7")];
+  const asked = answerReads([
+    async (offset) => {
+      if (offset > 0) await before.promise;
+      return rows;
+    },
+    async (offset) => {
+      if (offset > 0) await after.promise;
+      return changed;
+    },
+  ]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  await onFakeClock(async () => {
+    const { result } = renderPages(client);
+    await onRealTurns(() => asked().whole.length === 2, "the whole read's second page");
+    for (let event = 0; event < 3; event += 1) {
+      act(() => refreshQueries(client, [{ queryKey: ["issues", "advances"] }]));
+      await tick(400);
+    }
+    expect(asked().whole).toEqual([0, 249]);
+    expect(keys(result.current.data)).toEqual(keys(rows.slice(0, 200)));
+    expect(result.current.allIn).toBe(false);
+
+    await act(async () => before.resolve());
+    await onRealTurns(() => result.current.allIn, "every row of the whole read");
+    await tick(1_000);
+    await onRealTurns(() => asked().whole.length === 4, "the next whole read's second page");
+    expect(asked().whole).toEqual([0, 249, 0, 249]);
+    expect(keys(result.current.data)).toEqual(keys(rows));
+    expect(result.current.allIn).toBe(true);
+    expect(result.current.total).toBe(450);
+
+    await act(async () => after.resolve());
+    await onRealTurns(
+      () => result.current.data?.[0]?.key === "CORE-451",
+      "the rows of the next whole read"
+    );
+    expect(keys(result.current.data)).toEqual(keys(changed));
+    await tick(5_000);
+    expect(asked().whole).toEqual([0, 249, 0, 249]);
+  });
 });

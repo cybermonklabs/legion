@@ -15,7 +15,7 @@ follows the loads and refuses one.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load("//tools/moves/internal/sealedbazel:go_test_action.bzl", "run_go_test")
+load("//tools/moves/internal/sealedbazel:go_test_action.bzl", "run_go_test", "run_in_scratch")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
@@ -44,6 +44,7 @@ def _registry_inputs_impl(rctx):
     has_moves = "object_format" in json.decode(rctx.read("comparison.json"))
     rctx.file("unused", "", executable = False)
     for name, tool in {
+        "biome": rctx.attr._biome,
         "bun": rctx.attr._bun,
         "typescript": rctx.attr._typescript,
     }.items():
@@ -95,6 +96,7 @@ def _project(rctx, environment):
 registry_inputs = repository_rule(
     implementation = _registry_inputs_impl,
     attrs = {
+        "_biome": attr.label(default = "//bazel/bun:biome"),
         "_bun": attr.label(default = "@bun//:bun"),
         "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
@@ -112,10 +114,11 @@ def _registry_gazelle_cache_impl(ctx):
     args = ctx.actions.args()
     args.add_all([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing])
     args.add_all([ctx.file.modules, disk_cache, vendor], expand_directories = False)
-    ctx.actions.run(
-        executable = ctx.executable._fill,
-        arguments = [args],
+    run_in_scratch(
+        ctx,
+        arguments = [ctx.executable._fill.path, args],
         inputs = depset([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing, ctx.file.modules], transitive = [ctx.attr.repository_cache.files]),
+        tools = [ctx.attr._fill[DefaultInfo].files_to_run],
         outputs = [disk_cache, vendor],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "RegistryGazelleCache",

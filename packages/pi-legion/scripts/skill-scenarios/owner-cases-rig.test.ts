@@ -10,7 +10,13 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { capturedAnswer, dispatchIssue, parserProgramFor, plansPath } from "./dispatch-fixtures";
+import {
+  capturedAnswer,
+  dispatchIssue,
+  parserProgramFor,
+  plansCountPath,
+  plansPath,
+} from "./dispatch-fixtures";
 import { checkLabelPlan } from "./label-features";
 import {
   type OwnerCase,
@@ -554,6 +560,21 @@ describe("an owner-cases run, scored", () => {
         created_at: "2026-11-01T00:00:00Z",
       })
     );
+  const earlierTask = {
+    issue: "INFRA-6000",
+    title: "An earlier task of the tree",
+    closed_at: "2026-11-10T00:00:00Z",
+    plan: null,
+    ratings: [{ rating: 4, reason: "It fit.", step_id: "INFRA-6000", ended_at: AT }],
+    started_at: "2026-11-09T00:00:00Z",
+    ended_at: "2026-11-10T00:00:00Z",
+    duration_seconds: 3600,
+    failed_steps: 0,
+    set_model_steps: { on: 0, off: 0, unknown: 0 },
+    fixes: 0,
+    experiment: null,
+    variant: null,
+  };
   const capture = [
     issueAnswer(OWNER, "INFRA-4896"),
     capturedAnswer(`/api/v1/issues/${OWNER}/comments`, []),
@@ -561,26 +582,16 @@ describe("an owner-cases run, scored", () => {
     issueAnswer("INFRA-4896", null),
     capturedAnswer("/api/v1/issues/INFRA-4896/comments", []),
     capturedAnswer(plansPath("INFRA"), {
-      project: "INFRA",
-      issues: [
-        {
-          issue: "INFRA-6000",
-          title: "An earlier task of the tree",
-          closed_at: "2026-11-10T00:00:00Z",
-          plan: null,
-          ratings: [{ rating: 4, reason: "It fit.", step_id: "INFRA-6000", ended_at: AT }],
-          started_at: "2026-11-09T00:00:00Z",
-          ended_at: "2026-11-10T00:00:00Z",
-          duration_seconds: 3600,
-          failed_steps: 0,
-          set_model_steps: { on: 0, off: 0, unknown: 0 },
-          fixes: 0,
-          experiment: null,
-          variant: null,
-        },
-      ],
+      items: [earlierTask],
       total: 1,
-      finished_total: 1,
+      limit: 20,
+      offset: 0,
+    }),
+    capturedAnswer(plansCountPath("INFRA"), {
+      items: [earlierTask],
+      total: 1,
+      limit: 1,
+      offset: 0,
     }),
     capturedAnswer("/api/v1/whoami", {
       kind: "agent",
@@ -1079,7 +1090,7 @@ exit "$status"
         scoredRow({})
       );
       expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
-        /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
+        /^POST \/api\/v2\/artifacts\/[^/]+\/edits$/
       );
       expect(leaked.row).toMatchObject({
         outcome: "rig-error",

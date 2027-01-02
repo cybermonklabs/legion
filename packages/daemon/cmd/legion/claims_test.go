@@ -259,6 +259,8 @@ func (s *memoryClaims) ClaimByBootTokenHash(_ context.Context, hash []byte) (sup
 	return supervise.Claim{}, false, nil
 }
 
+func (*memoryClaims) KeyHolders(string) []legionclaim.Token { return nil }
+
 func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
@@ -686,17 +688,18 @@ func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 	}
 }
 
-func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
+func TestClaimsRetryFailedRetriesEveryFailedOrExhaustedClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
 	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
 	d.runtime.ScriptSpawn(refused, refused, refused)
-	if code, _, _ := d.claims(d.spawnArgs()...); code != 1 {
-		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
-	}
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
 		"--role", "implementer")
-	d.succeed(worker...)
+	if code, _, _ := d.claims(worker...); code != 1 {
+		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
+	}
+	exhausted := "legion-legion-legion-209-implementer"
 	before := len(d.operatorRequests())
 
 	out := d.succeed(append(append([]string{"retry"}, d.reach()...), "--failed")...)
@@ -705,10 +708,10 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	for _, seen := range d.operatorRequests()[before:] {
 		asked = append(asked, seen.Method+" "+seen.Path)
 	}
-	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + string(architectClaim) + "/retry"}; !slices.Equal(asked, want) {
+	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + exhausted + "/retry"}; !slices.Equal(asked, want) {
 		t.Fatalf("retry --failed asked %q, want %q", asked, want)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - -\n"; out != want {
+	if want := exhausted + " implementer LEGION-209 starting - 4 0 - - - -\n"; out != want {
 		t.Fatalf("retry --failed stdout = %q, want %q", out, want)
 	}
 

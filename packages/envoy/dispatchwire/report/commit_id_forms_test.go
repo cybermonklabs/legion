@@ -71,3 +71,65 @@ func TestCommitIDFormsReviewComparisonProvesFull(t *testing.T) {
 		})
 	}
 }
+
+func TestAttestedForkRevisionAcrossRepositories(t *testing.T) {
+	t.Parallel()
+	const (
+		headA    = "1111111111111111111111111111111111111111"
+		headB    = "2222222222222222222222222222222222222222"
+		joinHead = "3333333333333333333333333333333333333333"
+		upstream = "upstream/widgets"
+		fork     = "fork/widgets"
+	)
+	a := AttemptInput{Attempt: "a", Attests: true}
+	b := AttemptInput{Attempt: "b", Attests: true}
+	joined := []AttemptInput{a, b, {Attempt: "join"}}
+	reportsAfterDelivery := func(joinRepository string) map[string]InputRevision {
+		return map[string]InputRevision{
+			"a":    {Head: headA, Repository: upstream, Delivered: true},
+			"b":    {Head: headB, Repository: upstream, Delivered: true},
+			"join": {Head: joinHead, Repository: joinRepository, Inputs: []AttemptInput{a, b}},
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		inputs        []AttemptInput
+		reports       map[string]InputRevision
+		confirmedHead string
+		wantSelection string
+		wantSelected  bool
+		wantCoverage  bool
+	}{
+		{
+			name: "delivered fork", inputs: []AttemptInput{a},
+			reports:       map[string]InputRevision{"a": {Head: headA, Repository: fork, Delivered: true}},
+			confirmedHead: headA, wantSelection: headA, wantSelected: true, wantCoverage: true,
+		},
+		{
+			name: "undelivered fork in another repository", inputs: []AttemptInput{a},
+			reports:       map[string]InputRevision{"a": {Head: headA, Repository: fork}},
+			confirmedHead: headA,
+		},
+		{
+			name: "foreign needed input after delivery", inputs: joined, reports: reportsAfterDelivery(fork),
+			confirmedHead: joinHead, wantSelection: headB, wantSelected: true,
+		},
+		{
+			name: "same-repository join after delivery", inputs: joined, reports: reportsAfterDelivery(upstream),
+			confirmedHead: joinHead, wantSelection: headB, wantSelected: true, wantCoverage: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(id string) (InputRevision, bool) {
+				revision, found := tc.reports[id]
+				return revision, found
+			}
+			if revision, ok := CoveringInputRevision(tc.inputs, upstream, lookup); revision != tc.wantSelection || ok != tc.wantSelected {
+				t.Errorf("selection = %q, %t, want %q, %t", revision, ok, tc.wantSelection, tc.wantSelected)
+			}
+			if covers := InputRevisionCovers(tc.inputs, upstream, tc.confirmedHead, lookup); covers != tc.wantCoverage {
+				t.Errorf("settlement coverage = %t, want %t", covers, tc.wantCoverage)
+			}
+		})
+	}
+}

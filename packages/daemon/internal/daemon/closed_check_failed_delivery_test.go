@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,6 +37,8 @@ const (
 	lateFailCloseSeq  = 7
 	lateFailResultID  = 41
 	lateFailResultSeq = 8
+
+	lateFailCloseRequest = "ebdda92b-6eba-4bfc-b08e-890681975db9"
 )
 
 type lateFailEvent struct {
@@ -53,7 +56,7 @@ func lateFailVerifiedClose(key, parent string, at time.Time) lateFailEvent {
 	return lateFailEvent{ID: lateFailCloseID, IssueKey: key, Seq: lateFailCloseSeq, Type: "issue.closed", Notify: true, CreatedAt: at,
 		Actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)},
 		Payload: map[string]any{"key": key, "status": "done", "title": key, "parent": parent, "labels": []string{"legion"}, "closed_at": at,
-			"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}
+			"close": map[string]string{"disposition": "verified", "request_id": lateFailCloseRequest}}}
 }
 
 func lateFailRecorded(key string, at time.Time) lateFailEvent {
@@ -61,6 +64,19 @@ func lateFailRecorded(key string, at time.Time) lateFailEvent {
 		Actor: dispatch.Actor{Kind: "user", ID: "person"},
 		Payload: map[string]any{"issue": key, "check_issue": key, "result_id": lateFailReceipt, "check_block_id": lateFailCheck,
 			"verdict": "fail", "commit_sha": lateFailHead}}
+}
+
+// lateFailRow is the issue row that agrees with snapshot, as Dispatch serves both from one record.
+func lateFailRow(snapshot dispatch.WorkflowSnapshot) map[string]any {
+	row := map[string]any{"key": snapshot.Issue, "project": snapshot.Project, "title": snapshot.Issue, "status": snapshot.Status,
+		"last_seq": snapshot.Revision, "resolved_repo": "acme/widgets"}
+	if snapshot.Labeled {
+		row["labels"] = []string{"legion"}
+	}
+	if snapshot.Parent != nil {
+		row["parent"] = snapshot.Parent.Issue
+	}
+	return row
 }
 
 // lateFailRig composes the task worker as configureTaskWorkflow does, over a Dispatch that serves only the
@@ -87,14 +103,41 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 							return
 						}
 					}
+				} else if req.URL.RawQuery == "exclude=artifacts" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key {
+							_ = json.NewEncoder(w).Encode(lateFailRow(snapshot))
+							return
+						}
+					}
+				} else if key, ok = strings.CutSuffix(key, "/close"); ok {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key && snapshot.Status == record.DoneStatus {
+							_ = json.NewEncoder(w).Encode(map[string]any{"state": "closed", "disposition": "verified",
+								"close_sequence": lateFailCloseSeq, "close_request_id": lateFailCloseRequest, "revision": snapshot.Revision})
+							return
+						}
+					}
 				}
 			}
-			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("ids") {
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.URL.Query().Has("after") {
+				if key, ok = strings.CutSuffix(key, "/events"); ok {
+					after, err := strconv.ParseInt(req.URL.Query().Get("after"), 10, 64)
+					later := slices.DeleteFunc(slices.Clone(events), func(event lateFailEvent) bool {
+						return event.IssueKey != key || event.Seq <= after
+					})
+					if err == nil {
+						_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), later))
+						return
+					}
+				}
+			}
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.URL.Query().Has("ids") {
 				if key, ok = strings.CutSuffix(key, "/events"); ok {
 					id, err := strconv.ParseInt(req.URL.Query().Get("ids"), 10, 64)
 					for _, event := range events {
 						if err == nil && event.IssueKey == key && event.ID == id {
-							_ = json.NewEncoder(w).Encode([]lateFailEvent{event})
+							_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []lateFailEvent{event}))
 							return
 						}
 					}
@@ -114,7 +157,7 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 	engine := workflow.New(records, workflow.Config{Project: lateFailProject, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: lateFailProject, engine: engine,
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

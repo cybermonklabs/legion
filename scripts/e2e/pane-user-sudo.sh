@@ -128,7 +128,7 @@ the_go_row() {
     LEGION_TEST_SUDO=$sudo_path \
     LEGION_TEST_LEGION=$legion_binary \
     LEGION_TEST_PG_DSN=$LEGION_E2E_PG_DSN \
-    go -C "$root/packages/daemon" test -v -count=1 -run "^($name)\$" \
+    go -C "$root/packages/daemon" test $("$root/packages/envoy/scripts/nats-server-stamp.sh") -v -count=1 -run "^($name)\$" \
     -exec "$work/open-to-the-pane-user" "./$package/" >"$log" 2>&1 || status=$?
   if [ "$status" != 0 ] || ! go_tests_passed "$log" "$name" >/dev/null; then
     note "go test -v -count=1 -run '^($name)\$' ./$package/ exited $status, and a row that passes exits 0 with a --- PASS line of its own; see $log"
@@ -291,13 +291,14 @@ EOF
   go_rows_failed=()
   the_go_row internal/runtime/tmux TestRealTmuxAPaneUnderThePaneUser || true
   the_go_row internal/runtime/tmux TestRealTmuxPaneUserCutoverReplacesADaemonUserPane || true
+  the_go_row internal/runtime/tmux TestRealTmuxALauncherPaneUnderThePaneUser || true
   the_go_row internal/daemon TestRealBootProbeThroughTheSudoRule || true
   the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost || true
   the_go_row cmd/legion TestTheRealSwitchEndsAHelperThatWillNotStop || true
   the_go_row cmd/legion TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails || true
   the_go_row cmd/legion TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline || true
   [ "${#go_rows_failed[@]}" -eq 0 ] ||
-    fail "${#go_rows_failed[@]} of the seven Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
+    fail "${#go_rows_failed[@]} of the eight Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
   pass
 }
 

@@ -27,6 +27,7 @@ The build Job of `scripts/e2e/daemon-go-job.sh`, which has no Docker, runs the d
 
 The Envoy callout expiry test (`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test`) extracts `nats-server` from the digest-pinned nats-hub image (`@ci_nats_hub`), which runs the nats-server fork's release.
 It runs the executable on loopback without Docker, requires it to announce the commit of the nats-server that `packages/envoy/go.mod` replaces, and checks that the server admits the capped credential and keeps the connection open.
+The same target's notification-source refusal test starts that server through the same helper, `testnats.StartHubImageServerWithCallout`.
 
 A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.4.
 The `nats` service gives the test `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `nats_jetstream` and `nats_jetstream_pool` give `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`.
@@ -35,8 +36,9 @@ The daemon's own production clients are named too: `natsauth.Connect` takes the 
 
 A JetStream `no_wait` pull asks the consumer's current pending count; it is not a read of the stream's store.
 nats-server stores a published message and sends its publish acknowledgement before its signal goroutine raises the matching consumer's pending count.
-A test that publishes messages and must then pull them makes a waiting pull for its batch and waits until the shared wait ends (`testwait.Context(t)`), not a `no_wait` pull or a fixed read timeout:
+A test that publishes messages and must then pull them makes a waiting pull for its batch and waits until `testnats.Context(t)` ends, not a `no_wait` pull or a fixed read timeout:
 a loaded machine may delay the signal after the acknowledgement without losing the stored messages.
+`testnats.Context(t)` ends before the test's deadline by `testwait.Margin()` or by half of the time left, whichever is less, and it reports a deadline also under `go test -timeout 0`.
 A test that reads a consumer's pending count (`NumPending`) after a publish waits until the count reaches the number it wants, then checks it exactly.
 A consumer created after the publish is counted from the store and needs no wait.
 A test whose claim is the `404 No Messages` answer of an empty consumer still uses `no_wait`.
@@ -75,6 +77,11 @@ Its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).
 A test that ends what runs on the connection closes the client (`bustest.Close`).
 The client dials another connection in place of one closed under it.
 A connection closed before its first use, or one that only nats.go's own calls use, needs no owner.
+
+A client writes "envoy nats disconnected" and "envoy nats connection closed" after `Close` returns, to its own logger (`bus.WithLogger`) or, with none, to the process's default logger as it stands when the lines land.
+So in a package whose tests swap the default logger to read every record (`logtest.SetDefault`), each client a test opens takes a logger of the test's own.
+`bustest.Client`, `bustest.HeldClient`, `bustest.ProvisionURL` and `bustest.ProvisionStream` give their clients one; a client the test opens through package `bus` (`bus.Connect`, `bus.Dial` and each other constructor that takes `bus.WithLogger`), or that a command it runs in-process opens, takes `bustest.Logger(t)`.
+Dispatch's tests reach the same names through `envoybustest`: `envoybustest.Logger(t)` and `envoybustest.WithLogger`.
 
 A server the test freezes (`testnats.Server.Freeze`, `FreezeReplies`) keeps each client connected only until the client's keepalive finds it stale.
 nats.go pings every 2 minutes by default and drops the connection once a third ping would go out with 2 unanswered, 4 to 6 minutes after the freeze; a client with `bus.WithSilentCutDetection` drops it 2 to 3 seconds after.

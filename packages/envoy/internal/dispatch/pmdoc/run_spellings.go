@@ -76,6 +76,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	r.b.Truncate(from)
+	if firstReads == 0 && (needs.colons || needs.dots) && (needs.held == delimitersTildes || escapesNearAddress(written)) {
+		r.writeBesideAddresses(nodes, prefix, context)
+		return
+	}
 	r.b.WriteString(written)
 }
 
@@ -498,9 +502,16 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 			continue
 		}
 		for offset := range len(node.Text) {
-			colons = colons || node.Text[offset] == ':' && urlSchemeColon(node.Text, offset)
-			dots = dots || node.Text[offset] == '.' && wwwDot(node.Text, offset)
-			ats = ats || node.Text[offset] == '@'
+			switch node.Text[offset] {
+			case ':':
+				colons = colons || urlSchemeColon(node.Text, offset)
+			case '.':
+				dots = dots || wwwDot(node.Text, offset)
+			case '@':
+				ats = true
+			default:
+				continue
+			}
 			if colons && dots && ats {
 				return colons, dots, ats
 			}
@@ -519,9 +530,7 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	}
 	source := lines.String()
 	readsBack := func(reader inlineReader) (bool, bool) {
-		if readBackObserver != nil {
-			readBackObserver(source, reader)
-		}
+		beforeInlineReadBack(source, reader)
 		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
 		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
 	}
@@ -541,8 +550,6 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	}
 	return readBackReaderCount
 }
-
-var readBackObserver func(markdown string, reader inlineReader)
 
 func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
 	for index, node := range nodes {

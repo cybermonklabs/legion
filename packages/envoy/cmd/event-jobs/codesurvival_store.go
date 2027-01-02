@@ -12,24 +12,25 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 type clickhouseCodeStore struct {
-	client   *telemetry.Client
+	client   *eventstoreaccess.Client
 	replicas []replicaClient
 	quorum   int
 }
 
 type replicaClient struct {
 	address string
-	client  *telemetry.Client
+	client  *eventstoreaccess.Client
 }
 
 var runTables = []string{"code_removals", "code_line_versions", "code_tips"}
 
-func newClickhouseCodeStore(ctx context.Context, endpoint string, login telemetry.Login) (*clickhouseCodeStore, error) {
+func newClickhouseCodeStore(ctx context.Context, endpoint string, login eventstoreaccess.Login) (*clickhouseCodeStore, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Hostname() == "" {
 		return nil, fmt.Errorf("EVENT_JOBS_CLICKHOUSE_URL names no host: %q", endpoint)
@@ -40,7 +41,7 @@ func newClickhouseCodeStore(ctx context.Context, endpoint string, login telemetr
 	}
 	store := &clickhouseCodeStore{}
 	for _, address := range addresses {
-		store.replicas = append(store.replicas, replicaClient{address: address, client: telemetry.NewClientAt(endpoint, login, address)})
+		store.replicas = append(store.replicas, replicaClient{address: address, client: eventstoreaccess.NewClientAt(endpoint, login, address)})
 	}
 	store.client = store.replicas[0].client
 	return store, nil
@@ -133,6 +134,11 @@ func (s *clickhouseCodeStore) coverReplicas(ctx context.Context) (int, error) {
 	return len(registered), nil
 }
 
+const (
+	readsAfterKill = 20
+	pauseAfterKill = 50 * time.Millisecond
+)
+
 const runningStatements = `SELECT query_id FROM system.processes WHERE user = currentUser() AND query_id != queryID()` + jsonRows
 
 func endEarlierStatements(ctx context.Context, replica replicaClient) error {
@@ -156,13 +162,20 @@ func endEarlierStatements(ctx context.Context, replica replicaClient) error {
 	if err := replica.client.Exec(ctx, "KILL QUERY WHERE user = currentUser() AND query_id IN ("+quotedList(ids)+") SYNC"); err != nil {
 		return fmt.Errorf("kill the job's statements %v running on %s: %w", ids, replica.address, err)
 	}
-	if ids, err = running(); err != nil {
-		return fmt.Errorf("read the job's statements running on %s after the kill: %w", replica.address, err)
+	for range readsAfterKill {
+		if ids, err = running(); err != nil {
+			return fmt.Errorf("read the job's statements running on %s after the kill: %w", replica.address, err)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pauseAfterKill):
+		}
 	}
-	if len(ids) > 0 {
-		return fmt.Errorf("the job's statements %v still run on %s after the kill", ids, replica.address)
-	}
-	return nil
+	return fmt.Errorf("the job's statements %v still run on %s after the kill", ids, replica.address)
 }
 
 func (s *clickhouseCodeStore) newestStamp(ctx context.Context, repository string) (int64, error) {
@@ -265,7 +278,7 @@ func queryRows[T any](ctx context.Context, s *clickhouseCodeStore, sql string) (
 	return rowsOf[T](ctx, s.client, sql)
 }
 
-func rowsOf[T any](ctx context.Context, client *telemetry.Client, sql string) ([]T, error) {
+func rowsOf[T any](ctx context.Context, client *eventstoreaccess.Client, sql string) ([]T, error) {
 	body, err := client.Query(ctx, sql)
 	if err != nil {
 		return nil, err

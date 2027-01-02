@@ -6,11 +6,12 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 
 import { api } from "../api/client";
 import type { Comment, IssueDetails } from "../api/types";
-import { AuthGate, DASHBOARD_ROUTES } from "../app";
+import { AuthGate } from "../app";
 import { readComment } from "../features/issue-page/outline-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { ROUTES } from "../route-data";
-import { preloadableLazy, ROUTE_LOADERS } from "../route-table";
+import { preloadableLazy, ROUTE_LOADERS } from "../route-loaders";
+import { DASHBOARD_ROUTES } from "../route-table";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
@@ -63,25 +64,8 @@ const issue: IssueDetails = {
   verification_artifact_id: "",
 };
 
-const comment = {
-  author: { id: "alice", kind: "user" },
-  body: "The first words.",
-  created_at: "2026-09-10T00:00:01Z",
-  id: "comment-1",
-  issue_key: issue.key,
-  replies: [],
-  updated_at: "2026-09-10T00:00:01Z",
-} as unknown as Comment;
-
-const second = {
-  author: { id: "alice", kind: "user" },
-  body: "The words after them.",
-  created_at: "2026-09-10T00:00:02Z",
-  id: "comment-2",
-  issue_key: issue.key,
-  replies: [],
-  updated_at: "2026-09-10T00:00:02Z",
-} as unknown as Comment;
+const comment: Comment = { ...readComment("comment-1", 1), issue_key: issue.key };
+const second: Comment = { ...readComment("comment-2", 2), issue_key: issue.key };
 
 const steer: { navigate?: NavigateFunction } = {};
 function Steer(): null {
@@ -140,7 +124,6 @@ function drawnAgainStubs(
       total: 0,
     }),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
-    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 0 }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -156,7 +139,7 @@ function drawnAgainStubs(
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],

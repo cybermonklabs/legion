@@ -838,6 +838,46 @@ func TestARunStopsByItsStopByAndCountsWhatItDidNotSend(t *testing.T) {
 	}
 }
 
+func TestRunsPassesComeAtWholeMinutes(t *testing.T) {
+	start := time.Date(2026, 12, 19, 3, 42, 10, 0, time.UTC)
+	minute := func(m int) time.Time { return time.Date(2026, 12, 19, 3, m, 0, 0, time.UTC) }
+	passes := []time.Time{minute(43), minute(44), minute(45)}
+	fake := clocktest.New(start)
+	var read []time.Time
+	pass := NewPass(Config{
+		Identity:    Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: start.Add(-time.Hour)},
+		Accumulator: githubrate.NewAccumulator(),
+		Scopes:      func() []Scope { return []Scope{NoneScope(ProgramDispatch)} },
+		Publish: func(_ context.Context, item listenerwire.Envelope) error {
+			var payload Payload
+			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
+				return err
+			}
+			if !payload.Leaving {
+				read = append(read, payload.ReadAt)
+			}
+			return nil
+		},
+		Log: slog.New(slog.DiscardHandler), Clock: fake,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		pass.Run(ctx)
+	}()
+	for i, at := range passes {
+		fake.AwaitArmedAt(t, fmt.Sprintf("pass %d of Run", i+1), at)
+		fake.Set(at)
+	}
+	fake.AwaitArmed(t, "the pass after the last the test reads", 1)
+	cancel()
+	<-ran
+	if !slices.EqualFunc(read, passes, time.Time.Equal) {
+		t.Fatalf("Run's passes read at %v, want %v", read, passes)
+	}
+}
+
 func seqGaps(payloads []Payload) map[string][]int64 {
 	seen := map[string]map[int64]bool{}
 	for _, payload := range payloads {

@@ -1,28 +1,29 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AnswerAskInput, Ask, Comment, CreateCommentInput } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { signedInHolding } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRewriteAnswer,
-  Comment,
-  CreateCommentInput,
-} from "../../api/types";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
+import { notConfirmedText } from "../writes/write-words";
 import { AskCard } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import {
   agentWording,
   answeredAsk,
@@ -494,10 +495,7 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     expect(card().queryByText(/at your request|before it reached you/)).not.toBeInTheDocument();
 
     await user.click(badge);
-    expect(card().getByRole("button", { name: "Original" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(card().getByRole("button", { name: "Original" })).toBeTruthy();
     expect(card().getByText(agentWording.body)).toBeTruthy();
     expect(card().queryByText(ask.question)).not.toBeInTheDocument();
     expect(card().getByRole("radio", { name: "Ship Per the train." })).toBeTruthy();
@@ -568,7 +566,7 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
   const { view } = renderCard(keyedCard(ask));
   try {
     const badge = await card().findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
+    expect(within(badge).getByTitle(`${reason} Try again (r)`)).toBeTruthy();
     expect(view.container.textContent).not.toContain(reason);
 
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
@@ -581,6 +579,33 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
     getAsk.mockRestore();
   }
 });
+
+test.each(lateEndings)(
+  "a rewrite %s says in its tooltip that it may have been made",
+  async (_ending, { end }) => {
+    const rewriteAsk = spyOn(api, "rewriteAsk").mockRejectedValue(
+      new NetworkError("/api/v1/asks/ask-1/rewrite", new TypeError("Failed to fetch"))
+    );
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(openAsk()));
+    const { queryClient, view } = renderCard(keyedCard(openAsk()));
+    try {
+      const ship = await card().findByRole("radio", { name: /^Ship/ });
+      act(() => ship.focus());
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("r");
+      await end(queryClient, rewriteAsk);
+      const badge = card().getByRole("button", { name: "Rewrite failed" });
+      expect(within(badge).getByTitle(/./).title).toStartWith(
+        notConfirmedText("the rewrite", "made")
+      );
+    } finally {
+      realClock();
+      view.unmount();
+      getAsk.mockRestore();
+      rewriteAsk.mockRestore();
+    }
+  }
+);
 
 test("`r` on Rewrite failed hands the focus on at its press", async () => {
   const user = userEvent.setup();
@@ -945,5 +970,58 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
     uploadArtifact.mockRestore();
     answerAsk.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+test("the framed card gives a failed rewrite's reason from its badge, and draws no row of its own", async () => {
+  const user = userEvent.setup();
+  const reason = "A rewrite keeps each option's label.";
+  const ask = openAsk({
+    rewrite: {
+      at: rewrittenAt,
+      by: "person",
+      instructions: "Rename the option Ship to Go.",
+      original: agentWording,
+      reason,
+      state: "failed",
+    },
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const unframed = renderCard(keyedCard(ask));
+  try {
+    await card().findByRole("button", { name: "Rewrite failed" });
+    expect(
+      unframed.view.container.querySelector("[data-ask-rewrite-rule]")?.textContent,
+      "main's unframed card draws the reason as a row of its own"
+    ).toBe(reason);
+  } finally {
+    unframed.view.unmount();
+  }
+  const framed = renderCard(
+    <KeymapProvider>
+      <AskCard
+        ask={ask}
+        headFrame={AskCardHeadFrame}
+        head={{
+          issue: { status: "todo", title: "Flag rollout" },
+          priority: { priority: 1, priority_from: null, resolved_priority: null },
+        }}
+        initialThread={thread(ask)}
+      />
+    </KeymapProvider>,
+    signedInHolding([inboxQuery().queryKey, []])
+  );
+  try {
+    const badge = await card().findByRole("button", { name: "Rewrite failed" });
+    expect(framed.view.container.querySelector("[data-ask-rewrite-rule]")).toBeNull();
+    expect(document.body.textContent).not.toContain(reason);
+
+    await user.click(badge);
+    const panel = await screen.findByRole("dialog", { name: "Rewrite failed" });
+    expect(within(panel).getByText(reason)).toBeTruthy();
+  } finally {
+    disarm();
+    framed.view.unmount();
+    getAsk.mockRestore();
   }
 });

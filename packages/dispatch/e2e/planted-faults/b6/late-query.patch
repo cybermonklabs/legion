@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index 109cf25652847..69e0e9102505e 100644
+index 9df3693..94c665a 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -39,7 +39,12 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -38,7 +38,12 @@ export const LOAD_SETTLED_EXPECTED: Record<
      requests: PAGE_LOAD,
    },
    query: {
@@ -18,21 +18,21 @@ index 109cf25652847..69e0e9102505e 100644
    },
  };
 diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index ac17a84081855..6d19c598c0821 100644
+index e0c1aae..7284521 100644
 --- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 @@ -1,5 +1,5 @@
 -import { useQuery } from "@tanstack/react-query";
--import type { ReactNode } from "react";
+-import { type ReactNode, useState } from "react";
 +import { useQuery, useQueryClient } from "@tanstack/react-query";
 +import { type ReactNode, useEffect, useState } from "react";
- import { useLocation } from "react-router-dom";
+ import { Navigate, useLocation } from "react-router-dom";
  
  import { issueQuery } from "../../api/queries";
-@@ -59,6 +59,41 @@ export function IssueOutlinePage(): ReactNode {
-  */
- function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-   const issue = useQuery(issueQuery(route.key));
+@@ -72,6 +72,41 @@
+   const read = issueQuery(route.key, true);
+   const issue = useQuery(read);
+   const failed = useFailedRead(read.queryKey);
 +  // Planted fault (e2e/planted-faults/b6): a query that depends on the first answer, started on a
 +  // 300 ms timer from the moment the page's reads have all answered, and set afresh each time a
 +  // read starts first, whose answer draws `data-planted-late-query`. So for 300 ms after the
@@ -68,14 +68,14 @@ index ac17a84081855..6d19c598c0821 100644
 +    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
 +    queryKey: ["planted-late-query", route.key],
 +  });
+   const [body, setBody] = useState<HTMLDivElement | null>(null);
+   const contentsWidth = useContentsPaneWidth(body);
    // While the page is mounted, the shell's Details drawer draws its head in the page's words and
-   // lands an address on its cards by the page's rule.
-   useDrawerPage(issue.data);
-@@ -121,6 +156,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-           data-testid="issue-column"
-           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-         >
-+          {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
-           <StageSlot {...props} />
-           <FootSlot {...props} />
-         </div>
+@@ -123,6 +158,7 @@
+             data-testid="issue-column"
+             {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+           >
++            {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
+             <StageSlot {...props} />
+             <FootSlot {...props} />
+           </div>

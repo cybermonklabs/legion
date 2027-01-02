@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type mergeQueryRequest struct {
@@ -281,7 +281,7 @@ type mergeStateRig struct {
 func newMergeStateRig(t *testing.T, github appMergeStates, pulls ...mergestate.PullRequest) *mergeStateRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to NATS: %v", err)
 	}
@@ -391,6 +391,8 @@ func (b *memoryRecords) Get(key string) ([]byte, uint64, error) {
 	return value, 1, nil
 }
 
+func (b *memoryRecords) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *memoryRecords) Create(key string, value []byte) (uint64, error) {
 	b.values[key] = value
 	return 1, nil
@@ -419,14 +421,6 @@ func (b *memoryRecords) Scan(_ context.Context, _ string, visit func(string, []b
 	return nil
 }
 
-type answeredHere func(http.ResponseWriter, *http.Request)
-
-func (answer answeredHere) RoundTrip(r *http.Request) (*http.Response, error) {
-	w := httptest.NewRecorder()
-	answer(w, r)
-	return w.Result(), nil
-}
-
 type mergeStateQuery struct {
 	at    time.Duration
 	token string
@@ -448,12 +442,12 @@ func inMergeStateClock(t *testing.T, fake *mergeStateGitHub, test func(*mergeSta
 		fake.t = t
 		rig := &mergeStateClockRig{t: t, began: time.Now(), fake: fake, records: &memoryRecords{values: map[string][]byte{}}}
 		client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, "https://github.test",
-			githubapp.WithHTTPClient(&http.Client{Transport: answeredHere(func(w http.ResponseWriter, r *http.Request) {
+			githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/graphql" {
 					rig.queries = append(rig.queries, mergeStateQuery{rig.at(), r.Header.Get("Authorization")})
 				}
 				fake.serve(w, r)
-			})}))
+			}))}))
 		if err != nil {
 			t.Fatal(err)
 		}

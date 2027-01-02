@@ -1,5 +1,6 @@
 /** @stack real the browser reloads the server-backed Inbox and follows links across routes and tabs. */
-import type { Page } from "@playwright/test";
+import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
+import type { Dialog, Page } from "@playwright/test";
 
 import { openAgents, setLiveSessions } from "./agents";
 import {
@@ -7,6 +8,7 @@ import {
   createIssue,
   createProject,
   devSignInPath,
+  dismissInbox,
   patchIssue,
   resolveAsk,
 } from "./api";
@@ -14,15 +16,24 @@ import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
 import {
   clearAssigneeFilter,
   closeAssigneeFilter,
+  doneControl,
   hidePhoneOptions,
   inboxSearchBox,
   openFilterFields,
+  pressDone,
   showPhoneOptions,
 } from "./inbox-filter";
 import { inboxRow } from "./inbox-pane";
-import { asSession, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  seedBulkReplyThreads,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
+import { inboxRead } from "./pick-writes";
+import { openSignOut } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -116,8 +127,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await expect(page).toHaveURL(agentsAddress);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual(remembered);
     await page.getByRole("button", { name: /^Blocked on you/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get("section")).toBe("needs-you");
@@ -156,8 +166,7 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
     await chooseView(page, "Group by", "priority");
     await shutDisplayMenu(page, drawer);
     await drawer.getByRole("button", { exact: true, name: "Close" }).click();
-    await pressOnceTheShellListens(page, "g");
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "g", "i");
     await expect.poll(() => viewOf(page)).toEqual({ ...cleared, group: null });
     await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
     await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
@@ -172,10 +181,18 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
   }
 });
 
+const OTHER_TAB_SILENT = "Sign out and discard any unsent changes in your other Dispatch tabs?";
+
+function answerForSilentTab(dialog: Dialog): void {
+  void (dialog.message() === OTHER_TAB_SILENT ? dialog.accept() : dialog.dismiss());
+}
+
 async function switchLogin(page: Page, login: string, next: string): Promise<void> {
   const signIn = page.getByRole("link", { name: "Sign in with Google" });
-  await page.getByRole("button", { exact: true, name: "Sign out" }).click();
+  page.on("dialog", answerForSilentTab);
+  await (await openSignOut(page)).click();
   await expect(signIn).toBeVisible();
+  page.off("dialog", answerForSilentTab);
   const destination = await signIn.getAttribute("href");
   expect(new URL(destination ?? "", page.url()).searchParams.get("next")).toBe(next);
   await page.route(
@@ -189,7 +206,7 @@ async function switchLogin(page: Page, login: string, next: string): Promise<voi
     { times: 1 }
   );
   await signIn.click();
-  await expect(page.getByRole("link", { exact: true, name: login })).toBeVisible();
+  await expect(page.getByText(`Signed in as ${login}`, { exact: true })).toBeVisible();
 }
 
 // SLOW(>=2s): switch real accounts in one browser, then open the same account in a fresh browser.
@@ -217,7 +234,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
     await switchLogin(page, "bob", "/");
     await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
     expect(viewOf(page).group).toBeNull();
-    await expect(sibling.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
+    await expect(sibling.getByText("Signed in as bob", { exact: true })).toBeVisible();
     await expect.poll(() => viewOf(sibling).group).toBeNull();
     await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBeNull();
     await chooseView(page, "Group by", "none");
@@ -225,7 +242,7 @@ test("the remembered Inbox view stays with its login in the same browser", async
     await expect.poll(() => viewOf(page).group).toBe("none");
     await switchLogin(page, "alice", "/");
     await expect.poll(() => viewOf(page).group).toBe("project");
-    await expect(sibling.getByRole("link", { exact: true, name: "alice" })).toBeVisible();
+    await expect(sibling.getByText("Signed in as alice", { exact: true })).toBeVisible();
     await expect.poll(() => viewOf(sibling).group).toBe("project");
     await sibling.close();
 
@@ -294,7 +311,7 @@ test("a bare Inbox with an automatic item restores the other login's saved view"
     expect(viewOf(inbox).group).toBeNull();
 
     await switchLogin(signInTab, "bob", "/");
-    await expect(inbox.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
+    await expect(inbox.getByText("Signed in as bob", { exact: true })).toBeVisible();
     await expect.poll(() => viewOf(inbox).group).toBe("none");
     await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBeNull();
   } finally {
@@ -380,7 +397,7 @@ test("Clear filters preserves the group and sort displayed by a shared Inbox lin
 });
 
 // SLOW(>=2s): below the split no row is picked, so only the filter keeps the shared address.
-test("removing a shared Inbox link's last chip does not bring the saved view back", async ({
+test("clearing a shared Inbox link's only narrowing does not bring the saved view back", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -414,9 +431,9 @@ test("removing a shared Inbox link's last chip does not bring the saved view bac
       await page.goto(link);
       await expect(inboxRow(page, mine.id)).toHaveAttribute("data-inbox-group", "P0");
       const panel = await openFilterFields(page);
-      const chip = panel.getByRole("button", { name: /^Remove .* filter$/ });
-      await chip.click();
-      await expect(chip).toHaveCount(0);
+      const clear = panel.getByRole("button", { exact: true, name: "Clear filters" });
+      await clear.click();
+      await expect(clear).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(panel).toHaveCount(0);
       await hidePhoneOptions(page);
@@ -545,6 +562,237 @@ test("an explicit show=inbox survives automatic selection and the next login", a
     expect(viewOf(page).group).toBeNull();
     await page.goto("/");
     await expect.poll(() => viewOf(page).group).toBe("project");
+  } finally {
+    await context.close();
+  }
+});
+
+test("a filtered Done whose answers read failed shows that failure and does not say that nothing matches", async ({
+  browser,
+}) => {
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/v1/me/answers**", (route) =>
+      route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
+    );
+    await page.goto("/?show=done&project=KEEP");
+    await expect(page.getByRole("alert")).toContainText("Could not load your answers");
+    await expect(page.getByText("Nothing matches these filters")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a Done whose answers read failed offers Retry, and Retry from the keyboard reads them again and lands the focus on New message", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    let fail = true;
+    await page.route("**/api/v1/me/answers**", (route) =>
+      fail ? route.fulfill({ json: { code: "TEST_FAILED" }, status: 500 }) : route.fallback()
+    );
+    await page.goto("/?show=done");
+    const failure = page.getByRole("alert").filter({ hasText: "Could not load your answers" });
+    const retry = failure.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    fail = false;
+    const reread = page.waitForResponse(
+      (response) => response.url().includes("/api/v1/me/answers") && response.ok()
+    );
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await reread;
+    await expect(failure).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "New message" })).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+const PROJECT_ROWS_FAILED = "Could not load every row, so a project may be missing.";
+
+// SLOW(>=2s): seed two threads, refuse the replies refresh a dismissal starts, then search projects.
+test("after a refused refresh of the replies, the Project list says its rows did not all load, not that no project matches", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "REVD", name: "Review" });
+  const kept = await createIssue({ project: "CORE", title: "Mirror retries" });
+  const dismissed = await createIssue({ project: "CORE", title: "Mirror cleanup" });
+  await seedCommentThread(kept.key, "Which mirror first?", "The east one.");
+  await seedCommentThread(dismissed.key, "Clean the old mirror?", "Done.");
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    let refuse = false;
+    await page.route(inboxRead, (route) =>
+      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+    );
+    await page.goto("/");
+    const rows = page.locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(2);
+    refuse = true;
+    const review = await createIssue({ project: "REVD", title: "Review queue" });
+    await seedCommentThread(review.key, "Who reviews next?", "Bob does.");
+    await rows.last().getByRole("checkbox").check();
+    await page
+      .getByRole("toolbar", { name: "Selected rows" })
+      .getByRole("button", { name: "Dismiss selected threads" })
+      .click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Could not load your replies." })
+    ).toHaveCount(1);
+    const options = await openField(page, "project");
+    await page.getByRole("combobox", { name: "Search project" }).fill("REVD");
+    await expect(options.getByRole("option")).toHaveCount(0);
+    await expect(page.getByText(PROJECT_ROWS_FAILED)).toBeVisible();
+    await expect(page.getByText("No matching project.", { exact: true })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): empty a search link's box beside the split's automatic row, then narrow the window.
+test("an emptied search keeps the shown view after the split's automatic row goes", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Replay order" });
+  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
+  const high = await createAsk(
+    issue.key,
+    { question: "Check the mirror?", urgency: "high" },
+    asSession()
+  );
+  const low = await createAsk(
+    issue.key,
+    { question: "Check the records?", urgency: "low" },
+    asSession()
+  );
+  const context = await asUser(browser, "alice", { viewport: { width: 1440, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await chooseView(page, "Sort by", "urgency");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+
+    await page.goto("/?q=records");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(low.id);
+    await inboxSearchBox(page).fill("");
+    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(low.id);
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBeNull();
+    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "P0");
+    await expect.poll(() => drawnIds(page)).toEqual([low.id, high.id]);
+    expect(viewOf(page)).toMatchObject({ group: null, sort: null });
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seed a full page of dismissed threads and one older, then hold the second page.
+test("while Done's second page of dismissed threads is out, the Project list says more rows are still to read, and lists that page's project once it lands", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "REVD", name: "Review" });
+  const review = await createIssue({ project: "REVD", title: "Review queue" });
+  await seedBulkReplyThreads({ count: 1, issueKey: review.key, prefix: "Review" });
+  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: review.key });
+  const core = await createIssue({ project: "CORE", title: "Mirror retries" });
+  await seedBulkReplyThreads({ count: INBOX_DISMISSED_PAGE, issueKey: core.key, prefix: "Mirror" });
+  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: core.key });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const release = Promise.withResolvers<void>();
+    await page.route("**/api/v1/me/replies**", async (route) => {
+      if (new URL(route.request().url()).searchParams.has("cursor")) await release.promise;
+      await route.fallback();
+    });
+    await page.goto("/?show=done");
+    const more = page.locator('[data-inbox-show-more="done"]');
+    await expect(more).toHaveText("Show more");
+    const held = page.waitForRequest(
+      (request) =>
+        request.url().includes("/api/v1/me/replies") &&
+        new URL(request.url()).searchParams.has("cursor")
+    );
+    await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await held;
+    const options = await openField(page, "project");
+    await page.getByRole("combobox", { name: "Search project" }).fill("REVD");
+    await expect(options.getByRole("option")).toHaveCount(0);
+    await expect(page.getByText("More rows to read, so a project may be missing.")).toBeVisible();
+    await expect(page.getByText("No matching project.", { exact: true })).toHaveCount(0);
+    release.resolve();
+    await expect(options.getByRole("option", { name: /^REVD/ })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): save a view, then leave Done from a bare Done link and from a narrowed one.
+test("leaving Done opens the saved view only where the address names nothing else", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Replay order" });
+  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
+  const high = await createAsk(
+    issue.key,
+    { question: "Check the mirror?", urgency: "high" },
+    asSession()
+  );
+  const low = await createAsk(
+    issue.key,
+    { question: "Check the records?", urgency: "low" },
+    asSession()
+  );
+  const context = await asUser(browser, "alice", { viewport: { width: 1000, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await chooseView(page, "Sort by", "urgency");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+
+    await page.goto("/?show=done");
+    await pressDone(page, "inbox");
+    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "KEEP");
+    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+
+    const agent = THREAD_SESSION.session_id;
+    await page.goto(`/?show=done&q=records&agent=${agent}&urgency=low&sort=newest&group=none`);
+    await showPhoneOptions(page);
+    await doneControl(page.getByRole("dialog", { name: "Inbox options" })).click();
+    await hidePhoneOptions(page);
+    await expect.poll(() => new URL(page.url()).searchParams.get("show")).toBeNull();
+    await expect(inboxRow(page, low.id)).toBeVisible();
+    await expect(inboxRow(page, high.id)).toHaveCount(0);
+    const params = new URL(page.url()).searchParams;
+    expect({
+      agent: params.get("agent"),
+      group: params.get("group"),
+      q: params.get("q"),
+      show: params.get("show"),
+      sort: params.get("sort"),
+      urgency: params.get("urgency"),
+    }).toEqual({ agent, group: "none", q: "records", show: null, sort: "newest", urgency: "low" });
   } finally {
     await context.close();
   }

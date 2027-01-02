@@ -74,7 +74,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerHostPermissions may not publish the CI lane", core.ListenerHostPermissions, ci, false},
 		{"HostPermissions may not publish the CI lane", core.HostPermissions, ci, false},
 		{"HostPermissions may not publish a public project's wake", core.HostPermissions, "notifications.legion.infra.wake", false},
-		{"HostPermissions may not publish a private project's wake", core.HostPermissions, "private.INFRA.notifications.legion.infra.wake", false},
+		{"HostPermissions may not publish a private project's wake", core.HostPermissions, "private.INFRA.notifications.legion.wake", false},
 		{"HostPermissions may publish the shared wake topic", core.HostPermissions, wake, true},
 		{"a single-project edge may not publish the CI lane", singleProjectEdge, ci, false},
 		{"a multi-project edge may not publish the CI lane", multiProjectEdge, ci, false},

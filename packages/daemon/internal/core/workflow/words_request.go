@@ -32,6 +32,11 @@ func backwardStaleGenerationWords(issue string, asked, current int64) string {
 		asked, issue, issue, current)
 }
 
+func backwardEndedRunWords(role, issue string, served, current int64) string {
+	return fmt.Sprintf("the %s's move back is of generation %d of %s, and %s is on generation %d now, so the run that this step belongs to is over. This move changed nothing. End this turn: Legion gives the step out again once the tree of %s runs.",
+		role, served, issue, issue, current, issue)
+}
+
 func backwardStaleEntryWords(issue string, asked, current StepEntry) string {
 	return fmt.Sprintf("the backward move was asked of %s of %s, and %s stands at %s now. Read the run that stands before you move it back. This move changed nothing.",
 		describeEntry(asked), issue, issue, describeEntry(current))
@@ -155,7 +160,7 @@ func phaseNotRestartedWords(role, issue string, p Phase) string {
 
 func restartsStoppedWords(issue string, o Owe, limit int64) string {
 	return fmt.Sprintf("the %s's session of task %s of %s, the claim %s at run %d of the step at place %d, ended at least %d times, "+
-		"so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller "+
+		"so the workflow starts it no more. Find what ends it, then ask the project's controller "+
 		"to retry the claim %s (legion claims retry) once that is fixed.", o.Role, o.Task, issue, o.Claim, o.Entry, o.Place, limit, o.Claim)
 }
 

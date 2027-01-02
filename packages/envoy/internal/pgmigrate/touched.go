@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -119,19 +121,20 @@ type touch struct {
 func matchedTouches(sql string) (string, []touch) {
 	var scrubbed strings.Builder
 	out := readMigration(sql, &scrubbed, nil, false)
-	code := scrubbed.String()
+	code := keyedMatchText(scrubbed.String())
 	for _, form := range touchedTablePatterns {
 		for _, match := range matchedNames(code, form.pattern, form.skipFirst) {
 			out = append(out, touch{name: match.name, writes: form.writes, only: match.only || form.only})
 		}
 	}
-	return code, out
+	return code.code, out
 }
 
 func indexMatches(code string) []string {
+	text := keyedMatchText(code)
 	var out []string
 	for _, pattern := range touchedIndexPatterns {
-		for _, match := range matchedNames(code, pattern, nil) {
+		for _, match := range matchedNames(text, pattern, nil) {
 			out = append(out, match.name)
 		}
 	}
@@ -140,9 +143,9 @@ func indexMatches(code string) []string {
 
 var onlyBeforeName = regexp.MustCompile(`(?i)^only\s+`)
 
-func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []touch {
+func matchedNames(code matchText, pattern *regexp.Regexp, skipFirst []string) []touch {
 	var names []touch
-	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
+	for _, match := range code.findAllSubmatch(pattern) {
 		raws := strings.Split(match[1], ",")
 		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(raws[0]))) {
 			continue
@@ -156,6 +159,157 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []tou
 		}
 	}
 	return names
+}
+
+type matchText struct {
+	code, folded string
+	ascii        bool
+}
+
+func keyedMatchText(code string) matchText {
+	for i := 0; i < len(code); i++ {
+		if code[i] >= utf8.RuneSelf {
+			return matchText{code: code}
+		}
+	}
+	return matchText{code: code, folded: strings.ToLower(code), ascii: true}
+}
+
+type keyedPattern struct {
+	anchored *regexp.Regexp
+	keywords []string
+}
+
+var keyedPatterns = func() map[*regexp.Regexp]keyedPattern {
+	keyed := map[*regexp.Regexp]keyedPattern{}
+	patterns := slices.Clone(touchedIndexPatterns)
+	for _, form := range touchedTablePatterns {
+		patterns = append(patterns, form.pattern)
+	}
+	for _, pattern := range patterns {
+		if key, ok := keyPattern(pattern); ok {
+			keyed[pattern] = key
+		}
+	}
+	return keyed
+}()
+
+func keyPattern(pattern *regexp.Regexp) (keyedPattern, bool) {
+	tree, err := syntax.Parse(pattern.String(), syntax.Perl)
+	if err != nil || tree.Op != syntax.OpConcat || len(tree.Sub) < 2 || tree.Sub[0].Op != syntax.OpWordBoundary {
+		return keyedPattern{}, false
+	}
+	keywords, ok := literalWords(tree.Sub[1])
+	if !ok {
+		return keyedPattern{}, false
+	}
+	for i, keyword := range keywords {
+		if keyword == "" || !isASCIIWordByte(keyword[0]) {
+			return keyedPattern{}, false
+		}
+		keywords[i] = strings.ToLower(keyword)
+	}
+	return keyedPattern{anchored: regexp.MustCompile(`\A(?:` + pattern.String() + `)`), keywords: keywords}, true
+}
+
+func literalWords(tree *syntax.Regexp) ([]string, bool) {
+	switch tree.Op {
+	case syntax.OpEmptyMatch:
+		return []string{""}, true
+	case syntax.OpLiteral:
+		for _, r := range tree.Rune {
+			if r >= utf8.RuneSelf {
+				return nil, false
+			}
+		}
+		return []string{string(tree.Rune)}, true
+	case syntax.OpAlternate:
+		var words []string
+		for _, sub := range tree.Sub {
+			subWords, ok := literalWords(sub)
+			if !ok {
+				return nil, false
+			}
+			words = append(words, subWords...)
+		}
+		return words, true
+	case syntax.OpConcat:
+		words := []string{""}
+		for _, sub := range tree.Sub {
+			subWords, ok := literalWords(sub)
+			if !ok {
+				return nil, false
+			}
+			var joined []string
+			for _, word := range words {
+				for _, subWord := range subWords {
+					joined = append(joined, word+subWord)
+				}
+			}
+			words = joined
+		}
+		return words, true
+	}
+	return nil, false
+}
+
+func (t matchText) findAllSubmatch(pattern *regexp.Regexp) [][]string {
+	keyed, ok := keyedPatterns[pattern]
+	if !t.ascii || !ok {
+		return pattern.FindAllStringSubmatch(t.code, -1)
+	}
+	var out [][]string
+	next := make([]int, len(keyed.keywords))
+	for i := range next {
+		next[i] = t.keywordFrom(0, keyed.keywords[i])
+	}
+	for at := 0; at < len(t.code); {
+		start := -1
+		for i, keyword := range keyed.keywords {
+			if next[i] >= 0 && next[i] < at {
+				next[i] = t.keywordFrom(at, keyword)
+			}
+			if next[i] >= 0 && (start < 0 || next[i] < start) {
+				start = next[i]
+			}
+		}
+		if start < 0 {
+			break
+		}
+		loc := keyed.anchored.FindStringSubmatchIndex(t.code[start:])
+		if loc == nil {
+			at = start + 1
+			continue
+		}
+		match := make([]string, len(loc)/2)
+		for i := range match {
+			if loc[2*i] >= 0 {
+				match[i] = t.code[start+loc[2*i] : start+loc[2*i+1]]
+			}
+		}
+		out = append(out, match)
+		at = start + loc[1]
+	}
+	return out
+}
+
+func (t matchText) keywordFrom(at int, keyword string) int {
+	for at < len(t.folded) {
+		i := strings.Index(t.folded[at:], keyword)
+		if i < 0 {
+			return -1
+		}
+		i += at
+		if i == 0 || !isASCIIWordByte(t.folded[i-1]) {
+			return i
+		}
+		at = i + 1
+	}
+	return -1
+}
+
+func isASCIIWordByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_'
 }
 
 func normalizeMatchedName(raw string) string {
@@ -182,7 +336,7 @@ type Querier interface {
 
 func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	var table string
-	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index).Scan(&table)
+	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", pgx.QueryExecModeExec, index).Scan(&table)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -204,7 +358,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	rows, err := q.Query(ctx, `
 		select conrelid::regclass::text, confrelid::regclass::text
 		from pg_constraint where contype = 'f'
-		order by 1, 2, conname`)
+		order by 1, 2, conname`, pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
 	}
@@ -314,6 +468,10 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 }
 
 func FirstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTable, error) {
+	return firstLockTables(ctx, q, sql[leadingAccessShareNowait(sql):])
+}
+
+func firstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTable, error) {
 	code, matches := matchedTouches(sql)
 	var keys []foreignKey
 	if dropsTables(matches) {
@@ -336,7 +494,7 @@ func FirstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTab
 			join pg_class c on c.oid = to_regclass(t.name)
 			join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
-		order by t.ord`, names)
+		order by t.ord`, pgx.QueryExecModeExec, names)
 	if err != nil {
 		return nil, fmt.Errorf("resolve first-lock tables %s: %w", strings.Join(names, ", "), err)
 	}

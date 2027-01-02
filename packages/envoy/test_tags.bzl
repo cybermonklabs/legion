@@ -5,6 +5,7 @@ and an edit of this file selects only the targets whose tags change, and those t
 These read a test's tags and know testhooks as the only one added here, so another tag needs them
 changed too: bazel/bazel_patterns.py, bazel/casecap/census/main.go, tools/tagged-tests/tagged.go, and
 daemon_go_job_test_selection.py, daemon-go-job-bazel.py and daemon-go-job-run.sh in scripts/e2e/lib.
+bazel/go/testhooks_off.py knows which packages take it.
 
 A package with a test file under testhooks has `# gazelle:build_tags testhooks` in its BUILD.bazel.
 bazel/test-inventory.sh refuses such a file in a package without that line.
@@ -16,5 +17,5 @@ def envoy_test_tags(package):
     Every package of the envoy module takes testhooks. packages/envoy/infra is a module of its own,
     whose tests test the production build."""
     infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")
-    module = package == "packages/envoy" or package.startswith("packages/envoy/")
+    module = package in ["dispatch", "packages/envoy"] or package.startswith("dispatch/") or package.startswith("packages/envoy/")
     return ["testhooks"] if module and not infra else []

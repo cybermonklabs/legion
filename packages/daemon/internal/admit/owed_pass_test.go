@@ -338,12 +338,11 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"
 	for _, tc := range []struct {
-		name   string
-		full   bool
-		hold   bool
-		triage bool
-		fact   intake.DispatchIssue
-		after  func(t *testing.T, pool *pgxpool.Pool)
+		name  string
+		full  bool
+		hold  bool
+		fact  intake.DispatchIssue
+		after func(t *testing.T, pool *pgxpool.Pool)
 	}{
 		{name: "a recorded issue's newer event", fact: intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "in_progress", Title: "renamed", Rank: "0", HandedOver: handed}},
@@ -362,7 +361,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			}},
 		{name: "a labelled triage root a person labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "user"}},
-		{name: "a labelled triage root a session labelled", triage: true, fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
+		{name: "a labelled triage root a session labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
 			Seq: 1, Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "session"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -377,7 +376,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			seedWaiting(t, pool, inventoryRoot, "A")
 			seedNoRankRoute(t, pool)
 			if tc.hold {
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, intake.BarrierAt(heldSource, 100))
 			}
 
 			applyUnsettled(t, pool, "dispatch", "the-event", tc.fact, blockers.NewMirror(record.NewStore(), testProject), engineStub{}, admission)
@@ -388,15 +387,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			if holdsSlot(t, pool, inventoryRoot) {
 				t.Fatalf("the event admitted %s in its own transaction, want the owed pass to", inventoryRoot)
 			}
-			var notices []effect
-			if tc.triage {
-				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TriageNotice}}}
-			}
-			if tc.fact.Status == "todo" && !tc.fact.HandedOver {
-				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
-				assertTodoWakeRow(t, pool, tc.fact.Key, fixedNow, record.TodoHeldAt)
-			}
-			assertControllerNotices(t, pool, notices)
+			assertControllerNotices(t, pool, nil)
 			if owed, paid := owedCounts(admission); owed != 1 || paid != 0 {
 				t.Fatalf("the event left the owed count %d and the count paid %d, want 1 and 0", owed, paid)
 			}
@@ -919,7 +910,7 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 	}
 }
 
-func TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree(t *testing.T) {
+func TestTheOwedPassReleasesTheSlotItsFactLeftFree(t *testing.T) {
 	t.Parallel()
 	const done = "LEGION-208"
 	pool := migratedPool(t)
@@ -937,73 +928,7 @@ func TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree(t *testing.T) {
 	settleAdmission(t, pool, admission)
 
 	assertSlots(t, pool, nil)
-	assertControllerNotices(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: done, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
-	})
-}
-
-func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
-	t.Parallel()
-	const running = "LEGION-RUNNING"
-	todoNotice := func(issue string) effect {
-		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.TodoNotice}}
-	}
-	slotFree := effect{kind: record.OutboxKindControllerNotice, issue: running, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}
-	t.Run("the first owing event's issue, due after that event", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		admission, reads := passCounted(t, 2)
-		now := fixedNow
-		admission.now = func() time.Time { return now }
-		registerController(t, pool)
-		seedSlotted(t, pool, running, "A")
-
-		applyUnsettled(t, pool, "dispatch", "todo-1", unlabelledTodo("LEGION-1"), engineStub{}, admission)
-		now = fixedNow.Add(5 * time.Second)
-		applyUnsettled(t, pool, "dispatch", "todo-2", unlabelledTodo("LEGION-2"), engineStub{}, admission)
-		if reads.live != 0 {
-			t.Fatalf("the two events read the project's live records %d times, want none", reads.live)
-		}
-		assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
-
-		now = fixedNow.Add(10 * time.Second)
-		settleAdmission(t, pool, admission)
-
-		assertControllerNotices(t, pool, []effect{todoNotice("LEGION-1")})
-		assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
-	})
-	t.Run("a slot free after the paying pass's releases", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		registerController(t, pool)
-		seedSlotted(t, pool, running, "A")
-
-		applyUnsettled(t, pool, "dispatch", "todo-1", unlabelledTodo("LEGION-1"), engineStub{}, admission)
-		applyUnsettled(t, pool, "dispatch", "done", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "in_progress", Title: running, Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: running}, admission)
-		settleAdmission(t, pool, admission)
-
-		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, []effect{todoNotice("LEGION-1"), slotFree})
-	})
-	t.Run("no slot free, and the wake paid", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		registerController(t, pool)
-		seedSlotted(t, pool, running, "A")
-
-		applyUnsettled(t, pool, "dispatch", "todo-1", unlabelledTodo("LEGION-1"), engineStub{}, admission)
-		settleAdmission(t, pool, admission)
-		assertControllerNotices(t, pool, nil)
-
-		applyUnsettled(t, pool, "dispatch", "done", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "in_progress", Title: running, Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: running}, admission)
-		settleAdmission(t, pool, admission)
-
-		assertControllerNotices(t, pool, []effect{slotFree})
-	})
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestRootsArrivingWithinOneRestAreAdmittedInLineOrder(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -31,7 +32,6 @@ import (
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchToken string, reads tmuxReads, p *plan) error {
 	path, _ := environLookup(o.environment())("PATH")
 	p.paneActs = newPaneActs(reads.pane, p.tools, path)
-	invocation := reads.launches[runtime.BackendOmp].invocation
 	p.newRuntime, p.gate = o.runtime, o.gate
 	p.stream = "unix://" + filepath.Join(cfg.StateDir, streamSocket)
 	launchers := map[runtime.Backend]tmux.Launcher{}
@@ -57,40 +57,10 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		return err
 	}
 	if p.newRuntime == nil {
-		env, err := gateEnvironment(os.Environ(), providerEnvDir, cfg.Runtime.Tmux, reads.pane.Account())
-		if err != nil {
-			return err
-		}
-		probesIn := cfg.StateDir
-		if reads.pane != nil {
-			probesIn = paneuser.PaneStateDir(cfg.StateDir)
-		}
-		gate := pluginGate{
-			env:            env,
-			workDir:        probesIn,
-			invocation:     invocation,
-			prefix:         cfg.OmpLaunchPrefix,
-			timeout:        cfg.SlowCommandTimeout,
-			retry:          bootprobe.Daemon,
-			contract:       api.DaemonAPIVersion(),
-			roleReferences: p.roleReferences,
-			pane:           reads.pane,
-			log:            log,
-		}
-		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
-			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, PaneUser: reads.pane}
-		verify := gate.verify
-		if reads.pane != nil {
-			verify = gate.verifyBeforeLaunch
-		}
-		p.gate = func(ctx context.Context) error {
-			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
+		if omp, ok := reads.launches[runtime.BackendOmp]; ok {
+			if err := p.gateOhMyPi(cfg, log, providerEnvDir, omp.invocation, reads.pane); err != nil {
 				return err
 			}
-			if err := verify(ctx); err != nil {
-				return err
-			}
-			return checkPaneResumeInCWD(ctx, cfg, image)
 		}
 		if reads.pane != nil {
 			launches, unproven := &sharedGate{gate: p.gate}, reads.unproven
@@ -100,21 +70,22 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 						return err
 					}
 				}
+				if launches.gate == nil {
+					return nil
+				}
 				if err := launches.run(ctx); err != nil {
 					return fmt.Errorf("the boot gate, run again as the pane user before this launch, refused it: %w", err)
 				}
 				return nil
 			}
 		}
-		p.modelFallback = func(ctx context.Context) string {
-			state, err := capabilities.ReadModelFallback(ctx, image)
-			if err != nil {
-				log.Warn("the daemon could not read whether the host's Oh My Pi falls back to another model; the model-fallback capability is reported as not read", "error", err)
-				return ""
+		runs := new(launcherconn.AgentRuns)
+		p.setAgentRuns = func(set *taskwayRuns) {
+			if set != nil {
+				*runs = set
 			}
-			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log, o.paneLegion)
+		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log, o.paneLegion, runs)
 	}
 	if reads.pane != nil && p.gate != nil {
 		gate := p.gate
@@ -123,7 +94,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			if err == nil || ctx.Err() != nil {
 				return err
 			}
-			log.Warn("legion daemon: the boot gate as the pane user refused, and the boot goes on; each launch runs the gate again as that user before its pane starts, and fails with this reason until the pane user's Oh My Pi profile is put right (docs/deployment.md, \"Running panes as their own user\")",
+			log.Warn("legion daemon: the boot gate as the pane user refused, and the boot goes on; each launch runs the gate again as that user before its pane starts, and fails with this reason until the pane user's Oh My Pi profile is put right",
 				"error", err.Error())
 			return nil
 		}
@@ -131,10 +102,54 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 	return nil
 }
 
-func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabilities.Image) error {
-	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
-		return nil
+func (p *plan) gateOhMyPi(cfg config.Config, log *slog.Logger, providerEnvDir, invocation string, pane *paneuser.Deployment) error {
+	env, err := gateEnvironment(os.Environ(), providerEnvDir, cfg.Runtime.Tmux, pane.Account())
+	if err != nil {
+		return err
 	}
+	probesIn := cfg.StateDir
+	if pane != nil {
+		probesIn = paneuser.PaneStateDir(cfg.StateDir)
+	}
+	gate := pluginGate{
+		env:            env,
+		workDir:        probesIn,
+		invocation:     invocation,
+		prefix:         cfg.OmpLaunchPrefix,
+		timeout:        cfg.SlowCommandTimeout,
+		retry:          bootprobe.Daemon,
+		contract:       api.DaemonAPIVersion(),
+		roleReferences: p.roleReferences,
+		pane:           pane,
+		log:            log,
+	}
+	image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
+		Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, PaneUser: pane}
+	verify := gate.verify
+	if pane != nil {
+		verify = gate.verifyBeforeLaunch
+	}
+	p.gate = func(ctx context.Context) error {
+		if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
+			return err
+		}
+		if err := verify(ctx); err != nil {
+			return err
+		}
+		return checkPaneResumeInCWD(ctx, image)
+	}
+	p.modelFallback = func(ctx context.Context) string {
+		state, err := capabilities.ReadModelFallback(ctx, image)
+		if err != nil {
+			log.Warn("the daemon could not read whether the host's Oh My Pi falls back to another model; the model-fallback capability is reported as not read", "error", err)
+			return ""
+		}
+		return state
+	}
+	return nil
+}
+
+func checkPaneResumeInCWD(ctx context.Context, image capabilities.Image) error {
 	flags, err := capabilities.ReadOmpSessionFlags(ctx, image)
 	if err == nil && flags.ResumeInCWD == bootprobe.OmpFlagTaken {
 		return nil
@@ -192,16 +207,17 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	return nil
 }
 
-func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger, paneLegion string) runtimeFactory {
+func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger, paneLegion string, runs *launcherconn.AgentRuns) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log, paneLegion)
-		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
+		opts.StreamAddress, opts.Conns, opts.LaunchGate, opts.AgentRuns = streamAddress, listener, launchGate, *runs
+		opts.ProvisionTask = p.provisionTask
 		if tokens != nil {
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
-			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
+			opts.ControllerCredential = p.launchReads.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
 			opts.ClaimRole = st.ClaimRole
 		}
@@ -242,6 +258,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		DaemonURL:               cfg.DaemonURL,
 		EnvoyURL:                cfg.EnvoyURL,
 		NatsURLs:                cfg.NatsURLs,
+		NativeNatsURLs:          cfg.NativeNatsURLs,
 		DispatchURL:             cfg.DispatchURL,
 		DispatchTokenFile:       dispatchTokenFile,
 		DispatchTokenBroker:     cfg.DispatchTokenBroker,
@@ -277,8 +294,8 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		Attrs:   []any{"helper", workspace.GitHubCredentialHelper},
 	}, paneuser.Entries{
 		Log: log, Level: slog.LevelWarn,
-		Message: "legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-		Summary: "legion daemon: the boot's credential fix-up passed over more entries below the shared clones than it names with a line each, and counts the rest here; it passed over every one of them, and the boot goes on. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+		Message: "legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it",
+		Summary: "legion daemon: the boot's credential fix-up passed over more entries below the shared clones than it names with a line each, and counts the rest here; it passed over every one of them, and the boot goes on. Look below the shared clones, and remove what a pane left there",
 	}, log)
 	if err != nil && ctx.Err() != nil {
 		return fmt.Errorf("%w: %w", context.Cause(ctx), err)
@@ -343,7 +360,7 @@ func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment,
 		if path == "" {
 			continue
 		}
-		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone and workspace on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
+		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone and workspace on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s`, then start it again. This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
 			account.Name, account.UID, found.what, path, owner, account.Name, below(clones), below(workspaces))
 	}
 	return nil

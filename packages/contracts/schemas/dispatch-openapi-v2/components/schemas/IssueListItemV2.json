@@ -39,6 +39,16 @@
       "format": "int64",
       "type": "integer"
     },
+    "check_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "claim": {
       "anyOf": [
         {
@@ -144,6 +154,9 @@
         "string"
       ]
     },
+    "plan_facts": {
+      "$ref": "#/components/schemas/PlanFacts"
+    },
     "primary_artifact_id": {
       "type": "string"
     },
@@ -211,6 +224,17 @@
       ]
     },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "step_count": {
@@ -267,8 +291,7 @@
     "last_seq",
     "primary_artifact_id",
     "open_asks",
-    "progress",
-    "last_event_id"
+    "progress"
   ],
   "type": "object"
 }

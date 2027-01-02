@@ -86,9 +86,8 @@ func TestTheRenumberKeyTakesAreTimed(t *testing.T) {
 	if err := LockRankWrite(ctx, holder); err != nil {
 		t.Fatal(err)
 	}
-	var contended *Contended
-	if err := TryRenumber(ctx, refused); !errors.As(err, &contended) || !contended.Renumber || contended.Key == 0 {
-		t.Fatalf("a renumbering try past a shared holder: %v, want a *Contended that names the renumber key", err)
+	if err := TryRenumber(ctx, refused); !errors.Is(err, ErrRenumberHeld) {
+		t.Fatalf("a renumbering try past a shared holder: %v, want ErrRenumberHeld", err)
 	}
 	if err := refused.Rollback(ctx); err != nil {
 		t.Fatal(err)

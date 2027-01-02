@@ -317,11 +317,11 @@ func TestClaimOwedIsTheProductionCheckLookItsTesterHolds(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 	tester.owes(t, "the production check of LEGION-208")
 
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, true, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, true)
 	tester.owesNothing(t)
 }
 
@@ -551,9 +551,8 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: childArchitect.token}); err == nil {
 		t.Fatal("the starts the runtime refused answered no error")
 	}
-	if state := h.stored(childArchitect.token).State; state != supervise.StateFailed {
-		t.Fatalf("the child architect whose every start was refused is %s, want failed: the case's own premise", state)
-	}
+	wantArchitectStillRetrying(t, h, childArchitect.token, 3)
+	failedArchitect(t, h, childArchitect.token)
 	if got, want := withoutWorkID(t, planner.owed(t)), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
 		t.Fatalf("the child's planner, its architect failed, is told %+v, want %+v", got, want)
 	}
@@ -819,7 +818,7 @@ func TestClaimOwedNamesTheSameWorkByOneWorkIDAndItsReplacementByAnother(t *testi
 		t.Parallel()
 		h, _, _ := newEntryHarness(t)
 		seedIssueAt(t, h, key, phase.Done)
-		seedCheck(t, h, key, claim.RoleTester, false, false)
+		seedCheck(t, h, key, claim.RoleTester, false)
 		tester := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
 		work := "the production check of " + key
 

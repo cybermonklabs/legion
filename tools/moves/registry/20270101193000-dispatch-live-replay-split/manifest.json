@@ -1,0 +1,21 @@
+{
+  "id": "20270101193000-dispatch-live-replay-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/access/live_events.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/access/live_events_replay.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/access/live_events.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/access/live_events.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/access/live_events.go",
+    "packages/envoy/internal/dispatch/api/access/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/access/live_events.go",
+    "packages/envoy/internal/dispatch/api/access/live_events_replay.go",
+    "packages/envoy/internal/dispatch/api/access/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "180c018b3d4e0323061e0ee5f04496d91f683752"
+}

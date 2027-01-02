@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,246 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestAListOfSubjectsTakesNoAnswerToAnotherRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		info = "io.nats.jetstream.api.v1.stream_info_response"
+		get  = "io.nats.jetstream.api.v1.stream_msg_get_response"
+	)
+	for name, row := range map[string]struct {
+		answer string
+		want   error
+	}{
+		"its own":                       {`{"type":"` + info + `","config":{"name":"S"},"state":{}}`, nil},
+		"its own, without the stream":   {`{"type":"` + info + `","error":{"code":404,"err_code":10059}}`, nats.ErrStreamNotFound},
+		"a message's, without a stream": {`{"type":"` + get + `","error":{"code":404,"err_code":10059}}`, ErrOtherAnswer},
+		"another stream's":              {`{"type":"` + info + `","config":{"name":"OTHER"},"state":{}}`, ErrOtherAnswer},
+		"a write's":                     {`{"stream":"S","seq":7}`, ErrOtherAnswer},
+	} {
+		if _, err := decodeSubjectsPage([]byte(row.answer), "S"); !errors.Is(err, row.want) || errors.Is(err, nats.ErrStreamNotFound) && row.want == ErrOtherAnswer {
+			t.Errorf("%s: the list of S's subjects answered %v, want %v", name, err, row.want)
+		}
+	}
+}
+
+func TestTheStateOfABucketTakesNoAnswerAboutAnotherStream(t *testing.T) {
+	t.Parallel()
+	const asked, other = "kv_answer_asked", "kv_answer_other"
+	uri, _ := leaderReadBucket(t, asked)
+	leaderReadBucket(t, other)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", "KV_"+asked))
+	client, err := Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	misled, err := OpenKeyValue(ctx, client.Conn, client.JS(), asked)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	relay.Misdirect(0, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
+	if state, err := misled.ReadStreamState(ctx); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), "KV_"+other) {
+		t.Fatalf("the read answered %+v, %v; want ErrOtherAnswer that names the other stream", state, err)
+	}
+}
+
+func TestNoReadTakesTheAnswerAboutAnotherStream(t *testing.T) {
+	t.Parallel()
+	const asked, other = "kv_read_asked", "kv_read_other"
+	uri, _ := leaderReadBucket(t, asked)
+	leaderReadBucket(t, other)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatalf("create %s: %v", Stream, err)
+	}
+	t.Cleanup(owner.Close)
+	open := func(ctx context.Context, client *Client) error {
+		_, err := OpenKeyValue(ctx, client.Conn, client.JS(), asked)
+		return err
+	}
+	for name, row := range map[string]struct {
+		stream string
+		right  int
+		read   func(ctx context.Context, client *Client) error
+	}{
+		"the open of a bucket":        {stream: "KV_" + asked, read: open},
+		"the open of a second handle": {stream: "KV_" + asked, right: 1, read: open},
+		"StreamInfo of the JetStream": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.JS().StreamInfo(Stream, nats.Context(ctx))
+			return err
+		}},
+		"StreamEpochFromLeader": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, _, err := StreamEpochFromLeader(ctx, client.Conn, Stream)
+			return err
+		}},
+		"CIStreamInfo": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.CIStreamInfo(ctx, Stream)
+			return err
+		}},
+		"readStreamState": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.readStreamState(ctx)
+			return err
+		}},
+		"ExpiryStream": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.ExpiryStream(ctx)
+			return err
+		}},
+		"ServedStreamConfig": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := ServedStreamConfig(ctx, client.Conn, Stream)
+			return err
+		}},
+		"readStreamServed": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := readStreamServed(ctx, client.Conn, Stream)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", row.stream))
+			client := serverClient(t, relay.URL())
+			ctx := testwait.Context(t)
+			if err := row.read(ctx, client); err != nil {
+				t.Fatalf("control: the read of %s: %v", row.stream, err)
+			}
+			relay.Misdirect(row.right, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
+			if err := row.read(ctx, client); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), other) {
+				t.Fatalf("the read of %s, answered with KV_%s, ended with %v; want ErrOtherAnswer that names the other stream", row.stream, other, err)
+			}
+		})
+	}
+}
+
+func TestNoReadTakesAnotherMessage(t *testing.T) {
+	t.Parallel()
+	const bucket, topic = "kv_message_asked", "notifications.agent.ses_asked"
+	const starred, literal = "notifications.dispatch.agent.*.ses_asked", "notifications.dispatch.agent.>.ses_asked"
+	uri, _ := leaderReadBucket(t, bucket)
+	answers := testnats.Connect(t, uri)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	if _, err := owner.JS().Publish(literal, nil); err != nil {
+		t.Fatalf("publish on %s: %v", literal, err)
+	}
+	type message struct {
+		Subject  string    `json:"subject"`
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
+	}
+	key, anotherKey := subjectsPrefix(bucket)+"asked", subjectsPrefix(bucket)+"another"
+	inBucket := func(read func(ctx context.Context, kv KeyValue) error) func(context.Context, *Client) error {
+		return func(ctx context.Context, client *Client) error {
+			kv, err := OpenKeyValue(ctx, client.Conn, client.JS(), bucket)
+			if err != nil {
+				return err
+			}
+			return read(ctx, kv)
+		}
+	}
+	nextKey := inBucket(func(ctx context.Context, kv KeyValue) error {
+		_, err := kv.NextFromLeader(ctx, "asked", 7)
+		return err
+	})
+	next := func(ctx context.Context, client *Client) error {
+		_, err := client.NextStoredMessage(ctx, topic, 7)
+		return err
+	}
+	for name, row := range map[string]struct {
+		stream, subject string
+		answer          message
+		read            func(ctx context.Context, client *Client) error
+	}{
+		"valueFromLeader, of another key": {"KV_" + bucket, key, message{Subject: anotherKey, Sequence: 7}, inBucket(func(ctx context.Context, kv KeyValue) error {
+			_, err := kv.valueFromLeader(ctx, "asked", 0)
+			return err
+		})},
+		"valueFromLeader, before the asked number": {"KV_" + bucket, key, message{Subject: key, Sequence: 6}, inBucket(func(ctx context.Context, kv KeyValue) error {
+			_, err := kv.valueFromLeader(ctx, "asked", 7)
+			return err
+		})},
+		"NextFromLeader, of another key":             {"KV_" + bucket, key, message{Subject: anotherKey, Sequence: 7}, nextKey},
+		"NextFromLeader, before the asked number":    {"KV_" + bucket, key, message{Subject: key, Sequence: 6}, nextKey},
+		"NextStoredMessage, of another subject":      {Stream, topic, message{Subject: topic + "_other", Sequence: 7}, next},
+		"NextStoredMessage, before the asked number": {Stream, topic, message{Subject: topic, Sequence: 6}, next},
+		"NextStoredMessage under a star, whose own message has a literal > there": {Stream, literal, message{Subject: literal + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.NextStoredMessage(ctx, starred, 7)
+			return err
+		}},
+		"LastStoredSequence under a star, whose own message has a literal > there": {Stream, literal, message{Subject: literal + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.LastStoredSequence(ctx, starred)
+			return err
+		}},
+		"LastStoredMessage, of another subject": {Stream, topic, message{Subject: topic + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.LastStoredMessage(ctx, topic)
+			return err
+		}},
+		"FirstStoredAfter, not above the number": {Stream, topic, message{Subject: topic, Sequence: 6}, func(ctx context.Context, client *Client) error {
+			_, _, err := client.FirstStoredAfter(ctx, 6, []string{topic})
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.MSG.GET", row.stream))
+			client := serverClient(t, relay.URL())
+			readAnsweredWith := func(answer message) error {
+				t.Helper()
+				answer.Time = time.Unix(1, 0)
+				body, err := json.Marshal(map[string]message{"message": answer})
+				if err != nil {
+					t.Fatal(err)
+				}
+				answerer := nats.NewInbox()
+				testnats.RespondOn(t, answers, answerer, string(body))
+				relay.Misdirect(0, math.MaxInt, answerer)
+				return row.read(testwait.Context(t), client)
+			}
+			if err := readAnsweredWith(message{Subject: row.subject, Sequence: 7}); err != nil {
+				t.Fatalf("control: the read answered with its own message: %v", err)
+			}
+			if err := readAnsweredWith(row.answer); !errors.Is(err, ErrOtherAnswer) {
+				t.Fatalf("the read for message 7 of %s, answered with %d of %s, ended with %v; want ErrOtherAnswer", row.subject, row.answer.Sequence, row.answer.Subject, err)
+			}
+		})
+	}
+}
+
+func TestAMessageFromBeforeTheTimeIsPassedBy(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.agent.ses_passed_by"
+	uri, ctx := testnats.URL(t), testwait.Context(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	var stored [2]StoredMessage
+	for i := range stored {
+		if _, err := owner.JS().Publish(topic, nil); err != nil {
+			t.Fatalf("publish on %s: %v", topic, err)
+		}
+		if stored[i], err = owner.LastStoredMessage(ctx, topic); err != nil {
+			t.Fatalf("read the newest message on %s: %v", topic, err)
+		}
+	}
+	early, since := stored[0], stored[1].Time
+	body, err := json.Marshal(map[string]any{"message": map[string]any{"subject": early.Subject, "seq": early.Sequence, "time": early.Time}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerer := nats.NewInbox()
+	testnats.RespondOn(t, testnats.Connect(t, uri), answerer, string(body))
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.MSG.GET", Stream))
+	client := serverClient(t, relay.URL())
+	relay.Misdirect(0, 1, answerer)
+	if got, err := client.FirstStoredMessageSince(ctx, topic, since); err != nil || got.Sequence != stored[1].Sequence {
+		t.Fatalf("the first message since %s, after an answer with message %d of %s, is %d (%v); want %d", since, early.Sequence, early.Time, got.Sequence, err, stored[1].Sequence)
+	}
+}
 
 func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 	t.Parallel()
@@ -96,10 +337,11 @@ func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 		t.Fatalf("StoredKeys = %v, %v; want [deleted held purged], the markers' keys listed", listed, err)
 	}
 
-	state, entries, err := kv.HeldEntries(ctx, ">")
+	held, err := kv.HeldEntries(ctx, ">")
 	if err != nil {
 		t.Fatalf("HeldEntries: %v", err)
 	}
+	state, entries := held.State, held.Entries
 	if state.Name != want.Name || state.LastSeq != want.LastSeq {
 		t.Errorf("HeldEntries read stream %s through %d, want %s through its last sequence %d", state.Name, state.LastSeq, want.Name, want.LastSeq)
 	}
@@ -112,285 +354,6 @@ func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 		t.Fatalf("HeldEntries = %v, want held alone, a put at revision %d of \"value\"", got, revision)
 	}
 }
-
-func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t *testing.T) {
-	t.Parallel()
-	const bucket = "kv_held_entries_watched"
-	_, kv := leaderReadBucket(t, bucket)
-	ctx := testwait.Context(t)
-	held := []string{"held.a", "held.b", "held.c"}
-	revisions := make(map[string]uint64, len(held))
-	for _, key := range append([]string{"deleted.a", "deleted.b", "purged"}, held...) {
-		revision, err := kv.Put(key, []byte(key))
-		if err != nil {
-			t.Fatalf("put %s: %v", key, err)
-		}
-		revisions[key] = revision
-	}
-	for _, key := range []string{"deleted.a", "deleted.b"} {
-		if err := kv.Delete(key); err != nil {
-			t.Fatalf("delete %s: %v", key, err)
-		}
-	}
-	if err := kv.Purge("purged"); err != nil {
-		t.Fatalf("purge purged: %v", err)
-	}
-	conn := kv.Conn()
-	leaderReads, err := conn.SubscribeSync(jsAPI("STREAM.MSG.GET", "KV_"+bucket))
-	if err != nil {
-		t.Fatalf("subscribe to the stream message gets: %v", err)
-	}
-	t.Cleanup(func() { _ = leaderReads.Unsubscribe() })
-
-	_, entries, err := kv.HeldEntries(ctx, ">")
-	if err != nil {
-		t.Fatalf("HeldEntries: %v", err)
-	}
-	if read := testnats.LeaderReadsBefore(t, conn, leaderReads, bucket); len(read) != 0 {
-		t.Errorf("HeldEntries sent %d stream message gets, of the keys %v; want none, since its watch delivered every key", len(read), read)
-	}
-	var got, want []string
-	for _, entry := range entries {
-		got = append(got, fmt.Sprintf("%s@%d=%s (%v)", entry.Key(), entry.Revision(), entry.Value(), entry.Operation()))
-	}
-	for _, key := range held {
-		want = append(want, fmt.Sprintf("%s@%d=%s (%v)", key, revisions[key], key, nats.KeyValuePut))
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("HeldEntries = %v, want %v: each key holding a value, a put at the revision it was put at, and no marker's key", got, want)
-	}
-}
-
-func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
-	t.Parallel()
-	const bucket = "kv_held_entries_deleted_and_written_again"
-	const steady, flapping, again = "steady", "flapping", "again"
-	_, kv := leaderReadBucket(t, bucket)
-	ctx := testwait.Context(t)
-	steadyRevision, err := kv.Put(steady, []byte(steady))
-	if err != nil {
-		t.Fatalf("put %s: %v", steady, err)
-	}
-	if _, err := kv.Put(flapping, []byte(flapping)); err != nil {
-		t.Fatalf("put %s: %v", flapping, err)
-	}
-	handle := NewKeyValue(kv.Legacy(), deleteThenRewrite{KeyValue: kv.WatchHandle(), kv: kv, key: flapping, value: again, t: t}, kv.Streams())
-
-	_, entries, err := handle.HeldEntries(ctx, ">")
-	if err != nil {
-		t.Fatalf("HeldEntries: %v", err)
-	}
-	held, err := kv.Get(flapping)
-	if err != nil {
-		t.Fatalf("read %s after HeldEntries: %v", flapping, err)
-	}
-	var got []string
-	for _, entry := range entries {
-		got = append(got, fmt.Sprintf("%s@%d=%s (%v)", entry.Key(), entry.Revision(), entry.Value(), entry.Operation()))
-	}
-	want := []string{
-		fmt.Sprintf("%s@%d=%s (%v)", flapping, held.Revision(), again, nats.KeyValuePut),
-		fmt.Sprintf("%s@%d=%s (%v)", steady, steadyRevision, steady, nats.KeyValuePut),
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("HeldEntries = %v, want %v: both keys, %s with the put that wrote it again during the read, which the bucket holds at revision %d after HeldEntries returned",
-			got, want, flapping, held.Revision())
-	}
-	for _, entry := range entries {
-		stored, err := kv.Get(entry.Key())
-		if err != nil {
-			t.Fatalf("read %s: %v", entry.Key(), err)
-		}
-		if got, want := entry.Created().UnixMicro(), stored.Created().UnixMicro(); got != want {
-			t.Errorf("HeldEntries says %s was stored at %d, want %d in microseconds, whether its watch or the leader answered it", entry.Key(), got, want)
-		}
-	}
-}
-
-type deleteThenRewrite struct {
-	jetstream.KeyValue
-	kv    KeyValue
-	key   string
-	value string
-	t     *testing.T
-}
-
-func (k deleteThenRewrite) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	if err := k.kv.Delete(k.key); err != nil {
-		k.t.Errorf("delete %s: %v", k.key, err)
-	}
-	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
-	if err != nil {
-		return nil, err
-	}
-	updates := make(chan jetstream.KeyValueEntry)
-	go func() {
-		defer close(updates)
-		initial := true
-		for entry := range watcher.Updates() {
-			if entry == nil && initial {
-				initial = false
-				if _, err := k.kv.Put(k.key, []byte(k.value)); err != nil {
-					k.t.Errorf("put %s again: %v", k.key, err)
-				}
-			}
-			updates <- entry
-		}
-	}()
-	return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
-}
-
-type forwardedWatcher struct {
-	jetstream.KeyWatcher
-	updates chan jetstream.KeyValueEntry
-}
-
-func (w *forwardedWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
-
-func TestHeldEntriesReadsOnlyTheKeysItsWatchLeftOutOrGaveAsAMarkerAfterTheList(t *testing.T) {
-	t.Parallel()
-	errRead := errors.New("the leader did not answer")
-	put := func(key string, revision uint64) watchedEntry {
-		return watchedEntry{key: key, value: "w-" + key, revision: revision, op: jetstream.KeyValuePut}
-	}
-	for _, row := range []struct {
-		name    string
-		listed  []string
-		through uint64
-		watched []watchedEntry
-		reads   map[string]error
-		want    []string
-		wantErr error
-		read    []string
-	}{
-		{
-			name:    "a put the watch delivered is taken without a read",
-			listed:  []string{"a"},
-			through: 10,
-			watched: []watchedEntry{put("a", 3)},
-			want:    []string{"a@3=w-a"},
-		},
-		{
-			name:    "a delete and a purge marker the watch delivered are left out without a read",
-			listed:  []string{"deleted", "purged"},
-			through: 10,
-			watched: []watchedEntry{{key: "deleted", revision: 4, op: jetstream.KeyValueDelete}, {key: "purged", revision: 5, op: jetstream.KeyValuePurge}},
-		},
-		{
-			name:    "a listed key the watch did not deliver is read, a put answered and a key not found left out",
-			listed:  []string{"read", "gone"},
-			through: 10,
-			reads:   map[string]error{"read": nil, "gone": nats.ErrKeyNotFound},
-			want:    []string{"read@100=r-read"},
-			read:    []string{"read", "gone"},
-		},
-		{
-			name:    "another error of a read ends the read with that error",
-			listed:  []string{"a", "broken", "after"},
-			through: 10,
-			watched: []watchedEntry{put("a", 3)},
-			reads:   map[string]error{"broken": errRead, "after": nil},
-			wantErr: errRead,
-			read:    []string{"broken"},
-		},
-		{
-			name:    "the answer keeps the list's order, whichever way each key was answered",
-			listed:  []string{"d", "b", "c", "a"},
-			through: 10,
-			watched: []watchedEntry{put("a", 7), put("c", 8)},
-			reads:   map[string]error{"b": nil, "d": nil},
-			want:    []string{"d@100=r-d", "b@100=r-b", "c@8=w-c", "a@7=w-a"},
-			read:    []string{"d", "b"},
-		},
-		{
-			name:    "a key the watch delivered that the list does not name is not answered",
-			listed:  []string{"a"},
-			through: 10,
-			watched: []watchedEntry{put("a", 3), put("later", 9)},
-			want:    []string{"a@3=w-a"},
-		},
-		{
-			name:    "a marker written after the list is read once: a put answered",
-			listed:  []string{"steady", "flapping"},
-			through: 10,
-			watched: []watchedEntry{put("steady", 3), {key: "flapping", revision: 11, op: jetstream.KeyValueDelete}},
-			reads:   map[string]error{"flapping": nil},
-			want:    []string{"steady@3=w-steady", "flapping@100=r-flapping"},
-			read:    []string{"flapping"},
-		},
-		{
-			name:    "a marker written after the list whose key the leader finds gone is left out",
-			listed:  []string{"deleted", "purged"},
-			through: 10,
-			watched: []watchedEntry{{key: "deleted", revision: 11, op: jetstream.KeyValueDelete}, {key: "purged", revision: 12, op: jetstream.KeyValuePurge}},
-			reads:   map[string]error{"deleted": nats.ErrKeyNotFound, "purged": nats.ErrKeyNotFound},
-			read:    []string{"deleted", "purged"},
-		},
-		{
-			name:    "a marker at the list's sequence is left out with no read",
-			listed:  []string{"deleted"},
-			through: 10,
-			watched: []watchedEntry{{key: "deleted", revision: 10, op: jetstream.KeyValueDelete}},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			watched := make(map[string]jetstream.KeyValueEntry, len(row.watched))
-			for _, entry := range row.watched {
-				watched[entry.key] = entry
-			}
-			var read []string
-			entries, err := heldInListOrder(row.listed, row.through, watched, func(key string) (nats.KeyValueEntry, error) {
-				read = append(read, key)
-				failed, scripted := row.reads[key]
-				if !scripted {
-					return nil, fmt.Errorf("no read of %s is scripted", key)
-				}
-				if failed != nil {
-					return nil, failed
-				}
-				return leaderEntry{key: key, value: []byte("r-" + key), revision: 100, op: nats.KeyValuePut}, nil
-			})
-			if !slices.Equal(read, row.read) {
-				t.Errorf("heldInListOrder read %v, want %v: only the listed keys the watch left out or delivered as a marker written after the list", read, row.read)
-			}
-			if row.wantErr != nil {
-				if !errors.Is(err, row.wantErr) || entries != nil {
-					t.Fatalf("heldInListOrder = %v, %v; want no entries and %v", entries, err, row.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("heldInListOrder: %v", err)
-			}
-			var got []string
-			for _, entry := range entries {
-				if entry.Operation() != nats.KeyValuePut {
-					t.Errorf("heldInListOrder answered %s as %v, want a put", entry.Key(), entry.Operation())
-				}
-				got = append(got, fmt.Sprintf("%s@%d=%s", entry.Key(), entry.Revision(), entry.Value()))
-			}
-			if !slices.Equal(got, row.want) {
-				t.Fatalf("heldInListOrder = %v, want %v", got, row.want)
-			}
-		})
-	}
-}
-
-type watchedEntry struct {
-	key      string
-	value    string
-	revision uint64
-	op       jetstream.KeyValueOp
-}
-
-func (e watchedEntry) Bucket() string                  { return "held" }
-func (e watchedEntry) Key() string                     { return e.key }
-func (e watchedEntry) Value() []byte                   { return []byte(e.value) }
-func (e watchedEntry) Revision() uint64                { return e.revision }
-func (e watchedEntry) Created() time.Time              { return time.Time{} }
-func (e watchedEntry) Delta() uint64                   { return 0 }
-func (e watchedEntry) Operation() jetstream.KeyValueOp { return e.op }
 
 // A bucket of more keys than one STREAM.INFO answer holds, 100,000 (JSMaxSubjectDetails), is
 // listed whole by a real server, and not only when it holds still. The known-session bucket is
@@ -696,6 +659,7 @@ func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	}
 	data, err := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",
+		"config":  map[string]any{"name": "KV_scripted"},
 		"total":   a.total,
 		"state":   map[string]any{"first_seq": a.first, "last_seq": a.last, "messages": a.msgs, "subjects": subjects},
 		"cluster": cluster,
@@ -703,7 +667,7 @@ func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	if err != nil {
 		t.Fatalf("render the scripted answer: %v", err)
 	}
-	page, err := decodeSubjectsPage(data)
+	page, err := decodeSubjectsPage(data, "KV_scripted")
 	if err != nil {
 		t.Fatalf("decode the scripted answer: %v", err)
 	}

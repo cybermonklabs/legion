@@ -1,8 +1,8 @@
+import type { IssueDetails } from "@legion/contracts";
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import type { ReactNode, Ref } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
-import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
   UnreachableRouteMarker,
@@ -12,7 +12,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 import { detailsOpener } from "./details-rows";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
@@ -42,18 +42,23 @@ export function IssueRouteControl({
         : agentText.sessionText(routeSession, undefined)
   }`;
   const routeControl = (name: ReactNode) => (
-    <button
-      aria-label={routeLabel}
-      className={`inline-flex min-h-11 max-w-full min-w-0 items-center rounded-[7px] text-left text-sm [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:cursor-not-allowed md:min-h-0 ${ROW_LINK} ${pageInkText} ${focusVisibleRing}`}
-      disabled={isClosed}
-      onClick={onEdit}
-      ref={controlRef}
-      type="button"
-      {...authorText}
-      {...detailsOpener}
-    >
-      {name}
-    </button>
+    <span className="inline-flex max-w-full min-w-0 any-pointer-coarse:min-w-[min(44px,2.75rem)]">
+      <PaletteScope name="page">
+        <TextButton
+          aria-label={routeLabel}
+          onClick={onEdit}
+          ref={controlRef}
+          refused={isClosed ? STATE_LINES.closed : undefined}
+          tabIndex={isClosed ? -1 : undefined}
+          tone="inherit"
+          wrap
+          {...authorText}
+          {...detailsOpener}
+        >
+          <span className={`text-sm ${ROW_LINK}`}>{name}</span>
+        </TextButton>
+      </PaletteScope>
+    </span>
   );
   const routeName =
     route === "" ? (
@@ -78,11 +83,12 @@ export function IssueRouteControl({
       ) : (
         <AgentName
           className="inline-flex min-w-0 items-center"
-          control={routeControl}
           kind="control"
           sessionId={routeSession}
           storedTitle={undefined}
-        />
+        >
+          {routeControl}
+        </AgentName>
       )}
       {}
       {route === (issue.route ?? "") ? (

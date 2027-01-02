@@ -1,0 +1,144 @@
+//go:build testhooks
+
+package core
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AnswerNotModifiedForTest = AnswerNotModified
+
+var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
+
+var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
+
+func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
+
+var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
+
+var AttachEventTreesForTest = AttachEventTrees
+
+func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
+
+type CallerKindFactsFieldsForTest struct {
+	Auth                string
+	Code                apicode.Code
+	LateGate            func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc
+	LateRefuses         CallerRefusal
+	LateRefusesUnlisted bool
+	Message             string
+	Name                string
+	OwnSession          bool
+	Refuses             CallerRefusal
+	RefusesUnlisted     bool
+	Services            ServiceList
+}
+
+type CallerKindFactsForTest = CallerKindFacts
+
+var CallerKindFactsLacksForTest = CallerKindFacts.Lacks
+
+func CallerKindFactsLateGateForTest(v *CallerKindFacts) func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return v.LateGate
+}
+
+func CallerKindFactsLateRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.LateRefuses }
+
+func CallerKindFactsLateRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.LateRefusesUnlisted }
+
+func CallerKindFactsNameForTest(v *CallerKindFacts) string { return v.Name }
+
+func CallerKindFactsOwnSessionForTest(v *CallerKindFacts) bool { return v.OwnSession }
+
+func CallerKindFactsOwnSessionOfForTest(v CallerKindFacts) bool { return v.OwnSession }
+
+func CallerKindFactsPathForTest(v *CallerKindFacts) string { return v.Path }
+
+func CallerKindFactsScopeRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.ScopeRefuses }
+
+func CallerKindFactsSocketGateForTest(v *CallerKindFacts) func(s *Server, next http.HandlerFunc) http.HandlerFunc {
+	return v.SocketGate
+}
+
+func CloseCheckReadRefusalForTest(v *CloseCheckRead) error { return v.Refusal }
+
+var DeclaredSocketForTest = DeclaredSocket
+
+const DocumentSocketPatternForTest = DocumentSocketPattern
+
+var ErrNoRequestViewerForTest = ErrNoRequestViewer
+
+var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
+
+var EventDisplayTextsForTest = eventDisplayTexts
+
+const EventFromForTest = eventFrom
+
+type EventListOptionsFieldsForTest struct {
+	Descending bool
+	Limit      int
+}
+
+func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
+
+var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
+
+var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
+
+type LegionOutageInputForTest = LegionOutageInput
+
+const MaxEventIDsForTest = MaxEventIDs
+
+func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
+	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
+}
+
+func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptions {
+	return &EventListOptions{Descending: f.Descending, Limit: f.Limit}
+}
+
+var PastAnswerServeForTest = (*PastAnswer).Serve
+
+type PrioritySideForTest = PrioritySide
+
+var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
+
+func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
+
+type RouteIndexV2EntryForTest = RouteIndexV2Entry
+
+func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
+
+var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
+
+var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
+
+var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
+
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
+var ServerRunTestHookForTest = (*Server).runTestHook
+
+var SnapshotViewerOfForTest = SnapshotViewerOf
+
+var SocketMountsForTest = SocketMounts
+
+var TestHookFanoutHeldKeysForTest = (*TestHookFanout).heldKeys
+
+const TestHookLockNamespaceForTest = testHookLockNamespace
+
+const TestHookPollForTest = testHookPoll
+
+var WriteErrorAtForTest = writeErrorAt
+
+type ActorInputForTest = ActorInput
+
+// What the tests of routes alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const MaintenanceSweepBatchForTest = MaintenanceSweepBatch

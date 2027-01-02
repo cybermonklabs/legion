@@ -56,9 +56,16 @@ func MintAttempts(err error) int {
 	return 0
 }
 
+// MintUnanswered reports whether any attempt could have minted a token without a usable response.
+func MintUnanswered(err error) bool {
+	var attempts *attemptsError
+	return errors.As(err, &attempts) && attempts.unanswered
+}
+
 type attemptsError struct {
-	err      error
-	attempts int
+	err        error
+	attempts   int
+	unanswered bool
 }
 
 func (e *attemptsError) Error() string { return e.err.Error() }
@@ -67,7 +74,7 @@ func (e *attemptsError) Unwrap() error { return e.err }
 
 func withAttempts(err, call error) error {
 	if attempts := MintAttempts(call); attempts > 0 {
-		return &attemptsError{err: err, attempts: attempts}
+		return &attemptsError{err: err, attempts: attempts, unanswered: MintUnanswered(call)}
 	}
 	return err
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -40,6 +42,10 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, err := RestorePrivate(ctx, tx, ev, LostPrivacy{Project: "PUB", Revision: 1, State: "committed"}, nil)
 			return err
 		}, writeProjectRow},
+		{"SetMemberKind", "PUB", func(ctx context.Context, tx pgx.Tx, _ *events.Broker) error {
+			_, err := SetMemberKind(ctx, tx, "dave@example.com", model.MemberRestricted)
+			return err
+		}, writeProjectRow},
 		{"SetSlackChannels", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := SetSlackChannels(ctx, tx, ev, "PUB", []string{"C012345678"}, by, nil)
 			return err
@@ -73,13 +79,14 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 				t.Fatalf("take %s's owner lock: %v", write.project, err)
 			}
 
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", write.name, err)
+			}
+			writePID := store.ConnForTest(tx).PgConn().PID()
 			done := make(chan error, 1)
 			go func() {
 				done <- func() error {
-					tx, err := database.Pool.Begin(context.Background())
-					if err != nil {
-						return err
-					}
 					defer tx.Rollback(context.Background())
 					if err := write.run(context.Background(), tx, broker); err != nil {
 						return err
@@ -87,11 +94,14 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 					return tx.Commit(context.Background())
 				}()
 			}()
-			early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, write.name, done)
-			if answered {
+			if early, answered := storetest.WaitForQueuedBehind(t, holder, writePID, done); answered {
 				t.Fatalf("%s finished (%v) while another transaction held %s's owner lock; want it to wait for the lock", write.name, early, write.project)
 			}
-			if holdingXid != 0 {
+			holdingXid, err := storetest.HoldsTransactionID(ctx, database, writePID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdingXid {
 				t.Fatalf("%s waits on %s's owner lock holding a transaction id: it wrote before it took the lock", write.name, write.project)
 			}
 

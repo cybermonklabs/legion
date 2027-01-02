@@ -29,7 +29,6 @@ readonly standard='ISO 8601-1:2019, Date and time — Representations for inform
 readonly reference='ISO 8601-1:2019 §5.4.2 “Extended format” – pp. 21–22, https://www.iso.org/standard/70907.html'
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 keys=()
@@ -61,14 +60,14 @@ pointer() {
 }
 
 upload() {
-  local token=""
+  local doc_token=""
   send GET "/api/v1/issues/$key/artifacts/${3//./-}/text"
   case "$status" in
-    200) token="$(jq -er '.token' "$work/body")" || fail "$1" "$2" "the document $3 holds no token: $(body)" ;;
+    200) doc_token="$(jq -er '.token' "$work/body")" || fail "$1" "$2" "the document $3 holds no token: $(body)" ;;
     404) ;;
     *) fail "$1" "$2" "read the token of $3: HTTP $status: $(body)" ;;
   esac
-  send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg n "$3" --rawfile c "$4" --arg t "$token" --argjson a "$(actor)" \
+  send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg n "$3" --rawfile c "$4" --arg t "$doc_token" --argjson a "$(actor)" \
     '{name: $n, content: $c, actor: $a} + (if $t == "" then {} else {precondition: {document: $t}} end)')"
   want_status 201 "$1" "$2"
 }
@@ -152,7 +151,7 @@ Every date the graph stores is written in one representation.
 
 A paragraph, which is no constraint.
 SPEC
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --rawfile s "$work/spec.md" --argjson a "$(actor)" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --rawfile s "$work/spec.md" --argjson a "$(actor)" \
   '{project: $p, title: "Pre-mortem risks check", spec: $s, force: true, actor: $a}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"
@@ -210,7 +209,7 @@ for block in "$requirement" "$check1" "$check2" "$check3"; do
 done
 
 
-send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "pre-mortem", actor: $a}')"
+send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "pre-mortem", actor: $a}')"
 want_status 201 P1 "invoke a pre-mortem on the spec"
 lens="$(jq -er '.address' "$work/body")" || fail P1 "invoke a pre-mortem on the spec" "no address: $(body)"
 readonly lens
@@ -313,16 +312,16 @@ expect P3 "the unpointed constraint shows no requirement" '[]' \
   '[.edges[] | select(.kind == "constrained_by") | .node.ref]'
 
 
-cp "$work/catalogue.json" "$work/body"
-readonly block_attributes='[(.types[] | .name as $t | (.attributes // {}) | to_entries[] | select(.value.kind == "block[]") | "\($t).\(.key)"),
-  (.store_types[] | .name as $t | .attributes[] | select(.kind == "block[]") | "\($t).\(.name)")]'
+send GET /api/v2/schema
+want_status 200 P4 "read the block schema"
+readonly block_attributes='[.types[] | .name as $t | (.attributes // {}) | to_entries[] | select(.value.kind == "block[]") | "\($t).\(.key)"]'
 expect P4 "the schema read finds the block[] attribute serves on check, so it can see one" true \
   "$block_attributes | index(\"check.serves\") != null"
-expect P4 "no type declares a block[] attribute named prevented_by or constrained_by" '[]' \
+expect P4 "no block type declares a block[] attribute named prevented_by or constrained_by" '[]' \
   "$block_attributes | map(select(endswith(\".prevented_by\") or endswith(\".constrained_by\")))"
 
 
-send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "inversion", actor: $a}')"
+send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "inversion", actor: $a}')"
 want_status 201 P5 "invoke an inversion on the spec"
 inversion="$(jq -er '.address' "$work/body")" || fail P5 "invoke an inversion on the spec" "no address: $(body)"
 readonly inversion

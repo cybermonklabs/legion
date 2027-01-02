@@ -835,7 +835,7 @@ func readQuestionMap(t *testing.T, ctx context.Context, q store.Queryer, who mod
 	t.Helper()
 	meta, err := QuestionMap(ctx, q, who, doc, NewQuestionBlocksCache())
 	if err == nil && meta.HasPendingCopies() {
-		meta, err = QuestionMapCopies(ctx, q, who, meta)
+		meta, err = QuestionMapCopies(ctx, q, *model.ServerViewer, who, meta)
 	}
 	if err != nil {
 		t.Fatalf("question map of %s: %v", doc, err)
@@ -888,7 +888,9 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 		"```\n"+copiedFrom("unclosed", source))
 	insertScopeVersion(t, tx, handbook, 1, ":::ask{#rule}\nWhich?\n:::\n")
 
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref {
+		return text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+id, text.Origins{}))[0]
+	}
 	for doc, want := range map[string]map[string]text.Ref{
 		spec: {
 			"q1":        issueAsk(q1),
@@ -899,7 +901,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 			"noteblock": issueAsk(source),
 		},
 		record:   nil,
-		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
+		handbook: {"rule": text.Refs(text.ExtractAt("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{}))[0]},
 	} {
 		got := readQuestionMap(t, ctx, tx, model.Actor{}, doc)
 		if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
@@ -927,8 +929,8 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 
 	got := readQuestionMap(t, ctx, tx, model.Actor{}, spec)
 	want := map[string]text.Ref{
-		"q1":  text.Extract("dispatch://ACME-1/ask/"+shortcut, text.Origins{})[0],
-		"q 2": text.Extract("dispatch://ACME-1/ask/"+quoted, text.Origins{})[0],
+		"q1":  text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+shortcut, text.Origins{}))[0],
+		"q 2": text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+quoted, text.Origins{}))[0],
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("question map of the spec = %#v; want %#v", got, want)
@@ -995,7 +997,9 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 		newDocument = "00000000-0000-4000-8000-0000000000d1"
 	)
 	issueKey := "ACME-1"
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref {
+		return text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+id, text.Origins{}))[0]
+	}
 	for _, row := range []struct {
 		name       string
 		queued     queuedDocument
@@ -1029,7 +1033,7 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := &statementRecorder{Queryer: tx}
-			got, err := questionMap(WithPending(ctx, row.queued), recorder, nil, row.queued.id, NewQuestionBlocksCache())
+			got, err := questionMap(WithPending(ctx, row.queued), recorder, row.queued.id, NewQuestionBlocksCache())
 			if err != nil {
 				t.Fatalf("question map of %s: %v", row.queued.id, err)
 			}
@@ -1070,7 +1074,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
 		for _, block := range []string{"c", "d"} {
 			write.Tuples = append(write.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TupleCopiedFrom,
+				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.LinkCopiedFrom,
 				ToKind: graphstore.KindAsk, ToID: first, At: record.at, Who: alice, Asserted: true,
 			}})
 		}
@@ -1078,7 +1082,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	}, record.event)
 
 	ref := func(ask string) text.Ref {
-		return text.Extract("dispatch://"+document.issue+"/ask/"+ask, text.Origins{})[0]
+		return text.Refs(text.ExtractAt("dispatch://"+document.issue+"/ask/"+ask, text.Origins{}))[0]
 	}
 	for _, read := range []struct {
 		name string
@@ -1088,7 +1092,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		{"the stored version", ctx, map[string]text.Ref{"c": ref(first), "d": ref(first)}},
 		{"the queued version", WithPending(ctx, queuedDocument{id: document.artifact, markdown: markdown}), map[string]text.Ref{"c": ref(second), "d": ref(first)}},
 	} {
-		got, err := questionMap(read.ctx, database.Pool, nil, document.artifact, NewQuestionBlocksCache())
+		got, err := questionMap(read.ctx, database.Pool, document.artifact, NewQuestionBlocksCache())
 		if err != nil {
 			t.Fatalf("the question map of %s: %v", read.name, err)
 		}

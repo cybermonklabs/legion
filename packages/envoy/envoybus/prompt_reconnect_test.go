@@ -22,7 +22,7 @@ func TestABusConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		writer, err := bus.ConnectPrivateProjects([]string{hub.URL()}, options("dispatch-private-projects", hub)...)
 		require.NoError(t, err)
 		t.Cleanup(writer.Close)
-		hub.RequireBackAfterTwoCuts(t, writer.Connected)
+		hub.RequireBackAfterTwoCuts(t, "dispatch-private-projects", writer.Connected)
 	})
 	t.Run("rooms", func(t *testing.T) {
 		t.Parallel()
@@ -30,6 +30,6 @@ func TestABusConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		rooms, err := bus.ConnectRooms([]string{hub.URL()}, [][]byte{bytes.Repeat([]byte{7}, 32)}, options("dispatch-rooms", hub)...)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, rooms.Close()) })
-		hub.RequireBackAfterTwoCuts(t, rooms.Connected)
+		hub.RequireBackAfterTwoCuts(t, "dispatch-rooms", func() bool { return rooms.Connection() == RoomConnected })
 	})
 }

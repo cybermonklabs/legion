@@ -163,6 +163,7 @@ func (r *registrationMove) refused() {
 const (
 	bindReadConsumerInfo = "consumer_info"
 	bindReadStreamInfo   = "stream_info"
+	bindReadLease        = "lease"
 )
 
 type bindRead struct {
@@ -258,6 +259,15 @@ func (h *bindEvidenceHolder) evidence() *bindEvidence {
 	return h.latest
 }
 
+func (h *bindEvidenceHolder) heldBetween() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.epoch++
+}
+
 func (h *bindEvidenceHolder) holderEpoch() uint64 {
 	if h == nil {
 		return 0
@@ -271,6 +281,8 @@ type bindAcquisition struct {
 	holder     *bindEvidenceHolder
 	ordinal    uint64
 	held, last *bindRead
+	otherBuild func(*nats.ConsumerInfo) bool
+	between    *leaseBetween
 }
 
 func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string) {
@@ -280,12 +292,39 @@ func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string
 	read := &bindRead{found: true, pushBound: info.PushBound, deliverSubject: info.Config.DeliverSubject, created: info.Created, readAt: at, source: bindReadConsumerInfo}
 	a.holder.mu.Lock()
 	defer a.holder.mu.Unlock()
+	if a.holder.acquiring != a {
+		return
+	}
 	a.last = read
-	if heldElsewhere(info, own) {
+	if heldElsewhere(info, own) && (a.otherBuild == nil || a.otherBuild(info)) {
 		a.holder.epoch++
-		if a.held == nil {
+		if a.held == nil || a.held.source == bindReadLease {
 			a.held = read
 		}
+		observeBindHolderRead(a.ordinal)
+	}
+}
+
+func (a *bindAcquisition) underLease(between *leaseBetween, otherBuild func(*nats.ConsumerInfo) bool) {
+	if a == nil {
+		return
+	}
+	h := a.holder
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.acquiring != a {
+		return
+	}
+	a.between = between
+	switch {
+	case !h.bound:
+	case between == nil:
+		own := h.latest.deliverSubject
+		a.otherBuild = func(info *nats.ConsumerInfo) bool {
+			return info.Config.DeliverSubject != own || otherBuild(info)
+		}
+	case !between.unread:
+		a.held = &bindRead{found: true, deliverSubject: between.deliverSubject, readAt: between.readAt, source: bindReadLease}
 		observeBindHolderRead(a.ordinal)
 	}
 }
@@ -296,7 +335,21 @@ func (a *bindAcquisition) readMissing(at time.Time) {
 	}
 	a.holder.mu.Lock()
 	defer a.holder.mu.Unlock()
-	a.last = &bindRead{readAt: at, source: bindReadStreamInfo}
+	if a.holder.acquiring == a {
+		a.last = &bindRead{readAt: at, source: bindReadStreamInfo}
+	}
+}
+
+func (a *bindAcquisition) discard() {
+	if a == nil {
+		return
+	}
+	h := a.holder
+	h.mu.Lock()
+	if h.acquiring == a {
+		h.acquiring = nil
+	}
+	h.mu.Unlock()
 }
 
 func (a *bindAcquisition) bound(own string) {
@@ -305,6 +358,10 @@ func (a *bindAcquisition) bound(own string) {
 	}
 	h := a.holder
 	h.mu.Lock()
+	if h.acquiring != a {
+		h.mu.Unlock()
+		return
+	}
 	read := a.held
 	if read == nil {
 		read = a.last

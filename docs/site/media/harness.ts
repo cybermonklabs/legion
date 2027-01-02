@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
+import { keepTodaysConversation } from "@legion/dispatch-e2e/conversation-option";
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
@@ -184,11 +185,9 @@ Each run starts from an empty database, so no run reads what the run before it l
 
 export async function seedDispatchWorkspace(): Promise<DispatchWorkspace> {
   const { seedWorkspace } = await import("@legion/dispatch-e2e/workspace");
-  const { seedDeliverySettings } = await import("@legion/dispatch-e2e/delivery-seed");
   const { createComment, editArtifact, getIssue, getIssueCoverage } = await dispatchApi();
   const seedBoundMs = 15_000;
   const seeded = await seedWorkspace({ boundMs: seedBoundMs });
-  await seedDeliverySettings();
   const spec = (await getIssue(seeded.issues.workflow)).primary_artifact_id;
   await editArtifact(spec, {
     ops: [
@@ -266,6 +265,7 @@ export async function newViewerContext(
   await context.addCookies([
     { name: sessionCookieName, url: baseURL, value: cookie.slice(sessionCookieName.length + 1) },
   ]);
+  await keepTodaysConversation(context, VIEWER);
   return context;
 }
 

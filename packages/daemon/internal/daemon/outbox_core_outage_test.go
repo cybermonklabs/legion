@@ -51,7 +51,7 @@ func (s *outageRouteStandIn) requests() []string {
 
 func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v2/projects/LEGION/legion-outages"
+	const path = "/api/internal/projects/LEGION/outages"
 	for _, tc := range []struct {
 		name   string
 		status int

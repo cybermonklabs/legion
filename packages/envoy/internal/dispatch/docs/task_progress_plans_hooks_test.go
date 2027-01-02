@@ -57,7 +57,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	tracer := &loopTracer{control: tracerControl(bounds)}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 	// Initialize the pool's connection and cancellation channel outside the bubble.
-	conn, err := traced.Pool.Acquire(context.Background())
+	conn, err := traced.Pool.AcquireJudged(context.Background())
 	if err != nil {
 		t.Fatalf("open the traced connection: %v", err)
 	}
@@ -68,11 +68,11 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		_, logger := testLogger(slog.LevelInfo)
 		service := New(Deps{
 			Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake,
-			NoCompactionQueue: true,
 		})
+		service.ShutCompactionQueueForTest()
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		waits := make(chan loopWait, 64)
-		service.taskProgressTest = &taskProgressTest{bounds: bounds, waiting: recordWaits(service, waits)}
+		service.taskProgressTest = &taskProgressTest{bounds: bounds, taskProgressSeams: taskProgressSeams{waiting: recordWaits(service, waits)}}
 		loop := runTaskProgressLoopIn(t, context.WithValue(t.Context(), loopMark{}, true), service)
 		lastWait := func() loopWait {
 			synctest.Wait()

@@ -4,11 +4,11 @@ input 1 wake
 input 1 wake
 turn_started 2 1
 turn_started 2 1
-reply 3 1 1 final none
-reply 3 1 1 final none
+reply 3 1 1 2 final none
+reply 3 1 1 2 final none
 input 4 wake
 turn_ended 5 1 done
 turn_ended 5 1 done
 turn_started 6 2
-reply 7 2 1 final none
+reply 7 2 1 6 final none
 turn_ended 8 2 done

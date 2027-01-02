@@ -58,7 +58,7 @@ mapfile -t inherited < <(compgen -e)
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
 broker_bin=${BROKER_BIN:-}
-base_commit=${BASE_COMMIT:-8d2eb38266121b187acf5710b430b5fb2e18a838}
+base_commit=${BASE_COMMIT:-$(sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p' "$root/packages/envoy/scripts/dispatch-build-pins.txt")}
 for name in "${inherited[@]}"; do
   case "$name" in
     DISPATCH_* | ENVOY_* | NATS_* | BROKER_* | AGENT_SECRETS_* | PERSON_SIGNIN_* | ISSUE_CREATE_*) unset "$name" ;;
@@ -80,9 +80,9 @@ stage=build
 if [ "$scope" = true ]; then
   base_bin=''
 elif [ -z "$base_bin" ]; then
-  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
+  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the previous release'
   mkdir "$work/base"
-  (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
+  (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the previous release'
   base_bin=$work/bin/dispatch-base
   go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch
 else base_bin=$(absolute_binary "$base_bin"); fi
@@ -94,7 +94,7 @@ if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
-go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
   local label=$1 binary=$2 broker=${3:-$broker_bin}
@@ -224,5 +224,5 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
   grep -F -- '--- FAIL: TestIssueCreateReceiverLive' "$evidence/$control.log" >/dev/null || fail 'no actual receiver test failed'
   printf 'ok control-%s: %s\n' "$control" "$assertion"
 done
-printf 'Control (a) is literal v1-handler-only: v2 exposes it; the actual CLI uses v1 and remains refused.\n'
+printf 'Control (a) is literal v1-handler-only: v2 exposes it, and so does the actual CLI, which creates on v2.\n'
 run_end

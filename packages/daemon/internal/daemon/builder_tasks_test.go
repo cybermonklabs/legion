@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,10 +10,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -299,7 +304,6 @@ func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 		name string
 		run  func(r *builderRig)
 	}{
-		{"a production check's look reaches its role naming no phase", aLookNamesNoPhase},
 		{"the root architect's start from admission reaches the architect naming no phase", theArchitectsStartNamesNoPhase},
 		{"a mid-phase re-admission sends the phase owner alone its task", aReadmissionSendsThePhaseOwnerAlone},
 		{"the resume task of a phase owner that comes back ready is sent once", aReadyOwnersResumeTaskIsSentOnce},
@@ -307,27 +311,6 @@ func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(newBuilderRig(t)) })
 	}
-}
-
-func aLookNamesNoPhase(r *builderRig) {
-	root := checkRoot()
-	check := openCheck(root, "a1b2c3d4")
-	check.LookOpen = false
-	r.put(root)
-	putProductionCheck(r.t, r.pool, r.records, check)
-	r.openTree(root.Key)
-	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleImplementer))
-	r.restoreClaims()
-
-	r.apply("check-wake", intake.CheckWakeDue{Issue: root.Key, Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge"})
-	r.run()
-	r.boot(root.Key, claim.RoleImplementer)
-
-	look := r.heldTask(root.Key, claim.RoleImplementer)
-	if look.Phase != "" || look.CheckLook.Look != 2 || !strings.HasPrefix(look.Task, "Production check of ") {
-		r.t.Fatalf("the implementer holds %+v, want look 2 of the check, naming no phase", look)
-	}
-	r.wantSent(root.Key, claim.RoleImplementer, look.ID)
 }
 
 func theArchitectsStartNamesNoPhase(r *builderRig) {
@@ -348,6 +331,248 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 	r.wantSent(builderWaitingRoot, claim.RoleArchitect, start.ID)
 }
 
+type phaseTaskBoard struct {
+	*readmitTaskBoard
+	store          *store.Store
+	issue          string
+	task           string
+	attempt        string
+	team           string
+	confirmed      map[uint64]report.Binding
+	retiredThrough uint64
+}
+
+func (b *phaseTaskBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	key := claim.TaskLaunch{Issue: issue, Task: b.task, Attempt: attempt, Launch: number}
+	saved, err := b.store.ReadTaskLaunch(ctx, key, b.team)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if issue != b.issue || attempt != b.attempt || binding.TeamRun != b.team || binding.ReadinessRevision != 6 ||
+		binding.BindingID != saved.BindingID || saved.EndedAt != nil || err != nil || number != b.retiredThrough+1 {
+		return report.Confirmation{}, fmt.Errorf("unexpected confirmation for %v: binding=%+v retired through %d read error=%v",
+			key, binding, b.retiredThrough, err)
+	}
+	b.confirmed[number] = binding
+	return report.Confirmation{Placement: &b.placement}, nil
+}
+
+func (b *phaseTaskBoard) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	key := claim.TaskLaunch{Issue: issue, Task: b.task, Attempt: attempt, Launch: number}
+	saved, err := b.store.ReadTaskLaunch(ctx, key, b.team)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if issue != b.issue || attempt != b.attempt || saved.EndedAt == nil || err != nil ||
+		b.confirmed[number].BindingID != saved.BindingID || number != b.retiredThrough+1 {
+		return report.Retirement{}, fmt.Errorf("unexpected retirement for %v: launch=%+v retired through %d read error=%v",
+			key, saved, b.retiredThrough, err)
+	}
+	b.retiredThrough = number
+	return report.Retirement{}, nil
+}
+
+func (b *phaseTaskBoard) confirmation(number uint64) (report.Binding, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	binding, found := b.confirmed[number]
+	return binding, found
+}
+
+type phaseTaskFixture struct {
+	t        *testing.T
+	work     *workflowRuntime
+	board    *phaseTaskBoard
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
+	token    claim.Token
+	machine  *supervise.Machine
+}
+
+type phaseTaskSpecs struct {
+	supervise.Specs
+}
+
+func (s phaseTaskSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.Specs.SpawnSpec(ctx, c)
+	if err != nil {
+		return spec, err
+	}
+	repository := "acme/fallback"
+	if task, ok := taskLaunchFrom(ctx); ok && task.Placement.Repository != "" {
+		repository = task.Placement.Repository
+	}
+	spec.Repository, err = ghrepo.Parse("task placement repository", repository)
+	return spec, err
+}
+
+func setPhaseTaskDeps(st *store.Store, sup *supervisor) {
+	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	sup.deps.TaskSessionOwed = st.TaskSessionOwed
+	sup.deps.Specs = phaseTaskSpecs{Specs: sup.deps.Specs}
+}
+
+func newPhaseTaskFixture(t *testing.T, st *store.Store, runner *outbox, issue string, definition dispatch.WorkflowTask) *phaseTaskFixture {
+	t.Helper()
+	board := &phaseTaskBoard{readmitTaskBoard: newReadmitTaskBoard("LEGION"), store: st, issue: issue, task: definition.ID,
+		confirmed: make(map[uint64]report.Binding)}
+	board.placement = report.Placement{Workspace: "issue", PlaceKey: issue, Repository: definition.Repository}
+	r := &phaseTaskFixture{t: t, board: board,
+		work: &workflowRuntime{pool: st.Pool(), records: runner.records, bootStore: st, dispatch: board,
+			dispatchProject: "LEGION", projectID: "legion", outbox: runner, log: quietLogger()},
+		snapshot: dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+			Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}}},
+		slot:  dispatch.WorkflowTaskSlot{ID: definition.ID, Key: definition.ID, Ready: true, ReadinessRevision: 5},
+		token: mustClaimToken(t, issue, claim.Role(definition.Role)),
+	}
+	sup := runner.supervisor
+	r.reconcile()
+	granted := board.granted()
+	team, err := st.TaskTeamRun(t.Context(), issue)
+	if err != nil || team == "" || len(granted) != 1 {
+		t.Fatalf("take %s of %s: team=%q attempts=%v error=%v, want one granted attempt", definition.ID, issue, team, granted, err)
+	}
+	board.attempt, board.team = granted[0], team
+	r.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: granted[0], TaskKey: definition.ID,
+		TeamRun: team, Current: true, Definition: definition}}
+	r.slot = dispatch.WorkflowTaskSlot{ID: definition.ID, Key: definition.ID, TeamRun: team, Attempt: granted[0], LaunchReady: true, ReadinessRevision: 6}
+	r.reconcile()
+	m, unpin, found, err := sup.MachineOf(t.Context(), r.token)
+	if err != nil || !found {
+		t.Fatalf("load the machine for %s: found=%t error=%v", r.token, found, err)
+	}
+	t.Cleanup(unpin)
+	r.machine = m
+	return r
+}
+
+func (r *phaseTaskFixture) reconcile() {
+	r.t.Helper()
+	ctx := r.t.Context()
+	if err := r.work.settleTaskDeliveries(ctx, r.snapshot); err != nil {
+		r.t.Fatalf("settle launches of %s: %v", r.slot.Key, err)
+	}
+	r.snapshot.Tasks = []dispatch.WorkflowTaskSlot{r.slot}
+	facts, slots, _ := taskGraphInputs(r.snapshot, taskIssueFacts{admitted: true}, r.slot.TeamRun, time.Now())
+	actions := taskgraph.Decide(facts)
+	if len(actions) != 1 || actions[0].Kind != taskgraph.Launch {
+		r.t.Fatalf("actions for %s = %+v, want exactly one launch", r.snapshot.Issue, actions)
+	}
+	if err := r.work.launchSelectedTask(ctx, r.snapshot, slots[actions[0].Task]); err != nil {
+		r.t.Fatalf("reconcile launches of %s: %v", r.slot.Key, err)
+	}
+	if r.machine != nil {
+		testwait.Returns(r.t, "the task worker's decisions in flight to end", r.machine.Wait)
+	}
+}
+
+func (r *phaseTaskFixture) latest(number uint64) store.SavedTaskLaunch {
+	r.t.Helper()
+	l, found, err := r.work.bootStore.LatestTaskLaunch(r.t.Context(), r.snapshot.Issue, r.slot.Key, r.slot.Attempt)
+	if err != nil || !found || l.Launch != number || l.Claim != r.token || l.ProcessGeneration == 0 || l.EndedAt != nil {
+		r.t.Fatalf("latest launch = %+v (found=%t error=%v), want live launch %d of %s bound to a process", l, found, err, number, r.token)
+	}
+	return l
+}
+
+func (r *phaseTaskFixture) give(number uint64, session string) store.SavedTaskLaunch {
+	r.t.Helper()
+	r.latest(number)
+	if _, found := r.board.confirmation(number); !found {
+		r.t.Fatalf("the board never confirmed launch %d", number)
+	}
+	attempt := &r.snapshot.Attempts[0]
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.board.placement})
+	r.reconcile()
+	l := r.latest(number)
+	c := r.machine.Claim()
+	if p := c.Pending; l.Session != session || c.Session != session || c.Generation != l.ProcessGeneration ||
+		p == nil || p.ID != l.BindingID || p.TaskLaunch == nil || *p.TaskLaunch != l.TaskLaunch {
+		r.t.Fatalf("claim %s in session %q holds %+v, want delivery for session %q under launch %+v", c.Token, c.Session, p, session, l)
+	}
+	binding, found := r.board.confirmation(number)
+	if !found || binding.Session != session || binding.BindingID != l.BindingID {
+		r.t.Fatalf("Dispatch confirmed %+v (found=%t), want session %q on launch %+v", binding, found, session, l)
+	}
+	attempt.Launches[len(attempt.Launches)-1].Session = binding.Session
+	return l
+}
+
+func (r *phaseTaskFixture) relaunch(first store.SavedTaskLaunch) {
+	r.t.Helper()
+	r.reconcile()
+	ended, err := r.work.bootStore.ReadTaskLaunch(r.t.Context(), first.TaskLaunch, first.TeamRun)
+	if err != nil || ended.EndedAt == nil {
+		r.t.Fatalf("read the dead process's launch: %+v, error=%v, want its durable end", ended, err)
+	}
+	if next := r.latest(first.Launch + 1); next.ProcessGeneration <= first.ProcessGeneration {
+		r.t.Fatalf("the replacement launch reuses process generation %d", next.ProcessGeneration)
+	}
+	r.snapshot.Attempts[0].Launches[0].Retired = true
+}
+
+func (r *phaseTaskFixture) retireRelaunchNotice() string {
+	r.t.Helper()
+	notice := r.machine.Claim().Pending
+	if notice == nil {
+		return ""
+	}
+	if !notice.Relaunch() || notice.TaskLaunch != nil {
+		r.t.Fatalf("the returned worker holds %+v, want only a relaunch notice before its task is given", notice)
+	}
+	for _, ev := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: r.token, DeliveryID: notice.ID},
+		supervise.StreamTurnEnd{Claim: r.token},
+		supervise.StreamPromptResult{Claim: r.token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"},
+	} {
+		if err := r.machine.Handle(r.t.Context(), ev); err != nil {
+			r.t.Fatalf("retire the relaunch notice with %T: %v", ev, err)
+		}
+	}
+	testwait.Returns(r.t, "the relaunch notice to retire", r.machine.Wait)
+	if p := r.machine.Claim().Pending; p != nil {
+		r.t.Fatalf("the returned worker still holds %+v after its relaunch notice", p)
+	}
+	return notice.ID
+}
+
+func wantPhaseTaskPrompts(t *testing.T, conn *fake.Conn, text, notice string, launches ...store.SavedTaskLaunch) {
+	t.Helper()
+	var want, given []string
+	byID := make(map[string]store.SavedTaskLaunch, len(launches))
+	for _, launch := range launches {
+		want = append(want, launch.BindingID)
+		byID[launch.BindingID] = launch
+	}
+	notices := 0
+	for _, prompt := range conn.Prompts() {
+		if notice != "" && prompt.DeliveryID == notice {
+			notices++
+			continue
+		}
+		body, raw, marked := strings.Cut(prompt.Message, "\n\nTask report identity: ")
+		if !marked {
+			t.Errorf("unexpected prompt %s: %s", prompt.DeliveryID, prompt.Message)
+			continue
+		}
+		given = append(given, prompt.DeliveryID)
+		launch := byID[prompt.DeliveryID]
+		var identity reportTaskIdentity
+		if err := json.Unmarshal([]byte(raw), &identity); err != nil || identity.Run != launch.Attempt ||
+			identity.Launch != launch.Launch || identity.BindingID != launch.BindingID {
+			t.Errorf("prompt %s has task identity %s, want %s launch %d binding %s", prompt.DeliveryID, raw,
+				launch.Attempt, launch.Launch, launch.BindingID)
+		}
+		if !strings.Contains(body, text) {
+			t.Errorf("prompt %s did not carry %q: %s", prompt.DeliveryID, text, body)
+		}
+	}
+	if notice != "" && notices != 1 {
+		t.Errorf("prompted with recovery notice %s %d times, want once", notice, notices)
+	}
+	if !slices.Equal(given, want) {
+		t.Errorf("task prompts = %v, want %v in order", given, want)
+	}
+}
+
 func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
 	until := time.Now().Add(time.Hour)
@@ -359,32 +584,56 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 		Project: builderProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "V"})
 	r.openTree(root.Key)
+	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+		ArtifactID: "approved-spec", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
 	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleArchitect), r.suspended(root.Key, builderMember, claim.RoleImplementer))
 	for _, role := range others {
 		r.admitClaims(r.suspended(root.Key, builderMember, role))
 	}
+	onTheClaimsStore(r.sup, r.st, false)
+	setPhaseTaskDeps(r.st, r.sup)
 	r.restoreClaims()
 
-	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
-	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
-		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	r.apply("tick-after-the-readmission", intake.ControllerTick{})
-	r.run()
-	r.boot(builderMember, claim.RoleImplementer)
-	for _, role := range others {
-		if resumed := len(resumesOf(r.rt, r.token(builderMember, role))); resumed != 1 {
-			r.t.Fatalf("the re-admission resumed the child's %s %d times, want its session brought back once by its own start", role, resumed)
+	var childReads []string
+	r.admission.UseTaskReader(func(key string) {
+		if key != root.Key {
+			childReads = append(childReads, key)
 		}
-		r.boot(builderMember, role)
+	})
+	r.apply("tick-while-lingering", intake.ControllerTick{})
+	if len(childReads) != 0 || len(launchesSince(r.rt, r.token(builderMember, claim.RoleImplementer), 0)) != 0 {
+		r.t.Fatal("while its root lingers, the child's task was read or its implementer was launched")
 	}
 
-	want := resumeTaskOf(r.t, r.pool, r.engine, builderMember)
-	resume := r.heldTask(builderMember, claim.RoleImplementer)
-	if !implementerStartHolds(resume.Task, want, claim.IssueBranch(builderMember)) {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q with its branch preparation", resume, want)
+	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
+	move := asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 6, Type: "issue.updated",
+		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true, PersonActor: alice.ID, Labels: []string{"legion"}})
+	r.apply("todo-again", move)
+	readmitted := readIssue(r.t, r.pool, root.Key)
+	if readmitted == nil || readmitted.Readmitted() == nil || readmitted.Readmitted().Seq != move.Seq {
+		r.t.Fatalf("after todo the root is %+v, want re-admission at revision %d", readmitted, move.Seq)
 	}
-	r.wantSent(builderMember, claim.RoleImplementer, resume.ID)
+	if !slices.Equal(childReads, []string{builderMember}) {
+		r.t.Fatalf("re-admission asked to read the tasks of %v, want one read of %s", childReads, builderMember)
+	}
+	const text = "Continue implementing the child."
+	task := newPhaseTaskFixture(r.t, r.st, r.runner, childReads[0], dispatch.WorkflowTask{
+		ID: "build", Role: "implementer", Agent: "implementer", Type: "implementation", Repository: root.Repo, Text: text})
+	r.boot(builderMember, claim.RoleImplementer)
+	session, _ := builderSession(builderMember, claim.RoleImplementer)
+	first := task.give(1, session)
+	task.reconcile()
+	wantPhaseTaskPrompts(r.t, r.worker(task.token), text, "", first)
+	if rows := startRowsOf(r.t, r.pool, builderMember); len(rows) != 0 {
+		r.t.Errorf("re-admission left legacy starts for the child: %v", rows)
+	}
+	if starts := launchesSince(r.rt, task.token, 0); len(starts) != 1 || starts[0].Spec.Repository.String() != root.Repo {
+		r.t.Errorf("the child's implementer launched %+v, want one launch in %s", starts, root.Repo)
+	}
 	for _, role := range others {
+		if got := launchesSince(r.rt, r.token(builderMember, role), 0); len(got) != 0 {
+			r.t.Errorf("re-admission launched the child's %s: %+v", role, got)
+		}
 		r.wantNothingSent(builderMember, role)
 	}
 }
@@ -393,28 +642,33 @@ func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {
 	issue := record.Issue{Key: builderTestingRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: builderTestingRoot, Title: "Workflow", Phase: phase.Testing, Generation: 1,
 		Status: "in_progress", Rank: "U", HandedOver: true}
-	seedWorkflowTree(r.t, r.dsn(), "legion", issue, r.live(issue.Key, issue.Key, claim.RoleImplementer),
-		r.live(issue.Key, issue.Key, claim.RoleTester))
+	seedWorkflowTree(r.t, r.dsn(), "legion", issue, r.live(issue.Key, issue.Key, claim.RoleImplementer))
+	onTheClaimsStore(r.sup, r.st, false)
+	setPhaseTaskDeps(r.st, r.sup)
 	r.restoreClaims()
-
+	const text = "Finish testing the change."
+	task := newPhaseTaskFixture(r.t, r.st, r.runner, issue.Key, dispatch.WorkflowTask{
+		ID: "test", Role: "tester", Agent: "tester", Type: "testing", Repository: issue.Repo, Text: text})
+	r.boot(issue.Key, claim.RoleTester)
+	session, _ := builderSession(issue.Key, claim.RoleTester)
+	first := task.give(1, session)
 	tester := r.claimOf(issue.Key, claim.RoleTester)
+	calls := len(r.rt.Calls())
 	r.handle(issue.Key, claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *tester.Locator, Kind: runtime.Gone, At: time.Now()}})
+	task.relaunch(first)
 	r.boot(issue.Key, claim.RoleTester)
-	if resumed := len(resumesOf(r.rt, tester.Token)); resumed != 1 {
-		r.t.Fatalf("the tester's death relaunched its session %d times, want once", resumed)
+	notice := task.retireRelaunchNotice()
+	second := task.give(2, session)
+	task.reconcile()
+	if resumes := launchesSince(r.rt, tester.Token, calls); len(resumes) != 1 || resumes[0].Method != "Resume" ||
+		resumes[0].Spec.ResumeSessionID != session || resumes[0].Spec.ResumeSessionFile != tester.SessionFile {
+		r.t.Fatalf("the tester's death resumed %+v, want one resume of %s", resumes, tester.SessionFile)
 	}
-	start := theOneStartRow(r.t, r.pool, issue.Key)
-	if start.role != claim.RoleTester || start.stands != phase.Testing || start.task != resumeTaskOf(r.t, r.pool, r.engine, issue.Key) {
-		r.t.Fatalf("the ready wrote the start %+v, want the tester's testing resume task", start)
+	wantPhaseTaskPrompts(r.t, r.worker(tester.Token), text, notice, first, second)
+	if rows := startRowsOf(r.t, r.pool, issue.Key); len(rows) != 0 {
+		r.t.Errorf("the returning tester's issue has legacy starts: %v", rows)
 	}
-	r.run()
-
-	resume := r.heldTask(issue.Key, claim.RoleTester)
-	if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); resume.ID != want {
-		r.t.Fatalf("the tester holds %+v, want the task of the ready's start row, %s", resume, want)
-	}
-	r.wantSent(issue.Key, claim.RoleTester, resume.ID)
 	r.wantNothingSent(issue.Key, claim.RoleImplementer)
 }
 

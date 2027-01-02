@@ -14,6 +14,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
@@ -37,6 +38,7 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":legionagents"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",

@@ -50,7 +50,7 @@ func TestPlanPathCheckCaller4ReadmittedOrphan(t *testing.T) {
 				}
 
 				apply(t, pool, admission, route, intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-					Status: "todo", Title: child, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: route == "handover"}, admission.engine)
+					Status: "todo", Title: child, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: route == "handover", StatusChanged: true}, admission.engine)
 
 				stands := issue(t, pool, child)
 				plans := planRecordsOf(t, pool, child)

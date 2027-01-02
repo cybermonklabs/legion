@@ -7,13 +7,16 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 12
+const RendererVersion = 14
 
 type renderer struct {
+	renderCounts
+	written                            *Node
 	b                                  bytes.Buffer
 	inlineCodeFence                    string
 	inlineCodePadded                   bool
@@ -25,6 +28,7 @@ type renderer struct {
 	breakLineHTML                      map[*Node]bool
 	openers, escapedOpeners            []angleOpener
 	segments                           *runSegments
+	addresses                          *typedAddresses
 	markRuns                           []markRun
 	footnoteLineAt                     int
 	footnoteLabel                      string
@@ -35,9 +39,11 @@ type renderer struct {
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
 	spanBudget                         int
+	spansCutShort                      bool
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
+	rowLines                           map[*Node]string
 }
 
 type BlockOffset struct {
@@ -116,7 +122,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{spanBudget: spanCells, written: written}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -131,6 +137,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	if r.err != nil {
 		return nil, r.err
 	}
+	r.written = written
 	if recordLayout {
 		r.layout.finish(doc, spanCells, r, blankEmptyCode)
 	}
@@ -179,24 +186,35 @@ type footnoteLabelSet struct {
 	hasBracket       bool
 }
 
+func newFootnoteLabelSet() footnoteLabelSet {
+	return footnoteLabelSet{}
+}
+
+func (labels *footnoteLabelSet) add(label string) {
+	if labels.keys == nil {
+		labels.keys, labels.lowered = make(map[string]bool), make(map[string]bool)
+	}
+	labels.keys[FootnoteLabelKey(label)] = true
+	labels.lowered[strings.ToLower(label)] = true
+	runeCount := 0
+	for range label {
+		runeCount++
+	}
+	labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
+	labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+}
+
 func (labels footnoteLabelSet) refersTo(label string) bool {
 	return labels.keys[FootnoteLabelKey(label)] || labels.lowered[strings.ToLower(label)]
 }
 
 func definedFootnoteLabels(doc *Node) footnoteLabelSet {
-	labels := footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+	labels := newFootnoteLabelSet()
 	var walk func(*Node)
 	walk = func(node *Node) {
 		if node.Type == "footnote_definition" {
 			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok {
-				labels.keys[FootnoteLabelKey(label)] = true
-				labels.lowered[strings.ToLower(label)] = true
-				runeCount := 0
-				for range label {
-					runeCount++
-				}
-				labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
-				labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+				labels.add(label)
 			}
 		}
 		for _, child := range node.Children {
@@ -507,7 +525,9 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 
 func opensWithEmptyParagraph(item *Node) bool {
 	children := item.Children
-	return len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
+	return len(children) > 0 && children[0].Type == "paragraph" && !slices.ContainsFunc(children[0].Children, func(child *Node) bool {
+		return child.Type != "hardbreak" || attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
+	})
 }
 
 func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
@@ -761,6 +781,9 @@ func titleSuffix(title string, escapePipes bool) string {
 		case char == '\r':
 			written.WriteString("&#13;")
 			continue
+		case char == '\n':
+			written.WriteString("&#10;")
+			continue
 		}
 		written.WriteByte(char)
 	}
@@ -785,21 +808,59 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 func escapeFootnoteLabel(label string) string {
 	var written strings.Builder
 	written.Grow(len(label))
-	for index, char := range label {
-		switch {
-		case char == '[' || char == ']' || char == '|':
-			written.WriteByte('\\')
-		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
-			written.WriteByte('\\')
-		case char == '&' && characterReferenceLength(label, index) > 0:
-			written.WriteByte('\\')
-		case unicode.IsSpace(char):
-			written.WriteString("&#" + strconv.Itoa(int(char)) + ";")
-			continue
-		}
-		written.WriteRune(char)
+	left := int(^uint(0) >> 1)
+	if !writeEscapedFootnoteLabel(&written, label, &left) {
+		panic("pmdoc: escaped footnote label exceeds addressable memory")
 	}
 	return written.String()
+}
+
+func writeEscapedFootnoteLabel(out *strings.Builder, label string, left *int) bool {
+	take := func(size int) bool {
+		if size > *left {
+			return false
+		}
+		*left -= size
+		return true
+	}
+	for index, char := range label {
+		escape := false
+		switch {
+		case char == '[' || char == ']' || char == '|':
+			escape = true
+		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
+			escape = true
+		case char == '&' && characterReferenceLength(label, index) > 0:
+			escape = true
+		case unicode.IsSpace(char):
+			var digits [16]byte
+			number := strconv.AppendInt(digits[:0], int64(char), 10)
+			if !take(len(number) + len("&#;")) {
+				return false
+			}
+			if out != nil {
+				out.WriteString("&#")
+				out.Write(number)
+				out.WriteByte(';')
+			}
+			continue
+		}
+		if escape {
+			if !take(1) {
+				return false
+			}
+			if out != nil {
+				out.WriteByte('\\')
+			}
+		}
+		if !take(utf8.RuneLen(char)) {
+			return false
+		}
+		if out != nil {
+			out.WriteRune(char)
+		}
+	}
+	return true
 }
 
 func holdsHardBreak(nodes []*Node) bool {
@@ -823,7 +884,7 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 }
 
 func asWritten(doc *Node) *Node {
-	return charactersWrittenTree(writtenTree(doc, true, true), true)
+	return charactersWrittenTree(writtenTree(doc, true, true))
 }
 
 func writtenTree(node *Node, lineBreaks, alike bool) *Node {
@@ -909,7 +970,25 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		out = writtenLineBreaks(out)
 		kept = false
 	}
+	if last := len(out) - 1; textblock && last >= 0 && out[last].Type == "hardbreak" {
+		end := last
+		for end > 0 && out[end-1].Type == "hardbreak" {
+			end--
+		}
+		if !breakHoldsHTML(node, out[:end]) {
+			out, kept = out[:end:end], false
+		}
+	}
 	return out, kept
+}
+
+func breakHoldsHTML(textblock *Node, nodes []*Node) bool {
+	if textblock.Type == "paragraph" {
+		return len(nodes) == 1 && nodes[0].Type == "html"
+	}
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		return node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	})
 }
 
 func holdsLineBreakToWrite(nodes []*Node) bool {
@@ -945,15 +1024,19 @@ func holdsNul(node *Node) bool {
 	if held && strings.IndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
 		return true
 	}
-	if c, ok := nodeAttrCodecs[node.Type]; ok && a.Core != nil && c.holdsNul(a.Core) {
-		return true
+	if a.Core != nil {
+		if c, ok := nodeAttrCodecs[node.Type]; ok && c.holdsNul(a.Core) {
+			return true
+		}
 	}
 	for _, mark := range node.Marks {
 		if attrsHoldNul(mark.Attrs.carried) {
 			return true
 		}
-		if c, ok := markAttrCodecs[mark.Type]; ok && mark.Attrs.Core != nil && c.holdsNul(mark.Attrs.Core) {
-			return true
+		if mark.Attrs.Core != nil {
+			if c, ok := markAttrCodecs[mark.Type]; ok && c.holdsNul(mark.Attrs.Core) {
+				return true
+			}
 		}
 	}
 	return false
@@ -968,13 +1051,10 @@ func attrsHoldNul(attrs map[string]any) bool {
 	return false
 }
 
-func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
-	if !literalBlocks && exchangeBodyOf(node.Type) == exchangeTextBody {
-		return node
-	}
+func charactersWrittenTree(node *Node) *Node {
 	children, kept := node.Children, true
 	for index, child := range children {
-		written := charactersWrittenTree(child, literalBlocks)
+		written := charactersWrittenTree(child)
 		if written == child {
 			continue
 		}
@@ -1097,12 +1177,25 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
+	var joined strings.Builder
+	joinedAt := -1
+	endJoin := func() {
+		if joinedAt >= 0 {
+			out[joinedAt].Text = joined.String()
+		}
+	}
 	appendText := func(text string, marks []Mark) {
 		if text == "" {
 			return
 		}
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
-			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
+			if joinedAt != last {
+				endJoin()
+				joined.Reset()
+				joined.WriteString(out[last].Text)
+				joinedAt = last
+			}
+			joined.WriteString(text)
 			return
 		}
 		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
@@ -1143,5 +1236,6 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			out = append(out, node)
 		}
 	}
+	endJoin()
 	return out
 }

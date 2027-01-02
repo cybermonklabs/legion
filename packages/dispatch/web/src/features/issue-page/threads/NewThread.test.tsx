@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { IssueCollaboratorAgent, Message } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -9,7 +9,6 @@ import { heldNotDisabled } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -175,6 +174,67 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
+  test("words and arrows mark a party, Enter chooses it, and the mark goes when the focus leaves", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      const marked = () =>
+        inPanel()
+          .getAllByRole("option")
+          .filter((one) => one.hasAttribute("data-active"))
+          .map((one) => one.getAttribute("data-thread-party"));
+      expect(marked(), "a party is marked before the filter is used").toEqual([]);
+      await user.type(filter, "planner");
+      expect(marked()).toEqual([PLANNER_ROLE]);
+      await user.keyboard("{ArrowDown}");
+      expect(marked()).toEqual([PLANNER_SESSION]);
+      expect(filter).toHaveAttribute("aria-activedescendant", option(PLANNER_SESSION)?.id);
+      await user.keyboard("{Enter}");
+      expect(option(PLANNER_SESSION)).toHaveAttribute("aria-selected", "true");
+      await user.click(messageField());
+      expect(marked(), "the mark stays after the focus left the filter").toEqual([]);
+    } finally {
+      at.done();
+    }
+  });
+
+  test("each party is the shared option in the page's palette, and Down and Up in the filter move neither the focus nor the choice", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      const chosen = () =>
+        inPanel()
+          .getAllByRole("option", { selected: true })
+          .map((one) => one.getAttribute("data-thread-party"));
+      for (const one of inPanel().getAllByRole("option")) {
+        const name = one.getAttribute("data-thread-party") ?? "";
+        expect(one.hasAttribute("data-design-focus"), `${name} is not the shared option`).toBe(
+          true
+        );
+        expect(one.getAttribute("data-palette"), `${name} leaves the page's palette`).toBe("page");
+      }
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      expect(chosen()).toEqual([PLANNER_SESSION]);
+      expect(
+        option(PLANNER_SESSION)?.querySelector('svg[data-icon="check"]'),
+        "the chosen party draws no tick"
+      ).not.toBeNull();
+      expect(option(PLANNER_ROLE)?.querySelector('svg[data-icon="check"]')).toBeNull();
+      await user.click(filter);
+      for (const key of ["{ArrowDown}", "{ArrowDown}", "{ArrowUp}"]) {
+        await user.keyboard(key);
+        expect(filter, `${key} moved the focus out of the filter`).toHaveFocus();
+        expect(chosen(), `${key} moved the choice`).toEqual([PLANNER_SESSION]);
+      }
+    } finally {
+      at.done();
+    }
+  });
+
   test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
     const at = drawWithParties();
     const seen = new Date(Date.now() - 5 * 60_000);
@@ -204,15 +264,27 @@ describe("New thread (R10, R11, R15)", () => {
     const user = userEvent.setup();
     try {
       await openNewThread(user);
-      expect(sendButton(), "Send is offered with no agent and no words").toBeDisabled();
+      expect(sendButton(), "Send is offered with no agent and no words").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.type(messageField(), WORDS);
-      expect(sendButton(), "Send is offered with no agent chosen").toBeDisabled();
+      expect(sendButton(), "Send is offered with no agent chosen").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       expect(option(PLANNER_ROLE)).toHaveAttribute("aria-selected", "true");
       expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "false");
-      expect(sendButton(), "Send is not offered once an agent and words are there").toBeEnabled();
+      expect(
+        sendButton(),
+        "Send is not offered once an agent and words are there"
+      ).not.toHaveAttribute("aria-disabled");
       await user.clear(messageField());
-      expect(sendButton(), "Send is offered with no words").toBeDisabled();
+      expect(sendButton(), "Send is offered with no words").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
     } finally {
       at.done();
     }
@@ -269,7 +341,10 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       await user.click(messageField());
       await user.paste(" \n\t\n ");
-      expect(sendButton(), "Send is offered for whitespace alone").toBeDisabled();
+      expect(sendButton(), "Send is offered for whitespace alone").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.clear(messageField());
       await user.paste("\n    code\n1) b  \n");
       await user.click(sendButton());

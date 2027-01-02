@@ -1,7 +1,6 @@
+import type { Ask } from "@legion/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
-import { inboxQuery, projectsQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import { inboxKey, projectsQuery } from "../../api/queries";
 import { askArtifactId } from "./ask-comment";
 
 export function ownerListKeys(ask: Ask): QueryKey[] {
@@ -12,7 +11,7 @@ export function ownerListKeys(ask: Ask): QueryKey[] {
 }
 
 export function ownerReadKeys(ask: Ask): QueryKey[] {
-  return [inboxQuery().queryKey, ...ownerListKeys(ask)];
+  return [inboxKey, ...ownerListKeys(ask)];
 }
 
 export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): Promise<unknown> {

@@ -79,7 +79,10 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
-			testgolden.Check(t, apifixture.Path(tc.file), json.RawMessage(body), *updateStateFixtures, apifixture.StateFixturesRewrite)
+			path := apifixture.Path(tc.file)
+			encoded := testgolden.Encode(t, path, json.RawMessage(body))
+			testgolden.Capture(t, filepath.Join("daemon-api", tc.file), encoded)
+			testgolden.CheckText(t, path, encoded, *updateStateFixtures, apifixture.StateFixturesRewrite)
 		})
 	}
 }
@@ -137,7 +140,7 @@ func (s *seeding) served(c composition) []byte {
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun, cfg.DispatchURL == "")
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -258,7 +261,7 @@ func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) err
 func (s *seeding) published(project string, at time.Time) {
 	s.t.Helper()
 	s.in("the state publication", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id) values ($1, 43, $2, $3)`,
+		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id, claims_visible_at) values ($1, 43, $2, $3, $2)`,
 			project, at, "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37")
 		return err
 	})
@@ -311,6 +314,14 @@ func (s *seeding) putRecorded(rs ...recorded) {
 	}
 }
 
+func (s *seeding) runsStartedAt(key string, at time.Time) {
+	s.t.Helper()
+	s.in("the run starts of "+key, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update step_starts set started_at = $2 where issue = $1`, key, at)
+		return err
+	})
+}
+
 func (s *seeding) mirrorOnly(reading record.DispatchReading) {
 	s.t.Helper()
 	s.in("the mirror row of "+reading.Key, func(ctx context.Context, tx pgx.Tx) error {
@@ -338,7 +349,7 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
 		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 
@@ -351,7 +362,7 @@ func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 	}
 	admitted, err := s.st.AdmitClaim(s.ctx, stored)
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 

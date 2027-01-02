@@ -1,9 +1,8 @@
+import type { Version } from "@legion/contracts";
 import { ListboxAction } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { api } from "../../api/client";
-import type { Version } from "../../api/types";
 
 export function useVersionPages(
   artifactId: string,
@@ -15,7 +14,7 @@ export function useVersionPages(
   const query = useInfiniteQuery({
     enabled: open && paged,
     queryKey: ["artifact", artifactId, "versions"],
-    queryFn: ({ pageParam }) => api.listArtifactVersions(artifactId, pageParam),
+    queryFn: ({ pageParam, signal }) => api.listArtifactVersions(artifactId, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: ({ items, offset, total }) => {
       const next = offset + (items?.length ?? 0);

@@ -1,6 +1,6 @@
 // Package brokercontract assembles the real broker, on a test database of its own, for the tests of
-// a product that calls it (Dispatch's contract and judge tests). They reach the broker through its
-// URL, plain values and its judge's reader and data, never through its store or services.
+// a product that calls it (Dispatch's contract tests) and for those of the broker's own judge. A
+// product reaches the broker through its URL and plain values, never through its store or services.
 package brokercontract
 
 import (
@@ -268,13 +268,31 @@ func (b *Broker) ExpiredEvents(recordID string) (int, error) {
 }
 
 // Overdue moves the pending request requestID an hour past its deadline, with no sweep run, and
-// gives the deadline it now holds.
+// gives the deadline it now holds. The broker writes one deadline to a request and to its record, and
+// reads either, so both move. A record refuses every update, so its trigger is off for this one.
 func (b *Broker) Overdue(t *testing.T, requestID string) time.Time {
 	t.Helper()
+	ctx := t.Context()
+	tx, err := b.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `alter table credential_requests disable trigger credential_requests_no_update`); err != nil {
+		t.Fatalf("let the record of request %s change: %v", requestID, err)
+	}
 	var deadline time.Time
-	if err := b.store.Pool.QueryRow(context.Background(), `update requests set pending_expires_at = now() - interval '1 hour'
-		where id=$1 returning pending_expires_at`, requestID).Scan(&deadline); err != nil {
+	if err := tx.QueryRow(ctx, `with late as (
+			update requests set pending_expires_at = now() - interval '1 hour' where id = $1 returning record_id, pending_expires_at)
+		update credential_requests set expires_at = late.pending_expires_at from late where id = late.record_id returning expires_at`,
+		requestID).Scan(&deadline); err != nil {
 		t.Fatalf("move request %s past its deadline: %v", requestID, err)
+	}
+	if _, err := tx.Exec(ctx, `alter table credential_requests enable trigger credential_requests_no_update`); err != nil {
+		t.Fatalf("hold the records again: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	return deadline
 }

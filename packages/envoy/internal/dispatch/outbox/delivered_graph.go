@@ -18,10 +18,13 @@ import (
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
 var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
+// graphWrite is what a record states about the store. batched are the deliveries that rest on a fast
+// batch's answer, which the record states only as it takes that answer (recordBatch).
 type graphWrite struct {
-	nodes  []graphstore.Node
-	tuples []graphstore.Tuple
-	claims []graphstore.Claim
+	nodes   []graphstore.Node
+	tuples  []graphstore.Tuple
+	batched []graphstore.Tuple
+	claims  []graphstore.Claim
 }
 
 // resolvedRole is a role of a batch as its resolution left it: the event that first routed to it
@@ -65,9 +68,13 @@ type resolvedRole struct {
 //
 // A delivery is a destination this batch reached, and a mention attempt the listener took. A
 // mention's is recorded under the comment.delivery receipt its settle appended (mentionReached),
-// by the batch that reads that receipt: the receipt is the one event that says the listener took
-// the attempt, and an attempt carries exactly one (api's settleDeliveryAttempt), so each taken
-// attempt is recorded once, however long after its comment it settled. The comment's own event
+// by the batch that reads that receipt, however long after its comment it settled. It is one
+// delivered_to tuple per mention, session and attempt, whichever of the attempt's answer and its
+// receipts states it first: a session that answers its pending or failed attempt states the
+// delivery under its comment.answered (api's queueAnsweredDelivery) in the transaction that
+// appends the attempt's receipt, and an older build's relay can append a second receipt of an
+// attempt, so a receipt whose delivery the store already states (graphReads.stated), or that an
+// earlier receipt of the batch stated, states nothing again. The comment's own event
 // cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
 // for a mention of a session it sends no copy to, so that batch commonly runs before the send is
 // answered and a delivery that settled after it would be recorded nowhere; and stated by both
@@ -79,8 +86,8 @@ type resolvedRole struct {
 // A session's own page, and that page's part_of the session, are written only for a session that
 // claimed no role (R14): a session that claimed one is part_of that role, and the role's page is
 // its page. Whether it claimed one is what this batch resolved (held, below) or, for a role an
-// earlier batch resolved, what the store already holds (inARole, which sessionsInARole reads
-// before the record), since a receipt is commonly recorded in a batch that resolves no role at
+// earlier batch resolved, what the store already holds (graphReads.inARole, which sessionsInARole
+// reads before the record), since a receipt is commonly recorded in a batch that resolves no role at
 // all. The session's node is written either way: the attempt's row names it.
 //
 // The roles and their pages are written whatever a row says of their holders, because their own
@@ -91,7 +98,7 @@ type resolvedRole struct {
 // issue event records, which an agent's write wakes nobody for and a re-route read in the same
 // batch would leave unrouted, the target of a targeted message, which no route reaches, the
 // role a comment's mention names on an issue routed elsewhere, and each role an answer's text
-// names, which the answer's own batch routes to (addAnswerParties). Nothing read the claim of a
+// names, which the answer's own batch routes to. Nothing read the claim of a
 // role no destination names, so it is written with its page and the page's part_of and no
 // held_by; a role a destination of the batch resolved keeps that resolution.
 //
@@ -100,12 +107,13 @@ type resolvedRole struct {
 // the store orders those claims by that time (graphstore's claimArms). A record is written once
 // its owner's sends are answered, and owners publish independently, so the order records land in
 // is neither the order of their events nor the order their resolutions were made in.
-func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.Time) graphWrite {
+func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graphWrite {
 	roles := map[string]resolvedRole{}
 	var roleOrder []string
 	sessions := map[string]int64{}
 	var sessionOrder []string
 	var write graphWrite
+	stated := map[deliveredMention]struct{}{}
 	recordSession := func(id string, event int64) {
 		if id == "" {
 			return
@@ -141,14 +149,22 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 			// The tuple alone: this destination was reached over the bus, so no projected table
 			// holds it and the node is not this writer's to make (R19). The far end is an
 			// address, which R1 lets a tuple point at whether a node stands there yet or not.
-			if delivers {
-				write.tuples = append(write.tuples, deliveredTo(kind, id, toKind, toID, at, cause))
+			if !delivers {
+				continue
+			}
+			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.batched, subject) {
+				write.batched = append(write.batched, tuple)
+			} else {
+				write.tuples = append(write.tuples, tuple)
 			}
 		}
-		if comment, session, sent := mentionReached(event.event); sent {
-			recordSession(session, cause)
-			write.tuples = append(write.tuples,
-				deliveredTo(graphstore.KindComment, comment, graphstore.KindSession, session, at, cause))
+		if reached, sent := mentionReached(event.event); sent {
+			recordSession(reached.session, cause)
+			if _, again := stated[reached]; !again && !reads.statesDeliveryOf(cause) {
+				stated[reached] = struct{}{}
+				write.tuples = append(write.tuples,
+					deliveredTo(graphstore.KindComment, reached.comment, graphstore.KindSession, reached.session, at, cause))
+			}
 		}
 	}
 	// After every destination, so that a role a destination resolved keeps its resolution and a
@@ -174,7 +190,7 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 			toKind = graphstore.KindSession
 		}
 		write.claims = append(write.claims, graphstore.Claim{
-			FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.TupleHeldBy,
+			FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
 			ToKind: toKind, ToID: claim.holder,
 			At: claim.resolvedAt, Who: graphWriter, SourceEvent: claim.event,
 		})
@@ -196,8 +212,7 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 		cause := sessions[session]
 		write.nodes = append(write.nodes, graphstore.SessionNode(session, graphWriter, at, cause))
 		_, holds := held[session]
-		_, claimed := inARole[session]
-		if holds || claimed {
+		if holds || reads.inRole(session) {
 			continue
 		}
 		page := graphstore.SessionPageID(session)
@@ -206,8 +221,8 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 			partOf(graphstore.KindPage, page, graphstore.KindSession, session, at, cause))
 	}
 	// A role name carries no length bound (model's roleRoutePattern), and the shared agent bearer
-	// can route an issue to one: a role of 1,400 bytes once failed graph_tuples_once with
-	// "index row size ... exceeds ... 2704" and the issue's outbox never drained again. The record
+	// can route an issue to one: a name past what an index row of graph_tuples holds fails the write
+	// with "index row size ... exceeds ... 2704", and the issue's outbox never drains. The record
 	// goes on without it. Every node, page and tuple whose address is past the store's bound is
 	// left out, so the record still commits and the stream drains; the role's row keeps answering
 	// from the old arm, and the census counts the address as a class of its own rather than a
@@ -218,10 +233,11 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 	write.nodes = slices.DeleteFunc(write.nodes, func(n graphstore.Node) bool {
 		return !graphstore.AddressFits(n.ID)
 	})
-	write.tuples = slices.DeleteFunc(write.tuples, func(t graphstore.Tuple) bool {
+	unfit := func(t graphstore.Tuple) bool {
 		return !graphstore.AddressFits(t.FromID) ||
 			(t.ToKind != graphstore.KindValue && !graphstore.AddressFits(t.ToID))
-	})
+	}
+	write.tuples, write.batched = slices.DeleteFunc(write.tuples, unfit), slices.DeleteFunc(write.batched, unfit)
 	write.claims = slices.DeleteFunc(write.claims, func(c graphstore.Claim) bool {
 		return !graphstore.AddressFits(c.FromID) || (c.ToID != "" && !graphstore.AddressFits(c.ToID))
 	})
@@ -262,17 +278,18 @@ func addressedRoles(event model.Event) []string {
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		add(payloadString(event.Payload, "route"))
+		issue, _ := issueOf(event)
+		add(textOf(issue.Route))
 	case "message.created", "message.answered":
-		add(payloadString(event.Payload, "target"))
+		message, _ := messageOf(event)
+		add(textOf(message.Target))
 	case "comment.created", "comment.edited":
-		values, _ := event.Payload.(map[string]any)
-		mentions, _ := values["mentions"].([]any)
-		for _, mention := range mentions {
-			add(payloadString(mention, "target"))
+		comment, _ := commentOf(event)
+		for _, mention := range comment.Mentions {
+			add(mention.Target)
 		}
 	case "ask.answered":
-		for _, target := range payloadStrings(event.Payload, "named_targets") {
+		for _, target := range namedTargets(event) {
 			add(target)
 		}
 	}
@@ -283,7 +300,7 @@ func addressedRoles(event model.Event) []string {
 // reached, caused by the event that carried it.
 func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Tuple {
 	return graphstore.Tuple{
-		FromKind: fromKind, FromID: fromID, Kind: graphstore.TupleDeliveredTo,
+		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkDeliveredTo,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: graphWriter, SourceEvent: event, Asserted: true,
 	}
@@ -293,7 +310,7 @@ func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int6
 // session under the role it claimed, each ending when the store is told a different one.
 func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Claim {
 	return graphstore.Claim{
-		FromKind: fromKind, FromID: fromID, Kind: graphstore.TuplePartOf,
+		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkPartOf,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: graphWriter, SourceEvent: event,
 	}
@@ -318,12 +335,13 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 	if !strings.HasPrefix(event.Type, "comment.") {
 		return "", "", false
 	}
-	id = payloadString(event.Payload, "id")
-	return graphstore.KindComment, id, id != ""
+	about, _ := commentOf(event)
+	return graphstore.KindComment, about.ID, about.ID != ""
 }
 
-// mentionReached is the delivery a comment.delivery receipt states: the comment its attempt
-// carried and the session that attempt reached. Only the receipt of an attempt the listener
+// mentionReached is the delivery a comment.delivery receipt states: the attempt it settled - the
+// comment the attempt carried, its target and number - and the session that attempt reached. Only
+// the receipt of an attempt the listener
 // took against a session states one, R14's "an attempt the listener took is a delivery; a
 // pending or failed one is not" (model.DeliveryTaken, which answers `sent` and `queued`): a
 // failed attempt reached nobody, and a taken one whose resolution named no session reached
@@ -331,13 +349,97 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 // not running, and it reaches that session when it runs again, so the later move of such an
 // attempt to answered states nothing new. The session is trimmed as graphstore.QueueReached
 // trims it, so the tuple points at the node that settle made.
-func mentionReached(event model.Event) (comment, session string, ok bool) {
-	if event.Type != "comment.delivery" || !model.DeliveryTaken(payloadString(event.Payload, "state")) {
-		return "", "", false
+func mentionReached(event model.Event) (deliveredMention, bool) {
+	receipt, err := model.CommentDeliveryEvent.Payload(event)
+	if err != nil || !model.DeliveryTaken(receipt.State) {
+		return deliveredMention{}, false
 	}
-	comment = payloadString(event.Payload, "comment_id")
-	session = strings.TrimSpace(payloadString(event.Payload, "session_id"))
-	return comment, session, comment != "" && session != ""
+	reached := deliveredMention{
+		comment: receipt.CommentID, target: receipt.Target,
+		attempt: receipt.Attempt, session: strings.TrimSpace(textOf(receipt.SessionID)),
+	}
+	return reached, reached.comment != "" && reached.session != ""
+}
+
+type deliveredMention struct {
+	comment, target, session string
+	attempt                  int
+}
+
+type graphReads struct {
+	inARole map[string]struct{}
+	stated  map[int64]struct{}
+}
+
+func (r *graphReads) inRole(session string) bool {
+	_, held := r.inARole[session]
+	return held
+}
+
+func (r *graphReads) statesDeliveryOf(receipt int64) bool {
+	_, held := r.stated[receipt]
+	return held
+}
+
+func readGraphFacts(ctx context.Context, deps Deps, events []*batchEvent) (*graphReads, error) {
+	inARole, err := sessionsInARole(ctx, deps, events)
+	if err != nil {
+		return nil, err
+	}
+	stated, err := statedMentionDeliveries(ctx, deps, events)
+	if err != nil {
+		return nil, err
+	}
+	return &graphReads{inARole: inARole, stated: stated}, nil
+}
+
+const statedMentionDeliverySQL = `
+	select exists (
+		select 1 from events e
+		where e.id = any($1::bigint[])
+		  and ((e.type = 'comment.delivery' and e.payload->>'comment_id' = $2::text
+		        and e.payload->>'target' = $3::text and e.payload->>'attempt' = $4::int::text)
+		    or (e.type = 'comment.answered' and e.payload->>'id' = (
+		        select d.reply_id::text from comment_deliveries d
+		        where d.comment_id = $2::text::uuid and d.target = $3::text and d.attempt = $4::int)))
+	)`
+
+func statedMentionDeliveries(ctx context.Context, deps Deps, events []*batchEvent) (map[int64]struct{}, error) {
+	stated := map[int64]struct{}{}
+	if err := deps.lanes.statement(func() error {
+		for _, event := range events {
+			reached, sent := mentionReached(event.event)
+			if !sent {
+				continue
+			}
+			delivered, err := graphstore.History(ctx, deps.Store.Pool, graphstore.KindComment, reached.comment, graphstore.TupleDeliveredTo)
+			if err != nil {
+				return err
+			}
+			var causes []int64
+			for _, tuple := range delivered {
+				if tuple.Asserted && tuple.ToKind == graphstore.KindSession && tuple.ToID == reached.session &&
+					tuple.SourceEvent != event.event.ID {
+					causes = append(causes, tuple.SourceEvent)
+				}
+			}
+			if len(causes) == 0 {
+				continue
+			}
+			var held bool
+			if err := deps.Store.Pool.QueryRow(ctx, statedMentionDeliverySQL,
+				causes, reached.comment, reached.target, reached.attempt).Scan(&held); err != nil {
+				return err
+			}
+			if held {
+				stated[event.event.ID] = struct{}{}
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which mention deliveries the store already states: %w", err)
+	}
+	return stated, nil
 }
 
 // sessionsInARole are the sessions the mention receipts among events reached, the attempts the
@@ -355,8 +457,8 @@ func mentionReached(event model.Event) (comment, session string, ok bool) {
 func sessionsInARole(ctx context.Context, deps Deps, events []*batchEvent) (map[string]struct{}, error) {
 	var sessions []string
 	for _, event := range events {
-		if _, session, sent := mentionReached(event.event); sent && !slices.Contains(sessions, session) {
-			sessions = append(sessions, session)
+		if reached, sent := mentionReached(event.event); sent && !slices.Contains(sessions, reached.session) {
+			sessions = append(sessions, reached.session)
 		}
 	}
 	if len(sessions) == 0 {

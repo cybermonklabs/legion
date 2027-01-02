@@ -83,7 +83,7 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err != nil {
 		return "", err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
+	defer func() { err = errors.Join(err, removeNested(scratch)) }()
 	checkout := filepath.Join(scratch, "checkout")
 	if err := os.Mkdir(checkout, 0o755); err != nil {
 		return "", err
@@ -99,8 +99,12 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		return err
 	}
 	defer func() {
-		if started {
-			err = errors.Join(err, bazel(context.WithoutCancel(ctx), "clean", "--expunge"))
+		if !started {
+			return
+		}
+		ctx := context.WithoutCancel(ctx)
+		if cleanErr := bazel(ctx, "clean", "--expunge"); cleanErr != nil {
+			err = errors.Join(err, cleanErr, bazel(ctx, "shutdown"))
 		}
 	}()
 	gazelle := func(dirs []string) error {
@@ -328,9 +332,9 @@ func compareFreshNames(ctx context.Context, tools bazelTools, checkout string, m
 		}
 		if !slices.Equal(carried[d], fresh) {
 			return &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(d),
-				Reason: fmt.Sprintf("map %s moves a package to %s, whose last path element changes, and its BUILD.bazel holds the Go rules [%s] where native Gazelle writes [%s] for it fresh",
+				Reason: fmt.Sprintf("map %s moves a package to %s, whose last path element changes, and its BUILD.bazel holds the Go rules [%s] where native Gazelle writes [%s] for it fresh. Possible causes include a bazel_renames entry that is missing or wrong, and a carried Go rule that a fresh Gazelle run does not write; the two lists alone do not show which cause applies",
 					m.ID, refuse.Path(d), strings.Join(carried[d], ", "), strings.Join(fresh, ", ")),
-				Next: fmt.Sprintf("list in bazel_renames each target of %s whose name follows the old last path element, with the name Gazelle writes, and run the command again", refuse.Path(d))}
+				Next: fmt.Sprintf("if a bazel_renames entry is missing or wrong, list in bazel_renames each target of %s whose name follows the old last path element, with the name Gazelle writes, and run the command again; a rename may not repair a carried Go rule that a fresh Gazelle run does not write. There is no tested automatic recovery for a branch carried across a map that is already on main", refuse.Path(d))}
 		}
 	}
 	return nil
@@ -429,4 +433,20 @@ func (t bazelTools) run(ctx context.Context, dir, name string, stdin []byte, arg
 		return nil, fmt.Errorf("bazel_format: %s %s, in a checkout of the transformed tree: %w\n%s", name, strings.Join(shown, " "), err, diagnostic)
 	}
 	return stdout.Bytes(), nil
+}
+
+func removeNested(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	walked := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o755)
+		}
+		return err
+	})
+	if errors.Is(walked, fs.ErrNotExist) {
+		walked = nil
+	}
+	return errors.Join(walked, os.RemoveAll(dir))
 }

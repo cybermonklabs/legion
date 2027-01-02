@@ -11,7 +11,7 @@ import zlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from quality_output import OutputRefused, PublicOutput, choice, fields, fingerprint, join, message, phrase, token
+from quality_output import OutputRefused, PublicOutput, choice, fingerprint, join, message, phrase, token
 
 
 REFERENCE_SET_ISSUE = "INFRA-4896"
@@ -128,33 +128,31 @@ def diagnostic_id(query_id, *, blind_gate, query_ids=()):
 
 
 _DIAGNOSTIC_SOURCES = frozenset((
-    "aim", "comparison", "comparison.change", "comparison.main", "comparison.steps", "copy comparison",
-    "copy job", "dry_run.steps", "frozen set", "gate", "gate-check", "gate history", "gate history aimed_classes",
-    "gate step", "gate.steps", "judge preflight", "judgments", "local set", "models", "outcome", "production",
+    "aim", "gate", "gate-check", "gate history", "gate history aimed_classes",
+    "gate step", "judgments", "local set", "models", "outcome", "production",
     "read-set", "run", "sample", "saved run", "score", "search", "search quality", "set", "set artifacts",
-    "judge_prompt", "set judge", "stored second judge",
+    "judge_prompt", "set judge", "stored second judge", "paired-times",
     "--bearer-file", "--commit", "--file", "--gateway-token-file", "--judge-model", "--judge-prompt",
-    "--leave-out-cases", "--model-under-test", "--second-judge", "--show-prompt", "--spec",
+    "--asked-items", "--leave-out-cases", "--left-out-items", "--model-under-test", "--read-pace",
+    "--second-judge", "--show-prompt",
     "DISPATCH_TOKEN_FILE", "INFRA-8556/ruling-search-cases.json@1",
 ))
 _DIAGNOSTIC_SOURCE_SHAPE = re.compile(
-    r"(?:whole change|step [1-9][0-9]*) (?:main|change)|build [1-9][0-9]* (?:full|keywords_only) search|"
+    r"(?:whole change|step [1-9][0-9]*) (?:main|change)|"
     r"whole change (?:full|keywords_only)|"
     r"leave-out cases file [1-9][0-9]*|set-v[1-9][0-9]*\.jsonl\.gz"
 )
 _DIAGNOSTIC_PROBLEMS = frozenset("""
 answer not in the set
-a gate run requires the newest frozen set on INFRA-4896
-a set requires at least one build
 bearer file is empty
-baseline build must serve the explicit baseline commit
-baseline build must serve the main commit
 cannot read bearer file
 cannot read local set
-cannot read run specification
 cannot read saved run
+cannot read the file
+names an item that was not asked
+needs --asked-items
+needs --left-out-items
 cannot show a held-out prompt
-cannot validate judge settings
 could not list artifacts
 could not read frozen set
 do not combine --model-under-test none with a model name
@@ -171,14 +169,13 @@ expected a query id and item key in pair
 expected a saved run header with mode and set_version
 expected a unique nonempty case ID and at least one wording
 expected a unique query id
+expected an item key
 expected an integer score from 0 to 3
 expected an object with a cases list
 expected ISSUE/FILE@VERSION
 expected one or two requests with statuses
 expected results in rank order
 expected the same second judge model for every pair
-gate and dry_run require a set
-gate refused
 header version must be an integer
 id and a queries list required
 invalid control, expected positive or negative
@@ -196,31 +193,59 @@ invalid response
 invalid saved run
 judge model or prompt hash does not match
 judge shares a family with a model under test
-main, change and steps must name distinct builds
 missing answer
 missing saved run
 name at least one aimed class with --aim
-operation failed
-production requires DISPATCH_URL and DISPATCH_TOKEN_FILE
 production --pace must be at least 1 second and finite
 query ID not in the set
 query not in the set
 request failed
 required cases file
 required frozen set
-reserved step name
 results without a 200 answer
 saved change commit must match --commit
 specify --model-under-test at least once. Use --model-under-test none if testing no model.
-step name is not filename-safe
 supply a saved run for each required mode
-the runner only accepts a project filter
 transport error
 unknown aimed class
-unknown build
 unknown model or route
---manager-kubeconfig is required to start a Job
---manager-kubeconfig must name a readable file
+a mode has no --mark and the gate has no --no-mark
+a search of the main side shows the mark at work
+a run lacks the reads of run --commit
+an item may have lacked a current vector since before the first search
+cannot read /healthz
+cannot read the search coverage
+Dispatch answers the search coverage only to a credential that sees every project and is no restricted member's, and this credential is not such a one: give one that is
+cannot read the search records
+expected a plain request header
+expected another file than --out
+expected finite nonnegative seconds
+expected MODE:shape-ends=VALUE or MODE:step=NAME
+expected a --no-mark reason in plain words
+no search of the change's side shows the mark at work
+production requires DISPATCH_URL
+searches carry more than one pipeline_version
+--paired-header and --mark need --commit
+the paired header needs --paired-label and --paired-out
+the gate mixes paired and separate runs
+the search coverage names no total
+the two sides of a paired run do not match
+/healthz names another commit than --commit
+/healthz names another commit after the last search, or cannot be read
+--limit must be an integer from 1 to 50
+--out names a file that exists: give a new file
+--query-ids must name each query once, and only queries of the set
+expected a paired times file
+stopped at 3 or more failures in the last 20 requests
+an arm has no answer with status 200
+--out is in a directory that does not exist
+cannot create the file that --out names
+the client timeout must be positive and finite
+a mode without a mark needs two sides with different pipeline versions
+an answered search has no search record 30 s after the last search; no file was written: run this mode again, and keep the other mode's files while /healthz names the same commit
+the modes of a paired gate send different headers
+without --bearer-file the searches go through dispatch proxy to DISPATCH_URL
+without DISPATCH_TOKEN_FILE the searches go through dispatch proxy to DISPATCH_URL
 """.splitlines()) - {""}
 _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"expected [0-9]+ scored wordings, found [0-9]+|"
@@ -230,10 +255,7 @@ _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"part \(a\) requires 300 queries, found [0-9]+|Ungraded items \([0-9]+\)|"
     r"the leave-out list leaves no held-out query of set version [0-9]+ to score|"
     r"set version [0-9]+ requires a held-out query from people to score|"
-    r"gate or dry run requires the newest frozen set \(version [0-9]+\)|"
-    r"set version [0-9]+ requires explicit judge_model=(?:claude-opus-5-5|openai/gpt-6\.2-sol) "
-    r"and second_judge=kimi-k3\.1-pro|"
-    r"see raw log copy-run-[A-Za-z0-9_]{8}\.log"
+    r"dispatch proxy answered PROXY_[A-Z_]{1,60}"
 )
 
 
@@ -290,21 +312,18 @@ def worker_query_marker(query_id):
     return phrase("<tuning>") if marker == query_id else marker
 
 
-def with_diagnostics(error, *details, blind=False, query_ids=()):
+def with_diagnostics(error, *details, blind=False):
     """Attach trusted fields without changing the exception seen by older callers."""
     error.safe_diagnostics = details
     error.blind_diagnostic = blind
-    error.diagnostic_query_ids = query_ids
     return error
 
 
-def format_diagnostic(error, *, blind=False, source="search quality", query_ids=None):
+def format_diagnostic(error, *, blind=False, source="search quality", query_ids=()):
     """At a blind sink, render only diagnostic fields supplied by the producing code."""
     if not blind and not getattr(error, "blind_diagnostic", False):
         return str(error)
     details = getattr(error, "safe_diagnostics", ())
-    if query_ids is None:
-        query_ids = getattr(error, "diagnostic_query_ids", ())
     if details:
         try:
             return join((detail.render(query_ids=query_ids) for detail in details), sep="\n")
@@ -347,44 +366,6 @@ class PrivateArgumentParser(argparse.ArgumentParser):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(
                 message("{}: invalid or missing argument value", name))
             self.exit(2)
-
-
-def worker_failure_fields(detail):
-    if detail is None or detail.row is None or detail.query_id is None:
-        return None
-    return [detail.row, _visible_query_id(detail.query_id), detail.http_status]
-
-
-def worker_error_record(error):
-    """Send only the typed search refusal across the worker's stderr pipe."""
-    details = getattr(error, "safe_diagnostics", ())
-    detail = details[0] if len(details) == 1 and details[0].source == "search" else None
-    return PublicOutput().json(fields(search_failure=worker_failure_fields(detail)))
-
-
-def decode_worker_diagnostic(line):
-    """Decode the private worker record without retaining any other stderr text."""
-    try:
-        record = json.loads(line)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(record, dict) or record.keys() != {"search_failure"}:
-        return None
-    detail = record["search_failure"]
-    if detail is None:
-        return Diagnostic("search", "operation failed")
-    return decode_worker_failure(detail, source="search")
-
-
-def decode_worker_failure(detail, *, source):
-    """Validate a typed refusal at each process boundary."""
-    if not isinstance(detail, list) or len(detail) != 3:
-        return None
-    row, query_id, status = detail
-    if (type(row) is not int or row < 1 or not isinstance(query_id, str)
-            or (status is not None and (type(status) is not int or not 100 <= status <= 599))):
-        return None
-    return Diagnostic(source, "request failed", row=row, query_id=query_id, http_status=status)
 
 
 def item_key(kind, item_id):
@@ -526,13 +507,17 @@ def _meta(line, faults):
     return obj["meta"]
 
 
+def _invalid_gzip():
+    return with_diagnostics(SetRefused("set: invalid gzip"), Diagnostic("set", "invalid gzipped JSON Lines"))
+
+
 def read_set_header(data: bytes) -> dict:
     """Read the header alone to select a frozen artifact before validating its rows."""
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
             line = stream.readline()
     except _GZIP_ERRORS as error:
-        raise SetRefused("set: invalid gzip") from error
+        raise _invalid_gzip() from error
     faults = []
     meta = _meta(line, faults)
     if faults:
@@ -545,7 +530,7 @@ def read_set(data: bytes, issue: str) -> QuerySet:
     try:
         lines = iter(gzip.decompress(data).splitlines())
     except _GZIP_ERRORS as error:
-        raise SetRefused("set: invalid gzip") from error
+        raise _invalid_gzip() from error
     faults = []
     meta = _meta(next(lines, b""), faults)
     for name in _HEADER_FIELDS:

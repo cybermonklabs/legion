@@ -125,6 +125,18 @@ func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
+func (s *testSupervisor) KeyHolders(thumbprint string) []claim.Token {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var holders []claim.Token
+	for token, m := range s.machines {
+		if m.ProcessKey() == thumbprint {
+			holders = append(holders, token)
+		}
+	}
+	return holders
+}
+
 func (s *testSupervisor) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
 	m, ok := s.Machine(token)
 	if !ok {
@@ -250,6 +262,40 @@ type harness struct {
 
 type lockedLog struct {
 	testlog.Buffer
+	mu      sync.Mutex
+	changed chan struct{}
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n, err := l.Buffer.Write(p)
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = nil
+	}
+	return n, err
+}
+
+func (l *lockedLog) waitLines(t *testing.T, ctx context.Context, parts ...string) []string {
+	t.Helper()
+	for {
+		l.mu.Lock()
+		if lines := l.lines(parts...); len(lines) != 0 {
+			l.mu.Unlock()
+			return lines
+		}
+		if l.changed == nil {
+			l.changed = make(chan struct{})
+		}
+		changed := l.changed
+		l.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("wait for log line containing %q: %v", parts, ctx.Err())
+		}
+	}
 }
 
 func (l *lockedLog) lines(parts ...string) []string {

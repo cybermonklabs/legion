@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  With `streamsOperatorMade` true beside `authCallout`, `gcp:ClusteredNatsHub` refuses a grant of the
+  auth service's own user (`authCallout.serviceUser`) that is wider than the auth service's: subscribe
+  `$SYS.REQ.USER.AUTH`, alone or with a queue group, and publish under `$SYS._INBOX.`. The hub renders
+  that user's rules as given, so with a wider publish grant, such as one that adds `$JS.API.>`, it
+  could still create, update, delete and restore streams. The refusal names the setting, the field and
+  the entry, as `privateProjects` already does. If the hub refuses your configuration, remove the named
+  entry from that user's `permissions`. A hub with `streamsOperatorMade` unset or `false` renders as
+  before.
+time: 2026-12-30T11:25:00Z
+custom:
+    Issue: INFRA-7052

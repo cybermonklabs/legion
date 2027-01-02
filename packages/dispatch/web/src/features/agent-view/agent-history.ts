@@ -72,6 +72,7 @@ export type HistoryPress = "top" | "line";
 interface HistoryRun {
   readonly read: ReadonlySet<string>;
   readonly next?: string;
+  readonly pressed: boolean;
   readonly top: boolean;
   readonly retry: boolean;
 }
@@ -84,6 +85,7 @@ export interface AgentHistory {
   readonly pendingGap: PendingGap | undefined;
   readonly predecessors?: Readonly<Record<string, string>>;
   readonly recordAfterCursor?: Readonly<Record<string, string>>;
+  readonly replayAsked?: true;
   readonly replayEarlier:
     | {
         readonly cursor: HistoryCursor | null;
@@ -635,8 +637,12 @@ export function acceptHistoryReplay(
       gaps,
       loadingGap: undefined,
       pendingGap,
+      replayAsked: undefined,
       replayEarlier,
-      run: undefined,
+      run:
+        history.replayAsked && typeof earlier === "string"
+          ? { next: earlier, pressed: true, read: new Set(), retry: false, top: false }
+          : undefined,
       top,
       ...(records.links !== undefined && { predecessors: records.links }),
       recordAfterCursor: withRecordAfter(
@@ -682,6 +688,31 @@ function directTop(top: HistoryTop): PageableTop | undefined {
       : undefined;
 }
 
+export function isLauncherLog(conversation: string | undefined): boolean {
+  return conversation?.startsWith("log:") === true;
+}
+
+export function rowsSince(
+  history: AgentHistory,
+  messages: readonly AgentStreamMessage[],
+  conversation: string | undefined,
+  sessionID: string
+): number | undefined {
+  if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
+  const first = conversation === `session:${sessionID}`;
+  if (!first && !isLauncherLog(conversation) && conversation?.startsWith("reset:") !== true) {
+    return undefined;
+  }
+  let since: number | undefined =
+    first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
+  if (since === undefined) {
+    for (const { at } of messages) since = since === undefined ? at : Math.min(since, at);
+  }
+  if (since === undefined) return undefined;
+  for (const gap of history.gaps) since = Math.max(since, gap.newer.at);
+  return since;
+}
+
 export function historyTopControl(history: AgentHistory, hasTurns = false): HistoryTopControl {
   const { top, gaps, pendingGap } = history;
   if (top.kind === "start") return undefined;
@@ -722,9 +753,11 @@ function runOf(
 ): HistoryRun {
   const { before } = read.cursor;
   if (press === undefined && run?.next === before) {
-    return { read: new Set(run.read).add(before), retry: run.retry, top: run.top };
+    const { pressed, retry, top } = run;
+    return { pressed, read: new Set(run.read).add(before), retry, top };
   }
   return {
+    pressed: press !== undefined,
     read: new Set([before]),
     retry: press !== undefined && read.kind !== "top" && read.cursor.error,
     top: press === "top" || read.kind !== "gap",
@@ -824,7 +857,8 @@ export function acceptHistoryPage(
   read: HistoryPageRead,
   frames: readonly unknown[],
   earlier: EarlierCursor,
-  replay: number
+  replay: number,
+  supported?: boolean
 ): HistoryTranscript {
   const merged = mergeHistory(conversation, frames);
   const addedTurns = merged.messages !== conversation.messages;
@@ -889,11 +923,12 @@ export function acceptHistoryPage(
   filled = withoutProvenGaps(filled, records.links);
   let { top } = history;
   const direct = directTop(top);
+  const end = { kind: supported === false ? "unsupported" : "start" } as const;
   if (reachesFirst && exhausted) {
-    top = { kind: "start" };
+    top = end;
   } else if (read.kind === "top") {
     top = exhausted
-      ? { kind: "start" }
+      ? end
       : next === undefined
         ? topAt("error", cursor, replay)
         : topAt("page", next, replay);

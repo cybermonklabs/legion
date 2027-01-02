@@ -14,7 +14,7 @@ var ErrNodeAnswerUnreadable = errors.New("the node holds an answer that does not
 func IsAnswerKind(kind string) bool {
 	switch kind {
 	case graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
-		graphstore.TupleAnsweredAt, graphstore.TupleAnsweredBy, graphstore.TupleResolution:
+		graphstore.TupleAnsweredAt, graphstore.TupleAnswerAct, graphstore.TupleAnsweredBy, graphstore.TupleResolution:
 		return true
 	}
 	return false
@@ -26,7 +26,7 @@ type NodeFact struct {
 	ToID   string `json:"to_id"`
 }
 
-func ReadNodeAnswer(encoded []byte) (NodeAnswer, error) {
+func readNodeAnswer(encoded []byte) (NodeAnswer, error) {
 	if encoded == nil {
 		return NodeAnswer{}, nil
 	}
@@ -43,83 +43,35 @@ func ReadNodeAnswer(encoded []byte) (NodeAnswer, error) {
 	return node, nil
 }
 
-func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (model.Ask, error) {
-	ask := model.Ask{ID: askID, State: state}
+func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (Ask, error) {
+	ask, node, err := rowAndNode(askID, state, answer, nodeAnswer)
+	node.ApplyTo(&ask)
+	return ask, err
+}
+
+// PersonsOwn says whether the answer that ReadAnswer reads from the same columns is one that its
+// person gave themselves, and not a session or a token for them. An older answer's node holds no act
+// even where an agent gave it, so ReadAnswer takes the act from the row alone. So where the ask has a
+// node, the row has to hold the node's answer: where it does not, ReadAnswer leaves the act out, and
+// an agent's answer would look like the person's own.
+func PersonsOwn(askID, state string, answer, nodeAnswer []byte) (bool, error) {
+	ask, node, err := rowAndNode(askID, state, answer, nodeAnswer)
+	row := ask.Answer
+	node.ApplyTo(&ask)
+	return ask.Answer != nil && ask.Answer.Act == nil && (!node.Named || row != nil && node.Gave(*row)), err
+}
+
+func rowAndNode(askID, state string, answer, nodeAnswer []byte) (Ask, NodeAnswer, error) {
+	ask := Ask{ID: askID, State: state}
 	if len(answer) > 0 {
 		ask.Answer = new(model.AskAnswer)
 		if err := json.Unmarshal(answer, ask.Answer); err != nil {
-			return model.Ask{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
+			return Ask{}, NodeAnswer{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
 		}
 	}
-	node, err := ReadNodeAnswer(nodeAnswer)
+	node, err := readNodeAnswer(nodeAnswer)
 	if err != nil {
-		return model.Ask{}, fmt.Errorf("read ask %s: %w", askID, err)
+		return Ask{}, NodeAnswer{}, fmt.Errorf("read ask %s: %w", askID, err)
 	}
-	node.ApplyTo(&ask)
-	return ask, nil
-}
-
-func NodeAnswerColumn(ask string) string {
-	return NodeAnswerColumnIn(`graph_tuples`, ask)
-}
-
-func NodeAnswerColumnIn(table, ask string) string {
-	return `case when ` + ask + `.node_kind is not null then (
-		select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
-		from (` + NodeAnswerTuplesIn(table, ask+`.id::text`) + `) f
-		where f.asserted) end`
-}
-
-func NodeValueOf(ask, kind string) string {
-	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
-			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
-}
-
-func NodeRelationOf(ask, kind string) string {
-	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
-			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
-}
-
-func NodeStateOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.state else coalesce(` +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + `, '` + StateOpen + `') end`
-}
-
-func NodeAnswerTextOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'text' when ` +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then ` +
-		NodeValueOf(ask, graphstore.TupleAnswer) + ` end`
-}
-
-func NodeAnswererOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'user' when ` +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then ` +
-		NodeRelationOf(ask, graphstore.TupleAnsweredBy) + ` end`
-}
-
-func NodeAnsweredAtOf(ask string) string {
-	return `(` + NodeAnsweredAtTextOf(ask) + `)::timestamptz`
-}
-
-func NodeAnsweredAtTextOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer->>'at' when ` +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then ` +
-		NodeValueOf(ask, graphstore.TupleAnsweredAt) + ` end`
-}
-
-func NodeResolutionOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.resolution when ` +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateResolved + `' then (` +
-		NodeValueOf(ask, graphstore.TupleResolution) + `)::jsonb end`
-}
-
-func NodeAnswerJSONOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer when ` +
-		NodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then jsonb_build_object(
-			'user', ` + NodeRelationOf(ask, graphstore.TupleAnsweredBy) + `,
-			'selected', coalesce((` + NodeValueOf(ask, graphstore.TupleSelected) + `)::jsonb, '[]'::jsonb),
-			'text', ` + NodeValueOf(ask, graphstore.TupleAnswer) + `,
-			'at', ` + NodeValueOf(ask, graphstore.TupleAnsweredAt) + `) end`
+	return ask, node, nil
 }

@@ -1,20 +1,19 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { inABrowser } from "../../__tests__/app-query-client";
-import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
-import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
 import type {
   Artifact,
   CheckBasis,
   CheckBlock,
   CheckResult,
   ResultCommitStands,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { inABrowser } from "../../__tests__/app-query-client";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
+import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
@@ -558,6 +557,51 @@ test("an after-merge check with no default-branch merge says so", async () => {
   expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
     "Dispatch knows of no merge into a default branch."
   );
+});
+
+test("a check Dispatch read no repository for, holding no GitHub reader, says so", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-no-reader",
+      [
+        result({
+          commit_stands: { answer: "unknown", reason: "no_github_reader" },
+          id: "result-1",
+        }),
+      ],
+      {
+        compared_nothing: "no_github_reader",
+        compared_with: [],
+        pass_stands: { answer: "unknown" },
+      }
+    ),
+    check(
+      "c-stored-head",
+      [
+        result({
+          check_block_id: "c-stored-head",
+          commit_sha: otherCommit,
+          commit_stands: { answer: "unknown", reason: "no_github_reader", repo: "acme/tools" },
+          id: "result-2",
+        }),
+      ],
+      { pass_stands: { answer: "unknown" } }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  await screen.findByTestId("verification-checks");
+  expect(screen.getAllByTestId("verification-check-compared-with")[0].textContent).toBe(
+    "Dispatch has no GitHub reader configured, so it read no repository."
+  );
+  expect(
+    screen.getAllByTestId("verification-result-commit-stands").map((field) => field.textContent)
+  ).toEqual([
+    "Not known. Dispatch has no GitHub reader configured, so it read no repository.",
+    "Not known. Dispatch has no GitHub reader configured, so it could not read acme/tools.",
+  ]);
 });
 
 test("a basis in a linked repository names that repository", async () => {

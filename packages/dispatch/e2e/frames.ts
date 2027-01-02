@@ -2,12 +2,37 @@ import { expect, type JSHandle, type Locator, type Page } from "@playwright/test
 
 import { gotoIssue } from "./issue-page";
 import { onBody } from "./keyboard-issue";
+import type { Box } from "./layout";
+
+export async function delayFrames(page: Page, ms: number): Promise<void> {
+  await page.evaluate((delay) => {
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) =>
+      frame((time) => {
+        window.setTimeout(() => callback(time), delay);
+      });
+  }, ms);
+}
 
 export function nextFrames(page: Page): Promise<void> {
   return page.evaluate(() => {
     const frames = Promise.withResolvers<void>();
     requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
     return frames.promise;
+  });
+}
+
+export function paintedBox(target: Locator): Promise<Box | null> {
+  return target.evaluate((element) => {
+    const painted = Promise.withResolvers<Box | null>();
+    const paint = new IntersectionObserver(([entry]) => {
+      paint.disconnect();
+      if (entry === undefined) return;
+      const { height, width, x, y } = entry.boundingClientRect;
+      painted.resolve(width === 0 && height === 0 ? null : { height, width, x, y });
+    });
+    paint.observe(element);
+    return painted.promise;
   });
 }
 

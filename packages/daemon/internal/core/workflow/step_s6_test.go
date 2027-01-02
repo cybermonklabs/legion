@@ -133,6 +133,8 @@ func TestStepBackwardRefusals(t *testing.T) {
 	notBefore.ReturnTo, notBefore.To = 3, Testing
 	staleGeneration := testerBack()
 	staleGeneration.Role, staleGeneration.Generation = Architect, 2
+	endedRun := testerBack()
+	endedRun.Generation = 2
 	for _, c := range []struct {
 		name string
 		s    State
@@ -151,6 +153,8 @@ func TestStepBackwardRefusals(t *testing.T) {
 			backwardReturnNotBeforeWords(3, Tester, "a", "L-7", "step 3 (tester)")},
 		{"the architect's move of another generation", s6At(3), staleGeneration, "BACKWARD_STALE_GENERATION",
 			backwardStaleGenerationWords("L-7", 2, 3)},
+		{"a worker's move of a run that is over", s6At(3), endedRun, "BACKWARD_STALE_GENERATION",
+			backwardEndedRunWords(Tester, "L-7", 2, 3)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			next, effects := backAt(c.s, c.b)
@@ -493,8 +497,8 @@ func TestLossLimitKeepsNormalEscalationAndClaimRetry(t *testing.T) {
 			t.Fatalf("%s emitted %v (%+v); want the architect's worker-restarts-stopped notice alone", what, got, effects)
 		}
 		if n := effects[0].Notice; n.Kind != NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" || n.Place != 3 || n.Role != Tester ||
-			!strings.Contains(n.Why, "escalate") || !strings.Contains(n.Why, "legion claims retry") {
-			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming escalate and legion claims retry", what, n)
+			!strings.Contains(n.Why, "then ask the project's controller to retry the claim t") || !strings.Contains(n.Why, "legion claims retry") {
+			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming the controller and legion claims retry", what, n)
 		}
 		if len(s.Owed) != 0 || !reflect.DeepEqual(s.Runs, start.Runs) || s.Tasks[0].At != 3 || s.Tasks[0].State != TaskRunning {
 			t.Fatalf("%s left owed %+v, runs %+v and task %+v; want the step open on entry 1 and owed nothing", what, s.Owed, s.Runs, s.Tasks[0])

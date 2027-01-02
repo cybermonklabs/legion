@@ -60,7 +60,7 @@ describe.skipIf(!dispatchStackEnabled)(
   () => {
     let stack: DispatchStack | undefined;
 
-    const { asPerson, createIssue, runAs } = dispatchCliLive({
+    const { asPerson, createIssue, runAs, upload } = dispatchCliLive({
       stack: () => stack,
       session: SESSION,
       person: PERSON,
@@ -71,6 +71,7 @@ describe.skipIf(!dispatchStackEnabled)(
     beforeAll(async () => {
       useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
+      await asPerson("POST", "/api/v2/projects", { key: "MILE", name: "Milestones" });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
@@ -79,14 +80,14 @@ describe.skipIf(!dispatchStackEnabled)(
     const read = (issue: string) => asPerson<Linked>("GET", `/api/v1/issues/${issue}`);
 
     async function rowIssues(project: string, held: readonly Linkable[]): Promise<RowIssues> {
-      await asPerson("POST", "/api/v1/projects", { key: project, name: `${project} project` });
+      await asPerson("POST", "/api/v2/projects", { key: project, name: `${project} project` });
       const issue = (await createIssue(project, "The issue whose links change")).key;
       const a = (await createIssue(project, "Blocker A")).key;
       const b = (await createIssue(project, "Blocker B")).key;
       const c = (await createIssue(project, "Blocker C")).key;
       const issues = { issue, a, b, c };
       const links = held.map((name) => issues[name]);
-      await asPerson("PATCH", `/api/v1/issues/${issue}`, { blocked_by: links });
+      await asPerson("PATCH", `/api/v2/issues/${issue}`, { blocked_by: links });
       expect(linksOf(`${issue} as set up`, await read(issue))).toEqual([...links].sort());
       return issues;
     }
@@ -141,6 +142,151 @@ describe.skipIf(!dispatchStackEnabled)(
         },
         ROW_GUARD_MS
       );
+    });
+
+    describe("dispatch milestone against a running Dispatch", () => {
+      interface MilestoneState {
+        readonly milestones: readonly {
+          readonly id: string;
+          readonly tasks: readonly string[];
+          readonly done_at: string | null;
+        }[];
+      }
+
+      const run = (key: string, verb: string, ...flags: string[]) =>
+        runAs(SESSION, "milestone", [verb, "--issue", key, ...flags]);
+      const id = ["--id", "first-eval"];
+      const read = (key: string) =>
+        asPerson<MilestoneState>("GET", `/api/v2/issues/${key}?include=milestones`);
+      const seed = (
+        key: string,
+        milestones: Record<string, { name: string; tasks?: string[]; done?: boolean }>
+      ) => asPerson<MilestoneState>("PATCH", `/api/v2/issues/${key}`, { milestones });
+
+      async function prints(key: string, verb: string, what: string, ...flags: string[]) {
+        const result = await run(key, verb, ...flags);
+        expect(result.code, JSON.stringify(result)).toBe(0);
+        expect(result.stdout).toContain(what);
+        return result.stdout;
+      }
+
+      test("list and set print the stored milestones and reject unknown or shared tasks", async () => {
+        const { key } = await createIssue("MILE", "Publish an evaluation");
+        await upload(
+          key,
+          "plan.md",
+          ":::plan_task{#evaluate}\nRun the evaluation.\n:::\n\n" +
+            ":::plan_task{#review}\nReview its results.\n:::\n\n" +
+            ":::plan_task{#publish}\nPublish the evaluation.\n:::\n"
+        );
+        await prints(key, "list", "No milestones");
+        const badTask = await run(
+          key,
+          "set",
+          ...id,
+          "--name",
+          "First evaluation",
+          "--task",
+          "typo"
+        );
+        expect(badTask.code).not.toBe(0);
+        expect(badTask.stdout + badTask.stderr, JSON.stringify(badTask)).toContain(
+          "Current task keys: evaluate"
+        );
+        await prints(
+          key,
+          "set",
+          "Created first-eval First evaluation",
+          ...id,
+          "--name",
+          "First evaluation",
+          "--task",
+          "evaluate",
+          "--task",
+          "review",
+          "--task",
+          "publish"
+        );
+        const handoff = ["--id", "handoff", "--name", "Evaluation handoff", "--task", "review"];
+        const conflict = await run(key, "set", ...handoff);
+        expect(conflict.code).toBe(1);
+        expect(conflict.stdout + conflict.stderr).toContain(
+          "First set that milestone's --task list without it"
+        );
+        const updated = await prints(key, "set", "Updated first-eval", ...id, "--task", "evaluate");
+        expect(updated).toContain("dropped: review, publish");
+        await prints(key, "set", "Created handoff Evaluation handoff", ...handoff);
+        const listed = await prints(key, "list", "first-eval");
+        expect(listed).toContain("First evaluation");
+        expect(listed).toContain("evaluate");
+        expect((await read(key)).milestones.find((row) => row.id === "first-eval")?.tasks).toEqual([
+          "evaluate",
+        ]);
+      }, 5_000);
+
+      test("done, due and remove print the stored result", async () => {
+        const { key } = await createIssue("MILE", "Finish an evaluation");
+        await upload(key, "plan.md", ":::plan_task{#evaluate}\nRun the evaluation.\n:::\n");
+        await seed(key, {
+          "first-eval": { name: "First evaluation", tasks: ["evaluate"] },
+          handoff: { name: "Evaluation handoff" },
+        });
+        await prints(key, "done", "done at", ...id);
+        const due = await prints(key, "due", "2030-04-05", ...id, "--due-date", "2030-04-05");
+        expect(due).toContain("deadline set by");
+        const listed = await prints(key, "list", "first-eval");
+        expect(listed).toContain("First evaluation");
+        expect(listed).toContain("2030-04-05");
+        expect(listed).toContain("evaluate");
+        await prints(key, "remove", "Removed first-eval First evaluation", ...id);
+        await prints(key, "remove", "Removed handoff Evaluation handoff", "--id", "handoff");
+        await prints(key, "list", "No milestones");
+        expect((await read(key)).milestones).toEqual([]);
+      }, 5_000);
+
+      test("reopen clears a milestone's completion", async () => {
+        const { key } = await createIssue("MILE", "Recheck an evaluation");
+        const seeded = await seed(key, { "first-eval": { name: "First evaluation", done: true } });
+        expect(seeded.milestones.find((row) => row.id === "first-eval")?.done_at).toEqual(
+          expect.any(String)
+        );
+        await prints(key, "reopen", "· open", ...id);
+        expect(
+          (await read(key)).milestones.find((row) => row.id === "first-eval")?.done_at
+        ).toBeNull();
+      }, 5_000);
+
+      test("a missing milestone names the existing IDs and how to create one", async () => {
+        const { key } = await createIssue("MILE", "Check milestone spellings");
+        await seed(key, { "first-eval": { name: "First evaluation" } });
+        const refused = await run(key, "set", "--id", "first-eva", "--order", "3");
+        expect(refused.code).toBe(1);
+        expect(refused.stdout).toContain('no milestone "first-eva"');
+        expect(refused.stdout).toContain("Existing milestone IDs: first-eval");
+        expect(refused.stdout).toContain("--name");
+        const remove = await run(key, "remove", "--id", "first-eva");
+        expect(remove.code).toBe(1);
+        expect(remove.stdout).toContain("Existing milestone IDs: first-eval");
+        expect(remove.stdout).not.toContain("--name");
+        await prints(
+          key,
+          "set",
+          "Created first-eva Another evaluation",
+          "--id",
+          "first-eva",
+          "--name",
+          "Another evaluation"
+        );
+      }, 5_000);
+
+      test("a cleared deadline has no deadline setter line", async () => {
+        const { key } = await createIssue("MILE", "Clear a milestone deadline");
+        await seed(key, { "first-eval": { name: "First evaluation" } });
+        await prints(key, "due", "deadline set by", ...id, "--due-date", "2030-04-05");
+        const cleared = await run(key, "due", ...id, "--due-date", "");
+        expect(cleared.code).toBe(0);
+        expect(cleared.stdout).not.toContain("deadline set by");
+      }, 5_000);
     });
   }
 );

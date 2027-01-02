@@ -1,5 +1,5 @@
-import type { Actor } from "../../../api/types";
-import { isDaemon } from "../../dashboard/useWaitingItems";
+import type { Actor } from "@legion/contracts";
+import { isDaemon } from "../../dashboard/unread-replies";
 import { partyOfAddress } from "../../refs/party-mention";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";

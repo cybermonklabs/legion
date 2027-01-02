@@ -1,5 +1,6 @@
 -- It carries no way back. Keep the staged work and receipts because Dispatch may
 -- have committed an import or report before the local daemon received its reply.
+-- See docs/rollbacks/20261228153458_task_workflow_imports.md.
 
 alter table pending_task_deliveries add column task_launch jsonb;
 

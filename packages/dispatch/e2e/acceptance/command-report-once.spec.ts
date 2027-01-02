@@ -1,9 +1,13 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
-import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
+import type {
+  AgentConversationRead,
+  AgentStreamFrame,
+  AgentStreamReplay,
+  LiveServerFrame,
+} from "@legion/contracts";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
-import type { LiveServerFrame } from "../../web/src/api/types";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { nextFrames } from "../frames";
 import { isLiveSocketUrl } from "../live-socket-watch";
@@ -82,8 +86,8 @@ async function seed(browser: Browser): Promise<ShellFixture> {
     );
     const output = `command-report-once-${crypto.randomUUID()}`;
     const command = `! printf '%s' ${output}; exit 7`;
-    const exit = "The command ended with exit status 7.";
-    const report = `${command}\n\n\`\`\`\n${output}\n\`\`\`\n\n${exit}`;
+    const exit = "exit 7";
+    const report = `${command}\n\n\`\`\`\n${output}\n\`\`\`\n\nThe command ended with exit status 7.`;
     const commandId = await send(page, command);
     const reportReplyId = await storedReply(
       page,
@@ -202,7 +206,8 @@ function installReportProbe({
 }: ShellFixture): void {
   const rowSelector = "[data-message-id]";
   const replySelector = '[data-testid="agent-dispatch-reply"]';
-  const partSelector = "p, pre, code";
+  const partSelector =
+    'p, pre, [data-testid="agent-terminal"], [data-testid="agent-terminal-exit"]';
   const commandKey = `dispatch:${commandId}`;
   const replyKey = `dispatch:${reportReplyId}`;
   const added = new Map<Element, ReportPart>();
@@ -221,11 +226,11 @@ function installReportProbe({
   function part(element: Element, row: Element | null): ReportPart | undefined {
     if (row === null) return undefined;
     const text = element.textContent?.trim();
-    if (element.tagName === "PRE" && text === output) return "fence";
-    if (element.tagName === "CODE" && text === output) return "output";
-    if (element.tagName !== "P") return undefined;
-    if (text === command) return "line";
-    if (text === exit) {
+    const testId = element.getAttribute("data-testid");
+    if (testId === "agent-terminal" && text?.includes(output)) return "fence";
+    if (element.tagName === "PRE" && text === output) return "output";
+    if (element.tagName === "P" && text === command) return "line";
+    if (testId === "agent-terminal-exit" && text === exit) {
       const rowId = row.getAttribute("data-message-id");
       if (rowId === commandKey || rowId === replyKey || row.textContent?.includes(output)) {
         return "exit";
@@ -396,7 +401,7 @@ async function coldLoad(browser: Browser, fixture: ShellFixture, load: number): 
         "the held replay contains this shell report and an independent streamed assistant turn",
     },
     async ({ page, thread, release }) => {
-      const output = page.locator("pre code").filter({ hasText: fixture.output });
+      const output = page.getByTestId("agent-terminal-output").filter({ hasText: fixture.output });
       const reportRow = thread.locator("[data-message-id]").filter({ has: output }).first();
       const ordinaryReply = thread
         .getByTestId("agent-dispatch-reply")
@@ -469,8 +474,8 @@ async function seedWithInterveningSend(browser: Browser) {
     if (address === null || typeof address === "string") throw new Error("No TCP report gate");
     const gateURL = `http://127.0.0.1:${address.port}/${output}`;
     const command = `! curl -q -fsS --noproxy '*' --max-time 60 ${gateURL} && exit 7`;
-    const exit = "The command ended with exit status 7.";
-    const report = `${command}\n\n\`\`\`\n${output}\n\`\`\`\n\n${exit}`;
+    const exit = "exit 7";
+    const report = `${command}\n\n\`\`\`\n${output}\n\`\`\`\n\nThe command ended with exit status 7.`;
     const page = await context.newPage();
     await page.goto(liveURL);
     const commandId = await send(page, command);
@@ -538,7 +543,9 @@ test("replay leaves a stored shell report below an intervening Send", async ({ b
       const interveningRow = own.and(
         page.locator(`[data-message-id=${JSON.stringify(interveningKey)}]`)
       );
-      await expect(commandRow.locator("pre code").filter({ hasText: fixture.output })).toBeVisible({
+      await expect(
+        commandRow.getByTestId("agent-terminal-output").filter({ hasText: fixture.output })
+      ).toBeVisible({
         timeout,
       });
       await expect(commandRow.getByText(fixture.exit, { exact: true })).toBeVisible({ timeout });

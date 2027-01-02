@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
@@ -28,7 +30,7 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 		var markdown strings.Builder
 		for _, block := range blocks {
 			line := block[0] + " " + block[1] + ".\n"
-			doc.blocks = append(doc.blocks, model.ArtifactBlock{ID: block[0], Type: block[1], From: markdown.Len(), To: markdown.Len() + len(line)})
+			doc.blocks = append(doc.blocks, pmdoc.BlockOffset{ID: block[0], Type: block[1], From: markdown.Len(), To: markdown.Len() + len(line)})
 			markdown.WriteString(line)
 		}
 		doc.markdown = markdown.String()
@@ -43,14 +45,14 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 
 	at := record.at
 	pointer := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{
-			FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+		return graphseedtest.Named(kind, graphstore.Tuple{
+			FromKind: fromKind, FromID: fromID, ToKind: toKind, ToID: toID,
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
-		}
+		})
 	}
 	node := func(kind, id string) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: writer, SourceEvent: graphstore.NoEvent,
 		}
 	}
@@ -80,10 +82,10 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 		if tuple.Asserted {
 			continue
 		}
-		retracted = append(retracted, tuple.FromKind+" "+tuple.FromID+" -"+tuple.Kind+"-> "+tuple.ToKind+" "+tuple.ToID)
+		retracted = append(retracted, tuple.FromKind+" "+tuple.FromID+" -"+tuple.Name()+"-> "+tuple.ToKind+" "+tuple.ToID)
 		if !tuple.At.Equal(record.at) || !tuple.Who.SameCredential(record.writer) || tuple.SourceEvent != record.event {
 			t.Errorf("the retraction %s %s -%s-> %s is dated %s by %+v under event %d, want %s by %+v under %d",
-				tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToID, tuple.At, tuple.Who, tuple.SourceEvent,
+				tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToID, tuple.At, tuple.Who, tuple.SourceEvent,
 				record.at, record.writer, record.event)
 		}
 	}

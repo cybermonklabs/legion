@@ -21,7 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -46,7 +46,7 @@ type issueCreateClientsConfig struct {
 
 // If this test fails because it is brittle, delete it.
 func TestIssueCreateClientsLive(t *testing.T) {
-	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
+	for _, name := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; a skipped run is not a client proof", name)
 		}
@@ -97,7 +97,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	brokerFront := &receiverFront{credentials: map[string]struct{}{}}
 	brokerProxy := httptest.NewServer(brokerFront)
 	t.Cleanup(brokerProxy.Close)
-	brokerDatabase := cipherstoretest.URL(t)
+	brokerDatabase := ciphertest.BrokerDatabaseURL(t)
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
 		"BROKER_DATABASE_URL=" + brokerDatabase,
@@ -164,14 +164,15 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerProxy.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
-	start := func(binary, setting, name, web string) *dispatchProcess {
+	without := append(hookSettingNames(), "DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED")
+	start := func(build dispatchOptions, setting, name, web string) *dispatchProcess {
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
 			omit = append(omit, "DISPATCH_ISSUE_CREATE_SCOPE")
 		}
-		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: binary, Env: settings, Without: omit, WebDist: web})
+		build.Env, build.Without, build.WebDist = settings, omit, web
+		p := startDispatchProcessWith(t, database, build)
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
 		if p.healthyOrGiveUp() != nil {
@@ -185,24 +186,17 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	run := func(mode string) {
 		issueCreateClient(t, script, config.Private, &config, mode)
 	}
-	migration := func(want bool) {
-		if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied != want {
-			t.Fatal("client migration prerequisite: wrong producer/receiver migration state")
-		}
-	}
-	old := start(base, "unset", "producer", "")
-	migration(false)
+	old := start(dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "producer", "")
 	cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
-		t.Fatal("client producer must mint every old writing-token scope set through its API")
+		t.Fatal("client producer must mint every writing-token scope set without issue-create through its API")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
-	off := start(head, "off", "receiver-off", "")
-	migration(true)
+	off := start(dispatchOptions{Binary: head}, "off", "receiver-off", "")
 	after := receiverTokenScopes(t, conn)
 	receiverEvidence(t, evidence, "token-scopes-after.json", after)
 	if !reflect.DeepEqual(before, after) {
@@ -214,7 +208,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("old-cli")
 	receiverStop(t, off.Process)
-	on := start(head, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
+	on := start(dispatchOptions{Binary: head}, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
 	config.Cookie = ""
 	run("clients")
 	receiverStop(t, on.Process)
@@ -257,6 +251,7 @@ func newIssueCreateClientsFront(conn *pgx.Conn) *issueCreateClientsFront {
 			}
 			f.wire.mu.Unlock()
 			request.SetURL(target)
+			request.Out.Host = request.In.Host
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {

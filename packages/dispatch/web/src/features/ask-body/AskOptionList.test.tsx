@@ -1,9 +1,9 @@
 import { beforeAll, expect, test } from "bun:test";
-
+import type { AskOption } from "@legion/contracts";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { AskOption } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskOptionList } from "./AskOptionList";
+import { ASK_RECORD_WORDS } from "./ask-body-words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -32,6 +32,38 @@ test("a list-only option label flattens to inline text with no nested list item"
     const items = view.getAllByRole("listitem");
     expect(items).toHaveLength(1);
     expect(items[0]?.textContent).toBe("a");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the option an answer chose draws its tick as a shape, and no other option has one", () => {
+  const options: AskOption[] = [{ label: "Ship" }, { label: "Hold" }];
+  const view = render(<AskOptionList options={options} selected={["Ship"]} />);
+
+  try {
+    const ticks = view
+      .getAllByRole("listitem")
+      .map((item) => [item.textContent, item.querySelector('svg[data-icon="check"]') !== null]);
+    expect(ticks).toEqual([
+      ["Ship", true],
+      ["Hold", false],
+    ]);
+    expect(view.getAllByRole("img")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a quiet list draws each option as a line with an open or a filled dot, and names the chosen one", async () => {
+  const options: AskOption[] = [{ label: "Ship" }, { label: "Hold" }];
+  const view = render(<AskOptionList options={options} quiet selected={["Ship"]} />);
+  try {
+    const chosen = await view.findByRole("img", { name: ASK_RECORD_WORDS.option_selected });
+    expect(chosen.textContent).toBe("●");
+    const items = view.getAllByRole("listitem");
+    expect(items.map((item) => item.getAttribute("data-selected"))).toEqual(["true", "false"]);
+    expect(items[1]?.firstElementChild?.textContent).toBe("○");
   } finally {
     view.unmount();
   }

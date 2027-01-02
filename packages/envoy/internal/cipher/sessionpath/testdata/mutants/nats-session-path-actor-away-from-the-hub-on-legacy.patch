@@ -1,0 +1,14 @@
+# nats-session-path-actor-away-from-the-hub-on-legacy: an actor whose entry leaves the hub out starts on legacy, where the hub refuses every actor that native is offered to.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestANewSessionKeepsThePathThatItsFirstTokenTold/offered-new-unset/actor-away
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -323,7 +323,7 @@
+ 
+ func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
+ 	switch {
+-	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
++	case r.AwayFromHub, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
+ 		return Legacy, nil
+ 	case replaced != nil && !replaced.Known():
+ 		return "", ErrUnknownPath

@@ -4,11 +4,12 @@
 # must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -618,7 +618,6 @@
- 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
+@@ -616,7 +616,7 @@
+ 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
  		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
  		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
--		natsgrant.KindConsumerDrill,
+-		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
++		natsgrant.KindWakeAdvisories,
  	} {
  		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
  	}

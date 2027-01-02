@@ -1,5 +1,12 @@
+import type {
+  AnchorInput,
+  AskOption,
+  AskUrgency,
+  CreateAgentMessageInput,
+  CreateCommentInput,
+  DeliveryCapability,
+} from "@legion/contracts";
 import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
-
 import {
   type AgentMessageSource,
   type ArtifactOwner,
@@ -10,30 +17,32 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import type {
-  AnchorInput,
-  AskOption,
-  AskUrgency,
-  CreateAgentMessageInput,
-  CreateCommentInput,
-  DeliveryCapability,
-} from "../../api/types";
+import { ownWords } from "../../lib/own-words";
 import { newSendKey } from "../../lib/send-key";
-import { draftParties } from "../refs/party-references";
-import { ownWords } from "../threads/quote-reply";
+import { loadDraftParties, loadedDraftPartyReader } from "../refs/draft-party-reader";
+import { partyReferenceCandidates } from "../refs/party-references";
 import {
+  type Attempt,
   keyExpired,
   retriesUnderItsKey,
-  SendAnewError,
   SendExpiredError,
   SendStoppedError,
+  stoppedErrorFor,
+  stoppedNote,
   stoppedWriteNote,
-  unkeyedStoppedError,
+  type Unseen,
+  unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
-import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import {
+  type ComposerAnchor,
+  type ComposerKind,
+  type ComposerOwner,
+  type ReplyTarget,
+  sameAnchor,
+} from "./composer-model";
 import type { ComposerWords } from "./composer-words";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
@@ -76,15 +85,6 @@ export function sameStatement(
   b: StatementAnchor | undefined
 ): boolean {
   return a?.artifact === b?.artifact && a?.quote === b?.quote;
-}
-
-export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b;
-  return (
-    a.artifact === b.artifact &&
-    a.mark_id === b.mark_id &&
-    (a.mark_id !== undefined || (a.quote === b.quote && a.occurrence === b.occurrence))
-  );
 }
 
 export interface SentRequest {
@@ -253,6 +253,7 @@ export function movedSendNote(stopped: CarriedAddress): string {
   const { anew, made, what } = MOVED_SEND_WORDS;
   return stoppedWriteNote(`${what(kind.noun)}${addressWords(stopped, "to")}`, made(kind.made), {
     anew,
+    stopped: new SendStoppedError(),
   });
 }
 
@@ -262,8 +263,13 @@ export function sameAddressSendNote(request: SentRequest, refusal: Error): strin
   const { noun } = SEND_KIND_WORDS[kind];
   const place = request.owner.kind === "session" ? recovery.session : recovery.elsewhere;
   const spent = refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now());
-  const resend = spent || refusal instanceof SendAnewError ? anew(noun) : underKey(noun);
+  const resend = spent || !retriesUnderItsKey(refusal) ? anew(noun) : underKey(noun);
   return `${spent ? `${expired} ` : ""}${resend} ${twice[kind]} ${recovery.before}${place}.`;
+}
+
+export function doubtedSendNote(refusal: Error, request: SentRequest): string | undefined {
+  const { made, what } = SEND_KIND_WORDS[sendKind(request)];
+  return stoppedNote({ error: refusal, method: sendMethod(request) }, what, made);
 }
 
 export class SendMovedError extends SendStoppedError {
@@ -286,6 +292,12 @@ export function unedited(refused: SentRequest, next: Omit<SentRequest, "sendKey"
   );
 }
 
+export interface RefusedRequest {
+  readonly refusal: Error;
+  readonly request: SentRequest;
+  readonly unseen: Unseen | undefined;
+}
+
 export function requestFor(
   refused: SentRequest | undefined,
   refusal: Error | undefined,
@@ -306,21 +318,39 @@ export function requestFor(
   return { ...next, sendKey: newSendKey() };
 }
 
-function attempt(
+export function resentUnseen(
+  { refusal, request: refused, unseen }: RefusedRequest,
+  next: SentRequest
+): Unseen | undefined {
+  if (refusal instanceof SendMovedError) return undefined;
+  if (next.sendKey === refused.sendKey) return unseen;
+  return unedited(refused, next) ? unseenUnderANewKey(refusal) : undefined;
+}
+
+function anchorInputOf(
+  anchor: SentRequest["anchor"],
+  statement: SentRequest["statement"]
+): AnchorInput | undefined {
+  if (anchor === undefined)
+    return statement === undefined
+      ? undefined
+      : { artifact: statement.artifact, quote: statement.quote };
+  if (anchor.block_range !== undefined)
+    return { artifact: anchor.artifact, block_range: anchor.block_range };
+  if (anchor.source_snapshot !== undefined)
+    return { artifact: anchor.artifact, source_snapshot: anchor.source_snapshot };
+  if (anchor.mark_id !== undefined) return { artifact: anchor.artifact, mark_id: anchor.mark_id };
+  return { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote };
+}
+
+async function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
   const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
     sent;
   const { body, replacement } = draft;
-  const selection: AnchorInput | undefined =
-    anchor === undefined
-      ? statement === undefined
-        ? undefined
-        : { artifact: statement.artifact, quote: statement.quote }
-      : anchor.mark_id === undefined
-        ? { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote }
-        : { artifact: anchor.artifact, mark_id: anchor.mark_id };
+  const selection = anchorInputOf(anchor, statement);
   if (kind === "ask") {
     const input = {
       anchor: selection,
@@ -347,12 +377,16 @@ function attempt(
       bounds
     );
   }
-  const parties = draftParties(body);
+  const candidates = partyReferenceCandidates(body);
+  const reader =
+    candidates.length === 0 ? undefined : (loadedDraftPartyReader() ?? (await loadDraftParties()));
+  const named = reader?.draftParties(body, candidates).named === true;
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
   const plan =
-    !parties.named || pickedDelivery === undefined
-      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+    !named || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, named ? plainDelivery : undefined)
       : { body: baseBody, delivery: pickedDelivery };
+  const delivered = reader?.draftParties(plan.body).named === true;
   const comment: CreateCommentInput = {
     body: plan.body,
     ...(replyTo === null
@@ -361,7 +395,7 @@ function attempt(
         ? { ask_id: replyTo.id }
         : { reply_to: replyTo.id }),
     ...(kind === "suggestion" ? { suggestion: { replace_with: replacement } } : {}),
-    ...(parties.named ? { delivery: plan.delivery ?? plainDelivery } : {}),
+    ...(delivered ? { delivery: plan.delivery ?? plainDelivery } : {}),
   };
   const input = replyTo === null ? { ...comment, anchor: selection } : comment;
   return owner.kind === "issue"
@@ -396,7 +430,7 @@ export function editAttempt(
   edit: GuardedEdit,
   request: WriteRequest,
   sent: Pick<SentRequest, "draft" | "trimsBody">
-): (bounds: WriteBounds) => Promise<unknown> {
+): Attempt<unknown> {
   return (bounds) =>
     edit.save(edit.id, async () => {
       try {
@@ -404,7 +438,7 @@ export function editAttempt(
       } catch (error) {
         if (!isPreconditionFailed(error)) throw error;
         const read = await api.getCommentBody(edit.id).catch(() => {
-          throw unkeyedStoppedError();
+          throw stoppedErrorFor(request);
         });
         if (readsAsSent(read.answer.body, sent)) return read.answer;
         throw error;
@@ -456,7 +490,7 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
   return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
 }
 
-export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
+export function sendAttempt(sent: SentRequest): Attempt<unknown> {
   const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {

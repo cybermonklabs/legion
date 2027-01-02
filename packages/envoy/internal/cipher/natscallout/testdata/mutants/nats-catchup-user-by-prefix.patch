@@ -1,0 +1,17 @@
+# nats-catchup-user-by-prefix: each CONNECT user that begins with catchup counts as a service's, so the auth service reads a platform token beside a user that is neither login of the read service.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther
+# package: ./natscred/
+# must fail: TestTheConnectUserCheckTakesTheServiceUsers
+--- a/packages/envoy/natscred/service.go
++++ b/packages/envoy/natscred/service.go
+@@ -93,6 +93,9 @@
+ 	switch user {
+ 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
+ 		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
++		return true
++	}
++	if strings.HasPrefix(user, "catchup") {
+ 		return true
+ 	}
+ 	word, named := strings.CutPrefix(user, OperatorUserPrefix)

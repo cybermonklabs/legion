@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { isReadRefusal } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
@@ -17,7 +18,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { buildDispatchReference } from "../refs/routes";
 import { Agents } from "./Agents";
 import { PhaseTrack } from "./PhaseTrack";
@@ -52,6 +53,7 @@ export default function DashboardTab({
 }: DashboardTabProps): ReactNode {
   const trees = page === "new";
   const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH });
+  const readableIssue = isReadRefusal(issue.error) ? undefined : issue.data;
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -63,7 +65,7 @@ export default function DashboardTab({
     staleTime: 0,
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
-  const { items, loaded } = useWaitingItems(issueKey, { fullIssue: trees, trees });
+  const { items, loaded } = useWaitingItems(issueKey, { trees });
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
     active: page === "new",
@@ -114,16 +116,16 @@ export default function DashboardTab({
       ),
       ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
       ...(results.data?.checks ?? []).map((check) => check.ref),
-      ...(issue.data?.children ?? []).map((child) =>
+      ...(readableIssue?.children ?? []).map((child) =>
         buildDispatchReference({ key: child.key, kind: "issue" })
       ),
       ...(asks.data ?? []).map((ask) =>
         buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
       ),
     ],
-    [asks.data, coverage.data, issue.data, issueKey, items, results.data]
+    [asks.data, coverage.data, issueKey, items, readableIssue, results.data]
   );
-  const names = useDashboardNames(issue.data, {
+  const names = useDashboardNames(readableIssue, {
     references,
     settled: loaded && results.data !== undefined && !threads.pending,
     texts,
@@ -133,24 +135,25 @@ export default function DashboardTab({
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
-            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            className={`space-y-6 rounded-lg border p-4 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
             <WaitingList
+              active={active}
               drawn={drawn}
-              issue={issue.data}
+              issue={readableIssue}
               items={loaded ? items : undefined}
               names={names}
               onMore={() => setDrawn((count) => count + WAITING_STEP)}
               page={page}
               viewer={viewer.data?.login}
             />
-            {issue.data === undefined ? null : (
+            {readableIssue === undefined ? null : (
               <Tiles
                 asks={asks.data}
                 coverage={coverage.data}
-                issue={issue.data}
+                issue={readableIssue}
                 results={results.data}
                 viewer={viewer.data?.login}
               />

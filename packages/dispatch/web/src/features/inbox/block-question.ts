@@ -1,6 +1,6 @@
+import type { ArtifactText } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
-
 import { api } from "../../api/client";
 import type { CitedBlock } from "./citation-label";
 
@@ -24,23 +24,46 @@ export function blockQuestionMarkdown(
   return question === "" ? undefined : question;
 }
 
-export function useBlockQuestion(ask: {
+interface BlockQuestionAsk {
   readonly block_id?: string | null;
   readonly block_artifact?: { readonly id: string } | null;
-}): string | undefined {
+}
+
+export function blockQuestionKey(
+  artifactId: string | undefined
+): readonly [string, string | undefined, string] {
+  return ["artifact", artifactId, "text-with-blocks"];
+}
+
+interface BlockQuestionRead {
+  enabled: boolean;
+  queryFn: () => Promise<ArtifactText>;
+  queryKey: ReturnType<typeof blockQuestionKey>;
+}
+
+function blockQuestionRead(ask: BlockQuestionAsk): BlockQuestionRead {
   const artifactId = ask.block_artifact?.id;
+  return {
+    enabled: artifactId !== undefined && ask.block_id != null,
+    queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
+    queryKey: blockQuestionKey(artifactId),
+  };
+}
+
+export function useBlockQuestion(ask: BlockQuestionAsk): string | undefined {
   const blockId = ask.block_id ?? undefined;
   const select = useCallback(
-    (text: Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>) =>
+    (text: ArtifactText) =>
       blockId === undefined
         ? undefined
         : blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId),
     [blockId]
   );
-  return useQuery({
-    enabled: artifactId !== undefined && blockId !== undefined,
-    queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
-    queryKey: ["artifact", artifactId, "text-with-blocks"],
-    select,
-  }).data;
+  return useQuery({ ...blockQuestionRead(ask), select }).data;
+}
+
+export function useBlockQuestionHeld(ask: BlockQuestionAsk): boolean {
+  const read = blockQuestionRead(ask);
+  const { isFetched } = useQuery(read);
+  return read.enabled && !isFetched;
 }

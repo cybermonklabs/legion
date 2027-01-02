@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -732,7 +732,6 @@
+ 				var answered bool
+ 				handed, stored, answered = d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
+ 					session: targetSession, stampSender: true,
+-					checkFinishedBody: d.stampedTooLarge,
+ 					optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+ 					hold: hold, msgID: keyed, unseen: target.unseen,
+ 				})

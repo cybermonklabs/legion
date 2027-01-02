@@ -1,15 +1,26 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactText,
+  Comment,
+  Decision,
+  DecisionEntry,
+  DecisionKeep,
+  IssueDecisions,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
+import { lateEndings } from "../../__tests__/late-endings";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -19,22 +30,16 @@ import {
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
-import type {
-  Artifact,
-  ArtifactText,
-  Comment,
-  Decision,
-  DecisionEntry,
-  DecisionKeep,
-  IssueDecisions,
-} from "../../api/types";
+import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ApiError, api, NetworkError } from "../../api/client";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
@@ -42,8 +47,13 @@ import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 
+pressEachControlAtItsOwnPlace();
+
 const KEY = "CORE-1";
 const REFERENCE = `dispatch://${KEY}/spec#b-d1`;
+
+const CHANGE_NOT_CONFIRMED =
+  "Dispatch has not confirmed your change: it may have been posted. Send posts it again as a new comment.";
 
 const document_: Artifact = {
   created_at: "2026-11-05T00:00:00Z",
@@ -203,6 +213,21 @@ test("the change form opens with the caret in its field", async () => {
   }
 });
 
+test("Cancel gives the focus back to Change", async () => {
+  const user = userEvent.setup();
+  const { unmount } = renderActions();
+  try {
+    const change = await screen.findByRole("button", { name: CONTROL_LABELS.change_decision });
+    await user.click(change);
+    const field = screen.getByLabelText(CONTROL_LABELS.your_change);
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.cancel }));
+    expect(field.isConnected).toBe(false);
+    expect(change).toHaveFocus();
+  } finally {
+    unmount();
+  }
+});
+
 test("a Keep marks the decision's entry in the decisions read kept and no longer waiting", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({
@@ -318,6 +343,29 @@ test("a decisions read asked before a Keep and answered after it leaves the deci
   }
 });
 
+test.each(lateEndings)(
+  "a Keep %s says that it may have been made",
+  async (_ending, { stopped }) => {
+    const keepDecision = spyOn(api, "keepDecision").mockRejectedValue(stopped);
+    const { unmount } = renderActions();
+    const { keep, keep_anew, keep_done } = DECISION_ACT_WORDS.stopped;
+    try {
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        stoppedWriteNote(`${keep.before}One tree, five presets${keep.after}`, keep_done, {
+          anew: keep_anew,
+          stopped,
+        })
+      );
+    } finally {
+      unmount();
+      keepDecision.mockRestore();
+    }
+  }
+);
+
 test("Keep keeps the focus while its Keep is out, held rather than disabled, and a second press keeps nothing", async () => {
   const keepDecision = spyOn(api, "keepDecision").mockImplementation(
     () => new Promise<never>(() => {})
@@ -425,8 +473,7 @@ test("unknown outcome: a kept Change's Send keeps the focus while its read is ou
     const reread = Promise.withResolvers<ArtifactText>();
     try {
       const user = userEvent.setup();
-      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
-        .parentElement as HTMLElement;
+      const line = (await screen.findByText(CHANGE_NOT_CONFIRMED)).parentElement as HTMLElement;
       const send = within(line).getByRole("button", { name: CONTROL_LABELS.send_change });
       documentText.mockImplementation(() => reread.promise);
       const reads = documentText.mock.calls.length;
@@ -528,8 +575,7 @@ test("unknown outcome: a kept Change's Discard hands the focus on at its press",
       const user = userEvent.setup();
       const row = second.container.querySelector<HTMLElement>("[data-node-row]");
       if (row === null) throw new Error("the page drew no decision row");
-      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
-        .parentElement as HTMLElement;
+      const line = (await screen.findByText(CHANGE_NOT_CONFIRMED)).parentElement as HTMLElement;
       const discard = within(line).getByRole("button", { name: DISCARD_LABEL });
       act(() => discard.focus());
       await user.keyboard("{Enter}");
@@ -970,9 +1016,7 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
     client.setQueryData(["decisions", KEY], read);
     const second = render(changePage(client));
     try {
-      const note = await screen.findByText(
-        "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
-      );
+      const note = await screen.findByText(CHANGE_NOT_CONFIRMED);
       const line = note.parentElement as HTMLElement;
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("status")).toBeNull();
@@ -994,13 +1038,7 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
       expect(posted.mock.calls[1]?.[1]).toEqual(CHANGE_INPUT);
       expect(posted.mock.calls[1]?.[2].key).not.toBe(key);
       await act(async () => landed.resolve({} as Comment));
-      await waitFor(() =>
-        expect(
-          screen.queryByText(
-            "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
-          )
-        ).toBeNull()
-      );
+      await waitFor(() => expect(screen.queryByText(CHANGE_NOT_CONFIRMED)).toBeNull());
       expect(screen.queryByTestId("pending-writes")).toBeNull();
       expect(writes.rows()).toEqual([]);
     } finally {
@@ -1039,7 +1077,7 @@ test("unknown outcome: a kept Change's Send reads the decision's anchor again ov
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const note = await screen.findByText(CHANGE_NOT_CONFIRMED);
       const line = note.parentElement as HTMLElement;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
       await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
@@ -1109,7 +1147,7 @@ test("unknown outcome: a kept Change stays kept in the tab while its Send reads 
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const note = await screen.findByText(CHANGE_NOT_CONFIRMED);
       const line = note.parentElement as HTMLElement;
       expect(keptChanges()).toHaveLength(1);
       const reread = Promise.withResolvers<ArtifactText>();
@@ -1160,7 +1198,7 @@ test("unknown outcome: a kept Change retried from Pending changes while its Send
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const note = await screen.findByText(CHANGE_NOT_CONFIRMED);
       const line = note.parentElement as HTMLElement;
       const reread = Promise.withResolvers<ArtifactText>();
       documentText.mockImplementation(() => reread.promise);
@@ -1207,8 +1245,7 @@ test("unknown outcome: a kept Change retried from Pending changes and refused wh
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
-        .parentElement as HTMLElement;
+      const line = (await screen.findByText(CHANGE_NOT_CONFIRMED)).parentElement as HTMLElement;
       const reread = Promise.withResolvers<ArtifactText>();
       documentText.mockImplementation(() => reread.promise);
       const reads = documentText.mock.calls.length;
@@ -1271,7 +1308,7 @@ test("unknown outcome: the form's Send reading its anchor holds a kept Change's 
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const note = await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      const note = await screen.findByText(CHANGE_NOT_CONFIRMED);
       const line = note.parentElement as HTMLElement;
       const keptSend = within(line).getByRole("button", { name: CONTROL_LABELS.send_change });
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
@@ -1303,35 +1340,41 @@ test("unknown outcome: the form's Send reading its anchor holds a kept Change's 
 
 const unreachable = () => new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
 
-test("a Change stopped while its form is open is said once, by the form, with one Send", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const posted = answerIssueComments().mockRejectedValue(unreachable());
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
-  const documentText = spyDocumentText(DOCUMENT_TEXT);
-  const client = signedInClient();
-  client.setQueryData(["decisions", KEY], read);
-  const view = render(changePage(client));
-  try {
-    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
-    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
-    await waitFor(() => expect(posted).toHaveBeenCalled());
-    await stopTheLateWrite(client);
+test.each(lateEndings)(
+  "a Change %s while its form is open is said once, by the form, with one Send",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const posted = answerIssueComments().mockRejectedValue(unreachable());
+    const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+    const documentText = spyDocumentText(DOCUMENT_TEXT);
+    const client = signedInClient();
+    client.setQueryData(["decisions", KEY], read);
+    const view = render(changePage(client));
+    try {
+      await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(posted).toHaveBeenCalled());
+      await end(client, posted);
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(ANSWER_LINES.change_not_confirmed);
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: CONTROL_LABELS.send_change })).toHaveLength(1);
-    expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue("Keep one preset.");
-  } finally {
-    view.unmount();
-    writesOf(client).clear();
-    decisions.mockRestore();
-    documentText.mockRestore();
-    realClock();
+      const alert = await screen.findByRole("alert");
+      const { change, change_anew, change_done } = DECISION_ACT_WORDS.stopped;
+      expect(alert.textContent).toBe(
+        stoppedWriteNote(change, change_done, { anew: change_anew, stopped })
+      );
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: CONTROL_LABELS.send_change })).toHaveLength(1);
+      expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue("Keep one preset.");
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+      decisions.mockRestore();
+      documentText.mockRestore();
+      realClock();
+    }
   }
-});
+);
 
 test("a kept Change's Send stopped while the form is open is said once, by the form, with one Send", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
@@ -1359,11 +1402,7 @@ test("a kept Change's Send stopped while the form is open is said once, by the f
     client.setQueryData(["decisions", KEY], read);
     const second = render(changePage(client));
     try {
-      const line = (
-        await screen.findByText(
-          "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
-        )
-      ).parentElement as HTMLElement;
+      const line = (await screen.findByText(CHANGE_NOT_CONFIRMED)).parentElement as HTMLElement;
       expect(screen.queryByRole("alert")).toBeNull();
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
       await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
@@ -1374,7 +1413,7 @@ test("a kept Change's Send stopped while the form is open is said once, by the f
       await stopTheLateWrite(client);
 
       const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toBe(ANSWER_LINES.change_not_confirmed);
+      expect(alert.textContent).toBe(CHANGE_NOT_CONFIRMED);
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getAllByRole("button", { name: CONTROL_LABELS.send_change })).toHaveLength(1);
     } finally {
@@ -1511,9 +1550,8 @@ test("unknown outcome: a kept Change sent from the issue page and from its card 
     );
     try {
       const user = userEvent.setup();
-      const line = (
-        await within(screen.getByTestId("controls")).findByText(ANSWER_LINES.change_not_confirmed)
-      ).parentElement as HTMLElement;
+      const line = (await within(screen.getByTestId("controls")).findByText(CHANGE_NOT_CONFIRMED))
+        .parentElement as HTMLElement;
       const cardSend = await within(screen.getByRole("article")).findByRole("button", {
         name: "Send change",
       });
@@ -1556,8 +1594,7 @@ test("unknown outcome: a kept Change's Send that Dispatch refuses keeps its word
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
-        .parentElement as HTMLElement;
+      const line = (await screen.findByText(CHANGE_NOT_CONFIRMED)).parentElement as HTMLElement;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
       posted.mockRejectedValue(
         new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
@@ -1588,8 +1625,7 @@ test("unknown outcome: a kept Change's Send that Dispatch refuses puts its words
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
-        .parentElement as HTMLElement;
+      const line = (await screen.findByText(CHANGE_NOT_CONFIRMED)).parentElement as HTMLElement;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
       await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
       posted.mockRejectedValue(
@@ -1652,6 +1688,41 @@ test("nothing went out: a kept Change's Retry holds while the form's Send reads 
   }
 });
 
+test("nothing went out: a kept Change whose own Retry got no answer, and then a refusal before its key was read, says on its controls that it may have been posted", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf({ held: true });
+    jest.useFakeTimers();
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const page = render(changePage(client));
+    try {
+      await tick(0);
+      const line = screen.getByText(ANSWER_LINES.change_interrupted).parentElement as HTMLElement;
+      posted
+        .mockRejectedValueOnce(new NetworkError("/comments", new TypeError("Failed to fetch")))
+        .mockRejectedValueOnce(refusedBeforeKey());
+      await userOnFakeClock().click(
+        within(line).getByRole("button", { name: CONTROL_LABELS.retry })
+      );
+      await tick(2_000);
+      expect(posted).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("alert").textContent).toStartWith(
+        'Dispatch has not confirmed your change: it may have been posted. Dispatch\'s last answer: "This attempt was forbidden".'
+      );
+    } finally {
+      page.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+    realClock();
+  }
+});
+
 test("nothing went out: a kept Change's refused own Retry is the controls' one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
@@ -1707,3 +1778,40 @@ test("nothing went out: a kept Change's refused own Retry is the controls' one a
     documentText.mockRestore();
   }
 });
+
+test.each([...PENDING_ORDERS])(
+  "a Change kept over a reload says on the issue page what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+    const documentText = spyDocumentText(DOCUMENT_TEXT);
+    try {
+      const { key, kept } = await keptChangeOf();
+      const { client, writes } = reloadWith(key, kept);
+      client.setQueryData(["decisions", KEY], read);
+      const view = render(<main>{changePage(client)}</main>);
+      try {
+        await screen.findByText(CHANGE_NOT_CONFIRMED);
+        await onFakeClock(() =>
+          walkKeptRefusals({
+            client,
+            doubt: "Dispatch has not confirmed your change: it may have been posted.",
+            place: () =>
+              screen.queryByRole("button", { name: CONTROL_LABELS.send_change })?.parentElement ??
+              null,
+            retriesOnPage: false,
+            sent,
+            steps,
+            toldAloud: false,
+          })
+        );
+      } finally {
+        view.unmount();
+        writes.clear();
+      }
+    } finally {
+      decisions.mockRestore();
+      documentText.mockRestore();
+    }
+  }
+);

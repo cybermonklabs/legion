@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The workflow read of an issue names its newest stop, the stop that still holds it, and the Todo that ended one.
+time: 2027-01-01T15:42:36Z
+custom:
+  Issue: INFRA-3570

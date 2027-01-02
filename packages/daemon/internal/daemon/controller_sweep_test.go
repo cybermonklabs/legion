@@ -29,6 +29,9 @@ func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (st
 func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, error) {
 	return "", nil
 }
+func (liveTrees) ReadIssueHome(context.Context, string, string) (runtime.IssueHome, error) {
+	return runtime.IssueHome{}, nil
+}
 func (s liveTrees) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	return token != "" && token == s.live, nil
 }
@@ -50,6 +53,7 @@ func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]cl
 func (liveTrees) RunningTaskBranches(context.Context, string, string) ([]string, error) {
 	return nil, nil
 }
+func (liveTrees) OpenRetroClaims(context.Context, string) ([]claim.Token, error) { return nil, nil }
 func (liveTrees) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
 	return runtime.GatewayClass{}, nil
 }

@@ -38,6 +38,7 @@ func seedStage3(s *seeding) composition {
 		recorded{reviewing, reading("LEGION-208", "needs_review", 9), time.Date(2126, 9, 22, 17, 24, 0, 0, time.UTC)},
 		recorded{queued, reading("LEGION-209", "todo", 10), time.Date(2126, 9, 22, 16, 2, 0, 0, time.UTC)},
 	)
+	s.runsStartedAt("LEGION-208", time.Date(2126, 9, 22, 17, 24, 0, 0, time.UTC))
 	s.in("the slot of LEGION-208", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2126, 9, 22, 14, 0, 0, 0, time.UTC)})
 	})
@@ -138,6 +139,7 @@ func seedDaemonController(s *seeding) composition {
 		recorded{blocked, reading("LEGION-210", "todo", 6, "", "00010", "LEGION-301"), admitted.Add(-40 * time.Minute)},
 		recorded{handed, reading("LEGION-211", "todo", 7, "", "00011", "LEGION-302"), admitted.Add(-50 * time.Minute)},
 	)
+	s.runsStartedAt("LEGION-211", admitted.Add(-50*time.Minute))
 	s.mirrorOnly(reading("LEGION-300", "in_progress", 8, "", ""))
 	s.mirrorOnly(reading("LEGION-302", "todo", 9, "", ""))
 	s.in("the hand-over of LEGION-211", func(ctx context.Context, tx pgx.Tx) error {

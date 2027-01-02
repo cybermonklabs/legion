@@ -12,7 +12,7 @@ Each exits 0 for pass, 1 for fail and 2 for incomplete or UNKNOWN, and names on 
 The rule graph gives one plan entry for each public test target: its runner, its inner Go test binary and the variant of that binary, or the Bun files it runs.
 
 ```
-python3 tools/inventory/cli.py plan --rules out/rules.jsonl --out out/plan.json --target //packages/envoy/internal/dispatch/api:api_test
+python3 tools/inventory/cli.py plan --rules out/rules.jsonl --out out/plan.json --target //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1
 ```
 
 It needs the rule graph, which it loads from the file `--rules` names, or asks Bazel for once and saves there (`bazel query //... --output=streamed_jsonproto`), with the commit of the tree at `--root` in `<file>.commit`.
@@ -78,7 +78,7 @@ It exits 0 only where the inventory and the observations were both complete, and
 The run is heavy, so it belongs in a build Job rather than on a session's machine.
 
 ```
-/opt/legion-remote-test/legion-remote-test.sh --owner sami --project infra --script tools/inventory/collect.sh --out=/tmp/inventory --run-id=api-shards //packages/envoy/internal/dispatch/api:api_test
+/opt/legion-remote-test/legion-remote-test.sh --owner sami --project infra --script tools/inventory/collect.sh --out=/tmp/inventory --run-id=api-shards //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2
 ```
 
 Each flag takes a one word form as well as two words, and after `--script` it needs it: the build Job runner passes the rest of the line to the script, and refuses any word there that is one of its own options, which `--out` and `--test-arg` both are.

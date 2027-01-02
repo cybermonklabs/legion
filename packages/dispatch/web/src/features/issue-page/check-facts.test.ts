@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { CheckBlock, CheckResult } from "../../api/types";
+import type { CheckBlock, CheckResult } from "@legion/contracts";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import { nodeFactLabel, RESULT_STANDS_WORDS, STATE_LINES } from "./page-words";
 
@@ -135,6 +135,27 @@ test("check facts name the branches and say when none has a pull request of the 
   expect(facts.branches).toBe("legion/ACME-1-p1, legion/ACME-1-p2");
   expect(facts.compared_nothing).toBe(STATE_LINES.no_pull_request_on_branches);
   expect(factsByName(check()).branches).toBeUndefined();
+});
+
+test("check facts say Dispatch has no GitHub reader where it compared nothing for that, and nothing more where a read failed", () => {
+  const noReader = factsByName(
+    check({
+      when: "default_branch",
+      compared_nothing: "no_github_reader",
+      pass_stands: { answer: "unknown", reason: "read_failed" },
+    })
+  );
+  expect(noReader.compared_nothing).toBe(
+    "Dispatch has no GitHub reader configured, so it read no repository."
+  );
+  const failedRead = factsByName(
+    check({
+      when: "default_branch",
+      compared_nothing: "read_failed",
+      pass_stands: { answer: "unknown", reason: "read_failed" },
+    })
+  );
+  expect(failedRead.compared_nothing).toBeUndefined();
 });
 
 test("a check CI proves names the CI run that proves it", () => {

@@ -1,11 +1,16 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@playwright/test";
 
 import { devSignInError, devSignInPath, reusableSessionCookie } from "./api";
+import { type ConversationChoice, keepTodaysConversation } from "./conversation-option";
 import { harnessSignIn } from "./harness-signin";
 import { measured } from "./measure";
 import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
 
-export async function signIn(context: BrowserContext, login: string): Promise<void> {
+export async function signIn(
+  context: BrowserContext,
+  login: string,
+  { conversation = "today" }: { conversation?: ConversationChoice } = {}
+): Promise<void> {
   await measured("sign-in", async () => {
     if (harnessSignIn === "oidc") {
       await context.addCookies(await verifiedSessionCookies(verifiedPersonOf(login)));
@@ -21,6 +26,12 @@ export async function signIn(context: BrowserContext, login: string): Promise<vo
       throw devSignInError(login, response.status(), await response.text());
     }
   });
+  if (conversation === "today") {
+    await keepTodaysConversation(
+      context,
+      harnessSignIn === "oidc" ? verifiedPersonOf(login).email : login
+    );
+  }
 }
 
 export async function asUser(
@@ -35,9 +46,10 @@ export async function asUser(
 
 export async function withAlice(
   browser: Browser,
-  check: (page: Page) => Promise<void>
+  check: (page: Page) => Promise<void>,
+  options?: BrowserContextOptions
 ): Promise<void> {
-  const alice = await asUser(browser, "alice");
+  const alice = await asUser(browser, "alice", options);
   let failed = false;
   let failure: unknown;
   try {
@@ -58,6 +70,7 @@ export async function withAlice(
 
 export async function asPlainHttpUser(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await browser.newContext();
+  await keepTodaysConversation(context, login);
   const page = await context.newPage();
   const landed = await measured("sign-in", () => page.goto(devSignInPath(login)));
   const signInResponse = (await landed?.request().redirectedFrom()?.response()) ?? landed;

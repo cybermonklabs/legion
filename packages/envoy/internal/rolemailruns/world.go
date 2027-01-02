@@ -99,6 +99,7 @@ type sent struct {
 }
 
 const (
+	goneAfter    = time.Hour
 	silentAfter  = 2 * time.Minute
 	gapPushes    = 5 * time.Minute
 	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
@@ -113,6 +114,7 @@ type world struct {
 	run    Run
 	bound  time.Duration
 	make   Start
+	real   Service
 	client Client
 	log    []string
 	broken []string
@@ -120,6 +122,10 @@ type world struct {
 	of         map[string]*role
 	lastEpoch  uint64
 	leasesLost time.Time
+	ownUntil   time.Time
+	claimsWait time.Time
+	otherGone  bool
+	otherCame  bool
 	seq        uint64
 
 	calls     int
@@ -136,6 +142,7 @@ type world struct {
 	stopping  bool
 	ended     bool
 	beat      map[string]time.Time
+	stoodAt   time.Time
 	up        bool
 	conn      int
 	rights    string
@@ -156,23 +163,43 @@ type world struct {
 }
 
 type role struct {
-	lease *lease
-	mail  []*stored
-	gapAt uint64
+	shown   Shown
+	lease   *lease
+	written []lease
+	mail    []*stored
+	gapAt   uint64
 
-	wanted  bool
-	forced  time.Time
-	gaveUp  time.Time
-	saved   uint64
-	savedIn string
+	losses, next uint64
+	lossesAt     map[uint64]uint64
+
+	wanted bool
+	gaveUp time.Time
+
+	gapsSaved []uint64
+
 	answers []answered
 
 	turns        int
 	begun        int
+	period       int
 	causes, asks int
 
 	present
 }
+
+type reading struct {
+	reached uint64
+	over    bool
+	losses  uint64
+}
+
+type namedGap struct {
+	after, bound uint64
+	came         bool
+	isPassed     bool
+}
+
+type openClaim struct{ at, told time.Time }
 
 type present struct {
 	told Told
@@ -184,9 +211,16 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
+	gapsShown []uint64
+	gapsKnown map[uint64]namedGap
+	gapsDue   []uint64
+	reading   reading
+	unhanded  map[string]time.Time
+	savedHere []uint64
 
 	back, taken, carried, onWay int
 	putOff                      *hostCall
+	gapsOff                     []*hostCall
 	lastOff                     time.Time
 
 	heard, goes   uint64
@@ -202,7 +236,9 @@ type present struct {
 	barred        bool
 	shut          bool
 	toldToClaim   bool
+	claimDueAt    time.Time
 	claimedAsTold time.Time
+	claimedOn     int
 	lost          bool
 	askMode       string
 	askAt         time.Time
@@ -210,8 +246,15 @@ type present struct {
 	twiceAt       time.Time
 	isUp          bool
 	claimMode     string
+	claimsOut     []time.Time
+	unsettled     []openClaim
+	keptOpen      bool
 	askSent       bool
+	isFound       bool
+	foundNone     bool
+	found         *uint64
 	heldSinceAsk  bool
+	isGranted     bool
 	askUnclear    bool
 	mayLose       bool
 	mayPend       bool
@@ -223,23 +266,48 @@ type present struct {
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
+	mayReadAt     time.Time
 	notAllowedAt  time.Time
+	otherAt       time.Time
+	readAt        time.Time
 	ownAt, whoAt  time.Time
 	claimedAgain  time.Time
 
 	holdOpen, mailOpen *sent
 	unanswered, owed   map[string]time.Time
+	began              map[string]time.Time
+	besideFrom         time.Time
 	steppedAt          time.Time
+	ownSince           time.Time
+	yields             bool
+	givenUp            bool
+	keeper             bool
+	keeperRead         bool
+	ifEpoch            *uint64
+	toldAt             time.Time
 	newerTold          int
 	pushedAt           time.Time
+	beatCauses         int
+	readCauses         int
+	droppedAt          time.Time
+	rowMayBeOver       bool
+	dropOpen           bool
+	startFrom          time.Time
+	idleAt             time.Time
+	movedAt            time.Time
 }
 
 type known struct {
 	goneAt                time.Time
-	stoppedOn             int
+	stoppedOn             standing
 	stoppedAt             time.Time
+	within                time.Duration
 	beatNot               time.Time
 	waits, untaken, ready map[string]bool
+	decidedAt             map[string]time.Time
+	pages                 int
+	firstPages            map[string]int
+	heldAtStop            map[string]bool
 	brought               map[string][]native.RoleMailCopy
 	ends                  map[string]uint64
 	mayWait               map[string]time.Time
@@ -382,14 +450,19 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		}
 		return
 	}
+	c.at = time.Now()
 	w.say("%s", c)
 	f := w.fault(verb, c.l)
 	w.judgeCall(c, rights)
 	r, k, sentAt := w.of[c.l], c.key(), time.Now()
+	c.period = r.period
 	for _, open := range []map[string]time.Time{r.unanswered, r.owed} {
 		if _, ok := open[k]; !ok {
 			open[k] = sentAt
 		}
+	}
+	if _, ok := r.began[k]; !ok {
+		r.began[k] = sentAt
 	}
 	w.lastSent[k] = sentAt
 	if !w.up {
@@ -425,7 +498,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	serve := func(after time.Duration, then func(raw []byte)) {
 		w.later(after, func() {
 			w.mu.Lock()
-			raw := w.serve(c, o.env, rights, r.forced, misses)
+			raw := w.serve(c, o.env, rights, misses)
 			w.mu.Unlock()
 			then(raw)
 		})
@@ -489,9 +562,10 @@ func (w *world) givesUp(l string, handBack bool) {
 	}
 	if w.of[l].wanted {
 		w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
+		w.of[l].period++
 	}
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
-	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
+	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear, w.of[l].ownSince = "", "", false, false, time.Time{}
 	w.judgeGoes(l)
 }
 
@@ -596,6 +670,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 			} else {
 				w.beat[key] = time.Now()
 			}
+			if w.real != nil {
+				w.real.Beat(o.env.Session, o.env.Process, end)
+			}
 		})
 	}
 	reply := func(b Beat, retry, after time.Duration) {
@@ -606,6 +683,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 				return
 			}
 			w.say("     %s: %s", kind, b)
+			if b == Stands {
+				w.stoodAt = time.Now()
+			}
 			if (b == Stands || b == Ended || b == Refused) && under == w.reconnects {
 				w.beatOwed = false
 			}
@@ -647,12 +727,16 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 	w.faces(o, f, kind, 0)
 }
 
+type standing struct{ conn, reconnects int }
+
+func (w *world) standing() standing { return standing{w.conn, w.reconnects} }
+
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, steppedAt: time.Now()}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, gapsKnown: map[uint64]namedGap{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, brought: map[string][]native.RoleMailCopy{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }
@@ -680,6 +764,7 @@ func (w *world) start(previous string) {
 		}
 	}
 	w.up, w.stopping, w.ended, w.beaten, w.upAt = true, false, false, false, time.Now()
+	w.stoodAt = w.upAt
 	w.say("== %s starts in session %d", env.Process, w.sessions+1)
 	o := &Outside{world: w, env: env}
 	w.out = o

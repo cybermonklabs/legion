@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
+--- a/packages/envoy/internal/fanout/route/copy.go
++++ b/packages/envoy/internal/fanout/route/copy.go
+@@ -97,6 +97,9 @@
+ 	}
+ 	if cut {
+ 		c, err := msg.form.Cut(judged.Data, judged.SourceProjects)
++		if whole, wholeErr := msg.form.Whole(); err == nil && wholeErr == nil {
++			c.Encoded = whole.Encoded
++		}
+ 		return built{c, err}
+ 	}
+ 	if msg.whole == nil {

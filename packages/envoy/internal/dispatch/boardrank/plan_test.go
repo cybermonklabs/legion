@@ -409,7 +409,7 @@ func TestNewIssueRankRefusesTheRankOfAnIssueMadeAfterTheCreateBegan(t *testing.T
 }
 
 // Writes of a board rank hold the renumber key shared (LockRankWrite) and run at once; a move that
-// renumbers tries it alone (TryRenumber) and answers a *Contended while one of them runs.
+// renumbers tries it alone (TryRenumber) and answers ErrRenumberHeld while one of them runs.
 func TestAMoveThatRenumbersMeetsEachRankWriteThatRuns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -429,29 +429,18 @@ func TestAMoveThatRenumbersMeetsEachRankWriteThatRuns(t *testing.T) {
 		}
 	}
 	renumber := begin()
-	var contended *Contended
-	if err := TryRenumber(ctx, renumber); !errors.As(err, &contended) {
-		t.Fatalf("a renumber while two rank writes run: %v, want a *Contended", err)
-	}
-	var key int64
-	if err := database.Pool.QueryRow(ctx, `select hashtext('issue-rank-renumber')::bigint`).Scan(&key); err != nil {
-		t.Fatal(err)
-	}
-	if want := fmt.Sprintf("the board's renumber key %d is held", key); !contended.Renumber || contended.Key != key || contended.Project != "" || contended.Error() != want {
-		t.Fatalf("a refused renumber answered %+v (%q), want the renumber key %d, Renumber set, no project, %q", *contended, contended.Error(), key, want)
+	if err := TryRenumber(ctx, renumber); !errors.Is(err, ErrRenumberHeld) {
+		t.Fatalf("a renumber while two rank writes run: %v, want ErrRenumberHeld", err)
 	}
 	for _, write := range writes {
 		if err := write.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := WaitKey(ctx, database.Pool, contended); err != nil {
-		t.Fatalf("wait for the renumber key %d once the rank writes ended: %v", contended.Key, err)
-	}
 	if err := TryRenumber(ctx, renumber); err != nil {
 		t.Fatalf("a renumber once the rank writes ended: %v, want the key", err)
 	}
-	if err := TryRenumber(ctx, begin()); !errors.As(err, &contended) {
-		t.Fatalf("a second renumber while one runs: %v, want a *Contended", err)
+	if err := TryRenumber(ctx, begin()); !errors.Is(err, ErrRenumberHeld) {
+		t.Fatalf("a second renumber while one runs: %v, want ErrRenumberHeld", err)
 	}
 }

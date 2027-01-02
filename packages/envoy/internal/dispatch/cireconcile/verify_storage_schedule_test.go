@@ -15,8 +15,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -166,7 +167,7 @@ func (s simStoragePostgres) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceB
 
 type simStorageLegacy struct {
 	nats.KeyValue
-	kv      bus.KeyValue
+	kv      envoybustest.KeyValue
 	storage *simStorage
 }
 
@@ -255,6 +256,50 @@ func TestAVerifyBurstWithEveryStorageCallDelayedIsAnsweredWithinTenMinutes(t *te
 	answerStorageBurst(t, openKind, storageCall)
 }
 
+func (s *verifySim) bindLookups(r *Reconciler) int {
+	s.t.Helper()
+	const inbox = "_INBOX_writer_bind"
+	uri := testnats.URL(s.t)
+	own, err := envoybustest.Connect([]string{uri}, envoybustest.WithInboxPrefix(inbox))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer own.Close()
+	observer := testnats.Connect(s.t, uri)
+	defer observer.Close()
+	sub, err := observer.SubscribeSync("$JS.API.STREAM.INFO.KV_" + cievidence.BucketName)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := observer.Flush(); err != nil {
+		s.t.Fatal(err)
+	}
+	shared := s.writers
+	s.writers = own
+	defer func() { s.writers = shared }()
+	if _, err := r.Open(); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := observer.Flush(); err != nil {
+		s.t.Fatal(err)
+	}
+	heard, _, err := sub.Pending()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	lookups := 0
+	for range heard {
+		lookup, err := sub.NextMsgWithContext(s.h.natsGiveUp)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		if strings.HasPrefix(lookup.Reply, inbox+".") {
+			lookups++
+		}
+	}
+	return lookups
+}
+
 func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Duration) {
 	t.Helper()
 	const (
@@ -269,33 +314,13 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	storage := &simStorage{clock: s.clock, by: storageCall, keys: map[string]contracts.CIHead{},
 		heads: map[time.Time]contracts.CIHead{}, nats: map[contracts.CIHead]map[string]int{}, postgres: map[time.Time]map[string]int{}}
 	r := s.processes[0]
-	takenUp := r.hooks.takenUp
-	r.hooks.takenUp = func(head contracts.CIHead, read bool) {
-		takenUp(head, read)
+	hearAfterTakenUp(t, r, func(head contracts.CIHead, _ bool) {
 		storage.mu.Lock()
 		storage.heads[s.clock.Now()] = head
 		storage.mu.Unlock()
-	}
-	observer := testnats.Connect(t, testnats.URL(t))
-	defer observer.Close()
-	sub, err := observer.SubscribeSync("$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := observer.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Open(); err != nil {
-		t.Fatal(err)
-	}
-	if err := observer.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if calls, _, err := sub.Pending(); err != nil || calls != 2 {
-		t.Fatalf("one real writer bind made %d stream lookups, want two sequential calls: %v", calls, err)
-	}
-	if err := sub.Unsubscribe(); err != nil {
-		t.Fatal(err)
+	})
+	if calls := s.bindLookups(r); calls != 2 {
+		t.Fatalf("one real writer bind made %d stream lookups on its own connection, want two sequential calls", calls)
 	}
 	pool := storetest.Traced(t, s.h.pool, simStoragePostgres{storage: storage}, nil)
 	leasePool := storetest.Traced(t, s.h.pool, simStoragePostgres{storage: storage, lease: true}, nil)
@@ -309,9 +334,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	}
 	r.Pool, r.Limits = pool, ratelimit.New(pool)
 	r.GitHub = s.h.github.clientAt(s.gitHubAt, r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
-	if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-		t.Fatalf("mint the installation token and cache its status permission: %v", err)
-	}
+	s.h.mintToken(r)
 	s.pass()
 	if len(s.answers.listings) != 1 {
 		t.Fatalf("the warm pass listed the read requests %d times, want one empty snapshot", len(s.answers.listings))
@@ -334,9 +357,9 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 				t.Fatalf("pass %d refreshed %d of %d verify placements with %d interrupted calls but no warning", s.turn, placed, placements, interrupted)
 			}
 		case 1:
-			slots := int(cistore.RecordWait / storageCall)
+			slots := int(cirecord.RecordWait / storageCall)
 			if interrupted != 1 || placed < slots-1 || placed > slots || placed+interrupted > placements {
-				t.Fatalf("pass %d refreshed %d of %d verify placements with %d interrupted calls and one warning, outside the %s shared bound at %s per call", s.turn, placed, placements, interrupted, cistore.RecordWait, storageCall)
+				t.Fatalf("pass %d refreshed %d of %d verify placements with %d interrupted calls and one warning, outside the %s shared bound at %s per call", s.turn, placed, placements, interrupted, cirecord.RecordWait, storageCall)
 			}
 		default:
 			t.Fatalf("pass %d logged %d placement warnings, want at most one bounded refresh failure", s.turn, warnings)
@@ -382,7 +405,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	}
 	requests := append(append([]simRequest(nil), older...), younger...)
 	for _, request := range requests {
-		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cistore.State{})
+		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cirecord.State{})
 		var suites []object
 		for i := range suiteCount {
 			suite := atHead(gitHubRepository, request.pull.sha, checkSuite(request.pull.number*100+int64(i), "completed", "success", githubActionsApp, "2026-12-01T00:05:01Z"))
@@ -397,7 +420,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 			})
 		}
 		s.h.github.setStatuses(gitHubRepository, request.pull.sha, statuses...)
-		key := cistore.Key(request.head.Owner, request.head.Repo, request.head.Number, request.head.SHA)
+		key := cirecord.Key(request.head.Owner, request.head.Repo, request.head.Number, request.head.SHA)
 		storage.keys[key] = request.head
 		storage.keys[readRequestKey(request.head)] = request.head
 		storage.keys[verifyRequestKey(request.head)] = request.head

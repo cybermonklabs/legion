@@ -1,24 +1,35 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
+import type { Ask, DispatchEvent, InboxRow } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { settle } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { answerMyInbox, asInboxAnswers } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
-import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ORDERS_WITHOUT_KEY, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ApiError, api, askHandOnRequest, NetworkError } from "../../api/client";
+import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { Ask, DispatchEvent, InboxRow } from "../../api/types";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
+
+pressEachControlAtItsOwnPlace();
 
 function waitingOn(rows: readonly InboxRow[] | undefined): (string | undefined)[] | undefined {
   return rows?.map((row) => row.waiting_on_person);
@@ -67,7 +78,7 @@ test("a read of the Inbox asked while a hand-on is out waits for its answer, and
       await settle();
     });
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
-    await waitFor(() => expect(result.current.inbox).toEqual([handed]));
+    await waitFor(() => expect(result.current.inbox).toEqual(asInboxAnswers([handed])));
   } finally {
     unmount();
     getInbox.mockRestore();
@@ -148,7 +159,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(result.current.inbox).toEqual(served));
+    await waitFor(() => expect(result.current.inbox).toEqual(asInboxAnswers(served)));
     expect(result.current.handOn.pending).toBe(true);
 
     await act(async () => {
@@ -157,7 +168,7 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
     });
     await waitFor(() => expect(result.current.handOn.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(result.current.inbox).toEqual(served);
+    expect(result.current.inbox).toEqual(asInboxAnswers(served));
   } finally {
     unmount();
     getInbox.mockRestore();
@@ -169,7 +180,9 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const ask = issueAsk({ id: "ask-1" });
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = answerAskHandOns()
     .mockReturnValueOnce(handOn.promise)
@@ -180,39 +193,38 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   const { result, unmount } = renderHook(
-    () => ({ count: useQuery(asksWaitingCountQuery()).data, handOn: useAskHandOn(ask) }),
+    () => ({ count: useQuery(myInboxCountQuery()).data?.asks_waiting, handOn: useAskHandOn(ask) }),
     { wrapper }
   );
   try {
     await waitFor(() => expect(result.current.count).toBe(1));
-    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
 
     act(() => result.current.handOn.submit("bob"));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
     await act(async () => {
       await settle();
     });
-    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
     await act(async () => {
       handOn.resolve({ ...ask, asked_of: "bob", waiting_on_person: "bob" });
       await settle();
     });
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(2));
 
     act(() => result.current.handOn.submit("carol"));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(3));
   } finally {
     unmount();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     handAskTo.mockRestore();
   }
 });
 
-const S3_HAND_ON =
-  "Dispatch has not confirmed the hand-on of this question: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
-const S4_HAND_ON =
-  "Not sent: this page was closed before the hand-on of this question went out. A Retry sends the same change again, which is the same however often it is made.";
+const UNSURE_HAND_ON =
+  "Dispatch has not confirmed the hand-on of this question: it may have been made.";
+const S4_HAND_ON = "Not sent: this page was closed before the hand-on of this question went out.";
 
 function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   return (
@@ -225,11 +237,54 @@ function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   );
 }
 
-async function handTo(login: string): Promise<void> {
-  const user = userEvent.setup();
+async function handTo(login: string, user: UserEvent = userEvent.setup()): Promise<void> {
   await user.click(await screen.findByRole("button", { name: pickNamed("Hand this question to") }));
   await user.click(await screen.findByRole("option", { name: new RegExp(`^${login}\\b`) }));
 }
+
+test.each([
+  {
+    ending: "as closed",
+    refusal: refusedNamingNoKey(409, "ASK_NOT_OPEN", "the question is closed"),
+    retries: true,
+    said: `${UNSURE_HAND_ON} Dispatch's last answer: "the question is closed".`,
+  },
+  {
+    ending: "before its key was read",
+    refusal: refusedBeforeKey(),
+    retries: true,
+    said: `${UNSURE_HAND_ON} Dispatch's last answer: "This attempt was forbidden".`,
+  },
+])(
+  "a hand-on that lost its answer and was then refused $ending gives Dispatch's reason, and a Retry only where one can help",
+  async ({ refusal, retries, said }) => {
+    jest.useFakeTimers();
+    const handedOn = answerAskHandOns()
+      .mockRejectedValueOnce(new NetworkError("/api/v1/asks/ask-1/asked-of", new TypeError()))
+      .mockRejectedValueOnce(refusal);
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "bob" },
+    ]);
+    const view = render(handOnPage(signedInClient(), issueAsk({ id: "ask-1" })));
+    try {
+      await tick(0);
+      await handTo("bob", userOnFakeClock());
+      await tick(2_000);
+      expect(handedOn).toHaveBeenCalledTimes(2);
+      const alert = screen.getByRole("alert");
+      expect(alert.querySelector("p")?.textContent).toBe(said);
+      expect(within(alert).queryAllByRole("button", { name: "Retry" })).toHaveLength(
+        retries ? 1 : 0
+      );
+    } finally {
+      view.unmount();
+      listUsers.mockRestore();
+      handedOn.mockRestore();
+      realClock();
+    }
+  }
+);
 
 test("nothing went out: a hand-on a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {
   const ask = issueAsk({ id: "ask-1" });
@@ -319,7 +374,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
     const { client, writes } = reloadWith(key, kept);
     const second = render(handOnPage(client, ask));
     try {
-      const note = await screen.findByText(S3_HAND_ON);
+      const note = await screen.findByText(UNSURE_HAND_ON);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("status")).toBeNull();
       const corner = screen.getByTestId("pending-writes");
@@ -337,7 +392,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
       expect(handedOn.mock.calls[1]?.[1]).toEqual({ asked_of: "bob" });
       expect(handedOn.mock.calls[1]?.[2].key).toBe(key);
       await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
-      await waitFor(() => expect(screen.queryByText(S3_HAND_ON)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(UNSURE_HAND_ON)).toBeNull());
       expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
@@ -383,7 +438,7 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
     );
     try {
       const control = screen.getByTestId("hand-on");
-      const note = await within(control).findByText(S3_HAND_ON);
+      const note = await within(control).findByText(UNSURE_HAND_ON);
       expect(screen.queryByRole("alert")).toBeNull();
       const refused = Promise.withResolvers<never>();
       handedOn.mockImplementation(() => refused.promise);
@@ -399,12 +454,14 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain(words);
       expect(control).toContainElement(alert);
+      expect(within(control).getByRole("button", { name: "Retry" })).toBeInTheDocument();
       const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).getByRole("button", { name: "Retry" })).toBeInTheDocument();
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
         within(corner).getByText(
-          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
+          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}".`
         )
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
@@ -416,3 +473,48 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
     listUsers.mockRestore();
   }
 });
+
+test.each([...ORDERS_WITHOUT_KEY])(
+  "a hand-on kept over a reload says outside the Inbox what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+    const { key, kept } = await keptBeforeReload({
+      label: "Ask handed to bob",
+      request: askHandOnRequest("ask-1", "bob"),
+      subject: "hand-on:ask-1",
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = render(
+      <>
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+        <div data-testid="hand-on">
+          <MemoryRouter>
+            <QueryClientProvider client={client}>
+              <AskHandOn ask={issueAsk({ id: "ask-1" })} assignee={null} />
+            </QueryClientProvider>
+          </MemoryRouter>
+        </div>
+      </>
+    );
+    try {
+      const place = () => screen.getByTestId("hand-on");
+      await within(place()).findByRole("button", { name: "Retry" });
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
+          place,
+          sent,
+          steps,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+      listUsers.mockRestore();
+    }
+  }
+);

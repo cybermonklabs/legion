@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -64,45 +65,59 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 }
 
 func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, kept bool) (AskedText, error) {
-	held := s.heldAskedRead(ctx, artifactID, withBlocks)
-	if held.cold {
-		held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
-	}
-	return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
+	return underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (AskedText, error) {
+		held := s.heldAskedRead(ctx, artifactID, withBlocks)
+		if held.cold {
+			held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
+		}
+		s.serviceSeams.runAfterDocumentRead(artifactID)
+		return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
+	})
 }
 
 func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]AskedText, error) {
-	held := make([]askedRead, 0, len(artifactIDs))
-	var cold []string
-	for _, artifactID := range artifactIDs {
-		document := s.heldAskedRead(ctx, artifactID, withBlocks)
-		held = append(held, document)
-		if document.failed() {
-			break
-		}
-		if document.cold {
-			cold = append(cold, artifactID)
-		}
-	}
-	stamps, stampErr := s.persistence.DocumentStamps(ctx, cold)
-	texts := make([]AskedText, 0, len(held))
-	for index := range held {
-		artifactID := artifactIDs[index]
-		if held[index].cold {
-			var stamp DocumentStamp
-			err := stampErr
-			if len(stamps) > 0 {
-				stamp, err, stamps = stamps[0], nil, stamps[1:]
+	return underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]AskedText, error) {
+		held := make([]askedRead, 0, len(artifactIDs))
+		var cold []string
+		for _, artifactID := range artifactIDs {
+			document := s.heldAskedRead(ctx, artifactID, withBlocks)
+			held = append(held, document)
+			if document.failed() {
+				break
 			}
-			held[index].read, held[index].tree, held[index].err = s.coldReadAt(ctx, artifactID, stamp, err)
+			if document.cold {
+				cold = append(cold, artifactID)
+			}
 		}
-		text, err := s.askedFrom(ctx, artifactID, withBlocks, kept, held[index])
-		if err != nil {
-			return texts, err
+		var stamps []DocumentStamp
+		var stampErr error
+		if len(cold) > 0 {
+			stampErr = whileLoading(ctx, func() error {
+				return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the heads of stored documents", func(ctx context.Context) (err error) {
+					stamps, err = s.persistence.DocumentStamps(ctx, cold)
+					return err
+				}))
+			})
 		}
-		texts = append(texts, text)
-	}
-	return texts, nil
+		texts := make([]AskedText, 0, len(held))
+		for index := range held {
+			artifactID := artifactIDs[index]
+			if held[index].cold {
+				var stamp DocumentStamp
+				err := stampErr
+				if len(stamps) > 0 {
+					stamp, err, stamps = stamps[0], nil, stamps[1:]
+				}
+				held[index].read, held[index].tree, held[index].err = s.coldReadAt(ctx, artifactID, stamp, err)
+			}
+			text, err := s.askedFrom(ctx, artifactID, withBlocks, kept, held[index])
+			if err != nil {
+				return texts, err
+			}
+			texts = append(texts, text)
+		}
+		return texts, nil
+	})
 }
 
 type askedRead struct {
@@ -303,7 +318,7 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 		if err != nil {
 			return err
 		}
-		shown := func(ask model.Ask) model.Ask {
+		shown := func(ask asks.Ask) asks.Ask {
 			answers[ask.ID].ApplyTo(&ask)
 			return ask
 		}
@@ -327,63 +342,34 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 
 type askNodeAnswer struct {
 	asks.NodeAnswer
-	// kept for one release: catch-up
+	// kept for one release: stored-ask-state
 	planned bool
 }
-
-var askNodeAnswersQuery = `
-	select a.id::text, f.kind, f.to_id
-	from asks a
-	left join lateral (` + asks.NodeAnswerTuples(`a.id::text`) + `) f on f.asserted
-	where a.id = any($1::uuid[]) and a.node_kind is not null`
 
 func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askNodeAnswer, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, askNodeAnswersQuery, ids)
+	held, err := asks.NodeAnswersUnchecked(ctx, tx, ids)
 	if err != nil {
-		return nil, fmt.Errorf("read the answers of the document's asks off their nodes: %w", err)
-	}
-	defer rows.Close()
-	held := map[string]*askNodeAnswer{}
-	for rows.Next() {
-		var id string
-		var kind, value *string
-		if err := rows.Scan(&id, &kind, &value); err != nil {
-			return nil, fmt.Errorf("read an answer of the document's asks off its node: %w", err)
-		}
-		answer := held[id]
-		if answer == nil {
-			answer = &askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true}}
-			held[id] = answer
-		}
-		if kind == nil {
-			continue
-		}
-		if err := answer.Read(*kind, *value); err != nil {
-			return nil, fmt.Errorf("read the answer of ask %s off its node: %w", id, err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the answers of the document's asks off their nodes: %w", err)
+		return nil, err
 	}
 	answers := make(map[string]askNodeAnswer, len(held))
 	for id, answer := range held {
-		answers[id] = *answer
+		answers[id] = askNodeAnswer{NodeAnswer: answer}
 	}
 	unsent := unsentAsks(ctx, tx)
 	for _, id := range ids {
 		if settled, planned := unsent.Settled(id); planned {
-			answers[id] = plannedAskNodeAnswer(settled.Ask)
+			answers[id] = plannedAskNodeAnswer(settled)
 		}
 	}
 	return answers, nil
 }
 
-func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
+func plannedAskNodeAnswer(ask asks.Ask) askNodeAnswer {
 	held := askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true, State: ask.State}}
-	// kept for one release: catch-up
+	// kept for one release: stored-ask-state
 	held.planned = true
 	if answer := ask.Answer; answer != nil {
 		at := answer.At
@@ -395,7 +381,7 @@ func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
 	return held
 }
 
-func textAskOf(blockID string, ask model.Ask, copied string) model.TextAsk {
+func textAskOf(blockID string, ask asks.Ask, copied string) model.TextAsk {
 	entry := model.TextAsk{BlockID: blockID, State: ask.State}
 	if copied != "" {
 		entry.CopiedFrom, entry.CopiedFromDocument = ask.ID, copied
