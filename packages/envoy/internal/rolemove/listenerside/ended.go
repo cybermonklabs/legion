@@ -102,7 +102,7 @@ func (l *logRead) takeNotice(f found) {
 	id := f.header.Get(nats.MsgIdHdr)
 	form, _, _ := native.ParseLaneMessageID(id)
 	if form == native.LaneMessageIDNoticeKept || id != "" && (strings.HasPrefix(f.subject, bus.KeptExpiredSubjectPrefix) || bus.IsLegionReportSubject(f.subject)) {
-		l.notices[id] = f.seq
+		l.notices[id] = max(l.notices[id], f.seq)
 	}
 }
 

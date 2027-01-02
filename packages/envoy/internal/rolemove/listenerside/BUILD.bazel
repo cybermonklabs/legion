@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "ended_test.go",
         "forwards_test.go",
+        "front_test.go",
         "own_copies_test.go",
         "private_test.go",
         "senders_test.go",

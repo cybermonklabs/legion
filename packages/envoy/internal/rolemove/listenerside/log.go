@@ -41,6 +41,7 @@ type logRead struct {
 	from      leader
 	group     contracts.CutoffGroup
 	nameOf    func(m *mail) string
+	first     uint64
 	last      uint64
 	lastAt    time.Time
 	missing   []uint64
@@ -126,7 +127,14 @@ func (l *logRead) holds(after []rolemove.OwnCutoff) bool {
 }
 
 func (l *logRead) expire(first uint64) {
+	if first <= l.first {
+		return
+	}
+	l.first, l.last = first, max(l.last, first-1)
 	l.missing = slices.DeleteFunc(l.missing, func(seq uint64) bool { return seq < first })
+	for subject, held := range l.subjects {
+		l.subjects[subject] = slices.DeleteFunc(held, func(seq uint64) bool { return seq < first })
+	}
 	l.mail = slices.DeleteFunc(l.mail, func(m *mail) bool { return m.seq < first })
 	l.unnamed = slices.DeleteFunc(l.unnamed, func(g rolemove.Gap) bool { return g.Last < first })
 	maps.DeleteFunc(l.cutoffs, func(_ string, value rolemove.CutoffValue) bool { return value.Revision < first })
@@ -135,8 +143,36 @@ func (l *logRead) expire(first uint64) {
 	maps.DeleteFunc(l.notices, func(_ string, seq uint64) bool { return seq < first })
 }
 
+func (l *logRead) readBack(ctx context.Context, to uint64) error {
+	for to = max(to, 1); to < l.first; {
+		end := to
+		if l.first-to > readChunk {
+			end = l.first - readChunk
+		}
+		numbers := make([]uint64, 0, l.first-end)
+		for seq := l.first - 1; seq >= end; seq-- {
+			numbers = append(numbers, seq)
+		}
+		before := len(l.mail)
+		missing, err := l.read(ctx, numbers)
+		if err != nil {
+			return fmt.Errorf("the log is read back to %d of %d: %w", l.first, to, err)
+		}
+		if end > to {
+			for _, m := range l.mail[before:] {
+				m.text = nil
+			}
+		}
+		l.missing, l.first = append(l.missing, missing...), end
+	}
+	return nil
+}
+
 func (l *logRead) readThrough(ctx context.Context, first, to uint64) error {
-	for from := max(l.last+1, first); from <= to; from = l.last + 1 {
+	if err := l.readBack(ctx, first); err != nil {
+		return err
+	}
+	for from := l.last + 1; from <= to; from = l.last + 1 {
 		end := min(to, from+readChunk-1)
 		numbers := make([]uint64, 0, end-from+1)
 		for seq := from; seq <= end; seq++ {
@@ -279,11 +315,12 @@ func (l *logRead) passes(ctx context.Context) (passedOver, error) {
 	if err != nil {
 		return over, err
 	}
+	l.expire(state.First)
 	if err := l.readThrough(ctx, state.First, state.Last); err != nil {
 		return over, err
 	}
 	for subject, count := range over.counts {
-		held := uint64(len(slices.DeleteFunc(slices.Clone(l.subjects[subject]), func(seq uint64) bool { return seq < state.First })))
+		held := uint64(len(l.subjects[subject]))
 		if held >= count {
 			delete(over.counts, subject)
 			continue
