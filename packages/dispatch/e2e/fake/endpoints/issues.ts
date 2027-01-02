@@ -1,9 +1,4 @@
-import type {
-  ArtifactWithTrees,
-  IssueAskRow,
-  IssueSummary,
-  UserStateStaleError,
-} from "@legion/contracts";
+import type { ArtifactWithTrees, IssueAskRow, UserStateStaleError } from "@legion/contracts";
 import { ISSUE_STATUSES, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
@@ -42,6 +37,7 @@ import { issueThreadReads } from "./issue-threads";
 import { issueAskRow, repliesOf } from "./threads";
 
 type IssueMark = Result<"/api/v1/me/issues/{key}/state", "put">;
+type IssueRow = NonNullable<Result<"/api/v2/issues", "get">["items"]>[number];
 
 const issueMarks = new WeakMap<World, Map<string, IssueMark>>();
 
@@ -110,7 +106,7 @@ function tasksOf(text: string | undefined): { done: number; total: number } | nu
 
 const unrouted = { route_holder: null, route_status: null, route_status_reason: null } as const;
 
-type SharedFields = Omit<IssueSummary, "open_asks" | "progress" | keyof typeof unrouted>;
+type SharedFields = Omit<IssueRow, "open_asks" | "progress" | keyof typeof unrouted>;
 
 function sharedFields(world: World, issue: Issue, state: IssueState) {
   return {
@@ -180,10 +176,10 @@ function statusPlace(status: string): number {
   return (ISSUE_STATUSES as readonly string[]).indexOf(status);
 }
 
-export function pinnedIssues(world: World): IssueSummary[] {
+export function pinnedIssues(world: World): IssueRow[] {
   return [...marksOf(world)]
     .filter(([, mark]) => mark.pinned)
-    .map(([key]): IssueSummary => {
+    .map(([key]): IssueRow => {
       const issue = heldIssue(world, key);
       return {
         ...sharedFields(world, issue, stateOf(world, issue)),

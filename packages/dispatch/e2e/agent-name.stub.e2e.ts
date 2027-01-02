@@ -32,7 +32,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/issues?open=true&project=AGT",
+    request: "GET //stub/api/v2/issues?limit=250&offset=0&open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
   }
 );
