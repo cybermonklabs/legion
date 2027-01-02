@@ -130,7 +130,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	key := buildRunKey(s.Repo, s.ID, push.N)
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 	if err != nil {
-		return BuildRead{}, err
+		return BuildRead{}, &testUnreadError{err}
 	}
 	run := foldBuildEvents(events)
 	if read, ok := replayResult(events); ok {
@@ -138,7 +138,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		return read, nil
 	}
 	if len(t.Workers) == 0 {
-		return BuildRead{}, errors.New("build service: no worker reader; the tester watches each worker for the copies and pods of its Jobs")
+		return BuildRead{}, &testUnreadError{errors.New("build service: no worker reader; the tester watches each worker for the copies and pods of its Jobs")}
 	}
 	t.track(key, run)
 	defer func() {
@@ -178,7 +178,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	if moved {
 		if events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N); err != nil {
-			return BuildRead{}, err
+			return BuildRead{}, &testUnreadError{err}
 		}
 		run = foldBuildEvents(events)
 		plan = run.plan()
@@ -205,7 +205,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if managerMoved {
 		events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 		if err != nil {
-			return BuildRead{}, err
+			return BuildRead{}, &testUnreadError{err}
 		}
 		run = foldBuildEvents(events)
 		plan = run.plan()
@@ -242,7 +242,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	planEvidence, why, err := readResult(plan, []string{BuildPlanObject, BuildInventoryObject})
 	if err != nil {
-		return BuildRead{}, err
+		return BuildRead{}, &testUnreadError{err}
 	}
 	if why != "" {
 		return t.lose(ctx, s, push.N, jobs, plan, why, now)
@@ -298,7 +298,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	for i, j := range parts {
 		result, why, err := readResult(j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags})
 		if err != nil {
-			return BuildRead{}, err
+			return BuildRead{}, &testUnreadError{err}
 		}
 		if why != "" {
 			return t.lose(ctx, s, push.N, jobs, j, why, now)
@@ -457,7 +457,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	}
 	byToken, err := t.Manager.ListJobs(ctx, t.Settings.TokenLabel, j.token)
 	if err != nil {
-		return false, err
+		return false, &testUnreadError{err}
 	}
 	var job BuildJob
 	switch {
@@ -476,7 +476,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	default:
 		var found bool
 		if job, found, err = t.Manager.GetJob(ctx, j.jobName); err != nil {
-			return false, err
+			return false, &testUnreadError{err}
 		}
 		if !found {
 			observed, completed := t.completedManagerJob(j)
@@ -498,7 +498,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	}
 	w, found, err := t.Manager.Workload(ctx, j.uid)
 	if err != nil {
-		return false, err
+		return false, &testUnreadError{err}
 	}
 	moved := false
 	if j.admitted {
@@ -725,7 +725,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	t.forgetEarlierPushes(s)
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
-		return false, &testUnreadError{err}
+		return false, err
 	}
 	if dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {
 		if err := b.Stagings.RecordBuildRead(ctx, s.Repo, s.ID, push.N); err != nil {
@@ -734,6 +734,9 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	}
 	read = read.forDecision()
 	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
+		if errors.Is(err, ErrBuildResultExists) {
+			return true, nil
+		}
 		return false, err
 	}
 	switch read.State {

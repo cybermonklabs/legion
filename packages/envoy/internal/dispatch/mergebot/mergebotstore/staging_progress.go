@@ -44,22 +44,28 @@ func sameTime(stored *time.Time, at time.Time) bool {
 	return stored.Equal(at)
 }
 
-// RecordBuildRead stamps push n of staging id, when it is sent, its run's completion is not stored
-// and the staging is in flight, with the database time of a pass whose read of its test, its build
-// or its bound GitHub run, gave no error. A stamp after the completion would move the progress a
-// stalled end of the completed run compares. It first takes the staging's row, as a start of a Job
-// does (AppendBuildEvent), so the stamp and a stalled end, which holds the row while it compares the
-// stamp (stagingProgressMatches), have one order: the end refuses a stamp that committed first, and a
-// stamp that waited for an end that ended the staging stamps nothing. A stamp within
-// mergebot.BuildReadStampEvery of the push's last one keeps it.
+// RecordBuildRead stamps push n of staging id with the database time of a pass whose read of its
+// build or its bound GitHub run gave no error, where the staging is in flight with no verdict and n
+// is its newest push, sent, whose completion and lost work are not stored. A stamp after the
+// completion would move the progress that a stalled end of the completed run compares, and a stamp
+// of a replaced or lost push would move what a later loss reads. It first takes the staging's row,
+// as a start of a Job does (AppendBuildEvent), so the stamp and a stalled end, which holds the row
+// while it compares the stamp (stagingProgressMatches), have one order: the end refuses a stamp that
+// committed first, and a stamp that waited for an end that ended the staging stamps nothing. A stamp
+// within mergebot.BuildReadStampEvery of the push's last one keeps it.
 func (s *Store) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		took, err := lockInFlightStaging(ctx, tx, repo, id, rowLockKeyShare)
 		if err != nil || !took {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update merge_bot_staging_pushes set build_read_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null and completed_at is null
-			and (build_read_at is null or build_read_at <= now() - $4::bigint * interval '1 microsecond')`, repo, id, n, mergebot.BuildReadStampEvery.Microseconds())
+		_, err = tx.Exec(ctx, `update merge_bot_staging_pushes p set build_read_at=now()
+			from merge_bot_stagings s
+			where (p.repo,p.staging,p.n)=($1,$2,$3) and (s.repo,s.id)=(p.repo,p.staging)
+			and s.verdict is null and p.sent_at is not null and p.completed_at is null
+			and not exists (select from merge_bot_staging_pushes newer where (newer.repo,newer.staging)=(p.repo,p.staging) and newer.n>p.n)
+			and not exists (select from merge_bot_staging_cancels c where (c.repo,c.staging,c.n)=(p.repo,p.staging,p.n))
+			and (p.build_read_at is null or p.build_read_at <= now() - $4::bigint * interval '1 microsecond')`, repo, id, n, mergebot.BuildReadStampEvery.Microseconds())
 		return err
 	})
 }

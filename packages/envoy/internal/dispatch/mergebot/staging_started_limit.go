@@ -27,8 +27,11 @@ func (b *Bot) testLimit(s Staging) (time.Time, bool) {
 }
 
 // StartedTestLimit is the time from which a started test of push that has no result is lost: fromSend
-// after the push's send, or StagingStallAfter after any bot's last good read of the test
-// (StagingPush.BuildReadAt), whichever is later. A push not sent, or whose run completed, has none.
+// after the push's send, or StagingStallAfter and BuildReadStampEvery after any bot's last stamp of a
+// good read of the test (StagingPush.BuildReadAt), whichever is later. A bot stamps at most once in
+// BuildReadStampEvery, so a good read that it did not stamp trails the last stamp by less than that,
+// and no test is lost within StagingStallAfter of any bot's last good read. A push not sent, or whose
+// run completed, has none.
 // The bot judges with its test's limit from the send; the store judges again with none
 // (StagingStore.ObserveUnendedTest), so a good read or a completion that another bot wrote after
 // the bot's read refuses the loss.
@@ -37,7 +40,7 @@ func StartedTestLimit(push StagingPush, fromSend time.Duration) (time.Time, bool
 		return time.Time{}, false
 	}
 	limit := push.SentAt.Add(fromSend)
-	if read := push.BuildReadAt.Add(StagingStallAfter); !push.BuildReadAt.IsZero() && read.After(limit) {
+	if read := push.BuildReadAt.Add(StagingStallAfter + BuildReadStampEvery); !push.BuildReadAt.IsZero() && read.After(limit) {
 		limit = read
 	}
 	return limit, true
@@ -156,6 +159,7 @@ func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (
 	if err != nil || !ok {
 		return false, err
 	}
+	b.buildPassFailed.Delete(s.Repo)
 	b.log().Warn("dispatch: merge bot: started staging test had no result within its limit",
 		"repo", s.Repo, "staging", s.ID, "push", push.N, "run", push.Run, "tester", s.Tester)
 	if build != nil && b.BuildTester != nil {

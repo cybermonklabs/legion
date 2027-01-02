@@ -722,8 +722,10 @@ with no result, counted from the staging's pushes whichever jobs it names, ends
 `cancelled_three_times` and records the affected work names for all members. This does not create
 an own-failure exclusion, but it starts an infrastructure cooldown.
 If no matching run appears more than **10 database-time minutes** after a sent push, that run has
-no result and is recorded for the work `start`. A selected run that disappears from a successfully
-read listing on its ref after that grace takes the same path, retaining its selected run id.
+no result and is recorded for the work `start`. A selected run that a successfully read answer no
+longer holds on its ref takes the same path, retaining its selected run id, once that grace has
+passed and 30 minutes have passed after the later of any bot's last stamp of a good read of the run
+(`build_read_at`) and its stored completion; a run with neither takes it after the grace alone.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
 
@@ -774,21 +776,30 @@ A test that started has a test limit, [StartedTestLimit](https://github.com/cybe
 which the bot checks only after a pass in which its own read
 of the test failed: the read of the bound GitHub run, its build tester's read of the build, or any
 pass of a bot with no build tester. A pass whose reads answer ends no test, and neither does a pass
-that failed on another read or write, such as the read of the run's jobs or of the queue, or the
-write of the run's completion. So a staging whose passes fail that way on every bot, at every pass,
+that failed on another read or write, such as the read of the run's jobs or of the queue, the
+write of the run's completion, or a write of the build's journal after a good read. So a staging whose passes fail that way on every bot, at every pass,
 stays in flight, as before this limit; so does a build whose journal holds a pass or a failure
 while no bot has a build tester to act on it. A GitHub run bound to its push that no bot has observed complete
 has a limit of **6 hours 30 minutes** from its push's stored send time, 30 minutes to bind and then
-the 6 hours after which GitHub stops a job on its own runners, or 30 minutes after the last good
-read of the run by any bot, whichever is later. Each pass whose read of the bound run gives no error
-stamps the push, at most once a minute, until a bot records the run's completion, so a bot whose
-reads of the run fail does not end a run that another bot reads. A push whose run is still unbound
+the 6 hours after which GitHub stops a job on its own runners, or 31 minutes after any bot's last
+stamp of a good read of the run, whichever is later. Each pass whose read of the bound run gives no
+error stamps the push, at most once a minute
+([BuildReadStampEvery](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/build_tester.go)),
+until a bot records the run's completion, so a good read that no bot stamped came within a minute of
+the last stamp, and no bot ends a run within 30 minutes of any bot's last good read of it.
+A pass whose read of the bound run gives no error but holds no run with that id on the push's ref
+is, within 30 minutes of the later of any bot's last stamp of a good read of the run and its stored
+completion, a pass whose own read of the run failed, so it ends nothing: GitHub's listing at the
+commit, which the bot filters, can hold no run for one bot while another bot reads it. After those
+30 minutes, or where the push holds neither a stamp nor a stored completion, the run is lost as the
+work `start` (above). A push whose run is still unbound
 30 minutes after its send ends its staging as stalled before that. A build's limit is the latest of three
 times. The first is counted from the send: for the plan Job and then for the part Jobs, the
 admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
 2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours 30 minutes** at the
-default limits. The second is 30 minutes after the last good read of any bot, so a bot whose reads
-fail does not end a build that another bot reads. The third is the time by which each Job of the
+default limits. The second is 31 minutes after any bot's last stamp of a good read of the build,
+stamped at most once a minute as for a run, so a bot whose reads fail does not end a build that
+another bot reads. The third is the time by which each Job of the
 push's journal reaches its own end, 30 minutes more for the verdict: its admission, or, where the
 journal holds no admission, its creation, or its intent where it holds no creation, and the
 admission limit; then its deadline and end grace. A deleted Job does not count. A Job counts with
@@ -802,19 +813,27 @@ limit ends as lost work with no result, and the push runs again at once. The los
 build records a result of none in the same transaction as the lost work, where the push's journal
 holds no result, and the bot then deletes its running Jobs where the manager answers, and a later
 staging step the ones it could not (below). The bot reads the lost run no more, and the third run
-with no result ends the staging `cancelled_three_times`.
+with no result ends the staging `cancelled_three_times`. After a pass whose read of a build failed,
+the bot claims its next staging step two step intervals later than the staging interval; after a
+loss that committed it claims it at the staging interval, also where its write of the next push or
+of the verdict then failed, as the next pass acts on the stored loss and reads no build.
 
 Another bot can write after the bot judged the limit reached, so the store judges again in the
 loss's transaction, under the staging's row, from what the database holds then. It refuses the loss
 where another bot observed the run complete; where the staging has a verdict, as a passing staging
-that lands stays in flight; where any bot read the run or the build within the last 30 minutes; where
+that lands stays in flight; where any bot stamped a good read of the run or the build within the
+last 31 minutes; where
 a Job of the push's journal has not reached its own end; and where the journal's first result is a
 pass or a failure, or a result of none written, by the database's clock, within the last 30 minutes.
 The push keeps a pass or a failure, however old: a bot with a build tester acts on it at its next
 pass, as on any result it reads, also a bot with no worker reader, as the tester reads the journal
 first. A result of none that no bot acted on within 30 minutes stays the push's result,
 and the push runs again. A result, a start of a Job or a read written while the loss holds the
-staging's row comes after the lost work, and the store then refuses the push's verdict. A Job's
+staging's row comes after the lost work, and the store then refuses the push's verdict. Under the
+same row the store refuses a second result of a push while its staging is in flight
+(`ErrBuildResultExists`), as the push's first result decides for every reader; a bot whose read
+found a pass after another bot's loss stored its result of none reads the journal again at its next
+pass and acts on that first result. A Job's
 intent and its create take the staging's row too, and the store refuses both, writing nothing,
 where the push's lost work is stored, a newer push replaced it, or the staging has its verdict or
 ended: the third run with no result and a stalled end end it, and a staging that lands keeps its
@@ -828,37 +847,52 @@ journal again and deletes each Job of it that the manager still runs, so a Job c
 first read and the loss's commit is deleted with the others.
 
 At each staging step, a bot with a build tester also deletes each Job that a run left on the manager
-after the run ended with no pass or failure: a push that a newer push replaced, a push whose lost
-work is stored, or a push of a staging that has its verdict or ended, a stalled end included.
+after the run ended with no pass or failure as its first result, the result that the bots act on: a
+push that a newer push replaced, a push whose lost work is stored, or a push of a staging that has
+its verdict or ended, a stalled end included.
 [BuildJobsToDelete](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/build_job_cleanup.go)
 lists them from the journal. So a later step deletes the Jobs that no bot deleted when the run
 ended: where the manager gave no answer then, the bot stopped after the loss committed, the bot that
 stored the loss had no build tester or could not read the journal, the staging ended stalled, as a
-stalled end deletes no Job, or a refused create's delete failed. Each delete checks the Job as above
-and is journaled (`job_deleted`); a Job that is gone or is not Dispatch's gets a refusal, and a Job
-is listed until the journal holds one of the two. A Job of such a run that completed is deleted too.
-The step deletes after its other work, and logs a delete that fails and tries it again at its next
-step, so a cleanup that keeps failing holds no push back. A main build keeps its Jobs, and so does a
-run that passed or failed. For a create that got no answer (`job_create_unknown`), or whose record
-the bot did not write, the journal holds no UID. After its run ended, the bot lists the manager's
-Jobs by the create's run token: where exactly one Job carries it and has the create's name prefix,
-the bot journals that Job's name and UID as lost and deletes it as above. Where more than one Job
-carries the token, or one of another name, the bot cannot tell which one the create made, and where
-none carries it `end_grace` after the intent, the create made none: in both cases it journals a
-refusal and deletes nothing. A Job that no step deletes stops at its own deadline
-(`activeDeadlineSeconds`) once it runs, and a suspended one can still run later, as Kubernetes
-counts the deadline only while the Job runs.
+stalled end deletes no Job, or a refused create's delete failed. Each delete checks the Job as above,
+against the journal of the Job's own push, and is journaled (`job_deleted`); a Job that is gone or is
+not Dispatch's gets a refusal, and a Job is listed until the journal holds one of the two. A Job of
+such a run that completed is deleted too. The step deletes after its other work, checks at most 16
+such Jobs
+([EndedJobDeletesPerStep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/build_ended_jobs.go)),
+and checks no further one 10 seconds after it began, once it checked one (`EndedJobsStepBudget`), so
+a slow manager holds back the steps of the repositories after it by no more than that and the calls
+of one Job. The Jobs left, and a delete that failed, which it logs, wait for its next step, so a
+cleanup that keeps failing holds no push back. The next step begins after the last Job that the
+step before checked, so a Job whose check keeps failing holds back no other. A main build keeps its Jobs, and so does a run whose
+first result is a pass or a failure.
+
+For a create that got no answer (`job_create_unknown`), or whose record the bot did not write, the
+journal holds no UID from the create's answer, so the bot cannot tell which Job, if any, the create
+made: a Job that carries the create's run token can be a copy of Dispatch's Job or a replacement of
+it, and the bot's read of a run in flight already counts such a Job as not Dispatch's. After its run
+ended, the bot lists the manager's Jobs by the create's run token and journals a refusal of the
+create that names each Job it finds by its name and UID, or, where none carries the token
+`end_grace` after the intent, a refusal that says so; it deletes none of them (R18). Before
+`end_grace` it waits while none carries the token, as the manager can still make the create's Job.
+Where the create's answer reaches the bot later, the journal refuses its record, and the bot
+journals the Job's name and UID as lost and deletes it as above. A Job that no step deletes stops at
+its own deadline (`activeDeadlineSeconds`) once it runs, and a suspended one can still run later, as
+Kubernetes counts the deadline only while the Job runs.
 
 The cleanup reads only the journal of the build stagings whose cleanup is open: those in flight, and
 those that ended before a bot found nothing left in them to delete. After its deletes, the step
 closes each build staging that ended and whose journal holds no Job that it would list
 ([MarkBuildJobsCleaned](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/build_job_cleanup.go),
 `merge_bot_stagings.build_jobs_cleaned_at`), and later steps read its journal no more, so the cost
-of a step follows the stagings in flight and not every build the repository ran. Nothing that the
-cleanup would list can follow the close: the journal refuses the record of a Job of an ended run,
-and a create in flight keeps the staging open until its Job is deleted or refused. A staging that
-lands stays open until it ends, and its main build keeps none open. A staging tested on GitHub has
-no cleanup.
+of a step follows the stagings in flight and not every build the repository ran. The journal
+refuses the record of a Job of an ended run, and a create in flight keeps its intent listed until
+the journal binds its Job or refuses it. So one event alone can follow the close: a create whose
+answer came after the refusal of its intent binds its Job's name and UID as lost. That append takes
+the staging's row first and reopens its cleanup; the close takes the row of each staging it closes
+`FOR NO KEY UPDATE`, skipping one that another transaction holds, and reads the journal in a later
+statement, so neither misses the other. A staging that lands stays open until it ends, and its main
+build keeps none open, nor reopens one with a lost Job. A staging tested on GitHub has no cleanup.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, the last good read of its build, and the number
@@ -1266,8 +1300,10 @@ A version in which the Job is complete or failed stays against a later version o
 From the start of the manager's watch until the tester has read from the journal the runs that have no result, it also keeps the last version of each Job that the manager deletes, and after that read it keeps those versions only for the runs it read.
 A Job that the manager places on a cluster that `workers` does not name is refused: the tester journals `job_refused` with a reason that names that cluster and the workers, deletes the Job, and the run has no result, so the bot tests again.
 `GET /api/v2/merge-bot/staging` shows such a Job with `end` `lost` and that reason in `lost_reason`.
-It also shows as `lost` each Job whose completion the journal does not hold in a run whose result is none, with that result's reason (`the run had no result` where the result has none), and otherwise a Job that the bot deleted before the journal held its completion, with `lost_reason` `the bot deleted the Job` unless the journal holds a more specific loss of it.
-A Job whose completion the journal holds shows as complete, with no loss reason.
+A loss that the journal holds for the Job itself (`job_lost`, `job_refused` or `job_create_unknown`) shows the Job as `lost` with its own reason.
+A Job with no such loss whose completion the journal does not hold shows as `lost` too: in a run whose result is none, with that result's reason (`the run had no result` where the result has none); otherwise where the bot deleted it, with `lost_reason` `the bot deleted the Job`; and otherwise where the bot refused its delete (`refusal`), with the reason of its first refusal.
+A Job whose create's record the journal refused shows the `name` and `manager_uid` that the journal binds to it with its `job_lost`, from the create's answer, as a created Job shows those of its create's answer.
+A Job whose completion the journal holds shows as complete, with no loss reason, also where the journal holds a loss of it after the completion.
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event's payload, such as a termination message or the log a cause copies, as U+FFFD.
 A pod's end that differs from the journaled one only there is the same end.

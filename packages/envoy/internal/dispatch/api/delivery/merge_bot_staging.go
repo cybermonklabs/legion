@@ -98,8 +98,9 @@ type mergeBotBuildRunV2 struct {
 }
 
 type mergeBotBuildJobV2 struct {
-	// Name is the name the API server gave the Job, empty before its create's answer; Run is its
-	// run key: its generateName prefix, its RT_RUN and its objects' directory.
+	// Name is the name the API server gave the Job, empty until the journal binds it (the create's
+	// answer, or the Job's loss); Run is its run key: its generateName prefix, its RT_RUN and its
+	// objects' directory.
 	Name           string                    `json:"name"`
 	Run            string                    `json:"run"`
 	Role           string                    `json:"role" enum:"plan,part"`
@@ -382,7 +383,7 @@ func mergeBotMainBuildMatches(e, intent *mergebot.BuildEvent) bool {
 
 func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent) mergeBotBuildRunV2 {
 	run := mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
-	jobs, deleted := map[string]int{}, map[string]bool{}
+	jobs, deleted, refused := map[string]int{}, map[string]bool{}, map[string]string{}
 	resultAt := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
 	var cause *mergebot.Cause
 	var sawMainIntent bool
@@ -427,25 +428,37 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 		case mergebot.BuildJobAdmitted:
 			j.Worker = e.Worker
 		case mergebot.BuildJobUnknown:
-			j.End, j.LostReason = "lost", e.Reason
-		case mergebot.BuildJobLost, mergebot.BuildJobRefused:
-			if j.LostReason == "" {
+			if j.End != "complete" {
 				j.End, j.LostReason = "lost", e.Reason
+			}
+		case mergebot.BuildJobLost, mergebot.BuildJobRefused:
+			if j.End != "complete" && j.LostReason == "" {
+				j.End, j.LostReason = "lost", e.Reason
+			}
+			if e.Kind == mergebot.BuildJobLost && j.Name == "" && e.Name != "" && e.UID != "" {
+				j.Name, j.ManagerUID = e.Name, e.UID
 			}
 		case mergebot.BuildJobDeleted:
 			deleted[e.Job] = true
+		case mergebot.BuildRefusal:
+			if _, ok := refused[e.Job]; !ok {
+				refused[e.Job] = e.Reason
+			}
 		case mergebot.BuildEvidence:
 			j.End, j.LostReason, j.ManifestDigest, j.GroupExit, j.Objects = "complete", "", e.Digest, e.GroupExit, e.Objects
 		}
 	}
 	for i := range run.Jobs {
 		j := &run.Jobs[i]
+		refusal, wasRefused := refused[j.Run]
 		switch {
 		case j.End != "running":
 		case run.Result != nil && run.Result.Outcome == "none":
 			j.End, j.LostReason = "lost", cmp.Or(run.Result.Reason, "the run had no result")
 		case deleted[j.Run]:
 			j.End, j.LostReason = "lost", "the bot deleted the Job"
+		case wasRefused:
+			j.End, j.LostReason = "lost", refusal
 		}
 	}
 	projectMergeBotWorkerPods(run.Jobs, jobs, events)

@@ -21,9 +21,9 @@ const (
 	// BuildJobCreated binds the manager Job's UID from the create's answer.
 	BuildJobCreated = "job_created"
 	// BuildJobUnknown is a create whose outcome is unknown. A Job of that name and token is not
-	// Dispatch's for a result, so its run has no result. After the run ended, Dispatch deletes the
-	// one manager Job that carries the intent's run token and name, once it binds that Job's UID
-	// with BuildJobLost.
+	// Dispatch's, for a result or for a delete, as the journal binds no UID from the create's answer,
+	// so its run has no result. After the run ended, Dispatch journals a refusal that names the
+	// manager Jobs that carry the intent's run token, and deletes none.
 	BuildJobUnknown = "job_create_unknown"
 	// BuildJobAdmitted records the manager Workload's admission time and worker.
 	BuildJobAdmitted = "job_admitted"
@@ -34,8 +34,8 @@ const (
 	// BuildPodEnd records a worker pod's phase and container ends before cleanup.
 	BuildPodEnd = "pod_end"
 	// BuildJobLost says why a Job has no result. Where it gives a name and a UID, it binds the
-	// manager Job that Dispatch deletes as its own: the Job of a create whose record the journal
-	// refused because the push's run ended, or of a create that got no answer.
+	// manager Job that Dispatch deletes as its own: the Job that the answer of a create gave, whose
+	// record the journal refused because the push's run ended.
 	BuildJobLost = "job_lost"
 	// BuildJobRefused says why Dispatch refused a Job that the manager placed on a cluster that is
 	// not one of its workers. The run has no result, as for a lost Job.
@@ -43,8 +43,8 @@ const (
 	// BuildJobDeleted records a delete that Dispatch sent, with the UID of its precondition.
 	BuildJobDeleted = "job_deleted"
 	// BuildRefusal is a delete or cancel that Dispatch refused because the Job is not its own, or
-	// because it cannot tell which Job a create that got no answer made: the manager holds no Job,
-	// or more than one, with the create's run token.
+	// because it cannot tell which Job, if any, a create that got no answer made: it names the
+	// manager Jobs that carry the create's run token, or says that none does.
 	BuildRefusal = "refusal"
 	// BuildResult is the run's result when it reaches one: passed, failed, or none with its reason.
 	BuildResult = "result"
@@ -161,8 +161,9 @@ func (e BuildEvent) bindsJob(name string) bool {
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
 // ErrBuildRunEnded is a Job intent or create that the journal refused because its push's run
-// ended: the push's lost work is stored, a newer push replaced it, or its staging ended. A Job of
-// that push would run beside the next push's, or after its staging.
+// ended: the push's lost work is stored, a newer push replaced it, or its staging has its verdict
+// or ended. A Job of that push would run beside the next push's, after its staging's verdict, or
+// after its staging.
 var ErrBuildRunEnded = errors.New("build service: the push's run ended, so no Job of it starts")
 
 // ErrBuildResultExists is a result that the journal refused because the push of a staging in flight

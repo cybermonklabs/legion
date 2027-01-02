@@ -1,9 +1,12 @@
 kind: Fixed
 body: |-
   `GET /api/v2/merge-bot/staging` no longer shows a build Job as running after the bot deleted it,
-  or when its run has a result of none and the Job has not completed: it shows the Job with `end`
-  `lost` and a `lost_reason`, and keeps a more specific loss reason that the journal holds. A Job
-  whose completion the journal holds stays complete, with no loss reason.
+  after the bot refused its delete, or when its run has a result of none and the Job has not
+  completed: it shows the Job with `end` `lost` and a `lost_reason`, and keeps the reason of a loss
+  that the journal holds for the Job itself. A Job whose completion the journal holds stays
+  complete, with no loss reason, also where the journal holds a loss of it after the completion. A
+  Job whose create's record the journal refused shows the `name` and `manager_uid` that the journal
+  binds to it with its loss, from the create's answer.
 time: 2027-01-02T03:16:42Z
 custom:
   Issue: INFRA-7964

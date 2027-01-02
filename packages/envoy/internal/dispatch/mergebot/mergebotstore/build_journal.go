@@ -33,9 +33,14 @@ const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,pu
 // as a staging that lands keeps its row in flight with its verdict until it ends: a loss at the test
 // limit (ObserveUnendedTest) either reads them or comes before them, and no Job of an ended run
 // starts beside the next push's or after its staging. A result of a staging in flight takes the
-// row FOR NO KEY UPDATE, so a loss either reads it or comes before it, and two results are written
-// one after the other. A main build's events, whose push comes after the staging's last, are never
-// refused, and where its staging ended they wait for nothing.
+// row FOR NO KEY UPDATE, so a loss either reads it or comes before it, and under it the store refuses
+// it (mergebot.ErrBuildResultExists), writing nothing, where the push already has a result, such as
+// the result of none of a loss at the test limit. Where the staging ended, as for a main build, a
+// later result is kept, and the first result of a push decides for every reader. A main build's events, whose push comes after the staging's last, are never
+// refused, and where its staging ended they wait for nothing. A lost Job with its name and UID
+// (mergebot.BuildJobLost), which binds a Job that Dispatch deletes, takes its staging's row FOR NO
+// KEY UPDATE, ended or not, and reopens the staging's closed cleanup (MarkBuildJobsCleaned) where
+// the event is of a push that the staging holds, so no Job that it binds outlives a closed cleanup.
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
 	payload, err := json.Marshal(e)
 	if err != nil {
@@ -59,10 +64,35 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	case e.Kind == mergebot.BuildResult:
 		lock = rowLockNoKeyUpdate
 	}
+	if staging != nil && e.Kind == mergebot.BuildJobLost && e.Name != "" && e.UID != "" {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 for no key update`, e.Repo, e.Staging); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update merge_bot_stagings s set build_jobs_cleaned_at=null
+				where s.repo=$1 and s.id=$2 and s.build_jobs_cleaned_at is not null
+				and exists (select from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id and p.n=$3)`, e.Repo, e.Staging, e.Push)
+			return err
+		})
+	}
 	if lock != "" {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock); err != nil {
+			inFlight, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock)
+			if err != nil {
 				return err
+			}
+			if inFlight && e.Kind == mergebot.BuildResult {
+				var held bool
+				if err := tx.QueryRow(ctx, `select exists(select from merge_bot_build_journal
+					where repo=$1 and staging=$2 and push=$3 and kind='result')`, e.Repo, e.Staging, e.Push).Scan(&held); err != nil {
+					return err
+				}
+				if held {
+					return mergebot.ErrBuildResultExists
+				}
 			}
 			if launch {
 				var ended bool
@@ -97,8 +127,9 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 // Another bot can write after the caller judged the test due, so the store judges again from what
 // it holds under the staging's row: it stores nothing where the staging has a verdict, as a staging
 // that lands keeps its row in flight, or where mergebot.StartedTestLimit, with no limit from the
-// send, answers that the test is not lost: the push's run completed (completed_at), or a bot read
-// the push's test within mergebot.StagingStallAfter (build_read_at). For a
+// send, answers that the test is not lost: the push's run completed (completed_at), or a bot stamped
+// a good read of the push's test within mergebot.StagingStallAfter and mergebot.BuildReadStampEvery
+// (build_read_at). For a
 // build, it reads the push's journal and stores nothing where build.Due answers that the build is
 // not due; it appends build.Result where the journal holds no result. A
 // start of a Job, a read stamp and a result of a staging in flight each take the staging's row
