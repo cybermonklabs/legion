@@ -543,6 +543,14 @@ A group set in part, a setting its kind does not read, and an http endpoint outs
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/).
 
+## Comparing a new question with earlier answers
+
+Before `dispatch ask` creates a question, Dispatch can compare it with the questions that a person already answered, and refuse a likely repeat ([Comparing a new question with earlier answers](/legion/dispatch/server/ask-comparison/)).
+It is off until you set its model group, `DISPATCH_ASK_COMPARE_MODEL_*`, and on whenever it is set.
+The group takes the same settings as the one of [Rewrite and Define](#rewrite-and-define), and a group set in part stops Dispatch from starting.
+To switch the comparison off, unset the group and restart Dispatch.
+Where only this group uses the keyless Azure sign-in, unset the sign-in too, because Dispatch does not start with one that nothing uses.
+
 ## Command-bar runs
 
 Dispatch stores command-bar runs separately from short answers.
@@ -1087,7 +1095,9 @@ request it writes a request line for, labelled `method`, `route` and `code`: fro
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's
 upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
 mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
-pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
+pattern the request line names, or `unmatched` or `refused`. A comparison of a question, which is a
+dry run of its create, is counted under that pattern with `?dry_run=true` at its end, where
+the request line has `dry_run` set to true instead. `code` is the status class, `1xx` to
 `5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
 and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
 they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
