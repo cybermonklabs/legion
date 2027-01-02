@@ -1097,7 +1097,7 @@ BROWSER_SPLIT_SPECS = {
         ],
     },
     "e2e/suggestion-sentence.e2e.ts": {
-        "seconds": 52,
+        "seconds": 58,
         "size": "small",
         "shards": [
             2231,

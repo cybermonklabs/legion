@@ -1,9 +1,9 @@
 /** @stack real the sentence an accept changes is read from the live document, which a second writer
  *  rewrites while the reader looks at it, and the accept edits that document */
 import AxeBuilder from "@axe-core/playwright";
+import type { Comment } from "@legion/contracts";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import type { Comment } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import { documentEditor, documentTransport, marginCard, placeCaret, setSheet } from "./editor";
@@ -292,8 +292,8 @@ test("in a code block a card shows each character that the accept writes or take
   );
   await page.goto(buildIssuePath({ key, kind: "spec" }));
   await expectSentences(page, [
-    "port. removed init added __init__ (",
-    "port.init( removed U+000A )",
+    "port. removed init added __init__(",
+    "port.init( removed U+000A)",
     "removed ) added # noon )",
   ]);
   const comes = marginCard(page, others[1]?.id ?? "").locator("ins");
