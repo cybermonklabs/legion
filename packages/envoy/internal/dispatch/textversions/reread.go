@@ -339,7 +339,7 @@ var priorVersionsQuery = `
 	select k.event_id, l.kind, l.id, l.event_seq, coalesce(` + store.TextVersionWords("l") + `, ''), l.body_from
 	  from unnest($1::bigint[], $2::text[], $3::text[], $4::integer[]) as k (event_id, kind, id, seq)
 	  cross join lateral (
-	        select v.kind, v.id, v.event_id, v.event_seq, v.body_from
+	        select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.search
 	          from public.search_text_versions v
 	         where v.kind = k.kind and v.id = k.id and v.event_seq < k.seq
 	         order by v.event_seq desc

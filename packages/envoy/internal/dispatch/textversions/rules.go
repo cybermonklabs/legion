@@ -675,7 +675,7 @@ var latestVersionsQuery = `
 	select l.kind, l.id, coalesce(` + store.TextVersionWords("l") + `, ''), l.body_from, l.spec_artifact_id::text, l.spec_version
 	  from unnest($1::text[], $2::text[]) as k (kind, id)
 	  cross join lateral (
-	        select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.spec_artifact_id, v.spec_version
+	        select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.search, v.spec_artifact_id, v.spec_version
 	          from public.search_text_versions v
 	         where v.kind = k.kind and v.id = k.id
 	         order by v.event_seq desc

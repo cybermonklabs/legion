@@ -123,3 +123,76 @@ func TestTheFillNeedsNoStoredWords(t *testing.T) {
 		t.Error("the version that a saved spec starts is not found by the issue's title and the spec's words")
 	}
 }
+
+func TestAnEditStartsAVersionWhileTheWordsBeforeItAreNotYetKept(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	broker := events.NewBroker()
+	fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+	first, second := longCommentBody()+" The keys go to the north gate.", longCommentBody()+" The keys go to the south gate."
+	comment := writeComment(t, database, broker, first, true)
+	for _, body := range []string{second, first} {
+		if err := fill.toHorizon(t.Context()); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+		correctPost(t, database, broker, kindComment, comment.id, body, false)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from text_editions
+		where correction_id = (select max(e.correction_id) from text_editions e where e.comment_id = $1::uuid)`, comment.id); err != nil {
+		t.Fatalf("take the newest kept words away: %v", err)
+	}
+	if err := fill.toHorizon(t.Context()); err != nil {
+		t.Fatalf("fill the keyword table: %v", err)
+	}
+
+	var versions, begun int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where starts_with(v.body, `+store.TextVersionWords("v")+`))
+		  from search_text_versions v where v.kind = 'comment' and v.id = $1`, comment.id).Scan(&versions, &begun); err != nil {
+		t.Fatalf("read the comment's versions: %v", err)
+	}
+	if versions != 3 || begun != 3 {
+		t.Errorf("a comment with two edits has %d versions, of which %d find their own words or the start of them; want 3 and 3", versions, begun)
+	}
+}
+
+func TestANewTitleStartsAVersionOfAnIssueWhoseLogLacksItsStart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedProject(t, database)
+	broker := events.NewBroker()
+	fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+	var issue textversionstest.WrittenIssue
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		issue = textversionstest.InsertIssue(t, tx, 1, "Rotate the signing keys", "# Rotation\n\nMove each signing key.")
+		textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, 2, "# Rotation\n\nMove each signing key to its successor."))
+	})
+	words := func() (read []string) {
+		t.Helper()
+		if err := fill.toHorizon(t.Context()); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+		rows, err := database.Pool.Query(t.Context(), `select coalesce(`+store.TextVersionWords("v")+`, '') from search_text_versions v order by v.event_seq`)
+		if err != nil {
+			t.Fatalf("read the issue's titles: %v", err)
+		}
+		if read, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("read the issue's titles: %v", err)
+		}
+		return read
+	}
+	if got, want := words(), []string{issue.Title}; !slices.Equal(got, want) {
+		t.Fatalf("before the new title the versions have the titles %q, want %q", got, want)
+	}
+	const title = "Retire the signing keys"
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `update issues set title = $2 where key = $1`, issue.Key, title); err != nil {
+			t.Fatalf("retitle the issue: %v", err)
+		}
+		textversionstest.AppendEvents(t, tx, broker, issue.Event("issue.updated", title))
+	})
+	if got, want := words(), []string{"", title}; !slices.Equal(got, want) {
+		t.Errorf("after the new title the versions have the titles %q, want %q: no title for the one before, which nothing holds", got, want)
+	}
+}
