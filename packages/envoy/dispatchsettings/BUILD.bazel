@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "dispatchsettings",
+    srcs = ["dispatchsettings.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchsettings",
+    visibility = ["//visibility:public"],
+)
