@@ -140,8 +140,11 @@ from the [registered setting declarations](https://github.com/cybermonklabs/legi
 and [ParseGroupSizes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/size.go).
 
 GitHub's queue capacity and recorded outcomes do not change N. A label, numeric level or fix of
-`main` does not jump the shared delivery-rank order. GitHub's readiness observation does not say
-when the pull request became ready, so equally ranked heads are ordered by pull request number.
+`main` does not jump the shared delivery-rank order. Equally ranked heads go in the order of their
+recorded readiness time, the earliest first and a head with no recorded time last, and the lower
+pull request number breaks a tie ([CompareAdmissionReadiness](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/queuecap.go)).
+GitHub's readiness observation does not say when the pull request became ready, so a head judged
+ready from it has no recorded time, and among such heads the number decides.
 Infra component inputs are documented in
 the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md).
 
