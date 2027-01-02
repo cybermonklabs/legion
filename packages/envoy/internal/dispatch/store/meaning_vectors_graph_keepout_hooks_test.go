@@ -216,7 +216,8 @@ func TestNoOtherIndexBuildStartsBesideAGraphBuildWhoseProcessStopped(t *testing.
 			s := openTestStore(t)
 			readyMeaningFill(t, ctx, s)
 			graph := graphTestBuild(t, ctx, s, "gb_outlived", 200, 65, row.predicate)
-			retired := requireRetiredGraphStands(t, s, "before the graph build")
+			standRetiredJobsIndex(t, s)
+			retired := requireRetiredJobsIndexStands(t, s, "before the graph build")
 			set, err := extendedMigrations(fstest.MapFS{
 				"29991231000010_ib_t.up.sql":   {Data: []byte("create table ib_t (k integer); insert into ib_t select generate_series(1, 100)")},
 				"29991231000011_ib_t_k.up.sql": {Data: markedBuildText("ib_t_k", "ib_t (k)")},
@@ -266,7 +267,7 @@ func TestNoOtherIndexBuildStartsBesideAGraphBuildWhoseProcessStopped(t *testing.
 			if !errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), "MeaningGraphBuildsKey") || len(dropped) != 0 {
 				t.Fatalf("the retirement beside the graph build dropped %q and answered %v, want nothing and ErrIndexRetirementBehindBuild naming MeaningGraphBuildsKey", dropped, err)
 			}
-			if still := requireRetiredGraphStands(t, s, "after the deferred retirement"); still != retired {
+			if still := requireRetiredJobsIndexStands(t, s, "after the deferred retirement"); still != retired {
 				t.Fatalf("after the deferred retirement the index is %+v, want it as it was, %+v", still, retired)
 			}
 
@@ -285,8 +286,8 @@ func TestNoOtherIndexBuildStartsBesideAGraphBuildWhoseProcessStopped(t *testing.
 			if owed, err := s.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(owed, []IndexName{{Schema: "public", Index: "ib_t_k"}}) {
 				t.Fatalf("the owed index build once the graph was built built %v and answered %v, want ib_t_k", owed, err)
 			}
-			if dropped, err := s.RetireIndexes(ctx); err != nil || !slices.Contains(dropped, retiredGraph) {
-				t.Fatalf("the retirement once the graph was built dropped %q and answered %v, want %s among them", dropped, err, retiredGraph)
+			if dropped, err := s.RetireIndexes(ctx); err != nil || !slices.Contains(dropped, retiredJobsIndex) {
+				t.Fatalf("the retirement once the graph was built dropped %q and answered %v, want %s among them", dropped, err, retiredJobsIndex)
 			}
 		})
 	}

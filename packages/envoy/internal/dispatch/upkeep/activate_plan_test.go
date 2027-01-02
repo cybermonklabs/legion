@@ -34,8 +34,9 @@ func activationReadPlan(t *testing.T, name, statement string, parameters, litera
 	database := storetest.Open(t)
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash)
-		select k.kind, k.kind || '-' || n, 'Text ' || n, md5(k.kind || n), case when n % 2 = 0 then md5(k.kind || n) end
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+		select k.kind, k.kind || '-' || n, 'Text ' || n, md5(k.kind || n), case when n % 2 = 0 then md5(k.kind || n) end,
+		       case when n % 2 = 0 then 'test-model' end, case when n % 2 = 0 then now() end
 		  from unnest(array['ask_part', 'comment_block', 'document_block', 'issue', 'message_block']) k(kind),
 		       generate_series(1, 8) n`); err != nil {
 		t.Fatalf("seed embeddings: %v", err)

@@ -117,14 +117,13 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	if err := database.Pool.QueryRow(ctx, `
 		select concat_ws(',',
 			(select count(*) from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1),
-			(select count(*) from embeddings where kind = 'document' and id = $1),
 			(select count(*) from embedding_window_states where kind = 'document_block' and owner_key = $1),
 			(select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1))
 	`, artifactID).Scan(&embedded); err != nil {
 		t.Fatalf("read the embedding rows of the removed document: %v", err)
 	}
-	if embedded != "0,0,0,0" {
-		t.Fatalf("the removed document %s still holds windows, a whole-text embedding, a window state and meaning copies %s, want none", artifactID, embedded)
+	if embedded != "0,0,0" {
+		t.Fatalf("the removed document %s still holds windows, a window state and meaning copies %s, want none", artifactID, embedded)
 	}
 }
 

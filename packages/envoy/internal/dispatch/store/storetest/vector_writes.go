@@ -7,7 +7,7 @@ import (
 )
 
 // WitnessVectorWrites records every later insert and update of a row of embeddings in the table
-// vector_writes: the row's kind and id, whether it holds a vector, and the writing transaction. The
+// vector_writes: the row's kind and id, whether it says that a vector stands, and the writing transaction. The
 // column at orders them.
 func WitnessVectorWrites(t testing.TB, database *store.Store) {
 	t.Helper()
@@ -16,7 +16,7 @@ func WitnessVectorWrites(t testing.TB, database *store.Store) {
 			embedded boolean not null, transaction xid8 not null default pg_current_xact_id());
 		create function witness_vector_write() returns trigger language plpgsql as $$
 		begin
-		  insert into public.vector_writes (kind, id, embedded) values (new.kind, new.id, new.embedding is not null);
+		  insert into public.vector_writes (kind, id, embedded) values (new.kind, new.id, new.embedded_hash is not null);
 		  return null;
 		end $$;
 		create trigger witness_vector_write after insert or update on embeddings

@@ -141,8 +141,8 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
 	exec(t, f.Pool, `update embeddings set model=$1 where kind='issue' and id=$2`, dev.Identity(), issue.Key)
 	drain(t, w, f)
-	const storeWindow = `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
-		values ('document_block',$1,'current','hash','hash',$2,$3::text::vector,'2025-02-01')`
+	const storeWindow = `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,model,embedded_at,pending_since)
+		values ('document_block',$1,'current','hash','hash',$2,now(),'2025-02-01')`
 	const first, second = "plain#1", "plain#2"
 	assert := func(label string) {
 		t.Helper()
@@ -151,7 +151,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 
 	exec(t, f.Pool, `delete from embeddings where kind='issue' and id=$1`, issue.Key)
 	assert("deleted the current issue vector")
-	exec(t, f.Pool, storeWindow, first, "older-model", vector)
+	exec(t, f.Pool, storeWindow, first, "older-model")
 	assert("inserted a window")
 	exec(t, f.Pool, `update embeddings set model=$1 where kind='document_block'`, dev.Identity())
 	assert("updated the stored window")
@@ -167,7 +167,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	exec(t, f.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
 		values ('document_block',$1,'current','hash','2025-02-01')`, second)
 	tx = begin(t, f, pgx.ReadCommitted)
-	exec(t, tx, storeWindow, second, dev.Identity(), vector)
+	exec(t, tx, storeWindow, second, dev.Identity())
 	exec(t, tx, `delete from embedding_queue where kind='document_block' and id=$1`, second)
 	must(t, tx.Commit(t.Context()))
 	assert("stored a queued window")
@@ -201,15 +201,15 @@ func TestTheOldestLackingOfAWindowStoredUnderAnotherModel(t *testing.T) {
 			})
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
-			exec(t, f.Pool, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
-				values ('document_block','oldest#b1','original','old','old','other-model',$1::text::vector,'2025-01-02')`, vector)
+			exec(t, f.Pool, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,model,embedded_at,pending_since)
+				values ('document_block','oldest#b1','original','old','old','other-model',now(),'2025-01-02')`)
 			requireCoverageRoutes(t, f, id)
 			from := 1
 			for _, n := range []int{20, 40} {
 				tx := begin(t, f, pgx.ReadCommitted)
-				exec(t, tx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
-					select 'document_block','shadowed#'||g,'original','old','old','other-model',$3::text::vector,'2025-01-01'
-					from generate_series($1::int,$2::int) g`, from, n, vector)
+				exec(t, tx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,model,embedded_at,pending_since)
+					select 'document_block','shadowed#'||g,'original','old','old','other-model',now(),'2025-01-01'
+					from generate_series($1::int,$2::int) g`, from, n)
 				exec(t, tx, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
 					select 'document_block','shadowed#'||g,'new','new','2025-01-03'
 					from generate_series($1::int,$2::int) g`, from, n)

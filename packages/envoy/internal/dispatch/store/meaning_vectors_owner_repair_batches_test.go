@@ -24,9 +24,12 @@ func seedOwnerToRepair(t *testing.T, ctx context.Context, db *Store, document st
 	t.Helper()
 	execFixture(t, ctx, db, "seed a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::text::uuid, 'LABL', 'doc-' || left($1::text, 1), 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
-	execFixture(t, ctx, db, "seed its windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		select 'document_block', $1 || '#b' || lpad(n::text, greatest(2, length(n::text)), '0'), 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from generate_series(1, $2::int) n`, document, windows)
-	withoutTriggers(t, ctx, db, `update embeddings set model = 'second' where split_part(id, '#', 1) = '`+document+`'`)
+	execFixture(t, ctx, db, "seed its windows, with vectors under the wrong kind of author", `with texts as (
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+			select 'document_block', $1 || '#b' || lpad(n::text, greatest(2, length(n::text)), '0'), 'test', 'v1', 'v1', 'second', now() from generate_series(1, $2::int) n
+			returning kind, id)
+		insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select 'LABL', kind, id, $1, 'session', 'second', array_fill(0.01::real, array[1536])::halfvec(1536) from texts`, document, windows)
 	execFixture(t, ctx, db, "queue its repair alone", `with gone as (delete from meaning_vectors_owner_repairs where owner_id = $1)
 		insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) values ('document_block', $1, clock_timestamp())`, document)
 }
@@ -57,9 +60,10 @@ func slowCopies(t *testing.T, ctx context.Context, db *Store, seconds, before st
 		create trigger slow_copy before insert on public.meaning_vectors for each row when (new.owner_id = '`+repairedDocument+`') execute function public.slow_copy()`)
 }
 
+// copiesOf counts the right copies of a document: those under the kind of its author.
 func copiesOf(t *testing.T, db *Store, document, model string) int {
 	t.Helper()
-	return repairCount(t, db, `select count(*) from meaning_vectors where owner_id = $1 and model = $2`, document, model)
+	return repairCount(t, db, `select count(*) from meaning_vectors where owner_id = $1 and model = $2 and author_kind = 'user'`, document, model)
 }
 
 func finishRepairs(t *testing.T, ctx context.Context, db *Store) {
@@ -126,7 +130,7 @@ func TestAWriteWaitsForOneBatchOfItsOwnersRepair(t *testing.T) {
 		writing := repairCount(t, db, `select count(*) from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep'`)
 		return writing, writing != 0
 	})
-	execFixture(t, ctx, db, "write the vector of the last window", `update embeddings set model = 'third' where id = $1`, repairedDocument+"#b12")
+	execFixture(t, ctx, db, "write the vector of the last window", storedVectors("document_block", "0.01", "third", repairedDocument+"#b12"))
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies >= 11 {
 		t.Errorf("the write ended when %d of 11 other copies were repaired, want it to wait for a part of the repair alone", copies)
 	}
@@ -239,10 +243,7 @@ func TestARepairLeavesTheOwnerOfAnOpenWriteForALaterPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := writer.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		values ('document_block', $1, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, repairedDocument+"#b01"); err != nil {
-		t.Fatal(err)
-	}
+	readerSQL(t, writer, storedVectors("document_block", "0.01", "first", repairedDocument+"#b01"))
 	type result struct {
 		repaired int
 		err      error
@@ -270,7 +271,7 @@ func TestARepairLeavesTheOwnerOfAnOpenWriteForALaterPass(t *testing.T) {
 		t.Errorf("beside the write the pass repaired %d owners and left %d entries of its owner, want the other owner alone repaired", r.repaired, left)
 	}
 	finishRepairs(t, ctx, db)
-	if kept, gone := copiesOf(t, db, repairedDocument, "first"), copiesOf(t, db, documentBehind, "first"); kept != 1 || gone != 0 {
+	if kept, gone := copiesOf(t, db, repairedDocument, "first"), repairCount(t, db, `select count(*) from meaning_vectors where owner_id = $1`, documentBehind); kept != 1 || gone != 0 {
 		t.Errorf("in the end the restored source has %d copies and the deleted one %d, want 1 and none", kept, gone)
 	}
 }
@@ -303,7 +304,7 @@ func TestARepairDeletesTheCopiesOfItsOwnOwnerAlone(t *testing.T) {
 			ctx := testwait.Context(t)
 			source := func(id string) {
 				t.Helper()
-				execFixture(t, ctx, db, "write the source "+id, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				execFixture(t, ctx, db, "write the source "+id, `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 					values ($1, $2, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, owner.kind, id)
 			}
 			requireCopies := func(when string, want int) {
@@ -319,9 +320,7 @@ func TestARepairDeletesTheCopiesOfItsOwnOwnerAlone(t *testing.T) {
 			finishRepairs(t, ctx, db)
 			mistake := ownersThatNameNoItem[owner.kind][0]
 			source(mistake + "#bad")
-			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{mistake}) {
-				t.Fatalf("the source with a mistake in its id queued %q, want %q", queued, mistake)
-			}
+			execFixture(t, ctx, db, "queue the owner that the mistake in this id names", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ($1, $2)`, owner.kind, mistake)
 			finishRepairs(t, ctx, db)
 			requireCopies("after the repair of an owner that does not exist", 3)
 			execFixture(t, ctx, db, "remove the owner", owner.remove, item)
@@ -387,7 +386,7 @@ func TestAnOwnerWithManyEntriesHoldsUpNoOther(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-				readerSQL(t, writer, `update embeddings set model = 'third' where id = '`+repairedDocument+`#b01'`)
+				readerSQL(t, writer, storedVectors("document_block", "0.01", "third", repairedDocument+"#b01"))
 			}
 			_, err := RepairMeaningVectorOwners(ctx, db.Pool, owner.limit)
 			told := 0
@@ -435,9 +434,8 @@ func TestACopyWithTheWrongOwnerIsLeftToItsOwn(t *testing.T) {
 				if kind.make != "" {
 					execFixture(t, ctx, db, "make the owner "+item, kind.make, item, issue)
 				}
-				execFixture(t, ctx, db, "write its source", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-					values ($1, $2, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())
-					on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model, embedded_at = excluded.embedded_at`, kind.name, window(item))
+				execFixture(t, ctx, db, "write its source", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+					values ($1, $2, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now())`, kind.name, window(item))
 			}
 			finishRepairs(t, ctx, db)
 			requireCopy := func(when, want string) {

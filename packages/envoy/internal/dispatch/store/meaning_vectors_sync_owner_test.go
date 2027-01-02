@@ -19,7 +19,7 @@ func TestMeaningVectorOwnerMetadataChangesAfterRepair(t *testing.T) {
 				}
 			}
 			exec(`insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
-			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			exec(`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('issue', 'LABL-1', 'test', 'v1', 'v1', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)

@@ -1080,9 +1080,6 @@
 ["TestRepositoryApplicabilityForOrdinaryChecks"]	300
 ["TestRestoringADecidedWordingDropsAnOptionTheDecisionNeverHeld"]	300
 ["TestResumptionSettlesAnOwedDocumentNobodyOpens"]	300
-["TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey"]	300
-["TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor"]	300
-["TestRetirementWaitsForACurrentWindow"]	300
 ["TestRolledBackWriteNeverReachesTheRoom"]	300
 ["TestRoomLoadDiagnosticSmokeOfEachFailedLoad"]	300
 ["TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle"]	300

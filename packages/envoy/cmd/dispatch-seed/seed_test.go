@@ -250,7 +250,7 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 
 	rows, err := database.Pool.Query(context.Background(), `
 		select kind, split_part(id, '#', 1), count(*), min(id),
-		       coalesce(array_agg(id order by id) filter (where embedding is not null), '{}')
+		       coalesce(array_agg(id order by id) filter (where embedded_hash is not null), '{}')
 		  from embeddings
 		 where kind in `+refs.WindowKinds+`
 		 group by 1, 2`)
@@ -833,7 +833,8 @@ var checksums = []struct {
 	{"event_delivery", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
 	{"event_recipients", `event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at`},
-	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
+	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at`},
+	{"meaning_vectors", `project_key, kind, id, owner_id, author_kind, model, md5(embedding::text)`},
 	{"search_term_stats", `project_key, lexeme, ndoc`},
 	{"search_term_totals", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,

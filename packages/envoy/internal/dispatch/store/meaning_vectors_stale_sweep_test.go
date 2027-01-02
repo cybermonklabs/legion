@@ -40,7 +40,7 @@ func TestTheStaleCopySweepDeletesUnreadableCopiesAndLeavesTheRest(t *testing.T) 
 				values ($1::uuid, 'LABL', 'marked', 'Marked', 'doc', '{"kind":"user","id":"alice"}'),
 				       ($2::uuid, 'LABL', 'kept', 'Kept', 'doc', '{"kind":"user","id":"alice"}')`, marked, kept)
 			exec("take away the windows the triggers owed", `delete from embeddings where kind in ('comment_block', 'document_block')`)
-			exec("embed the windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			exec("embed the windows", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now()),
 				       ('document_block', $2 || '#b1', 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now()),
 				       ('document_block', $3 || '#b1', 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now())`, comment, marked, kept)

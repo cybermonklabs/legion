@@ -103,7 +103,7 @@ func TestOneServersOwnLoopCorrectsStaleWindowCovers(t *testing.T) {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `select e.id, e.covers, e.text_snapshot, (to_jsonb(e) - $2::text[])::text,
 			e.ctid::text || ' ' || e.xmin::text,
-			e.embedding is not null and e.embedded_hash is not distinct from e.content_hash
+			coalesce(e.embedded_hash = e.content_hash, false)
 				and e.content_hash = encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex')
 			from embeddings e where e.kind = 'document_block' and split_part(e.id, '#', 1) = $1::uuid::text`, document,
 			[]string{"covers", "next_attempt_at", "attempt_count", "confirmed_failures", "dead", "dead_model"})
