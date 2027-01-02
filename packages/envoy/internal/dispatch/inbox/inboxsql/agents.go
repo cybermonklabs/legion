@@ -102,7 +102,7 @@ func ReplyFound(root, reply, viewer string) string {
 // MyAgentRootFilter is what makes a comment one of the person's direct posts to a session: a post
 // of theirs that starts a direct conversation, excluding a command the session took as a turn,
 // whose receipt the live conversation already shows. The Inbox's own states look the person's
-// roots up first (myAgentRoots). row names the relation it reads the comment from, since the Dismissed view
+// roots up first (MyAgentRoots). row names the relation it reads the comment from, since the Dismissed view
 // reads that comment by its primary key and the write recipients read the root of a session's
 // write.
 func MyAgentRootFilter(row string) string {
@@ -115,10 +115,10 @@ func MyAgentRootFilter(row string) string {
 		  ))`
 }
 
-// myAgentRoots is the from item c of the person's direct posts to sessions, which MyAgentRootFilter then tests. Their ids come
+// MyAgentRoots is the from item c of the person's direct posts to sessions, which MyAgentRootFilter then tests. Their ids come
 // from the keys of comments_direct_roots: a row policy keeps the test of the author out of that index. Offset 0 keeps the other
 // tests out of the lookup, where they would name the index's predicate and have it read whole.
-const myAgentRoots = `(
+const MyAgentRoots = `(
 			select root.id, root.direct_session_id, root.reply_to, root.author, root.body
 			from comments root
 			where root.id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))
@@ -229,7 +229,7 @@ func MyAgentUnreadRoots(viewer string) string {
 	return MyAgentMarks + myAgentDismissedRootSet + `
 	roots as (
 		select c.id as root_id, null::timestamptz as dismissed_at
-		from ` + myAgentRoots + `
+		from ` + MyAgentRoots + `
 		cross join lateral (select ` + agentMarkOf("c.direct_session_id") + ` as at) mark
 		where ` + MyAgentRootFilter("c") + `
 		  and not ` + MyAgentDismissedRoot("c.id") + `
@@ -245,7 +245,7 @@ func MyAgentUnreadRoots(viewer string) string {
 var MyAgentInboxRoots = MyAgentMarks + myAgentDismissedRootSet + `
 	roots as (
 		select c.id as root_id, null::timestamptz as dismissed_at
-		from ` + myAgentRoots + `
+		from ` + MyAgentRoots + `
 		where ` + MyAgentRootFilter("c") + `
 		  and not ` + MyAgentDismissedRoot("c.id") + `
 	)`

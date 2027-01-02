@@ -254,8 +254,10 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, "explain (format json) "+read.sql, read.args...).Scan(&planJSON); err != nil {
 				t.Fatalf("explain: %v", err)
 			}
-			if !apitest.PlanReadsIndex(t, explaintest.OnePlan(t, planJSON), "comments_direct_roots") {
-				t.Fatalf("plan does not read comments_direct_roots:\n%s", planJSON)
+			if !slices.ContainsFunc(explaintest.Nodes(t, explaintest.OnePlan(t, planJSON)), func(node explaintest.Node) bool {
+				return node.FunctionName == "dispatch_direct_message_keys"
+			}) {
+				t.Fatalf("plan does not take the roots from dispatch_direct_message_keys:\n%s", planJSON)
 			}
 			t.Logf("the plan of %s:\n%s", read.name, planJSON)
 		})
@@ -263,8 +265,12 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 	roots := func(ctx context.Context, pool *store.Pool) []string {
 		t.Helper()
 		var found []string
-		for _, state := range []string{inboxsql.MyAgentInboxRoots, inboxsql.MyAgentUnreadRoots("")} {
-			if err := pool.QueryRow(ctx, state+` select array(select root_id::text from roots order by root_id)`, person...).Scan(&found); err != nil {
+		for _, state := range []string{
+			inboxsql.MyAgentInboxRoots + ` select array(select root_id::text from roots order by root_id)`,
+			inboxsql.MyAgentUnreadRoots("") + ` select array(select root_id::text from roots order by root_id)`,
+			`with` + core.UnreadDirectRepliesCTEForTest + ` select array(select root_id::text from unread_direct_replies order by root_id)`,
+		} {
+			if err := pool.QueryRow(ctx, state, person...).Scan(&found); err != nil {
 				t.Fatalf("read the roots of the person: %v", err)
 			}
 			if len(found) != 20 {
