@@ -38,6 +38,13 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Fetch the files of the pinned listener's commits
+        run: |
+          set -euo pipefail
+          for pin in $(awk -F'"' '/Pinned(Revision|GrantsRevision) *=/ {print $2}' packages/daemon/internal/testenvoy/pinned.go); do
+            git worktree add --quiet --detach "$RUNNER_TEMP/pin-$pin" "$pin"
+            git worktree remove --force "$RUNNER_TEMP/pin-$pin"
+          done
       - name: Choose the worker image
         id: image
         env:
