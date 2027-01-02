@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,13 +22,14 @@ import (
 const tailFiles = 300
 
 func calibrate(ctx context.Context, serverURL, file, commit, job, runner string, stdout, stderr io.Writer) int {
-	before := lastMinuteOf(readProc("loadavg"))
+	before := readProc("loadavg")
 	record, tail, err := measure(ctx, serverURL)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "calibration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	record.Commit, record.Job, record.Runner, record.Processor, record.Load, record.Race = commit, job, runner, processorOf(readProc("cpuinfo")), before, raceDetector
+	record.Commit, record.Job, record.Runner, record.Race = commit, job, runner, raceDetector
+	describeMachine(&record, readProc("cpuinfo"), before)
 	for _, line := range []string{
 		fmt.Sprintf("the newest baseline of %s is %s", commit, record.Baseline),
 		fmt.Sprintf("the runner class is %s; the race detector is on: %t", record.Runner, record.Race),
@@ -54,9 +56,9 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 	if err != nil {
 		return record, nil, fmt.Errorf("the embedded set: %w", err)
 	}
-	baseline, ok := pgmigrate.NewestBaseline(set)
-	if !ok {
-		return record, nil, errors.New("the set holds no baseline")
+	baseline, err := baselineToMeasure(set)
+	if err != nil {
+		return record, nil, err
 	}
 	record.Baseline = baseline.Name
 	record.Set.Files = migrationCount(set)
@@ -112,6 +114,20 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 	return record, files[len(files)-tailFiles:], nil
 }
 
+func baselineToMeasure(set []pgmigrate.Migration) (pgmigrate.Migration, error) {
+	baseline, ok := pgmigrate.NewestBaseline(set)
+	if !ok {
+		return baseline, errors.New("the set holds no baseline")
+	}
+	gone := pgmigrate.CoveredWithoutFile(set)
+	if len(gone) == 0 {
+		return baseline, nil
+	}
+	covers := baseline.Baseline.Covers
+	first := covers[slices.IndexFunc(covers, func(c pgmigrate.Covered) bool { return c.Version == gone[0] })]
+	return baseline, fmt.Errorf("the set lacks %d of the %d files that its newest baseline %s covers, the first of them %s, and a calibration replays each of them: `%s --calibrate` prints the lines that put them on the scratch branch", len(gone), len(covers), baseline.Name, first.Identity.Name, calibration.CutCommand)
+}
+
 func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) error) (err error) {
 	scratch, err := testdb.CreateScratch(ctx, serverURL, "template1", "cold_migration")
 	if err != nil {
@@ -119,6 +135,10 @@ func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) e
 	}
 	defer func() { err = errors.Join(err, scratch.Drop(ctx, serverURL)) }()
 	return use(scratch)
+}
+
+func describeMachine(record *calibration.Record, cpuinfo, loadavg string) {
+	record.Processor, record.Load = processorOf(cpuinfo), lastMinuteOf(loadavg)
 }
 
 func processorOf(cpuinfo string) string {
