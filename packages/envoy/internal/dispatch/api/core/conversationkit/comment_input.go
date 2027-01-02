@@ -1,6 +1,8 @@
 package conversationkit
 
 import (
+	"context"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -47,6 +49,13 @@ func commentPartiesOf(input core.CommentInput, body []text.Located) (threads.Par
 	return parties, nil
 }
 
+func MentionedInBody(ctx context.Context, body []text.Located) []text.Located {
+	if !OnMessageRoute(ctx) {
+		return body
+	}
+	return slices.DeleteFunc(body, func(located text.Located) bool { return located.Kind != "person" })
+}
+
 func ValidateCommentMentions(input core.CommentInput, body []text.Located) (string, threads.Parties, error) {
 	parties, err := commentPartiesOf(input, body)
 	if err != nil {
@@ -71,7 +80,7 @@ func ValidateCommentMentions(input core.CommentInput, body []text.Located) (stri
 	return delivery, parties, nil
 }
 
-func CommentTurnRefusal(input core.CommentInput, askThread bool) error {
+func commentTurnRefusal(input core.CommentInput, askThread bool) error {
 	if input.Turn == nil {
 		return nil
 	}
@@ -88,14 +97,14 @@ func CommentTurnRefusal(input core.CommentInput, askThread bool) error {
 	return nil
 }
 
-func CommentBodyRefusal(input core.CommentInput) error {
+func commentBodyRefusal(input core.CommentInput) error {
 	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
 		return core.Errorf(apicode.InvalidComment, "comment body is required")
 	}
 	return nil
 }
 
-func CommentClosedWrite(input core.CommentInput) core.ClosedWrite {
+func commentClosedWrite(input core.CommentInput) core.ClosedWrite {
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	if input.Suggestion != nil {
 		return core.RefusedWhenClosed

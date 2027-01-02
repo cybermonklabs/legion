@@ -164,6 +164,7 @@ type BuildJournal interface {
 	RecordBuildResult(ctx context.Context, e BuildEvent) (bool, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
+	TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error)
 }
 
 type buildJobState struct {
