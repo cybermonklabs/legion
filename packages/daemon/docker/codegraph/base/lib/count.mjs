@@ -1,9 +1,10 @@
 // The f1/f2 instruments. count-full-builds reads CodeGraph's own record: a local full build re-indexes every file in
 // this pod, so min(files.indexed_at) is after it started; a base keeps the builder's indexed_at on every unchanged
-// file. An index it cannot read, and a run that enumerated no index at all, count UNKNOWN, never 0.
+// file. An index it cannot read, and a run that enumerated no index at all, count UNKNOWN, never 0. It reads a
+// shared-page index through the layer (cow.mjs).
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "./cow.mjs";
 import { indexDirName } from "./origin.mjs";
 
 function indexDirs(checkout, env) {
@@ -21,7 +22,7 @@ function indexDirs(checkout, env) {
 
 function countIndex(dir, since) {
   try {
-    const handle = new DatabaseSync(path.join(dir, "codegraph.db"), { readOnly: true });
+    const handle = openDatabase(path.join(dir, "codegraph.db"), { readOnly: true });
     try {
       const row = handle
         .prepare("SELECT MIN(indexed_at) AS first, COUNT(*) AS files FROM files")

@@ -2,7 +2,9 @@
 // A stand-in for CodeGraph 1.6.4's CLI with the same files table and the same sync rule: sync skips a file whose size
 // and floor(mtime) equal its row's, hashes every other one and re-indexes only those whose hash differs; a full build
 // (init, index) writes a row for every scanned file with indexed_at now. Each run appends "<command> <root>" to
-// FAKE_CODEGRAPH_LOG. FAKE_SYNC_CORRUPT=1 makes sync store a wrong hash for the first file it re-indexes.
+// FAKE_CODEGRAPH_LOG. FAKE_SYNC_CORRUPT=1 makes sync store a wrong hash for the first file it re-indexes; =cow does so
+// only when codegraph.db is a pointer of the shared-page layer (a layer that loses a page), and with
+// FAKE_SYNC_CORRUPT_ONCE=<file> only while that file does not exist (sync then creates it).
 // As stock does, it reads the index directory's name from CODEGRAPH_DIR (directory.js codeGraphDirName), and counts a
 // directory as initialized only when its codegraph.db holds the schema (directory.js isInitialized): init rebuilds a
 // database without it, and every other command says "not initialized". query prints the number of rows of files.
@@ -85,6 +87,26 @@ function store(db, file, stats, content, corrupt) {
         VALUES (?, ?, 'fake', ?, ?, ?, 1)`).run(file, corrupt ? "0".repeat(64) : hashContent(content), stats.size, stats.mtimeMs, Date.now());
 }
 
+// Whether this sync stores a wrong hash for the first file it re-indexes (FAKE_SYNC_CORRUPT, above).
+function corrupting() {
+    const mode = process.env.FAKE_SYNC_CORRUPT;
+    if (mode === "1") return true;
+    if (mode !== "cow") return false;
+    const head = Buffer.alloc(16);
+    const fd = fs.openSync(dbPath, "r");
+    try {
+        fs.readSync(fd, head, 0, 16, 0);
+    } finally {
+        fs.closeSync(fd);
+    }
+    if (head.toString("latin1") !== "CGCOW-POINTER-1\n") return false;
+    const once = process.env.FAKE_SYNC_CORRUPT_ONCE;
+    if (!once) return true;
+    if (fs.existsSync(once)) return false;
+    fs.writeFileSync(once, "");
+    return true;
+}
+
 function fullBuild() {
     const db = create();
     for (const file of scanDirectory(root)) {
@@ -111,7 +133,7 @@ if (command === "init" || command === "index") {
     const tracked = new Map(db.prepare("SELECT path, content_hash, size, modified_at FROM files").all().map((row) => [row.path, row]));
     const current = scanDirectory(root);
     const currentSet = new Set(current);
-    let added = 0, modified = 0, removed = 0, corrupt = process.env.FAKE_SYNC_CORRUPT === "1";
+    let added = 0, modified = 0, removed = 0, corrupt = corrupting();
     for (const file of tracked.keys()) {
         if (!currentSet.has(file)) {
             db.prepare("DELETE FROM files WHERE path = ?").run(file);

@@ -1,16 +1,18 @@
 // prepare: a new checkout of a listed repository starts from the newest usable base of its default branch that passes
 // the digest checks (R14); stock sync then parses the checkout's own differences. No local full build runs, whatever
-// happens. The content check is the check command's, not a gate here.
+// happens. Where the image installs the shared-page layer (cow.mjs), the index shares the stored base's unchanged pages
+// and the content check is a gate (spec v41 R8); in copy mode the content check is the check command's.
 import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
-import { alignStats, differences } from "./check.mjs";
+import { alignStats, contentCheck, differences, forceReindex } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
+import { cowAttach, cowChildEnv, cowEnabled } from "./cow.mjs";
 import { digestFile } from "./digest.mjs";
-import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import { codegraphCli, engineRoot, loadEngine, readEngine } from "./engine.mjs";
 import { metadataRegion } from "./gcs.mjs";
 import {
   entryWithdrawn,
@@ -24,6 +26,7 @@ import { classify } from "./origin.mjs";
 import {
   basesDir,
   freeBytes,
+  recordReader,
   removeTree,
   repositoryDir,
   retainNewest,
@@ -359,53 +362,174 @@ function publishIndex(staging, indexDir) {
   if (moved) fs.rmSync(aside, { recursive: true, force: true });
 }
 
-// Installs candidate c into the checkout: copies the base into a staging index directory beside the index directory
-// (a name of one component under .codegraph-, which CodeGraph's scan skips), aligns it, runs stock sync there through
-// CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the directory into place. So the index
-// directory holds no index or a ready one, never a base that sync has not finished. Returns the receipt, or throws an
-// Outcome.
-async function install({ c, where, env, t, root, indexDir, finish }) {
-  const d = await t.step("differences", () => differences(root, c.entry.commit));
-  fs.mkdirSync(indexDir, { recursive: true });
-  if (!fs.existsSync(path.join(indexDir, ".gitignore")))
-    fs.writeFileSync(path.join(indexDir, ".gitignore"), GITIGNORE);
-  const release = acquireWriteHolder(indexDir);
+// Runs stock sync on the staged index directory name (CODEGRAPH_DIR), with the shared-page layer preloaded where it is
+// installed: { status, counts }.
+async function stockSync({ env, t, root, name }) {
+  const sync = await t.step("sync", () =>
+    spawnSync(codegraphCli(env), ["sync", root], {
+      cwd: root,
+      env: { ...cowChildEnv(env), CODEGRAPH_DIR: name },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 64 << 20,
+    })
+  );
+  return { status: sync.status ?? sync.signal, counts: parseSync(sync.stdout || "") };
+}
+
+// Fills a new staging index directory beside the index directory (a name of one component under .codegraph-, which
+// CodeGraph's scan skips) with fill(staging, name); when fill returns a receipt, writes it there and renames the
+// directory into place. So the index directory holds no index or a ready one, never a base that sync has not finished
+// (review H5). The staging directory never outlives the call.
+async function staged(indexDir, fill) {
   const name = `.codegraph-staging-${crypto.randomBytes(8).toString("hex")}`;
   const staging = path.join(path.dirname(indexDir), name);
   try {
     fs.mkdirSync(staging, { mode: 0o755 });
     // The .gitignore first: Git then lists no file of the directory but it.
     fs.writeFileSync(path.join(staging, ".gitignore"), GITIGNORE);
-    const aligned = await t.step("install", () => {
-      const db = path.join(staging, "codegraph.db");
-      fs.copyFileSync(where.db, db, fs.constants.COPYFILE_FICLONE);
-      fs.chmodSync(db, 0o644);
-      return alignStats({ db, root, differences: d });
-    });
-    const sync = await t.step("sync", () =>
-      spawnSync(codegraphCli(env), ["sync", root], {
-        cwd: root,
-        env: { ...env, CODEGRAPH_DIR: name },
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        maxBuffer: 64 << 20,
-      })
-    );
-    if (sync.status !== 0)
-      throw new Outcome("error", { reason: `stock sync exited ${sync.status ?? sync.signal}` });
-    const counts = parseSync(sync.stdout || "");
-    const receipt = finish({
-      differences: d.size,
-      hidden: aligned.hidden,
-      aligned: aligned.aligned,
-      parsed: counts.added + counts.modified,
-      removed: counts.removed,
-    });
-    fs.writeFileSync(path.join(staging, "base-receipt.json"), `${JSON.stringify(receipt)}\n`);
-    publishIndex(staging, indexDir);
-    return receipt;
+    const result = await fill(staging, name);
+    if (result.receipt) {
+      fs.writeFileSync(
+        path.join(staging, "base-receipt.json"),
+        `${JSON.stringify(result.receipt)}\n`
+      );
+      publishIndex(staging, indexDir);
+    }
+    return result;
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+function checkCounts(check) {
+  const { ok, scanned, rows, hashMismatches, missingRows, extraRows, unreadable } = check;
+  return { ok, scanned, rows, hashMismatches, missingRows, extraRows, unreadable };
+}
+
+// Cow mode: the staged codegraph.db becomes a pointer to a container over the stored base (cgcow_attach), and
+// alignStats and stock sync run through the layer. A container that names its base by the store path (the checkout and
+// the store on two filesystems) gets a reader record, so retention keeps that base. The content check is a gate (spec
+// v41 R8): when it fails, the rows of the files it names get modified_at 0 and stock sync runs again; when the check
+// fails again, { fallback, forced } sends prepare to the full copy with those files forced. Otherwise { receipt }.
+async function cowInstall({ c, where, env, t, root, indexDir, repoDir, d, finish }, staging, name) {
+  const db = path.join(staging, "codegraph.db");
+  const fail = (reason, forced = new Set()) => ({
+    fallback: { from: "cow", reason, forced: forced.size },
+    forced,
+  });
+  let engine;
+  let attached;
+  let aligned;
+  try {
+    engine = loadEngine(engineRoot(env), env);
+    attached = await t.step("install", () => cowAttach(db, where.db, env));
+  } catch {
+    return fail("attach");
+  }
+  if (attached.base_ref === "path")
+    recordReader(repoDir, {
+      generation: c.entry.generation,
+      container: path.join(indexDir, attached.container),
+    });
+  try {
+    aligned = await t.step("install", () => alignStats({ db, root, differences: d }));
+    const first = await stockSync({ env, t, root, name });
+    if (first.status !== 0) return fail("sync");
+    const named = new Set();
+    let check = await t.step("check", () => contentCheck({ db, root, engine, named }));
+    const reindexed = named.size;
+    if (!check.ok) {
+      forceReindex(db, named);
+      if ((await stockSync({ env, t, root, name })).status !== 0) return fail("sync", named);
+      const still = new Set();
+      check = await t.step("check", () => contentCheck({ db, root, engine, named: still }));
+      if (!check.ok) {
+        const forced = new Set([...named, ...still]);
+        return {
+          fallback: {
+            from: "cow",
+            reason: "content-check",
+            forced: forced.size,
+            contentCheck: checkCounts(check),
+          },
+          forced,
+        };
+      }
+    }
+    return {
+      receipt: finish({
+        mode: "cow",
+        baseRef: attached.base_ref,
+        differences: d.size,
+        hidden: aligned.hidden,
+        aligned: aligned.aligned,
+        parsed: first.counts.added + first.counts.modified,
+        removed: first.counts.removed,
+        reindexed,
+        contentCheck: checkCounts(check),
+      }),
+    };
+  } catch {
+    return fail("error");
+  }
+}
+
+// Copy mode, and the fallback from cow mode: the stored base is copied, aligned with the forced files' rows
+// invalidated, and synced. After a fallback the receipt holds the content check of the copy.
+async function copyInstall({ where, env, t, root, d, forced, fallback, finish }, staging, name) {
+  const db = path.join(staging, "codegraph.db");
+  const aligned = await t.step("install", () => {
+    fs.copyFileSync(where.db, db, fs.constants.COPYFILE_FICLONE);
+    fs.chmodSync(db, 0o644);
+    return alignStats({ db, root, differences: d, forced });
+  });
+  const sync = await stockSync({ env, t, root, name });
+  if (sync.status !== 0)
+    throw new Outcome("error", { reason: `stock sync exited ${sync.status}` });
+  const fields = {
+    mode: "copy",
+    differences: d.size,
+    hidden: aligned.hidden,
+    aligned: aligned.aligned,
+    parsed: sync.counts.added + sync.counts.modified,
+    removed: sync.counts.removed,
+  };
+  if (fallback) {
+    fields.fallback = fallback;
+    const engine = loadEngine(engineRoot(env), env);
+    fields.contentCheck = checkCounts(
+      await t.step("check", () => contentCheck({ db, root, engine }))
+    );
+  }
+  return { receipt: finish(fields) };
+}
+
+// Installs candidate c into the checkout, under the index's write holder: as shared pages where the layer is installed
+// (cowInstall), else, or when cow mode falls back, as a copy (copyInstall); each in a staging directory published by
+// staged. Returns the receipt that finish(fields) returns, or throws an Outcome.
+async function install(args) {
+  const { c, env, t, root, indexDir } = args;
+  const d = await t.step("differences", () => differences(root, c.entry.commit));
+  fs.mkdirSync(indexDir, { recursive: true });
+  if (!fs.existsSync(path.join(indexDir, ".gitignore")))
+    fs.writeFileSync(path.join(indexDir, ".gitignore"), GITIGNORE);
+  const release = acquireWriteHolder(indexDir);
+  try {
+    let fallback = null;
+    let forced = new Set();
+    if (cowEnabled(env)) {
+      const cow = await staged(indexDir, (staging, name) =>
+        cowInstall({ ...args, d }, staging, name)
+      );
+      if (cow.receipt) return cow.receipt;
+      ({ fallback, forced } = cow);
+    }
+    const copy = await staged(indexDir, (staging, name) =>
+      copyInstall({ ...args, d, forced, fallback }, staging, name)
+    );
+    return copy.receipt;
+  } finally {
     release();
   }
 }
@@ -492,6 +616,7 @@ export async function prepare(dir, env = process.env) {
             t,
             root: where.root,
             indexDir: where.indexDir,
+            repoDir,
             finish: (fields) => {
               Object.assign(receipt, {
                 state: "ready",

@@ -1,6 +1,7 @@
 // The pod store: verified bases shared by every checkout in the pod, one directory per generation, under a lock per
-// repository, keeping the newest 2 bases of each repository.
+// repository, keeping the newest 2 bases of each repository and every base a shared-page index reads.
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,6 +33,51 @@ export function repositoryDir(root, engineHash, repo, repositoryId) {
 
 export function basesDir(repoDir) {
   return path.join(repoDir, "bases");
+}
+
+// <repository dir>/readers: one record per shared-page container that names a stored base by its path.
+export function readersDir(repoDir) {
+  return path.join(repoDir, "readers");
+}
+
+// Records that container (its path once published) names the stored base of generation by the base's store path, as a
+// container does when the checkout and the store are on two filesystems (cgcow_attach's base_ref "path"). The record
+// keeps that base while the container exists. Called under the repository's lock.
+export function recordReader(repoDir, { generation, container }) {
+  const dir = readersDir(repoDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const name = `${crypto.createHash("sha256").update(container).digest("hex")}.json`;
+  const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
+  fs.writeFileSync(tmp, `${JSON.stringify({ generation, container })}\n`);
+  fs.renameSync(tmp, path.join(dir, name));
+}
+
+// The generations a live shared-page index reads: a base whose database has a second link (a container's .base, when
+// the checkout and the store share a filesystem), and a base a reader record names while its container exists. A record
+// whose container is gone is deleted.
+export function readBases(repoDir, bases = storedBases(repoDir)) {
+  const read = new Set();
+  for (const base of bases) {
+    try {
+      if (fs.statSync(base.db).nlink > 1) read.add(base.generation);
+    } catch {}
+  }
+  const dir = readersDir(repoDir);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith("."));
+  } catch {}
+  for (const name of names) {
+    const file = path.join(dir, name);
+    let record = null;
+    try {
+      record = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {}
+    if (record && typeof record.container === "string" && fs.existsSync(record.container))
+      read.add(record.generation);
+    else fs.rmSync(file, { force: true });
+  }
+  return read;
 }
 
 // Runs fn while this process holds an exclusive flock(2) on lockPath, taken with flock(1) in a child that holds it
@@ -93,8 +139,8 @@ export function storedBases(repoDir) {
   return bases;
 }
 
-// Deletes all but the newest keep bases (by run sequence, then creation), never one in protect; and any staging
-// directory left by a process that died.
+// Deletes all but the newest keep bases (by run sequence, then creation), never one in protect or one a shared-page
+// index reads (readBases); and any staging directory left by a process that died.
 export function retainNewest(repoDir, { keep = KEEP, protect = [] } = {}) {
   const dir = basesDir(repoDir);
   const bases = storedBases(repoDir).sort(
@@ -104,6 +150,7 @@ export function retainNewest(repoDir, { keep = KEEP, protect = [] } = {}) {
   );
   const kept = new Set(bases.slice(0, keep).map((b) => b.generation));
   for (const g of protect) kept.add(g);
+  for (const g of readBases(repoDir, bases)) kept.add(g);
   const removed = [];
   for (const base of bases) {
     if (kept.has(base.generation)) continue;

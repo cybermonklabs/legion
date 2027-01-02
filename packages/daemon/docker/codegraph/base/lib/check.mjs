@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "./cow.mjs";
 
 function gitZ(root, args) {
   const [command, ...rest] = args;
@@ -47,13 +47,19 @@ export function hiddenChanges(root) {
   return hidden;
 }
 
-// The alignment before sync. A row whose path is in D, or hidden from D (hiddenChanges), gets modified_at 0, so stock
-// sync must hash its file: the base's size and mtime may equal the checkout's for a changed file. Every other row gets
-// the checkout file's current size and mtime, from a stat and no hash, so stock sync skips it. This trusts Git (a path
-// outside D and not hidden from it has the base commit's content) and the digest checks (the database is the one the
-// builder published for that commit).
-export function alignStats({ db, root, differences: d, hidden = hiddenChanges(root) }) {
-  const handle = new DatabaseSync(db);
+// The alignment before sync. A row whose path is in D, or hidden from D (hiddenChanges), or forced (a file the content
+// check named), gets modified_at 0, so stock sync must hash its file: the base's size and mtime may equal the
+// checkout's for a changed file. Every other row gets the checkout file's current size and mtime, from a stat and no
+// hash, so stock sync skips it. This trusts Git (a path outside D and not hidden from it has the base commit's content)
+// and the digest checks (the database is the one the builder published for that commit).
+export function alignStats({
+  db,
+  root,
+  differences: d,
+  hidden = hiddenChanges(root),
+  forced = new Set(),
+}) {
+  const handle = openDatabase(db);
   try {
     const paths = handle
       .prepare("SELECT path FROM files")
@@ -66,7 +72,7 @@ export function alignStats({ db, root, differences: d, hidden = hiddenChanges(ro
     let invalidated = 0;
     handle.exec("BEGIN");
     for (const file of paths) {
-      if (d.has(file) || hidden.has(file)) {
+      if (d.has(file) || hidden.has(file) || forced.has(file)) {
         invalidate.run(file);
         invalidated++;
         continue;
@@ -96,11 +102,12 @@ export function alignStats({ db, root, differences: d, hidden = hiddenChanges(ro
 }
 
 // The content check (R8), after sync: every scanned file has a row whose content_hash is the file's hash, and no row
-// names a file that is not scanned.
-export function contentCheck({ db, root, engine }) {
+// names a file that is not scanned. The result holds counts only; named, when given, receives the paths that fail, for
+// prepare's re-index and never for output.
+export function contentCheck({ db, root, engine, named = null }) {
   const scanned = engine.scanDirectory(root);
   const scannedSet = new Set(scanned);
-  const handle = new DatabaseSync(db, { readOnly: true });
+  const handle = openDatabase(db, { readOnly: true });
   let rows;
   try {
     rows = new Map(
@@ -116,16 +123,31 @@ export function contentCheck({ db, root, engine }) {
   let missingRows = 0;
   let extraRows = 0;
   let unreadable = 0;
+  const fail = (file) => named?.add(file);
   for (const file of scanned) {
     const hash = fileHash(engine, root, file);
     const row = rows.get(file);
-    if (hash === undefined) unreadable++;
-    else if (hash === null) {
-      if (row !== undefined) extraRows++;
-    } else if (row === undefined) missingRows++;
-    else if (row !== hash) hashMismatches++;
+    if (hash === undefined) {
+      unreadable++;
+      fail(file);
+    } else if (hash === null) {
+      if (row !== undefined) {
+        extraRows++;
+        fail(file);
+      }
+    } else if (row === undefined) {
+      missingRows++;
+      fail(file);
+    } else if (row !== hash) {
+      hashMismatches++;
+      fail(file);
+    }
   }
-  for (const file of rows.keys()) if (!scannedSet.has(file)) extraRows++;
+  for (const file of rows.keys())
+    if (!scannedSet.has(file)) {
+      extraRows++;
+      fail(file);
+    }
   const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && unreadable === 0;
   return {
     ok,
@@ -138,15 +160,32 @@ export function contentCheck({ db, root, engine }) {
   };
 }
 
+// Sets modified_at 0 on the rows of files, so the next stock sync hashes each file again and re-indexes the ones whose
+// row is stale. A file without a row needs nothing: sync adds it. Returns the number of rows changed.
+export function forceReindex(db, files) {
+  const handle = openDatabase(db);
+  try {
+    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    let changed = 0;
+    handle.exec("BEGIN");
+    for (const file of files) changed += Number(invalidate.run(file).changes);
+    handle.exec("COMMIT");
+    return changed;
+  } finally {
+    handle.close();
+  }
+}
+
 // CodeGraph's tables, which every index of 1.6.4 holds.
 const SCHEMA_TABLES = ["files", "schema_versions", "project_metadata"];
 
-// Whether dbPath is an index: the file exists and holds CodeGraph's schema. A database without it (an interrupted init
+// Whether dbPath is an index: the file exists and holds CodeGraph's schema, read through the shared-page layer where it
+// is installed (a pointer is an index when its container is). A database without the schema (an interrupted init
 // leaves one) is no index, so prepare replaces it and never hands it to stock init.
 export function indexReady(dbPath) {
   try {
     if (!fs.statSync(dbPath).isFile()) return false;
-    const handle = new DatabaseSync(dbPath, { readOnly: true });
+    const handle = openDatabase(dbPath, { readOnly: true });
     try {
       const names = new Set(
         handle

@@ -189,7 +189,8 @@ tool_harness_test(
 )
 
 # keep
-# One target per codegraph-base test file, each within the small size's 60 s.
+# One target per codegraph-base test file, each within the small size's 60 s. The cow rows (test/cow.mjs) find the
+# shared-page layer beside its source, where these targets put the built cgcow.so.
 [
     tool_harness_test(
         name = "codegraph_base_%s_test" % test.removeprefix("docker/codegraph/base/test/").removesuffix(".test.mjs").replace("-", "_"),
@@ -197,7 +198,10 @@ tool_harness_test(
         timeout = "short",
         src = "docker/codegraph/base/test/run.sh",
         args = [test.removeprefix("docker/codegraph/base/test/")],
-        data = glob(["docker/codegraph/base/**"]),
+        data = glob(["docker/codegraph/base/**"]) + [
+            "//packages/daemon/docker/codegraph/cgcow:cgcow.so",
+            "//packages/daemon/docker/codegraph/cgcow:preload.cjs",
+        ],
         tags = ["block-network"],
         tools = [
             "git",
