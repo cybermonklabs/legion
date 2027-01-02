@@ -858,7 +858,7 @@ work_now() {
 }
 on() {
   faulty=yes
-  local order orders=() report="^PUT /api/v2/issues/$issue/runs/[^/?]+/reports([?]|\$)"
+  local order orders=() report="^(PUT /api/v2|POST /api/internal)/issues/$issue/runs/[^/?]+/reports([?]|\$)"
   case $case in
     through | other) rules='pod daemon report' orders=('count --from pod' 'count --from daemon' 'count --match') ;;
     lost-answer) rules=report orders=('lose-answer --match') ;;

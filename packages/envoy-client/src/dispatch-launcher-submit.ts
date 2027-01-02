@@ -21,6 +21,7 @@ import {
   isAllowedWaitPath,
   newIdempotencyKey,
   readTaskFile,
+  reportPath,
   type SavedRequestFields,
   saveRequest,
   waitPath,
@@ -183,19 +184,20 @@ export async function submit(
     const { task_key, team_run, ...request } = task;
     const key = newIdempotencyKey();
     const saved_at = new Date().toISOString();
-    const common = { ...request, key, saved_at, method: "PUT" as const };
+    const common = { ...request, key, saved_at };
     let fields: SavedRequestFields;
     if (body.kind === "report") {
       for (const field of ["launch", "binding_id"] as const) {
         if (field in body.body && body.body[field] !== request[field])
           return refuse(`body ${field} does not match identity ${field}`);
       }
-      const path = `/api/v2/issues/${task.issue}/runs/${task.attempt}/reports`;
+      const path = reportPath(task.issue, task.attempt);
       if (!isAllowedReportPath(path))
         return refuse(`generated path ${path} is not a valid report path`);
       fields = {
         ...common,
         kind: "report",
+        method: "POST",
         path,
         body: JSON.stringify({
           ...body.body,
@@ -212,6 +214,7 @@ export async function submit(
       fields = {
         ...common,
         kind: "wait",
+        method: "PUT",
         path,
         own_job: body.body.own_job,
         body: JSON.stringify({

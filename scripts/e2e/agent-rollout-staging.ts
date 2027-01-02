@@ -314,7 +314,7 @@ async function call([verb, ...words]: string[]): Promise<unknown> {
     case "hold": {
       if (one === "off") return staging(two, "off", two);
       if (one !== "on") throw new Error(usage);
-      const path = `^PUT /api/v2/issues/${two}/runs/[^/?]+/reports([?]|$)`;
+      const path = `^(PUT /api/v2|POST /api/internal)/issues/${two}/runs/[^/?]+/reports([?]|$)`;
       return staging(two, "on", two, "dispatch", "refuse", "--match", path);
     }
     case "restart": {
