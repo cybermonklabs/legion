@@ -72,6 +72,9 @@ func storedTextReadings(route core.ApiRouteForTest, targets, atTheCut []string, 
 	variants := StoredTextVariants(route)
 	for _, target := range targets {
 		for _, variant := range variants {
+			if !takesVariant(route, target, variant) {
+				continue
+			}
 			readings = append(readings, storedTextReading{at: apitest.WithQuery(target, variant.Query), variant: variant.Name})
 		}
 	}
@@ -96,11 +99,35 @@ func answersAtACut(route core.ApiRouteForTest) bool {
 	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
 }
 
-// DriveStoredText reads the route at each target, in every variant of it, and at the cut: at the
-// targets of atTheCut where it names any, since a route may refuse a form of the present there, and
-// at the same targets otherwise. A route that answers a past time fails where no answer at the cut
-// held a stored text. The targets of a case lie at the address of its route, whose document declares
-// what the case answers.
+func takesVariant(route core.ApiRouteForTest, target string, variant apitest.ReadVariant) bool {
+	needs, named := apitest.VariantTargets[route.Method+" "+route.Pattern][variant.Name]
+	if !named {
+		return true
+	}
+	_, query, _ := strings.Cut(target, "?")
+	held, err := url.ParseQuery(query)
+	if err != nil {
+		return false
+	}
+	wanted, err := url.ParseQuery(needs)
+	if err != nil {
+		return false
+	}
+	for key, values := range wanted {
+		for _, value := range values {
+			if !slices.Contains(held[key], value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// DriveStoredText reads the route at each target, in every variant of it that the target takes
+// (apitest.VariantTargets), and at the cut: at the targets of atTheCut where it names any, since a
+// route may refuse a form of the present there, and at the same targets otherwise. A route that
+// answers a past time fails where no answer at the cut held a stored text. The targets of a case lie
+// at the address of its route, whose document declares what the case answers.
 func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets, atTheCut []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
