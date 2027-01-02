@@ -1,7 +1,7 @@
 # single-node-acceptance.sh
 
 One Legion deployment on this box, of its own for each run, drives one real issue end to end:
-a real daemon on the tmux runtime, a scratch Dispatch, the Envoy listener and NATS of [`packages/envoy/deploy/compose/single-node.compose.yml`](../../../packages/envoy/deploy/compose/single-node.compose.yml), real Oh My Pi agents, and the real GitHub test repository.
+a real daemon on the tmux runtime, a scratch Dispatch, an Envoy listener and a NATS server that takes a connection without a credential, real Oh My Pi agents, and the real GitHub test repository.
 The same driver gives a slice's acceptance check both halves:
 a run on a build of `main` shows the failure the slice fixes, and a run on the slice's heads shows it gone.
 
@@ -49,8 +49,9 @@ An operator's session keeps its broker session in the Envoy and Dispatch variabl
 Each run draws a project key of its own, `SN` and eight random characters; the shared runner's single-node `create` refuses one under which the test repository already holds a branch or a pull request, or whose branches or pull requests cannot be listed whole.
 Every branch the run touches is one the shared runner's manifest owns for one of its issues ([`staging-run.ts`](staging-run.md)): `legion/<KEY>`, a task's branch, a later give of a task's name, and each of those with its `.join` branch.
 
-Its Envoy listener and NATS are `single-node.compose.yml` of `--source`, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), with a file of the run's own beside it.
-That file gives NATS, the bucket one-shot and the listener their ports, their container names and the run's own loopback address, adds `envoy_ci_state` (the bucket the GitHub webhook route opens) to the buckets made, has the service `stores` make nothing, since the run makes the streams it needs itself, gives the listener the image of `--source`'s commit, the webhook route and the route's verdict App (the review App on the broker route, the implement App on the proxy route), and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
+Its Envoy listener and NATS run from a Compose file that the script writes, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`).
+They are not the one-machine setup, `single-node.compose.yml`, which has [a proof of its own](one-machine-setup.md): NATS asks nobody for a credential here, since the run proves the daemon and not the sign-in.
+That file gives NATS, the bucket one-shot and the listener their ports, their container names and the run's own loopback address, makes the listener's four buckets and `envoy_ci_state` (the bucket the GitHub webhook route opens), gives the listener the image of `--source`'s commit, the webhook route and the route's verdict App (the review App on the broker route, the implement App on the proxy route), and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
 The address is one of `127.0.0.0/8` that [`packages/envoy/scripts/lib/nats-host.sh`](../../../packages/envoy/scripts/lib/nats-host.sh)'s `claim_nats_host` claims for the run, released at its teardown: NATS's `--addr` and health check, the buckets' and the listener's NATS URL, the listener's `ENVOY_LISTEN_HOST` and health check, and every URL the daemon, Dispatch and the relay reach them at.
 The listener image is built from `--source`'s own `packages/envoy/docker/Dockerfile`, once per commit, as `legion-sna-envoy:<commit>`, and the run checks the image's revision label is that commit; a `--source` with changes no commit holds, an untracked file among them, is refused.
 The image stays on the box after the run, as a build cache of that commit; remove one with `docker image rm legion-sna-envoy:<commit>`.
@@ -188,7 +189,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 ## Inputs
 
-- `--source` names the Legion checkout whose daemon, Dispatch, listener and Oh My Pi plugins the run runs, whose `single-node.compose.yml` brings up its Envoy, and whose `.omp-pin` its panes run.
+- `--source` names the Legion checkout whose daemon, Dispatch, listener and Oh My Pi plugins the run runs, whose `packages/envoy/deploy/compose/buckets.Dockerfile` makes its buckets, and whose `.omp-pin` its panes run.
   The rig itself, the shared runner, the relay, the counter and the judge are this checkout's.
 
 - `--kit`, optional, names prebuilt `legion`, its sibling `legiond` if `--source` has `packages/daemon/cmd/legiond`, and `envoy-dispatch` (`-tags testhooks`).

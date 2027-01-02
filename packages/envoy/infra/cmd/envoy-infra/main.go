@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/intake/queue"
-	"github.com/sjawhar/envoy/internal/singlenode"
+	"github.com/sjawhar/envoy/infra/singlenode"
 )
 
 var version = "0.0.0-dev"

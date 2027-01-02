@@ -7,20 +7,20 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
-	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/singlenode"
+	"github.com/sjawhar/envoy/infra/singlenode"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type firstStart struct {
-	seed, logins string
-	number       int
+	seed, keys, logins string
+	number             int
 }
 
 func newFirstStart(t *testing.T) firstStart {
@@ -29,25 +29,39 @@ func newFirstStart(t *testing.T) firstStart {
 	if number == 0 {
 		number = 61102
 	}
-	return firstStart{seed: t.TempDir(), logins: t.TempDir(), number: number}
+	return firstStart{seed: t.TempDir(), keys: t.TempDir(), logins: t.TempDir(), number: number}
 }
 
 func (f firstStart) run(args ...string) (int, string) {
 	var out bytes.Buffer
 	all := append([]string{
-		"init", fmt.Sprintf("--user=stores:%d", f.number), "--passwd=/dev/null", "--image-tag=105.0.0", "--stores-seed=" + f.seed, "--hub-logins=" + f.logins,
+		"init", fmt.Sprintf("--user=stores:%d", f.number), fmt.Sprintf("--user=login:%d", f.number), "--passwd=/dev/null", "--image-tag=105.0.0",
+		"--stores-seed=" + f.seed, "--login-keys=" + f.keys, "--hub-logins=" + f.logins,
 	}, args...)
 	return singlenode.Command(all, &out, &out), out.String()
 }
 
-func (f firstStart) files(t *testing.T) (seed, logins string) {
-	t.Helper()
-	for path, held := range map[string]*string{filepath.Join(f.seed, "stores.seed"): &seed, filepath.Join(f.logins, "logins.conf"): &logins} {
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		*held = string(data)
+var madeFiles = []string{"stores.seed", "login.seed", "issuer.seed", "xkey.seed", "hub-keys", "logins.conf"}
+
+func (f firstStart) path(name string) string {
+	switch name {
+	case "stores.seed":
+		return filepath.Join(f.seed, name)
+	case "logins.conf":
+		return filepath.Join(f.logins, name)
 	}
-	return seed, logins
+	return filepath.Join(f.keys, name)
+}
+
+func (f firstStart) files(t *testing.T) map[string]string {
+	t.Helper()
+	held := map[string]string{}
+	for _, name := range madeFiles {
+		data, err := os.ReadFile(f.path(name))
+		require.NoError(t, err)
+		held[name] = string(data)
+	}
+	return held
 }
 
 func startHub(t *testing.T, settings string) *natsserver.Server {
@@ -61,16 +75,12 @@ func startHub(t *testing.T, settings string) *natsserver.Server {
 
 func connect(t *testing.T, server *natsserver.Server, options ...nats.Option) error {
 	t.Helper()
-	conn, err := nats.Connect(server.ClientURL(), options...)
+	conn, err := nats.Connect(server.ClientURL(), append(options, nats.Timeout(testwait.UntilGiveUp(t)))...)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	sub, err := conn.SubscribeSync("any.subject")
-	require.NoError(t, err)
-	require.NoError(t, conn.Publish("any.subject", []byte("hello")))
-	_, err = sub.NextMsg(10 * time.Second)
-	return err
+	conn.Close()
+	return nil
 }
 
 func seedOption(t *testing.T, seed []byte) nats.Option {
@@ -82,16 +92,16 @@ func seedOption(t *testing.T, seed []byte) nats.Option {
 	return option
 }
 
-func TestTheHubKnowsTheLoginThatInitMade(t *testing.T) {
+func TestTheHubLetsInTheTwoLoginsThatInitMadeAndNoOther(t *testing.T) {
 	t.Parallel()
 	first := newFirstStart(t)
 	code, out := first.run()
 	require.Zero(t, code, out)
-	seed, _ := first.files(t)
-	hub := startHub(t, filepath.Join(first.logins, "logins.conf"))
+	made := first.files(t)
+	hub := startHub(t, first.path("logins.conf"))
 
-	require.NoError(t, connect(t, hub, seedOption(t, []byte(seed))), "the login that init made")
-	require.NoError(t, connect(t, hub), "a connection with no credential")
+	require.NoError(t, connect(t, hub, seedOption(t, []byte(made["stores.seed"]))), "the login of the stores")
+	require.NoError(t, connect(t, hub, seedOption(t, []byte(made["login.seed"]))), "the login of the program that answers each sign-in")
 	stranger, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	other, err := stranger.Seed()
@@ -99,48 +109,48 @@ func TestTheHubKnowsTheLoginThatInitMade(t *testing.T) {
 	require.ErrorIs(t, connect(t, hub, seedOption(t, other)), nats.ErrAuthorization, "a login that the hub does not know")
 }
 
-func TestALaterInitKeepsTheLogin(t *testing.T) {
+func TestALaterInitKeepsEachKey(t *testing.T) {
 	t.Parallel()
 	first := newFirstStart(t)
 	code, out := first.run()
 	require.Zero(t, code, out)
-	seed, logins := first.files(t)
+	made := first.files(t)
 
 	code, out = first.run()
 	require.Zero(t, code, out)
-	laterSeed, laterLogins := first.files(t)
-	require.Equal(t, seed, laterSeed)
-	require.Equal(t, logins, laterLogins)
+	require.Equal(t, made, first.files(t))
 
-	require.NoError(t, os.Remove(filepath.Join(first.logins, "logins.conf")))
+	for _, lost := range []string{"hub-keys", "logins.conf"} {
+		require.NoError(t, os.Remove(first.path(lost)))
+	}
 	code, out = first.run()
 	require.Zero(t, code, out)
-	laterSeed, laterLogins = first.files(t)
-	require.Equal(t, seed, laterSeed, "a lost logins file made a new login")
-	require.Equal(t, logins, laterLogins)
+	require.Equal(t, made, first.files(t), "a lost file made other keys")
 }
 
 func TestInitReplacesNoFileThatItCannotRead(t *testing.T) {
 	t.Parallel()
-	account, err := nkeys.CreateAccount()
+	server, err := nkeys.CreateServer()
 	require.NoError(t, err)
-	accountSeed, err := account.Seed()
+	anotherKind, err := server.Seed()
 	require.NoError(t, err)
-	for name, held := range map[string]string{"cut-off": "SU", "another-kind": string(accountSeed)} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			first := newFirstStart(t)
-			path := filepath.Join(first.seed, "stores.seed")
-			require.NoError(t, os.WriteFile(path, []byte(held), 0o600))
-			code, out := first.run()
-			require.Equal(t, 1, code, out)
-			require.Contains(t, out, path)
-			require.NotContains(t, out, string(accountSeed))
-			kept, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.Equal(t, held, string(kept))
-			require.NoFileExists(t, filepath.Join(first.logins, "logins.conf"))
-		})
+	for _, name := range []string{"stores.seed", "login.seed", "issuer.seed", "xkey.seed"} {
+		for what, held := range map[string]string{"cut-off": "SU", "another-kind": string(anotherKind)} {
+			t.Run(name+"/"+what, func(t *testing.T) {
+				t.Parallel()
+				first := newFirstStart(t)
+				path := first.path(name)
+				require.NoError(t, os.WriteFile(path, []byte(held), 0o600))
+				code, out := first.run()
+				require.Equal(t, 1, code, out)
+				require.Contains(t, out, path)
+				require.NotContains(t, out, string(anotherKind))
+				kept, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, held, string(kept))
+				require.NoFileExists(t, first.path("logins.conf"))
+			})
+		}
 	}
 }
 
@@ -157,7 +167,7 @@ func TestInitGivesTheSeedToTheOwnerThatItsCallerNames(t *testing.T) {
 		return
 	}
 	require.Zero(t, code, out)
-	for _, path := range []string{first.seed, filepath.Join(first.seed, "stores.seed")} {
+	for _, path := range []string{first.seed, first.path("stores.seed")} {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
 		require.EqualValues(t, first.number, info.Sys().(*syscall.Stat_t).Uid, path)
@@ -183,20 +193,24 @@ func TestInitGivesAServiceItsDirectory(t *testing.T) {
 	}
 }
 
-func TestTheSeedIsItsOwnersAlone(t *testing.T) {
+func TestEachSeedIsItsOwnersAlone(t *testing.T) {
 	t.Parallel()
 	first := newFirstStart(t)
 	code, out := first.run()
 	require.Zero(t, code, out)
-	for path, mode := range map[string]os.FileMode{
-		first.seed: os.ModeDir | 0o700, filepath.Join(first.seed, "stores.seed"): 0o600, filepath.Join(first.logins, "logins.conf"): 0o644,
-	} {
+	modes := map[string]os.FileMode{first.seed: os.ModeDir | 0o700, first.keys: os.ModeDir | 0o700}
+	for name, held := range first.files(t) {
+		modes[first.path(name)] = 0o600
+		if filepath.Ext(name) == ".seed" {
+			require.NotContains(t, out, held, "init printed a seed")
+		}
+	}
+	modes[first.path("logins.conf")] = 0o644
+	for path, mode := range modes {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
 		require.Equal(t, mode, info.Mode(), path)
 	}
-	seed, _ := first.files(t)
-	require.NotContains(t, out, seed, "init printed the seed")
 }
 
 func TestInitMakesNothingOnAMachineThatItRefuses(t *testing.T) {
@@ -217,8 +231,8 @@ func TestInitMakesNothingOnAMachineThatItRefuses(t *testing.T) {
 			code, out := first.run(refused.args...)
 			require.Equal(t, 1, code, out)
 			require.Contains(t, out, refused.says)
-			require.NoFileExists(t, filepath.Join(first.seed, "stores.seed"))
-			require.NoFileExists(t, filepath.Join(first.logins, "logins.conf"))
+			require.NoFileExists(t, first.path("stores.seed"))
+			require.NoFileExists(t, first.path("logins.conf"))
 		})
 	}
 	first := newFirstStart(t)
@@ -229,14 +243,15 @@ func TestInitMakesNothingOnAMachineThatItRefuses(t *testing.T) {
 func TestInitRefusesACommandThatItCannotServe(t *testing.T) {
 	t.Parallel()
 	whole := func(more ...string) []string {
-		return append([]string{"init", "--passwd=a", "--image-tag=105.0.0", "--stores-seed=b", "--hub-logins=c"}, more...)
+		return append([]string{"init", "--user=login:61105", "--passwd=a", "--image-tag=105.0.0", "--stores-seed=b", "--login-keys=c", "--hub-logins=d"}, more...)
 	}
 	for name, args := range map[string][]string{
 		"no-command": nil, "another-command": {"start"},
 		"no-number-for-the-stores": whole("--user=listener:61103"), "a-user-by-name": whole("--user=stores:envoy"), "root": whole("--user=stores:0"),
-		"one-number-for-two": whole("--user=stores:61102", "--user=listener:61102"), "two-numbers-for-one": whole("--user=stores:61102", "--user=stores:61103"),
-		"no-seed-directory": whole("--user=stores:61102", "--stores-seed="), "no-logins-directory": whole("--user=stores:61102", "--hub-logins="),
-		"no-list-of-users": whole("--user=stores:61102", "--passwd="), "no-tag": whole("--user=stores:61102", "--image-tag="),
+		"two-numbers-for-one": whole("--user=stores:61102", "--user=stores:61103"),
+		"no-seed-directory":   whole("--user=stores:61102", "--stores-seed="), "no-logins-directory": whole("--user=stores:61102", "--hub-logins="),
+		"no-keys-directory": whole("--user=stores:61102", "--login-keys="),
+		"no-list-of-users":  whole("--user=stores:61102", "--passwd="), "no-tag": whole("--user=stores:61102", "--image-tag="),
 		"another-argument": whole("--user=stores:61102", "c"), "a-directory-of-nobody": whole("--user=stores:61102", "--directory=/data"),
 		"a-directory-of-a-stranger": whole("--user=stores:61102", "--directory=postgres:/data"),
 	} {

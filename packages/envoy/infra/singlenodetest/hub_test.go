@@ -20,8 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/singlenode"
+	"github.com/sjawhar/envoy/infra/singlenode"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const composeDir = "../../deploy/compose"
@@ -40,10 +41,13 @@ func (m *mount) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type service struct {
-	Image   string
-	User    string
-	Command []string
-	Volumes []mount
+	Image       string
+	User        string
+	Command     []string
+	Environment map[string]string
+	Ports       []string
+	NetworkMode string `yaml:"network_mode"`
+	Volumes     []mount
 }
 
 type machine struct {
@@ -130,8 +134,10 @@ func (m machine) init(t *testing.T) {
 	if own := os.Getuid(); own != 0 {
 		args = slices.DeleteFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--directory=") })
 		for i, arg := range args {
-			if strings.HasPrefix(arg, "--user=stores:") {
-				args[i] = fmt.Sprintf("--user=stores:%d", own)
+			for _, service := range []string{"stores", "login"} {
+				if strings.HasPrefix(arg, "--user="+service+":") {
+					args[i] = fmt.Sprintf("--user=%s:%d", service, own)
+				}
 			}
 		}
 	}
@@ -140,19 +146,16 @@ func (m machine) init(t *testing.T) {
 	require.Zero(t, singlenode.Command(args[1:], &out, &out), out.String())
 }
 
-func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *nats.Conn, stop func()) {
+func startHub(t *testing.T, command []string) (server *natsserver.Server, stop func()) {
 	t.Helper()
 	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	opts, err := natsserver.ConfigureOptions(flags, command, nil, nil, nil)
 	natsserver.FlagSnapshot = nil
 	require.NoError(t, err)
-	require.Equal(t, "127.0.0.1", opts.Host, "only this machine reaches the setup's server, which takes connections without a credential")
-	require.Contains(t, []string{"", opts.Host}, opts.HTTPHost, "only this machine reaches the server's monitoring port")
 	require.Equal(t, [6]int{}, [6]int{opts.HTTPSPort, opts.Websocket.Port, opts.MQTT.Port, opts.LeafNode.Port, opts.Gateway.Port, opts.Cluster.Port}, "the server opens a port that other machines may reach")
-	opts.Port, opts.HTTPPort, opts.NoSigs = -1, -1, true
-	server, stop = testnats.StartOptions(t, opts)
-	return server, testnats.Connect(t, server.ClientURL()), stop
+	opts.Host, opts.Port, opts.HTTPPort, opts.NoSigs = "127.0.0.1", -1, -1, true
+	return testnats.StartOptions(t, opts)
 }
 
 func TestInitKnowsTheNumberOfEachService(t *testing.T) {
@@ -163,6 +166,7 @@ func TestInitKnowsTheNumberOfEachService(t *testing.T) {
 		if value, found := strings.CutPrefix(arg, "--user="); found {
 			service, number, _ := strings.Cut(value, ":")
 			numbers[service] = number + ":" + number
+			require.NotContains(t, used, numbers[service], "two services have one number")
 			used[numbers[service]] = false
 		}
 	}
@@ -193,13 +197,24 @@ func TestInitKnowsTheNumberOfEachService(t *testing.T) {
 	require.NotContains(t, slices.Collect(maps.Values(used)), false, "init checks a number that nothing in the setup has: %v", used)
 }
 
+func TestOnlyThisMachineReachesThePortsOfTheSetup(t *testing.T) {
+	t.Parallel()
+	for name, run := range newMachine(t).services {
+		require.NotEqual(t, "host", run.NetworkMode, "other machines reach each port of %s that listens on every address", name)
+		for _, published := range run.Ports {
+			require.True(t, strings.HasPrefix(published, "127.0.0.1:"), "other machines reach %s at %s", name, published)
+		}
+	}
+}
+
 //nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.
 func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing.T) {
 	setup := newMachine(t)
 	earlier := machine{services: readCompose(t, "testdata/earlier.compose.yml").Services, volumes: setup.volumes}
 
-	server, conn, stop := startHub(t, earlier.command(t, "nats"))
+	server, stop := startHub(t, earlier.command(t, "nats"))
 	require.False(t, server.JetStreamConfig().SyncAlways, "the earlier setup's server already syncs each write, so this test shows nothing")
+	conn := testnats.Connect(t, server.ClientURL())
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
 	_, err = js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "WAITING", Subjects: []string{"waiting.>"}})
@@ -210,21 +225,24 @@ func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing
 	stop()
 
 	setup.init(t)
-	server, conn, _ = startHub(t, setup.command(t, "nats"))
+	server, _ = startHub(t, setup.command(t, "nats"))
 	require.True(t, server.JetStreamConfig().SyncAlways, "the setup's server answers a write before it is on disk")
 	require.EqualValues(t, 1<<40, server.JetStreamConfig().MaxStore, "the setup's server refuses stores on a machine with a small disk")
 	seed, err := os.ReadFile(flagValue(t, setup.command(t, "stores"), "--seed-file"))
 	require.NoError(t, err)
 	stores, err := testnats.ConnectSeed(t, server.ClientURL(), string(seed))
 	require.NoError(t, err, "the setup's server does not know the login of the stores")
-	defer stores.Close()
-	for who, conn := range map[string]*nats.Conn{"a connection with no credential": conn, "the login of the stores": stores} {
-		js, err = jetstream.New(conn)
-		require.NoError(t, err)
-		stream, err := js.Stream(t.Context(), "WAITING")
-		require.NoError(t, err, "%s: the setup's server lost the stream of the earlier setup", who)
-		kept, err := stream.GetLastMsgForSubject(t.Context(), "waiting.one")
-		require.NoError(t, err, "%s: the setup's server lost a message of the earlier setup", who)
-		require.Equal(t, "before the move", string(kept.Data), who)
+	stores.Close()
+	_, err = nats.Connect(server.ClientURL(), nats.Timeout(testwait.UntilGiveUp(t)))
+	require.ErrorIs(t, err, nats.ErrAuthorization, "a connection with no credential got in")
+
+	held, err := server.Jsz(&natsserver.JSzOptions{Accounts: true, Streams: true})
+	require.NoError(t, err)
+	kept := map[string]uint64{}
+	for _, account := range held.AccountDetails {
+		for _, stream := range account.Streams {
+			kept[stream.Name] = stream.State.Msgs
+		}
 	}
+	require.Equal(t, map[string]uint64{"WAITING": 1}, kept, "the setup's server lost what the earlier setup kept")
 }

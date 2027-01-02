@@ -80,7 +80,6 @@ repo=${SINGLE_NODE_REPOSITORY:-sjawhar/legion-smoke}
 pg_container="legion-sna-pg-$run_word-$$"
 compose_project="legion-sna-$run_word-$$"
 listener_container="legion-sna-listener-$run_word-$$"
-envoy_compose_file=
 envoy_compose_started=
 envoy_compose_answered=
 rig_postgres_id=
@@ -330,7 +329,7 @@ remove_envoy() {
   local containers volumes images
   [ -n "$envoy_compose_started" ] || return 0
   rig_docker logs "$listener_container" >"$evidence/logs/listener.log" 2>&1 || true
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$rig_service_wait" down -v --rmi local --remove-orphans --timeout 30 \
+  envoy_compose "$rig_service_wait" down -v --rmi local --remove-orphans --timeout 30 \
     >>"$evidence/logs/envoy-compose.log" 2>&1 ||
     printf 'docker compose down of %s failed (logs/envoy-compose.log)\n' "$compose_project" >&2
   if ! containers=$(rig_docker ps -aq --filter "label=com.docker.compose.project=$compose_project" && [ "$rig_docker_complete" = yes ]) ||
@@ -426,7 +425,7 @@ free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.a
 envoy_compose() {
   local seconds=$1
   shift
-  rig_docker --within "$seconds" compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
+  rig_docker --within "$seconds" compose -p "$compose_project" -f "$work/envoy.compose.yml" "$@"
 }
 
 
@@ -488,49 +487,73 @@ provision_ci_streams() {
 
 start_envoy() {
   local monitor
-  envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
-  [ -f "$envoy_compose_file" ] || fail "--source holds no packages/envoy/deploy/compose/single-node.compose.yml"
   build_envoy_image
   port_nats=$(free_port)
   monitor=$(free_port)
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
-  # Dispatch's identity at the listener (dispatch_identity_start) goes into the override below, as
+  # Dispatch's identity at the listener (dispatch_identity_start) goes into the Compose file below, as
   # more of the listener's own settings. Compose reads each value as a double-quoted YAML scalar and
   # interpolates it, so none may hold a quote, a backslash, a dollar sign or a line break. Check them
-  # all before the override is written.
+  # all before the file is written.
   local setting setting_grammar=$'^[A-Z_]+=[^"\\$\n]*$'
   for setting in "${dispatch_identity_listener_env[@]}"; do
     [[ $setting =~ $setting_grammar ]] ||
       fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
   done
-  local hub_settings=''
-  [ ! -f "${envoy_compose_file%/*}/single-node.nats.conf" ] || hub_settings='--config=/etc/nats/single-node.conf, '
-  local stores=''
-  ! grep -q '^  stores:$' "$envoy_compose_file" || stores=$'\n  stores:\n    command: [--version]'
   cat >"$work/envoy.compose.yml" <<EOF
+volumes:
+  nats-data:
 services:
   nats:
     container_name: legion-sna-nats-$run_word-$$
+    image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+    network_mode: host
+    restart: unless-stopped
     cpus: 1
     mem_limit: 512m
-    command: [$hub_settings--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
+    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    volumes: ["nats-data:/data"]
   buckets:
     container_name: legion-sna-buckets-$run_word-$$
-    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]$stores
+    build:
+      context: "$source_root"
+      dockerfile: packages/envoy/deploy/compose/buckets.Dockerfile
+    pull_policy: build
+    network_mode: host
+    restart: "no"
+    depends_on:
+      nats: {condition: service_healthy}
+    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
   listener:
     container_name: $listener_container
     image: $envoy_image
     pull_policy: never
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 30s
     cpus: 2
     mem_limit: 1g
+    depends_on:
+      buckets: {condition: service_completed_successfully}
     healthcheck:
       test: [CMD, curl, -f, "http://$nats_host:$port_listener/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
     environment:
+      PORT: "$port_listener"
       ENVOY_LISTEN_HOST: "$nats_host"
+      ENVOY_MACHINE_ID: legion-sna-$$
+      ENVOY_API_TOKEN: \${ENVOY_API_TOKEN:-}
       NATS_URLS: "nats://$nats_host:$port_nats"
       ENVOY_WEBHOOKS: github
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
@@ -543,7 +566,7 @@ EOF
   local up=0 rig_docker_complete=no
   if [ -n "$ci_delivery" ]; then
     printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
-    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait \
+    envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait \
       --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
     [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
     [[ $rig_docker_complete == yes && $up == 0 ]] || fail "NATS did not come up; see logs/envoy-compose.log"
@@ -551,8 +574,7 @@ EOF
       fail "the CI streams or Dispatch durables did not provision; see logs/envoy-compose.log"
   fi
   envoy_compose_answered=
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
-    ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
+  ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
     envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait --wait-timeout "$rig_service_wait" \
     >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?

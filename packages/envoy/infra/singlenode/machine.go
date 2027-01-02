@@ -22,14 +22,11 @@ func (u users) add(value string) error {
 	if _, twice := u[service]; twice {
 		return fmt.Errorf("%s has two numbers", service)
 	}
-	for other, taken := range u {
-		if taken == int(id) {
-			return fmt.Errorf("%s and %s have one number, %d", other, service, id)
-		}
-	}
 	u[service] = int(id)
 	return nil
 }
+
+func (u users) owner(service string) owner { return owner{u[service], u[service]} }
 
 func (u users) free(passwd string) error {
 	content, err := os.ReadFile(passwd)

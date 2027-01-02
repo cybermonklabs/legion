@@ -18,13 +18,13 @@ Its `paths` decide which pull requests start it, and `gh workflow run setup-proo
 It is not a required check, since GitHub starts no run where no path matches.
 A change of the listener or of `envoy-infra` alone starts no run: most changes of Envoy are of that kind, and a run takes about eleven minutes, seven of them for the Envoy image.
 
-The driver is `TestTheOneMachineSetup` in `packages/envoy/internal/singlenodetest/setup_test.go`.
+The driver is `TestTheOneMachineSetup` in `packages/envoy/infra/singlenodetest/setup_test.go`.
 Two sessions register at the listener, and one sends to the other.
 The driver receives as a session does: it subscribes to the subject on which the listener delivers to the receiver, answers each delivery, and registers the receiver again each time it comes back.
 In each case the receiver is away when the message is sent, so the message waits in NATS.
 The first case that fails ends the run.
 
-`testdata/limits.compose.yml` beside the driver limits each container: NATS has 1 CPU and 512 MiB, `init`, `buckets` and `stores` 1 CPU and 256 MiB each, and the listener 2 CPUs and 1 GiB.
+`testdata/limits.compose.yml` beside the driver limits the processors and the memory of each container, so that the run shows what a small machine carries.
 The evidence directory gets the script's transcript, the image build's log, the driver's output (`driver.log`), the containers' logs (`compose.log`) and how each container stood at the end (`containers.json`).
 
 | case | what it holds |
@@ -35,5 +35,4 @@ The evidence directory gets the script's transcript, the image build's log, the 
 | `second-up` | NATS runs on, `init` keeps that login, and the message that waited arrives |
 | `docker-restart` | `systemctl restart docker` alone brings NATS and the listener back, with the settings file, and both the message that waited and a new one arrive |
 
-`move-in-place` starts NATS and `buckets` anew.
-The listener runs on, since both setups use the same image, while an operator who also takes a later version of Envoy gets a new listener.
+`move-in-place` starts NATS and the listener anew, since both move to the setup's own network and the listener signs in from then on.
