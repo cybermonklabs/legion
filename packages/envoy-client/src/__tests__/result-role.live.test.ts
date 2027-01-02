@@ -33,8 +33,15 @@ interface RecordedResult {
   readonly role_notice?: string;
 }
 
-interface IssueResults {
+interface OlderResults {
   readonly checks: readonly {
+    readonly compared_nothing?: string;
+    readonly results: readonly Readonly<Record<string, unknown>>[];
+  }[];
+}
+
+interface IssueChecks {
+  readonly items: readonly {
     readonly block_id: string;
     readonly results: readonly StoredResult[];
   }[];
@@ -62,8 +69,8 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     async function storedResults(issue: string): Promise<readonly StoredResult[]> {
-      const { checks } = await asPerson<IssueResults>("GET", `/api/v1/issues/${issue}/results`);
-      const check = checks.find((each) => each.block_id === "k1");
+      const { items } = await asPerson<IssueChecks>("GET", `/api/v2/issues/${issue}/checks`);
+      const check = items.find((each) => each.block_id === "k1");
       if (check === undefined) throw new Error(`the results of ${issue} name no check k1`);
       return check.results;
     }
@@ -173,6 +180,25 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run.stdout).toContain(
         `  - pass by session ${NO_ROLE}, with no role of ${issue}, at ${COMMIT}.`
       );
+
+      const { checks, ...around } = await asPerson<OlderResults>(
+        "GET",
+        `/api/v1/issues/${issue}/results`
+      );
+      const printed = await runAs(NO_ROLE, "results", ["--issue", issue, "--json"]);
+
+      expect(checks.map(({ compared_nothing }) => compared_nothing)).toEqual([
+        "no_pull_request_or_branch",
+      ]);
+      expect(printed).toMatchObject({ code: 0, stderr: "" });
+      expect(JSON.parse(printed.stdout)).toEqual({
+        ...around,
+        checks: checks.map((check) => ({
+          ...check,
+          compared_nothing: "no_repository",
+          results: check.results.map(({ currency: _, ...result }) => result),
+        })),
+      });
     }, 120_000);
   }
 );

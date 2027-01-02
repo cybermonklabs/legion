@@ -968,8 +968,8 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		t.Fatalf("this build's fence registration beside a fence: %v", err)
 	}
 	if _, err := thisBuild.Exec(ctx, `
-		insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
-		values ($1, 'c1', 1, 1)`, checking); err != nil {
+		insert into server_processes (instance, commit, owner_lock_protocol)
+		values ($1, 'c1', 1)`, checking); err != nil {
 		_ = thisBuild.Rollback(ctx)
 		t.Fatalf("this build's registration beside a fence: %v, want it admitted", err)
 	}
@@ -2279,7 +2279,7 @@ func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
 	edit := func(epoch int64, with string) *http.Request {
-		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
+		return rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/edits", epoch, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
 			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
 			"actor":        apitest.DaemonSessionOf(fenceTestProject),

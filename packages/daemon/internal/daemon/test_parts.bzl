@@ -44,6 +44,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
+_PROJECT_RELEASE_RESTART = [
+    "TestAProjectReleaseAndRestartOnTheSameConfiguration",
+]
+
 _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
 ]
@@ -81,6 +85,10 @@ _STOPPED_HELPER_BOUND = [
 
 _NEXT_CHANGE_DOORS = [
     "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
+]
+
+_HIDDEN_STOP_ORDERS = [
+    "TestAStopNoticeWithoutASourceEndsWhereTheNamedOneDoes",
 ]
 
 _HELD_SHUTDOWN = [
@@ -126,6 +134,14 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_DELIVERED_END_TIMEOUT = [
+    "TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut",
+]
+
+_MARK_LAUNCH = [
+    "TestAMarkTheLaunchCouldNotWriteStaysDue",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
 # roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
@@ -155,12 +171,14 @@ PART_TESTS = (
     + _KEPT_PROPERTY
     + _NATS_GRANT_SERVERS
     + _PROJECT_MOVE
+    + _PROJECT_RELEASE_RESTART
     + _WORKER_STREAM_TLS
     + _STATE_EVENT_WIRE
     + _TASK_LAUNCH_ROLES
     + _HELD_CHILD_START
     + _STOPPED_HELPER_BOUND
     + _NEXT_CHANGE_DOORS
+    + _HIDDEN_STOP_ORDERS
     + _HELD_SHUTDOWN
     + _TREE_STOP
     + _SESSION_PARK_STOP
@@ -171,6 +189,8 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + _DELIVERED_END_TIMEOUT
+    + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -261,6 +281,22 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_PROJECT_MOVE),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_project_release_restart_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PROJECT_RELEASE_RESTART),
         ],
         deadline = 120,
         shared = True,
@@ -436,6 +472,27 @@ def daemon_test_parts(daemon_test_env):
         tools = ["jj"],
     )
 
+    for name, args in [
+        ("root", ["-test.run", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+        ("children", ["-test.run", anchored(_HIDDEN_STOP_ORDERS), "-test.skip", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+    ]:
+        go_test_part(
+            name = "daemon_hidden_stop_orders_" + name + "_test",
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = args,
+            deadline = 60,
+            images = [],
+            services = ["postgres"],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
+
     go_test_part(
         name = "daemon_tree_stop_test",
         size = "small",
@@ -574,6 +631,39 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_delivered_end_timeout_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_DELIVERED_END_TIMEOUT),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_mark_launch_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_mark_launch_test.tsv",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_MARK_LAUNCH),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
     )
 
     for name, test in _ATTESTATION.items():
