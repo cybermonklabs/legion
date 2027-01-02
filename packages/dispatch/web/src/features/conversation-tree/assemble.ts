@@ -8,7 +8,14 @@ import { chipWords } from "../issue-page/node-row-chip";
 import { parseDispatchReference } from "../refs/routes";
 import { firstWordedBlock, linkedWordsOf } from "../refs/tree-fragment";
 import {
+  type Analysis,
+  type AnalysisKind,
+  analysisAddress,
+  analysisOf,
+} from "./analyses/analysis-nodes";
+import {
   type ConversationNode,
+  type NodeAnswer,
   type NodeResolution,
   type NodeState,
   nodeAddress,
@@ -23,7 +30,8 @@ export type RowKind =
   | "constraint"
   | "requirement"
   | "check"
-  | "node";
+  | "node"
+  | AnalysisKind;
 
 export interface RowSign {
   readonly glyph: string;
@@ -53,6 +61,7 @@ export interface TreeRow {
   readonly state: NodeState;
   readonly address: string | undefined;
   readonly sign?: RowSign | undefined;
+  readonly analysis?: Analysis;
 }
 
 export function isRemoved(state: NodeState): boolean {
@@ -91,6 +100,10 @@ export function rowKindOf(kind: string): RowKind {
     case "constraint":
     case "requirement":
     case "check":
+    case "lens":
+    case "finding":
+    case "risk":
+    case "reading":
       return kind;
     default:
       return "post";
@@ -115,6 +128,12 @@ const CONVERSATION_LOOK: TreeLook = {
   prefix: "",
   signOf: () => undefined,
 };
+
+const AFTER_CHILDREN: Readonly<Record<string, true>> = {
+  finding: true,
+  lens: true,
+  risk: true,
+} satisfies Partial<Record<AnalysisKind, true>>;
 
 function draftOf(node: ConversationNode, look: TreeLook): Draft {
   return {
@@ -150,8 +169,10 @@ function finish(draft: Draft, depth: number, look: TreeLook): TreeRow {
     };
   }
   const by = node.author[0];
+  const analysis = analysisOf(node);
   return {
-    address: isProposalKind(draft.kind) ? storedNodeAddress(node) : undefined,
+    ...(analysis === undefined ? {} : { analysis }),
+    address: rowAddress(draft.kind, node, analysis),
     at: node.made_at,
     by,
     children: draft.children,
@@ -174,10 +195,33 @@ function storedNodeAddress(node: ConversationNode): string {
   return node.kind === "block" ? `dispatch://${node.id}` : nodeAddress(node);
 }
 
+function rowAddress(
+  kind: RowKind,
+  node: ConversationNode,
+  analysis: Analysis | undefined
+): string | undefined {
+  if (analysis !== undefined) return analysisAddress(analysis);
+  return isProposalKind(kind) ? storedNodeAddress(node) : undefined;
+}
+
 function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
   const made = draft.node.made_at;
   if (made === null || !isTimestamp(made) || !isTimestamp(answeredAt)) return draft.kind !== "post";
   return compareTimestamps(made, answeredAt) >= 0;
+}
+
+function standsUnderAnswer(draft: Draft, answer: NodeAnswer): boolean {
+  if (draft.node.kind === "reading") return true;
+  if (AFTER_CHILDREN[draft.node.kind] === true) return false;
+  const first = answer.first_at;
+  const answeredAt = first !== undefined && isTimestamp(first) ? first : answer.at;
+  return answeredAt !== undefined && madeAfterAnswer(draft, answeredAt);
+}
+
+function placeUnder(parent: Draft, child: Draft | undefined): number {
+  if (child?.node.kind === "reading") return 0;
+  if (child !== undefined && AFTER_CHILDREN[child.node.kind] === true) return 2;
+  return parent.kind === "requirement" && child?.kind === "check" ? 0 : 1;
 }
 
 export function assembleTree(
@@ -216,22 +260,17 @@ export function assembleTree(
         : `${look.prefix}${rowIdOf(node.parent.kind, node.parent.id)}`;
     let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
     const answer = parent === null ? undefined : drafts.get(parent)?.node.answer;
-    const first = answer?.first_at;
-    const answeredAt = first !== undefined && isTimestamp(first) ? first : answer?.at;
-    if (parent !== null && answeredAt !== undefined && madeAfterAnswer(draft, answeredAt)) {
+    if (parent !== null && answer !== undefined && standsUnderAnswer(draft, answer)) {
       parent = answerRowId(parent);
     }
     draft.parent = parent;
     childrenOf(parent).push(draft.id);
   }
   for (const answer of answers) childrenOf(answer.parent).push(answer.id);
-  for (const draft of read) {
-    if (draft.kind !== "requirement" || draft.children.length < 2) continue;
-    const isCheck = (id: string) => drafts.get(id)?.kind === "check";
-    draft.children = [
-      ...draft.children.filter(isCheck),
-      ...draft.children.filter((id) => !isCheck(id)),
-    ];
+  for (const draft of drafts.values()) {
+    if (draft.children.length < 2) continue;
+    const place = (id: string) => placeUnder(draft, drafts.get(id));
+    draft.children = [...draft.children].sort((one, other) => place(one) - place(other));
   }
   const rows = new Map<string, TreeRow>();
   const order: string[] = [];

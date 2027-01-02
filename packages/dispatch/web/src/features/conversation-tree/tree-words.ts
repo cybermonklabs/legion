@@ -1,3 +1,4 @@
+import { ANALYSIS_WORDS } from "./analyses/analysis-words";
 import { isProposalKind, type RowKind, type TreeRow } from "./assemble";
 import type { NodeState } from "./conversation-wire";
 
@@ -12,6 +13,7 @@ export const GRAPH_WORDS = {
 
 export const TREE_WORDS = {
   blankLine: "Write a new line",
+  analyses: ANALYSIS_WORDS,
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
   answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
@@ -30,6 +32,7 @@ export const TREE_WORDS = {
     post: "post",
     question: "question",
     requirement: "requirement",
+    ...ANALYSIS_WORDS.kinds,
   } satisfies Record<RowKind, string>,
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",

@@ -276,6 +276,7 @@ function GraphOutline({
       else if (act === "copy") copy(row);
     },
     quote: nothing,
+    show: showRow,
     stopAnswer: nothing,
   });
   const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
