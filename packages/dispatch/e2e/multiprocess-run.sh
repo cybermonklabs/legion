@@ -37,6 +37,9 @@ case "${1:-}" in
     if [[ $2 == --shard=16/28 || $2 == --shard=22/28 ]]; then
       export DISPATCH_E2E_MODULE_TIMING=1
     fi
+    if [[ $2 == --shard=22/28 ]]; then
+      export DISPATCH_TEST_SETTLE_DELAY=2s
+    fi
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
