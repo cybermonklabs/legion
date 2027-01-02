@@ -1533,7 +1533,7 @@ A role left out runs on Oh My Pi, and so does a controller that a person starts.
 Each value is `omp`, `claude`, or `codex`.
 Claude Code runs the phase workers under either runtime, and the architect and the controller where `acp_roles` names them.
 Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
-Codex runs the implementer alone.
+Codex runs the implementer, and each role that `acp_roles` names, under either runtime.
 The loader refuses a role on a harness that cannot run it and names both.
 
 For a Claude Code role the pane's shim runs `legion claude-bridge -- claude -p --input-format stream-json
@@ -1684,7 +1684,7 @@ A replacement pane resumes the exact native thread recorded by the daemon.
 Where `acp_roles` names a role on Codex under tmux, the launcher in the role's pane runs Codex itself over the Agent Client Protocol, with `codex-acp`, as the launcher of a pod does.
 Each of Legion's roles can run Codex this way, not only the implementer.
 The daemon's machine then needs `codex`, `codex-acp` and `activate-role`, on `PATH` or named by `LEGION_CODEX_PATH`, `LEGION_CODEX_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`, and the skills of each role at `/opt/legion/role-files`.
-The worker image of the daemon's release has them: `codex-acp` is `/opt/legion/codex-acp/node_modules/.bin/codex-acp` there, with the change that Legion makes in it, and needs `node` on the `PATH` of the panes.
+The worker image of the daemon's release has them: `codex-acp` is `/opt/legion/codex-acp/node_modules/.bin/codex-acp` there, with the change that Legion makes in it, and it needs `node` on the `PATH` of the panes.
 An adapter without that change does not keep the launcher's message IDs, and the launcher then refuses the start.
 The daemon asks for neither `LEGION_CODEX_PLUGIN_DIR` nor `LEGION_CLAUDE_PLUGIN_DIR` for such a role.
 Codex reads the key of the model gateway from `LEGION_CODEX_TOKEN_FILE`, and its home is `agents/<claim>/codex` in the daemon's `state_dir`, so each start links the skills of the role into a directory of that claim alone.
