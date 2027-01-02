@@ -237,22 +237,79 @@ func TestCopySearchFillLeavesOutATextFileThatPostgreSQLRefuses(t *testing.T) {
 	}
 }
 
-// TestCopySearchFillOfSeveralSessionsGoesOnWithTheRangesLeft holds back the range of the comments. The other
-// session writes every other range meanwhile, and the fill is stopped there. The next fill writes the comments
-// alone, and the tables then hold the rows of the server's own fill, each column of them.
-func TestCopySearchFillOfSeveralSessionsGoesOnWithTheRangesLeft(t *testing.T) {
-	t.Parallel()
-	db, server := openServersFillFixture(t)
+// holdComments has each insert of a comment's row wait until release.
+func holdComments(t *testing.T, db *store.Store) (release func()) {
+	t.Helper()
 	fillFixtureExec(t, db, `create function public.hold_a_comment() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(9502); return new; end $$;
 		create trigger hold_a_comment before insert on public.search_items for each row when (new.kind = 'comment') execute function public.hold_a_comment()`, pgx.QueryExecModeSimpleProtocol)
 	holder, err := db.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Rollback(context.WithoutCancel(t.Context()))
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(9502)`); err != nil {
 		t.Fatal(err)
 	}
+	return func() {
+		t.Helper()
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestACopyFillBuildsTheWalkGraphsBesideItsRows holds back the comments' rows until the first walk graph is being
+// built, so the graphs do not wait for the fill. After both prepare's readiness finds every graph valid, and the
+// server's own pass builds none.
+func TestACopyFillBuildsTheWalkGraphsBesideItsRows(t *testing.T) {
+	t.Parallel()
+	db := openTextFileFillFixture(t)
+	fillFixtureExec(t, db, `update projects set visibility = 'public'; update meaning_vectors_fill set done = true, paused = false`, pgx.QueryExecModeSimpleProtocol)
+	if err := db.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	quiet, err := quietSearchWrites(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer quiet.Pool.Close()
+	release := holdComments(t, db)
+	filled := make(chan error, 1)
+	go func() {
+		filled <- runCopySearchFill(t.Context(), quiet, copyOptions{CopyID: "fixture", FillWorkers: 2, FillGraphs: true}, t.TempDir())
+	}()
+	testwait.Until(t, "a walk graph beside the held fill", func() (int, bool) {
+		var graphs int
+		if err := db.Pool.QueryRow(t.Context(), `select count(*) from pg_inherits h join pg_index x on x.indrelid = h.inhrelid join pg_class i on i.oid = x.indexrelid
+			join pg_am a on a.oid = i.relam where h.inhparent = 'public.meaning_vectors'::regclass and a.amname = 'hnsw'`).Scan(&graphs); err != nil {
+			t.Fatal(err)
+		}
+		return graphs, graphs > 0
+	})
+	release()
+	if err := testwait.Receive(t, "the fill and the walk graphs to end", filled); err != nil {
+		t.Fatal(err)
+	}
+	query, err := os.ReadFile("cluster/readiness-graphs.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reading string
+	if err := db.Pool.QueryRow(t.Context(), string(query)).Scan(&reading); err != nil || reading != "ready" {
+		t.Errorf("after the fill prepare reads the walk graphs as %q, %v; want ready", reading, err)
+	}
+	if built, err := db.BuildMeaningVectorIndexes(t.Context(), store.GraphBuildBudget{}); err != nil || len(built) > 0 {
+		t.Errorf("the server's pass built %v after the fill, %v; want none", built, err)
+	}
+}
+
+// TestCopySearchFillOfSeveralSessionsGoesOnWithTheRangesLeft holds back the range of the comments. The other
+// session writes every other range meanwhile, and the fill is stopped there. The next fill writes the comments
+// alone, and the tables then hold the rows of the server's own fill, each column of them.
+func TestCopySearchFillOfSeveralSessionsGoesOnWithTheRangesLeft(t *testing.T) {
+	t.Parallel()
+	db, server := openServersFillFixture(t)
+	release := holdComments(t, db)
 	opts := copyOptions{CopyID: "fixture", FillWorkers: 2}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
@@ -266,9 +323,7 @@ func TestCopySearchFillOfSeveralSessionsGoesOnWithTheRangesLeft(t *testing.T) {
 	if err := testwait.Receive(t, "the stopped fill to end", stopped); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the stopped fill ended with %v", err)
 	}
-	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	before := fillRowVersions(t, db)
 	if err := runCopySearchFill(t.Context(), db, opts, t.TempDir()); err != nil {
 		t.Fatal(err)

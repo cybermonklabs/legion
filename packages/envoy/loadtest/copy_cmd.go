@@ -76,6 +76,7 @@ type copyOptions struct {
 	CountDump         bool
 	SearchShardRows   int
 	FillWorkers       int
+	FillGraphs        bool
 	TextShardBlocks   int64
 	RowShardBlocks    int64
 	VacuumFrom        int64
