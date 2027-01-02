@@ -544,7 +544,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				return
 			}
 			sends := send.event.roleSends[send.dest.role]
-			if forward.keepAttempt = sends.Number; sends.PayloadLeftOut && send.standIn == nil {
+			if sends.PayloadLeftOut && send.standIn == nil {
 				standIn := standInEnvelope(send.envelope())
 				send.standIn = &standIn
 			}
