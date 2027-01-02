@@ -133,7 +133,7 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 
 			questions := &originQuestions{fail: test.fail}
 			publisher := &recordingPublisher{}
-			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher}
+			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects}
 			batch, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance)
 			if err != nil {
 				t.Fatalf("scan the batch: %v", err)

@@ -1719,7 +1719,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Each path that knows its reader applies that rule.
   The API's event lists and its live socket, the listener and `envoy-dispatch issue-records` take `contracts.DispatchEventProjection`, `issue-records` takes `contracts.DispatchEventRelationships` for the event of a check result, and both redactors apply it in one function (`redactDispatchIssueEvent`).
   Neither reaches the event store's public view, which applies the rule in its own SQL.
-  A login that reads the event stream itself gets the payload whole, since a cut before the publish would take the reason from a session that may see both issues.
+  The message on an issue's own subject has neither where the cause is an issue of a private project other than its own (`core.Server.OwnSubjectEvents`), so a session that may see both issues reads the reason in Dispatch.
 
 - Invocation advertising is deployment configuration, not a handler feature gate.
   Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.
@@ -2894,6 +2894,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that cannot name what every event owes publishes no count at all, since a partial count reads as a smaller backlog.
   It reads the role claim first for a simple forward written by a session, and the holder's session only when that claim names the author.
   A comment's copy that waits behind its own mentions and a role no claim can name need full resolution.
+  It makes no text, so an event that has no message on its own subject while a project is private counts there until the event is through.
   A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise.
   A claim read that the bus refuses leaves the role forward and a copy waiting on a pending role mention owed, as it does for the publisher.
   A complete count omits string bodies only in its own event-row projection and builds validated routing metadata through the publisher's shared envelope helper; published payloads and the ordered oldest-item read retain every body.
@@ -4279,6 +4280,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The outbox asks once for a whole batch, and once for each role copy that it sends again, and a question that fails, or that takes longer than `outboxQuestionWait`, takes the `origin` from every agent it asked for, because a batch that waits holds up each notice behind it.
   The outbox's read of its events says whether any project is private, and while none is, it asks nothing.
   The relay cuts a mention, a direct message and each copy of a broadcast by the same rule (`agentFrame`, `internal/dispatch/api/conversations/session_audience_frame.go`): it asks before each send, after the claim of the attempt is committed, and the read of the attempt says whether any project is private.
+
+- While a project is private, the message on an issue's or a project's own subject says what the event lists answer to a reader who sees the public projects and the event's own, and no private one beside it (`tellOwnSubjects` in `internal/dispatch/outbox`, `core.Server.OwnSubjectEvents`).
+  The project's Legion daemon, the event store and each other login that reads the stream take those subjects past the listener, so nothing cuts the message for them later.
+  The server makes the text with the lists' own functions, so a rule of the lists holds for the message without a second copy of it.
+  It starts from the message that agents get of the event, which has lost the origins of hidden agents (`placedNotices`), so the text never says more than that message.
+  An agent that follows such a subject gets this text too, also where it may see more: it reads the rest in Dispatch.
+  An event that the lists withhold from that reader has no message there, and neither has a `role.undelivered` whose event is of a project hidden from them.
+  Where the text cannot be read, the copy fails like a send, because a message without its parent or its blockers would tell the daemon something wrong about the issue: the event is tried again, and the later events of its issue or project wait for it.
+  Where one answer for several events fails, the outbox asks for each alone, so the events of one issue do not hold up those of another.
+  An event whose stored text the lists can never read has no message there either, so it holds up nothing.
+  A copy for one session or one role keeps what the event holds, since the listener cuts that one for its reader.
+  The record subject (`notifications.dispatch.record.>`) keeps it too: no daemon reads it, and the event store hides what it holds in its own views.
 
 - While a project is private or being prepared to be private (`store.HiddenProjectSQL`), each copy of an item that Dispatch sends to one agent or one role names the hidden projects that protect the item, in the event's member `protected_projects` (`contracts.ProtectedProjectsField`, `access.ProtectedProjectsSQL`).
   The list is sorted and holds the event's own project too where that one is hidden.

@@ -18,13 +18,17 @@ import (
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
 		defer AuthTimeOf(ctx).Span()()
-		var all bool
-		err := s.Deps.Store.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
+		all, err := s.seesEveryProject(ctx, viewer)
 		return err == nil && all
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
+func (s *Server) seesEveryProject(ctx context.Context, viewer model.Viewer) (all bool, err error) {
+	err = s.Deps.Store.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
+	return all, err
+}
+
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer, seesEveryProject func() bool) error {
 	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
 		return nil
 	}
@@ -68,7 +72,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 			}
 		}
 	}
-	if err := s.cutEventPayloads(ctx, viewer, cuts); err != nil {
+	if err := s.cutEventPayloads(ctx, viewer, cuts, seesEveryProject); err != nil {
 		return err
 	}
 	_, err := s.projectRecordedPlans(ctx, plans, planViewer)

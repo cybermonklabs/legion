@@ -399,6 +399,7 @@ func (s *server) background() Background {
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
+		OwnSubjectEvents:          s.OwnSubjectEvents,
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
@@ -469,6 +470,8 @@ type Background struct {
 	// the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+
+	OwnSubjectEvents func(ctx context.Context, events []model.Event) (map[int64]model.Event, error)
 	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
 	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so

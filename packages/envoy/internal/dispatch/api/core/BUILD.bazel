@@ -199,6 +199,7 @@ go_library(
         "new_issue_settings.go",
         "node_address.go",
         "openapi.go",
+        "own_subject_events.go",
         "owner.go",
         "ownerless_comment_guard.go",
         "p0_scope.go",

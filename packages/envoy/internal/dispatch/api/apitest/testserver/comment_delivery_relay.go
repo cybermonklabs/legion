@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -17,6 +18,7 @@ func RunOutboxBeside(t *testing.T, deps core.Deps, publisher outbox.Publisher, o
 	sending := outbox.Deps{
 		Store: deps.Store, Publisher: publisher, Broker: deps.Events,
 		Listen: deps.Store.Pool.Listener, Intents: RelayOf(deps), Logger: deps.Logger,
+		OwnSubjectEvents: api.ServerBackgroundForTest(DirectServer(deps)).OwnSubjectEvents,
 	}
 	for _, option := range options {
 		option(&sending)

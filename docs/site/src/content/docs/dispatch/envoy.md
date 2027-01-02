@@ -585,6 +585,10 @@ Only `check_in.changed` is not published there: it goes to the sessions it names
 A session that follows the issue by its key alone, `notifications.dispatch.issue.<KEY>.>`, gets the event too, because the listener delivers what either form of the topic names.
 A program that reads the stream itself finds the event only on the subject that names the project.
 
+While a project is private, the message on an issue's or a project's own subject says what Dispatch's event lists answer to a reader who sees the public projects and the event's own, and no private one beside it.
+An event that the lists withhold from that reader, such as a child of an issue in another private project, has no message there.
+A session that follows the subject gets this text too, also where its login sees more: read the rest in Dispatch, or from the event lists with a login that sees both projects.
+
 Unlinked project documents and project settings keep their own subjects.
 
 To print the next document event published within 30 seconds, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.

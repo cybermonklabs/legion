@@ -206,6 +206,16 @@ func (event recordedEvent) store(t *testing.T, rig *testserver.PrivateProjectRig
 	return id
 }
 
+func (event recordedEvent) storeOnProject(t *testing.T, rig *testserver.PrivateProjectRig, project string) (id int64) {
+	t.Helper()
+	if err := rig.Database.Pool.QueryRow(t.Context(), `with next as (update projects set last_seq = last_seq + 1 where key = $1 returning last_seq)
+		insert into events (project_key, seq, type, actor, payload, notify) select $1, last_seq, $2, $3::jsonb, $4::jsonb, false from next returning id`,
+		project, event.kind, event.actor, event.payload).Scan(&id); err != nil {
+		t.Fatalf("store %s: %v", event.recording, err)
+	}
+	return id
+}
+
 // TestEventAnswersNameNothingThatTheListenerLeavesOut: every recorded payload of every event type names one hidden issue wherever the
 // recording names another issue, and one hidden agent wherever it names an agent otherwise than as an author, whom the lists keep.
 // What the listener cuts from the event for an agent outside the project is also absent from the lists of a person outside, but for

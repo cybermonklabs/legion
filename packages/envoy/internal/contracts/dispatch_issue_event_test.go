@@ -19,6 +19,11 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"ancestors":[]}`,
 		},
 		{
+			name: "issue that takes its components from a hidden one", kind: "issue.updated",
+			hidden:    `{"key":"PUB-1","components":{"mode":"only","ids":["daemon"],"unknown":[],"reason":null,"inherited_from":"PRIV-1"},"title":"Work"}`,
+			untouched: `{"key":"PUB-1","components":{"mode":"only","ids":["daemon"],"unknown":[],"reason":null,"inherited_from":null},"title":"Work"}`,
+		},
+		{
 			name: "issue with hidden blockers", kind: "issue.eligibility_changed",
 			hidden:    `{"key":"PUB-1","unmet_blockers":["PRIV-2","PUB-2"],"eligible":false}`,
 			untouched: `{"key":"PUB-1","unmet_blockers":["PUB-2"],"eligible":false}`,

@@ -155,6 +155,8 @@ type Deps struct {
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+
+	OwnSubjectEvents func(ctx context.Context, events []model.Event) (map[int64]model.Event, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
 	// direct message or a broadcast's copy and settles its attempt.
@@ -1669,6 +1671,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		event.intents = found.intentsOfEvent(event.event.ID)
 	}
 	leaveOutUnseenCopies(ctx, deps, resolvable)
+	if deps.snapshot == nil {
+		tellOwnSubjects(ctx, deps, resolvable)
+	}
 	return nil
 }
 

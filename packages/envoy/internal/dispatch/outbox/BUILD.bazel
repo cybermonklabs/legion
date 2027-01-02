@@ -265,6 +265,7 @@ go_library(
         "oldest_unsent.go",
         "owed.go",
         "owed_plans.go",
+        "own_subject.go",
         "plan_chains.go",
         "prior_sends.go",
         "publisher.go",
