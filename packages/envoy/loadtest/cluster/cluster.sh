@@ -955,8 +955,8 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --merge-window-sample,
-#                  --merge-window-no-record, --mix and --db-empty> --profile quick|full [--manifest FILE]
+#                  --github-fake-image, --github-fake-graphql-costs, --github-ci-copies, --bus-allow-batched,
+#                  --merge-window-sample, --merge-window-no-record, --mix and --db-empty> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
