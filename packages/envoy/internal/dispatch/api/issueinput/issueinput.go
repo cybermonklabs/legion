@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	_ "github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 // BlockedByMember and NeedsMember are the two names of the list of the issues that an issue waits for.
