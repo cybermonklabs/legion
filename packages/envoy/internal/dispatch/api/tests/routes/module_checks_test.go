@@ -38,9 +38,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"GET /api/v2/projects/{key}/spec-check-results": {
 		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
 	},
-	"GET /api/v2/projects/{key}/spec-check-run-reads": {
-		{Name: "a commit that is no commit", Change: refusalQueryReplaced("commit", "main"), Code: apicode.InvalidQuery},
-	},
 	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
 		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
 	},

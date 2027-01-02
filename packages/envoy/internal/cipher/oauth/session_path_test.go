@@ -456,6 +456,14 @@ func TestTheLineOfEachFailedReadHasItsNumbers(t *testing.T) {
 	}
 }
 
+func (f *exchangeFixture) refusesTokenRewrites(t *testing.T) {
+	t.Helper()
+	if _, err := f.pool.Exec(t.Context(), `create function refuse_update() returns trigger language plpgsql as $$ begin raise exception 'example outage'; end $$;
+		create trigger refuse_update before update on oauth_access_tokens for each row execute function refuse_update()`); err != nil {
+		t.Fatalf("refuse each rewrite of a token: %v", err)
+	}
+}
+
 // TestATokenWhosePathCannotBeWrittenIsNoOldProgramsToken holds that a program which knows the fields
 // gets no token that is silent of its path: the hub takes a silent token for one of a program that can
 // run legacy alone, and stores that path for a new session.
@@ -465,10 +473,7 @@ func TestATokenWhosePathCannotBeWrittenIsNoOldProgramsToken(t *testing.T) {
 	f := newExchangeFixture(t, question.configure)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	key := newKey(t)
-	if _, err := f.pool.Exec(t.Context(), `create function refuse_update() returns trigger language plpgsql as $$ begin raise exception 'example outage'; end $$;
-		create trigger refuse_update before update on oauth_access_tokens for each row execute function refuse_update()`); err != nil {
-		t.Fatalf("refuse each rewrite of a token: %v", err)
-	}
+	f.refusesTokenRewrites(t)
 	question.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
 	status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), key)
 	if status != http.StatusInternalServerError || body["error"] != "server_error" || body["access_token"] != nil {

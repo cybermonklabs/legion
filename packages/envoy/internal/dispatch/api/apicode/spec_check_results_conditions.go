@@ -1,9 +1,8 @@
 package apicode
 
 var (
-	// SpecReadCommitInvalid is a read of a commit's spec check results, or of the CI runs Dispatch
-	// read for them, whose commit is absent or no commit id (GET
-	// /api/v2/projects/{key}/spec-check-results and /spec-check-run-reads), answered INVALID_QUERY.
+	// SpecReadCommitInvalid is a read of a commit's spec check results whose commit is absent or no
+	// commit id (GET /api/v2/projects/{key}/spec-check-results), answered INVALID_QUERY.
 	SpecReadCommitInvalid = Condition{"spec read commit invalid"}
 	// CredentialNotAResultsToken is a write of a spec check's result by another credential than a CI
 	// job's results token.

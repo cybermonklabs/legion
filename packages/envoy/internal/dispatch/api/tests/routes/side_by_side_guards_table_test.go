@@ -140,21 +140,6 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			later: func(t *testing.T, g *guarding) { t.Helper(); publishController(t, g, 2) },
 		},
 		{
-			at: []string{"PUT /projects/{key}/privacy-state/acks/{store}"},
-			ready: func(t *testing.T, g *guarding) {
-				t.Helper()
-				g.record = g.mount.PathValues(g.built.Send.Target)["key"]
-			},
-			read: func(t *testing.T, g *guarding) map[string]any {
-				t.Helper()
-				return revisionOf(t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/projects/" + g.record + "/privacy-state"}))
-			},
-			later: func(t *testing.T, g *guarding) {
-				t.Helper()
-				testserver.SeedPrivacyPreparation(t, testserver.AccessFixture{Database: g.w.Database}, g.record, "preparing", 2)
-			},
-		},
-		{
 			at: []string{"PUT /issues/{key}/runs/{run}/launches/{number}"}, caller: "daemon", ready: guardedTasks(launchedOnAPull),
 			read: func(t *testing.T, g *guarding) map[string]any {
 				t.Helper()

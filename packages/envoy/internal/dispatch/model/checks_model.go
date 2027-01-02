@@ -271,24 +271,6 @@ type SpecCheckRead struct {
 	Attempt    int    `json:"attempt"`
 }
 
-// SpecCheckRunRead is one read Dispatch recorded of an attempt of a CI-results run
-// (spec_check_run_reads): the run's repository (owner/name, lowercased), its id and the attempt
-// read, spelled as the recorder.read of a result that read wrote spells them; the path of the
-// run's own workflow file and its event as GitHub names them; the outcome, recorded (the read
-// wrote the run's results) or refused (the run failed a condition of the read and it wrote
-// none); a refusal's code and words, each the empty string on a recorded read; how many results
-// the read wrote, 0 on a refusal; and when its row was written, in UTC.
-type SpecCheckRunRead struct {
-	SpecCheckRead
-	WorkflowPath string    `json:"workflow_path"`
-	Event        string    `json:"event"`
-	Outcome      string    `json:"outcome" enum:"recorded,refused"`
-	ReasonCode   string    `json:"reason_code"`
-	Reason       string    `json:"reason"`
-	Results      int       `json:"results"`
-	ReadAt       time.Time `json:"read_at"`
-}
-
 // CheckResultRetraction is the record that says one stored result is wrong
 // (check_result_retractions). It names the result and keeps the reason and the actor. The
 // result itself is neither updated nor deleted, so a reader sees both records. One result

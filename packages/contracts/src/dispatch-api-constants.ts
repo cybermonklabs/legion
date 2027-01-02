@@ -115,10 +115,10 @@ export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
  *  `issue-create`. Default mints omit `p0`, `settings` and `issue-create`, leaving `person` and
  *  `approve` for a browser. `read` is a mark on the token and not a scope a credential acts under,
  *  so no act records it.
- *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
- *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
- *  step records, its plans and its role-holder publications, so no act records it either, and
- *  no personal token can hold it. */
+ *  `GET /api/v1/whoami` and `GET /api/v2/me` also name `legion-status` for a Legion daemon's own
+ *  broker token, which holds it alone: it proves that token for the daemon's step records, its
+ *  plans and its role-holder publications, so no act records it either, and no personal token can
+ *  hold it. */
 export const DISPATCH_TOKEN_SCOPES = [
   "person",
   "approve",
@@ -543,7 +543,6 @@ export const UNKEYED_V2_ROUTES: readonly string[] = [
   "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
   "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
   "/api/v2/projects/{key}/legion/daemon",
-  "/api/v2/projects/{key}/privacy-state/acks/{store}",
   "/api/v2/settings/delivery",
 ];
 
@@ -930,6 +929,19 @@ export const SEARCH_BROADENED_NOTICE =
 export function searchWordsLeftOutNotice(count: number): string {
   const left = count === 1 ? "1 word was" : `${count} words were`;
   return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
+
+/** The line a client shows beside the results of a search that reads uploaded files
+ *  (`file_bytes_searched` of the answer), an empty result too. The dashboard and
+ *  `dispatch search` word it once, here. */
+export function searchedFilesNotice(bytes: number): string {
+  return `Only the first ${bytes / 1024} KiB of an uploaded file is searched, so words further back are not found.`;
+}
+
+/** The line a client shows at a hit in a file that is longer than what a search reads of it
+ *  (`file_bytes_searched` of the hit). */
+export function searchedFileHitNotice(bytes: number): string {
+  return `Only the first ${bytes / 1024} KiB of this file is searched.`;
 }
 
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.

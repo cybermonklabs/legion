@@ -62,12 +62,3 @@ var wordDates = func() *regexp.Regexp {
 	return regexp.MustCompile(`\b` + month + `\s+(?:` + day + `(?:,?\s+` + year + `)?|` + year + `)\b|\b` +
 		day + `\s+` + month + `(?:,?\s+` + year + `)?\b`)
 }()
-
-func givesACount(text string, counts map[int64]bool) bool {
-	for number := range answerNumbers(text) {
-		if counts == nil || counts[number] {
-			return true
-		}
-	}
-	return false
-}

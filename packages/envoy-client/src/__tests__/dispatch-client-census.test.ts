@@ -26,24 +26,35 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 const BODY_KEYED: readonly string[] = ["closeIssue"] satisfies ClientMethod[];
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ANSWERED_PUTS: readonly string[] = [
+  "acceptSuggestion",
   "answerAsk",
   "claimIssue",
+  "rejectSuggestion",
+  "reopenComment",
   "resolveAsk",
+  "resolveComment",
 ] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
+  "acceptSuggestion",
   "answerAsk",
   "claimIssue",
   "deleteArtifact",
+  "deleteComment",
   "deleteMessage",
   "followAsk",
+  "followCommentThread",
+  "rejectSuggestion",
   "releaseIssueClaim",
+  "reopenComment",
   "reportHeldMessages",
   "reportUnsubscribeRequest",
   "reportWorkflowRun",
   "resolveAsk",
+  "resolveComment",
   "retractResult",
   "unfollowAsk",
+  "unfollowCommentThread",
   "writePersonWait",
 ] satisfies ClientMethod[];
 const PATCH_ISSUE = "PATCH /api/v2/issues/{key}";
@@ -85,7 +96,7 @@ function issuePatchResponse(path: string, body: RequestInit["body"]): Response {
 }
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state, comment state and claim answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];

@@ -198,7 +198,6 @@
 ["TestAnEditBesideABrokenCICheckIsNotRefused"]	300
 ["TestAnEndedClaimsSessionRecordsWithNoRole"]	300
 ["TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob"]	300
-["TestAnIdentityFieldInTheBodyIsRefused"]	300
 ["TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding"]	300
 ["TestAnIssueWhoseChecksNameNoBranchComparesEachCheckWithEachOpenHead"]	300
 ["TestAnObservedTextPastTheBoundIsCutAndSaysSo"]	300
@@ -363,7 +362,6 @@
 ["TestThePlanRouteTakesEachTasksAttesters"]	300
 ["TestThePullRequestLineCarriesNoRunAndNoNegativeControl"]	300
 ["TestThePullRequestLineCarriesTheReading"]	300
-["TestTheReadAnswersEachRecordedReadOfTheCommit"]	300
 ["TestTheReadIsInRecordOrderNewestFirst"]	300
 ["TestTheReadIsRefusedToAResultsToken"]	300
 ["TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion"]	300
