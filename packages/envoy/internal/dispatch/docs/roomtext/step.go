@@ -12,13 +12,14 @@ import (
 )
 
 // Text is a finished text of a document and what it was made from. Position is the change of the
-// document that it holds last, and Writer the number of the code that wrote it. Document has no Tree.
-// Blocks stand for the document's blocks at that change. Nothing may change a Text.
+// document that it holds last. Document has no Tree. Blocks stand for the document's blocks at that
+// change. Whole says that Make wrote all of it, and not only what an earlier text lacked. Nothing may
+// change a Text.
 type Text struct {
 	Position uint64
-	Writer   int
 	Document *pmdoc.RenderedDocument
 	Blocks   []Block
+	Whole    bool
 }
 
 // Step leads from a finished text to the text of the blocks that a document has now.
@@ -143,31 +144,39 @@ func (s Step) Whole() bool { return s.from == nil }
 // writes what the finished text lacks, and every other block keeps its bytes, whoever wrote them. An
 // error of codec comes back as it is, and the finished text then stays good.
 //
-// Writer of the answer is codec's where it wrote anything, and that of the finished text otherwise.
-// The Layout of its Document has a reading only where the text reads back as the document.
+// The Writer of its Document is codec's where it wrote anything, and that of the finished text
+// otherwise. The Layout of that Document has a reading only where the text reads back as the document.
 func (s Step) Make(ctx context.Context, codec doctext.Codec, position uint64, blocks []*pmdoc.Node) (*Text, error) {
 	if len(blocks) != len(s.now) {
 		return nil, fmt.Errorf("%w: a text of %d blocks is made of %d", doctext.ErrRequest, len(s.now), len(blocks))
 	}
-	made := &Text{Position: position, Blocks: s.now, Writer: codec.Writer()}
+	made := &Text{Position: position, Blocks: s.now}
 	err := doctext.ErrWriteWhole
 	if !s.Whole() {
 		made.Document, err = s.splice(ctx, codec, blocks)
-		if err == nil && len(s.edits) == 0 {
-			made.Writer = s.from.Writer
-		}
 	}
 	if errors.Is(err, doctext.ErrWriteWhole) {
+		made.Whole = true
 		made.Document, err = written(ctx, codec, blocks)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if made.Whole || len(s.edits) > 0 {
+		made.Document.Writer = codec.Writer()
 	}
 	return made, nil
 }
 
 func written(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*pmdoc.RenderedDocument, error) {
 	schema := pmdoc.ServedSchema()
+	if codec == doctext.Go() {
+		markdown, offsets, layout, err := pmdoc.RenderWithLayout(&pmdoc.Node{Type: "doc", Children: blocks})
+		if err != nil {
+			return nil, err
+		}
+		return &pmdoc.RenderedDocument{Markdown: markdown, Offsets: offsets, Layout: layout, Schema: schema}, nil
+	}
 	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: blocks, Place: doctext.Whole}})
 	if err != nil {
 		return nil, err
@@ -181,7 +190,7 @@ func written(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*p
 	case !ok:
 		document = &pmdoc.RenderedDocument{Markdown: writing.Markdown, Offsets: writing.Offsets, Schema: schema}
 	case !writing.Same:
-		document.Layout = document.Layout.WithReading(pmdoc.TextReading{})
+		document.Layout = document.Layout.WithoutReading()
 	}
 	document.Tree = nil
 	return document, nil

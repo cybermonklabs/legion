@@ -215,10 +215,10 @@ func TestEachStateOfARoomsText(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if made.Position != 7 || made.Writer != codec.Writer() || !slices.EqualFunc(made.Blocks, standFor(now), func(one, other roomtext.Block) bool {
+				if made.Position != 7 || made.Document.Writer != codec.Writer() || !slices.EqualFunc(made.Blocks, standFor(now), func(one, other roomtext.Block) bool {
 					return roomtext.SameContent([]roomtext.Block{one}, []roomtext.Block{other})
 				}) {
-					t.Errorf("the text holds change %d, by writer %d", made.Position, made.Writer)
+					t.Errorf("the text holds change %d, by writer %d", made.Position, made.Document.Writer)
 				}
 				if asks.written() != test.writes || len(asks.pieces) != test.reads {
 					t.Errorf("the codec wrote %q and read %d pieces, want %q and %d", asks.written(), len(asks.pieces), test.writes, test.reads)
@@ -270,9 +270,9 @@ func TestARoomHoldsTheNewestText(t *testing.T) {
 		}
 		return text
 	}
-	unread := func(position uint64) *roomtext.Text {
+	read := func(position uint64) *roomtext.Text {
 		text := at(position, false)
-		text.Document.Layout = text.Document.Layout.WithReading(pmdoc.TextReading{})
+		text.Document.Layout = text.Document.Layout.WithReading(pmdoc.ReadWhole(&pmdoc.Node{Type: "doc", Children: blocks}, text.Document.Markdown))
 		return text
 	}
 	for _, test := range []struct {
@@ -283,9 +283,9 @@ func TestARoomHoldsTheNewestText(t *testing.T) {
 		{"a later change", at(4, false), at(5, false), true},
 		{"an earlier change", at(4, false), at(3, false), false},
 		{"the same change", at(4, false), at(4, false), false},
-		{"the same change, read back", unread(4), at(4, false), true},
-		{"the same change, not read back", at(4, false), unread(4), false},
-		{"a later change, not read back", at(4, false), unread(5), true},
+		{"the same change, read back", at(4, false), read(4), true},
+		{"the same change, not read back", read(4), at(4, false), false},
+		{"a later change, not read back", read(4), at(5, false), true},
 		{"the same change for the served schema", at(4, true), at(4, false), true},
 		{"the same change for another schema", at(4, false), at(4, true), false},
 		{"an earlier change for the served schema", at(4, true), at(3, false), true},
@@ -318,8 +318,8 @@ func TestAChangeKeepsTheBytesOfAnotherWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := strings.Replace(old.Document.Markdown, "After", `New \[y] words`, 1); made.Document.Markdown != want || made.Writer != doctext.EditorWriter {
-		t.Errorf("writer %d made\n%s\nwant\n%s", made.Writer, made.Document.Markdown, want)
+	if want := strings.Replace(old.Document.Markdown, "After", `New \[y] words`, 1); made.Document.Markdown != want || made.Document.Writer != doctext.EditorWriter {
+		t.Errorf("writer %d made\n%s\nwant\n%s", made.Document.Writer, made.Document.Markdown, want)
 	}
 	back, err := roomtext.Behind(made, standFor(was)).Make(t.Context(), doctext.Go(), 6, was)
 	if err != nil {
@@ -327,7 +327,7 @@ func TestAChangeKeepsTheBytesOfAnotherWriter(t *testing.T) {
 	}
 	assertSameText(t, back, old)
 	same, err := roomtext.Behind(made, standFor(now)).Make(t.Context(), doctexttest.Failing(doctext.ErrUnavailable), 7, now)
-	if err != nil || same.Writer != made.Writer || same.Document.Markdown != made.Document.Markdown {
+	if err != nil || same.Document.Writer != made.Document.Writer || same.Document.Markdown != made.Document.Markdown {
 		t.Errorf("a text that lacks nothing: %v, %v", same, err)
 	}
 }

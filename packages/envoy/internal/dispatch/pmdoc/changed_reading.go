@@ -82,6 +82,13 @@ func (l *Layout) WithReading(reading TextReading) *Layout {
 	return &with
 }
 
+// WithoutReading is l for a text that does not read back as the document it was made from.
+func (l *Layout) WithoutReading() *Layout {
+	without := *l
+	without.reading = TextReading{}
+	return &without
+}
+
 // ReadChanges reads the blocks of after that an edit of d changed, each with the next block on both
 // sides, and answers what a read of the whole text would. Of a table it reads the header and the
 // rows that the edit changed, and of a typed container its first, its last and its changed children.
