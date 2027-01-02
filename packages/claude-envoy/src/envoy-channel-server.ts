@@ -80,6 +80,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
+import { createRelayLosses, type RelayLosses } from "@legion/envoy-client/host/path-loss"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import { wasNative } from "@legion/envoy-client/host/records-native"
@@ -123,6 +124,7 @@ import {
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID, machineLabel } from "@legion/envoy-client/machine"
+import { systemClock } from "@legion/envoy-client/native/clock"
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -382,6 +384,7 @@ import {
   writeLeftRoles,
   writePersistedRole,
 } from "./session-identity"
+import type { MailHarness, MailHarnessHost } from "./session-mail-harness"
 import {
   pruneStaleSessionNotices,
   pruneStaleSessionTitles,
@@ -1250,6 +1253,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly replaced?: () => void
   readonly reopen?: ReopenConnection
   readonly native?: NativeSessionOptions
+  readonly relayLosses?: RelayLosses & { readonly harness: MailHarness }
   readonly startSignal?: AbortSignal
   readonly userAgent?: string
   readonly namesPath?: true
@@ -4340,19 +4344,25 @@ function installRecordRestore(
       (runtime) => runtime.binding.sessionId === sessionId && !runtime.isClosed(),
     )
   const closedRecordOf = async (sessionId: string) => {
-    if (options.hostRecords === undefined) return undefined
+    if (options.hostRecords === undefined) return { kind: "absent" } as const
     const { file, openRecords } = recordsOf(options.hostRecords, sessionId)
-    if (!existsSync(file)) return undefined
+    if (!existsSync(file)) return { kind: "absent" } as const
     const binding = { sessionId, journalId: sessionId }
     const found = await openRecords({
       binding,
       listenerTopics: async () => undefined,
       steps: recordSteps,
     })
-    return found.kind === "found" ? { binding, records: found.value.records } : undefined
+    return found.kind === "found" ? { binding, records: found.value.records } : found
   }
-  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> =>
-    openRuntimeOf(sessionId) ?? (await closedRecordOf(sessionId))
+  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> => {
+    const open = openRuntimeOf(sessionId)
+    if (open !== undefined) return open
+    const record = await closedRecordOf(sessionId)
+    if ("records" in record) return record
+    if (record.kind === "unavailable") throw new Error(record.reason)
+    return undefined
+  }
   const takeCardsOfLeft = async (to: ClaudeRecordRuntime): Promise<void> => {
     if (options.notesEveryMove === true || vars.cameFrom === undefined) return
     const left = await readLeftSessions(options.stateDirectory, to.binding.sessionId)
@@ -4363,7 +4373,7 @@ function installRecordRestore(
         continue
       }
       const record = await closedRecordOf(sessionId)
-      if (record === undefined) continue
+      if (!("records" in record)) continue
       const from = createClaudeRecordRuntime(record)
       try {
         await moveOwedCards(from, to)
@@ -4514,6 +4524,20 @@ function installRecordRestore(
     if (vars.shuttingDown) return undefined
     vars.recorded = active
     recordRuntimes.add(active)
+    const { relayLosses } = options
+    if (vars.native === undefined && relayLosses !== undefined) {
+      const host = { vars, deliveryReply, sessionStderr }
+      relayLosses.open(sessionId, {
+        mail: async () => active,
+        harness: relayLosses.harness(mailHarnessHost(options, active, () => undefined, host)),
+        clock: systemClock,
+        view: active.read,
+        save: async (answer) => {
+          await active.append([active.record("native-session", answer)])
+        },
+        log: (line) => sessionStderr(`${line}\n`),
+      })
+    }
     const untoldHost: UntoldWithdrawalsHost = {
       sessionId,
       dispatch: async (ms) => await options.dispatch?.(ms),
@@ -5691,6 +5715,30 @@ interface NativeHostScope extends ChannelSetupPart, RelayPart, RecordRestorePart
   readonly awaitsRole: RoleRecordPart["awaitsRole"]
 }
 
+function mailHarnessHost(
+  options: DispatchSessionOptions,
+  runtime: ClaudeRecordRuntime,
+  stopEnds: MailHarnessHost["stopEnds"],
+  {
+    vars,
+    deliveryReply,
+    sessionStderr,
+  }: Pick<ChannelSetupPart & RelayPart, "vars" | "deliveryReply" | "sessionStderr">,
+): MailHarnessHost {
+  return {
+    runtime,
+    notifier: options.notifier,
+    turns: () => (vars.recorded === runtime ? vars.recordRouting?.router : undefined),
+    stopEnds,
+    reply: deliveryReply,
+    dispatch: async (ms) => await options.dispatch?.(ms),
+    listed(rendered, handled) {
+      if (vars.recorded === runtime) vars.recordDelivery?.listed(rendered, handled, runtime.now())
+    },
+    warn: (refusal) => sessionStderr(`envoy-channel: ${acceptRefused(refusal)}\n`),
+  }
+}
+
 function nativeChannelHost(
   options: DispatchSessionOptions,
   native: NativeSessionOptions,
@@ -5724,20 +5772,7 @@ function nativeChannelHost(
       }
     },
     harness: (runtime, stopEnds) =>
-      native.harness({
-        runtime,
-        notifier: options.notifier,
-        turns: () => (vars.recorded === runtime ? vars.recordRouting?.router : undefined),
-        stopEnds,
-        reply: deliveryReply,
-        dispatch: async (ms) => await options.dispatch?.(ms),
-        listed(rendered, handled) {
-          if (vars.recorded === runtime) {
-            vars.recordDelivery?.listed(rendered, handled, runtime.now())
-          }
-        },
-        warn: (refusal) => log(acceptRefused(refusal)),
-      }),
+      native.harness(mailHarnessHost(options, runtime, stopEnds, scope)),
     removals: () => ({
       ...scope.removalFollows(),
       dispatch: async (ms) => await options.dispatch?.(ms),
@@ -5922,6 +5957,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     endHeartbeats()
     registrations.stop()
     closeRelay()
+    options.relayLosses?.close()
   }
   later.replaced = (reason) => {
     if (vars.replaced) return
@@ -6569,6 +6605,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
   const paneServer = { stopping: () => stopping, log: logLegionLine }
   const configFile = sessionConfigFile("claude", process.env)
   const currentSessionId = (): string => identity.id
+  const losses = createRelayLosses()
   const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
     cwd: directory,
     session: currentSessionId,
@@ -6586,6 +6623,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         const read = await createClaudeHostRecords({ binding, configDir }).read(binding)
         return read.kind === "found" && wasNative(read.value)
       },
+      onPath: losses.onPath,
       waits: true,
     }),
   })
@@ -6947,6 +6985,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     connection = next
     agentStream?.useConnection(next)
   }
+  const harness = claudeMailHarness(claude)
   const nativeOptions = (
     path: NativeBuild,
     servers: PathServers,
@@ -6962,7 +7001,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       useStream,
     }),
-    harness: claudeMailHarness(claude),
+    harness,
     deliveryModes: () =>
       modLink?.connected() === true
         ? { kind: "known", takes: capabilities() }
@@ -7056,6 +7095,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           ...(hostRecords === undefined
             ? {}
             : { hostRecords: { ...hostRecords, claudeStartedAt } }),
+          relayLosses: { ...losses, harness },
           askedFile: configuredValue(process.env[ASKED_FILE_VAR]),
           clockOffset: () => serverClock.offset(),
           claudeStop: {

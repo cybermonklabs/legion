@@ -11,6 +11,7 @@ import {
   tokenNotReady,
   untilReplaced,
 } from "../nats-credential";
+import type { OnPath } from "./path-loss";
 import type { TakeOrder } from "./session-mail";
 
 export type TransportPath = "relay" | "native";
@@ -148,6 +149,7 @@ export interface TransportPathOptions<Context> {
   readonly startRelay: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly startNative: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly tell: (notice: PathNotice) => void;
+  readonly onPath: OnPath;
   readonly onError: (error: unknown) => void;
   readonly random?: () => number;
 }
@@ -187,6 +189,11 @@ type Choice =
   | PathChoice
   | Extract<TransportPathStatus, { readonly kind: "waiting-modes" | "unknown" | "unavailable" }>;
 
+function reportPath({ session, token: { path, pathPlace } }: NatsToken, onPath: OnPath): void {
+  if (path === "native" || path === "legacy")
+    onPath(session, path === "native" ? "native" : "relay", pathPlace);
+}
+
 const SHORT_REASON = /^[a-z0-9_]{1,32}$/;
 
 function unusable(missing: string, pathProblem: string): Choice {
@@ -225,6 +232,7 @@ const isAlive = ({ token }: NatsToken): boolean => token.expiresAt.getTime() > D
 export function relayAlone(host: {
   readonly tell: (text: string) => void;
   readonly wasNative: () => Promise<boolean>;
+  readonly onPath: OnPath;
   readonly waits: boolean;
 }): RelayAlone {
   return ({ servers, nativeLeftOut, named, silent }) => {
@@ -265,6 +273,7 @@ export function relayAlone(host: {
             pathless = undefined;
           }
           const answer = await named.trade(signal, waitForReady);
+          reportPath(answer, host.onPath);
           const choice = choose(answer, ways, undefined);
           if (!("reason" in choice)) {
             pathless = undefined;
@@ -439,8 +448,13 @@ export function createTransportPath<Context>(
     }
   }
 
-  function take(answer: NatsToken, path: TransportPath): boolean {
+  function keep(answer: NatsToken): void {
     newest = answer;
+    reportPath(answer, options.onPath);
+  }
+
+  function take(answer: NatsToken, path: TransportPath): boolean {
+    keep(answer);
     const isSelected = selects(answer, path);
     if (isSelected) clearRetry();
     else void settle();
@@ -612,7 +626,7 @@ export function createTransportPath<Context>(
   async function ask(): Promise<void> {
     if (options.broker !== undefined) {
       try {
-        newest = await newAnswer(options.broker, life.signal, true);
+        keep(await newAnswer(options.broker, life.signal, true));
       } catch (error) {
         failed(error);
         return;
