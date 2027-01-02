@@ -534,6 +534,32 @@ test("a command for a session that has ended does not run while Claude Code stil
   expect(ran).toEqual([])
 })
 
+test("a command that waits for Claude Code to name its session does not run where that session has ended by then", async () => {
+  const { engine, passes, run, server, starts } = await timedSession()
+  const ran: string[] = []
+  engine.command.run = async ({ command }) => {
+    ran.push(command)
+    return { text: "done" }
+  }
+  await starts()
+  await run("session.end", { reason: "clear" })
+  const sessionId = "the-session-after-a-clear"
+  const ends: unknown[] = []
+  const takes = (end: unknown): number => ends.push(end)
+  void server.request("command.run", { command: "cost" }, { sessionId }).then(takes, takes)
+  await settled("a later request", server.request("session.model", undefined))
+
+  engine.session.id = async () => sessionId
+  await run("session.end", { reason: "clear", sessionId })
+  await settled("the next request", server.request("session.model", undefined))
+  engine.session.id = async () => "the session after that one"
+  await untilItComes(passes, () => ends.length > 0)
+  expect(ends).toEqual([
+    expect.objectContaining({ message: expect.stringContaining("went on to another session") }),
+  ])
+  expect(ran).toEqual([])
+})
+
 test("a command for the session after a /clear waits until Claude Code names that session, and runs there", async () => {
   const { engine, passes, run, server, starts } = await timedSession()
   const ran: string[] = []
