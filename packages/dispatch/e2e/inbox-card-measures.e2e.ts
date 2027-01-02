@@ -1696,6 +1696,7 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
         await expect(back, `${at}: Un-snooze`).toBeVisible();
         await frames(page, 4);
         const { lines, shown } = await readSnoozedHead(card);
+        console.log(`ZZ ${at} ${await card.evaluate((frame) => [...(frame.querySelector("[data-pane-head-line]")?.querySelectorAll("*") ?? [])].map((node) => ({ box: node.getBoundingClientRect(), node })).filter(({ box }) => box.height > 36.5 && box.width > 1.5).map(({ box, node }) => `${node.tagName} ${node.getAttribute("data-place") ?? ""} ${Math.round(box.width)}x${Math.round(box.height)} ${(node.getAttribute("class") ?? "").slice(0, 260)} [${(node.textContent ?? "").slice(0, 60)}]`).join(" ;; "))}`);
         const row = await readControlsLine(card);
         const space = await headSpace(card);
         if (beside === "Pin") {
