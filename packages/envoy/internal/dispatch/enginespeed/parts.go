@@ -297,9 +297,10 @@ type given struct {
 	opening    bool
 }
 
-// largeNeighbour is the size in bytes from which a letter stands for an unchanged paragraph beside
-// a part, since reading it would cost more than the part.
-const largeNeighbour = 4096
+// standsFrom is the size in bytes from which a letter stands for an unchanged block beside a part. None is
+// read: it would cost as much as the part, and where another writer spelled it, the engine reads the whole
+// part a second time.
+const standsFrom = 0
 
 // standFor gives a short text that can stand for the block, or nothing: a letter for a block that ends
 // and begins by itself, and for a list one of a single letter with the marker that its text begins with.

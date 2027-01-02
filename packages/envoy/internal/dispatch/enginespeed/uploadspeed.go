@@ -232,7 +232,7 @@ func measureUploads(engine *mdengine.Engine, documents []uploadDocument, only st
 			for at := range arms {
 				arm := arms[(at+turn)%len(arms)]
 				runtime.GC()
-				took := timed(func(c *clock) { results[arm.name] = s.uploadParts(arm.r, text, largeNeighbour, "", c) })
+				took := timed(func(c *clock) { results[arm.name] = s.uploadParts(arm.r, text, standsFrom, "", c) })
 				if results[arm.name].err != nil {
 					whys[arm.name+" refuses: "+kind]++
 				}

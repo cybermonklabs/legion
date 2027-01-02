@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // studentT holds the 97.5% points of Student's t for 1 to 30 degrees of freedom.
@@ -36,8 +37,8 @@ func meanRange(values []float64) (mean, half float64) {
 }
 
 // bounds are the times that decide, in milliseconds: an edit's own time, and how much longer an
-// upload may take than with the Go copy.
-var bounds = map[string]float64{"edit": 50, "upload": 10}
+// upload may take than with the Go copy, which is more for one that changes many places.
+var bounds = map[string]float64{"edit": 50, "upload": 10, fewPlaces: 10, manyPlaces: 20}
 
 // noise is how many milliseconds the Go copy may differ from itself in a run that decides, where the
 // value stands near its bound.
@@ -88,6 +89,8 @@ func tellVerdicts(from io.Reader) {
 		return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.number, b.number))
 	}) {
 		mean, half := meanRange(values[key])
+		asked, _, _ := strings.Cut(key.kind, "_")
+		takes := onlyGo[document{asked, key.number}]
 		control, controlHalf := meanRange(controls[key])
 		verdict := word("undecided")
 		below, above := bounds[key.kind], bounds[key.kind]
@@ -95,9 +98,9 @@ func tellVerdicts(from io.Reader) {
 			below, above = below/2, above*2
 		}
 		switch {
-		case onlyGo[key] > 0:
+		case takes > 0:
 			verdict = "no"
-		case key.kind == "upload" && math.Abs(control) > max(noise, math.Abs(mean-bounds[key.kind])/10):
+		case asked == "upload" && math.Abs(control) > max(noise, math.Abs(mean-bounds[key.kind])/10):
 			verdict = "decides_nothing"
 		case mean+half <= below:
 			verdict = "yes"
@@ -105,6 +108,6 @@ func tellVerdicts(from io.Reader) {
 			verdict = "no"
 		}
 		tell("VERDICT", field{"kind", wordOf(key.kind)}, field{"doc", key.number}, field{"starts", len(values[key])}, field{"mean", mean}, field{"from", mean - half}, field{"to", mean + half},
-			field{"bound", bounds[key.kind]}, field{"control", control}, field{"control_from", control - controlHalf}, field{"control_to", control + controlHalf}, field{"only_go_takes", onlyGo[key]}, field{"verdict", verdict})
+			field{"bound", bounds[key.kind]}, field{"control", control}, field{"control_from", control - controlHalf}, field{"control_to", control + controlHalf}, field{"only_go_takes", takes}, field{"verdict", verdict})
 	}
 }

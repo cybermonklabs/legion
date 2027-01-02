@@ -16,6 +16,7 @@ type writer struct {
 	plan   bool
 	marks  int
 	ending string
+	gap    int
 }
 
 func (w *writer) word() string { return vocabulary[w.random.IntN(len(vocabulary))] + w.ending }

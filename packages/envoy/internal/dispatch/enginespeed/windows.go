@@ -947,8 +947,12 @@ func (w *window) endsIn() []string {
 	return out
 }
 
-// join takes a later window that begins before this one ends.
+// join takes a later window that begins before this one ends. A change that was moved left to end in its
+// window can begin before the change before it ends, and then both make one place that neither holds.
 func (w *window) join(next *window) bool {
+	if next.changes[0].From < w.changes[len(w.changes)-1].To {
+		return false
+	}
 	if w.p.node != next.p.node || next.inner.to < w.inner.to || next.written.to < w.written.to ||
 		next.written.from < w.written.from && next.inner.from > w.inner.from {
 		return false

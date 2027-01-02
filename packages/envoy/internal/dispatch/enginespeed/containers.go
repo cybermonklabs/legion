@@ -208,7 +208,7 @@ func changeInside(engine *mdengine.Engine, op string, given blockGiven, notes []
 		if !slices.Equal(colonLines(strings.Split(given.text, "\n")), colonLines(strings.Split(next, "\n"))) {
 			return writtenBlock{}, false
 		}
-		out, _, ok := h.upload(engineReader{engine}, given.block, next, largeNeighbour, "", c)
+		out, _, ok := h.upload(engineReader{engine}, given.block, next, standsFrom, "", c)
 		return out, ok
 	}
 	at := 1

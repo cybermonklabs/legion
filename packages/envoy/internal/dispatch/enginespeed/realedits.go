@@ -111,7 +111,7 @@ func (r *realRun) value(kind string, doc, changes int, samples map[string][]samp
 		tell("REQUESTS", field{"kind", word(kind)}, field{"doc", doc}, field{"start", r.start}, field{"sent", len(sent)}, field{"p50", at(50)}, field{"p95", at(95)}, field{"max", at(100)}, field{"above_2MiB", len(sent) - above})
 	}
 	value := p95[arms[0]]
-	if kind == "upload" {
+	if strings.HasPrefix(kind, "upload") {
 		value -= (p95["go 1"] + p95["go 2"]) / 2
 	}
 	tell("VALUE", field{"kind", word(kind)}, field{"doc", doc}, field{"start", r.start}, field{"value", value}, field{"control", p95["go 1"] - p95["go 2"]})
@@ -120,7 +120,7 @@ func (r *realRun) value(kind string, doc, changes int, samples map[string][]samp
 func (r *realRun) tellCall(kind string, doc, number int, arm string, ch realChange, took sample) {
 	tell("TIME", field{"kind", word(kind)}, field{"doc", doc}, field{"start", r.start}, field{"change", number}, field{"arm", wordOf(arm)}, field{"bytes", len(ch.new)},
 		field{"ms", ms(took.wall)}, field{"cpu", ms(took.cpu)}, field{"engine", ms(took.parts["engine"])}, field{"read", ms(took.parts["(in engine) read"])},
-		field{"asked", took.notes["request bytes"]}, field{"find", ms(took.parts["find the change"] + took.parts["cut the parts"] + took.parts["put together"])}, field{"cut", ms(took.parts["(in engine) cut"])}, field{"read_stored", ms(took.parts["(in engine) read the stored text"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])},
+		field{"asked", took.notes["request bytes"]}, field{"marks", took.notes["signs of marks"]}, field{"find", ms(took.parts["find the change"] + took.parts["cut the parts"] + took.parts["put together"])}, field{"cut", ms(took.parts["(in engine) cut"])}, field{"read_stored", ms(took.parts["(in engine) read the stored text"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])},
 		field{"readings", int(ms(took.parts["(in engine) the number of the writer's readings"]))}, field{"readings_ms", ms(took.parts["(in engine) the writer's readings"])},
 		field{"windows", ms(took.parts["find the windows"] + took.parts["cut the cells"])}, field{"look_up", ms(took.parts["look the text up"])}, field{"request", ms(took.parts["request"] + took.parts["hand over"])}, field{"decode", ms(took.parts["decode"])}, field{"place", ms(took.parts["place"] + took.parts["splice"])}, field{"calls", took.notes["calls"]})
 }
@@ -322,6 +322,22 @@ func (r *realRun) goCopies(doc int, plans []plannedEdit, samples map[string][]sa
 	}
 }
 
+// The two kinds of uploads, which are judged apart.
+const (
+	fewPlaces  = "upload_few_places"
+	manyPlaces = "upload_many_places"
+)
+
+// manyFrom is how many changed places of its block make an upload one of many places.
+const manyFrom = 25
+
+func kindOfUpload(ch realChange) string {
+	if _, _, places := changeSize(ch.old, ch.new); places >= manyFrom {
+		return manyPlaces
+	}
+	return fewPlaces
+}
+
 func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, answers []answered) {
 	if len(changes) == 0 {
 		tell("NOTHING", field{"kind", word("upload")}, field{"doc", h.doc})
@@ -333,9 +349,24 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 	}{{"engine", engineReader{r.engine}}, {"go 1", goReader{}}, {"go 2", goReader{}}}
 	samples, all := map[string][]sample{}, newRoutes()
 	refused, goRefused := make([]bool, len(changes)), make([]bool, len(changes))
-	for pass := range r.passes(len(changes)) {
+	kindOf, byKind, counts := make([]string, len(changes)), map[string]map[string][]sample{}, map[string]int{}
+	for index, ch := range changes {
+		kindOf[index] = kindOfUpload(ch)
+		counts[kindOf[index]]++
+		byKind[kindOf[index]] = map[string][]sample{}
+	}
+	passes := r.passes(len(changes))
+	most := passes
+	for _, count := range counts {
+		most = max(most, r.passes(count))
+	}
+	for pass := range most {
 		for index, ch := range changes {
+			kind := kindOf[index]
 			for turn := range arms {
+				if pass >= max(passes, r.passes(counts[kind])) {
+					continue
+				}
 				arm := arms[(turn+index+pass+r.start)%len(arms)]
 				runtime.GC()
 				given := found[index]
@@ -344,8 +375,11 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 				}
 				text := given.stored.withText(given.block, given.new)
 				var got uploaded
-				took := timed(func(c *clock) { got = given.stored.uploadParts(arm.r, text, largeNeighbour, "", c) })
-				samples[arm.name] = append(samples[arm.name], took)
+				took := timed(func(c *clock) { got = given.stored.uploadParts(arm.r, text, standsFrom, "", c) })
+				if pass < passes {
+					samples[arm.name] = append(samples[arm.name], took)
+				}
+				byKind[kind][arm.name] = append(byKind[kind][arm.name], took)
 				r.tellCall("upload", h.doc, index+1, arm.name, ch, took)
 				if arm.name != "engine" && got.err != nil {
 					goRefused[index] = true
@@ -372,6 +406,9 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 		}
 	}
 	r.value("upload", h.doc, len(changes), samples, "engine", "go 1", "go 2")
+	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+		r.value(kind, h.doc, counts[kind], byKind[kind], "engine", "go 1", "go 2")
+	}
 	all.tell("upload", h.doc)
 	both, goTakes := 0, 0
 	for index, one := range refused {

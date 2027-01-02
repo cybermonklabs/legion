@@ -20,7 +20,7 @@ func TestAnUploadIntoATextThatTheEngineWritesOtherwiseReadsTheWholeBlock(t *test
 		text := strings.Join(words, " ") + " " + tag + " end"
 		s := subjectFrom(r.read(text, newClock()).blocks, []string{text})
 		next := strings.Replace(s.rendered.Markdown, "1c", "c", 1)
-		got := s.uploadParts(r, next, largeNeighbour, "", newClock())
+		got := s.uploadParts(r, next, standsFrom, "", newClock())
 		if got.cut != cut {
 			t.Errorf("%s: %d blocks were cut, want %d", tag, got.cut, cut)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -10,12 +11,14 @@ import (
 // shape is how a version changed one typed block or table, in numbers alone: the bytes of the block, of the
 // paragraph in it that changed, from the first changed letter to the last, of the changed places, how
 // many of those there are, by how much the block grew, whether its number of blocks changed, what kind
-// of block it is, and whether the paragraph holds lone signs.
+// of block it is, whether the paragraph holds lone signs, and how many bytes of a typed block's paragraphs
+// an upload hands over, with how many signs of Markdown.
 type shape struct {
 	block, inner, span, changed, places, grown int
 	several                                    bool
 	kind                                       int
 	signs                                      bool
+	sent, marks                                int
 }
 
 // The kinds of blocks of a shape.
@@ -36,11 +39,14 @@ func shapesOf(list string) []shape {
 			check(err)
 			numbers = append(numbers, number)
 		}
-		sh := shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1, 0, false}
+		sh := shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1, 0, false, 0, 0}
 		if len(numbers) > 7 {
 			sh.kind = numbers[7]
 		}
 		sh.signs = len(numbers) > 8 && numbers[8] == 1
+		if len(numbers) > 10 {
+			sh.sent, sh.marks = numbers[9], numbers[10]
+		}
 		out = append(out, sh)
 	}
 	return out
@@ -52,19 +58,23 @@ func (w *writer) stretch(size int) string {
 		return ""
 	}
 	var out strings.Builder
-	next := w.random.IntN(310)
+	gap, room := 310, 90
+	if w.gap > 0 {
+		gap, room = w.gap, 15
+	}
+	next, marked := w.random.IntN(gap), false
 	for out.Len() < size {
 		if out.Len() > 0 {
 			out.WriteByte(' ')
 		}
-		if out.Len() >= next && size-out.Len() > 90 {
+		if out.Len() >= next && size-out.Len() > room {
 			out.WriteString(w.markup())
-			next = out.Len() + w.random.IntN(310)
+			next, marked = out.Len()+w.random.IntN(gap), true
 			continue
 		}
 		out.WriteString(w.word())
 	}
-	if size < 90 {
+	if size < 90 && (w.gap == 0 || !marked) {
 		return strings.TrimSpace(out.String()[:size])
 	}
 	return out.String()
@@ -122,6 +132,9 @@ func (w *writer) tableTwin(sh shape) (old, next string) {
 func (w *writer) twin(sh shape) (old, next string) {
 	if sh.kind == tableBlock {
 		return w.tableTwin(sh)
+	}
+	if sh.kind == typedBlock && sh.sent > 0 {
+		return w.typedTwin(sh)
 	}
 	oldBytes, nextBytes := sh.changed-max(sh.grown, 0), sh.changed+min(sh.grown, 0)
 	between := 0
@@ -182,6 +195,87 @@ func (w *writer) twin(sh shape) (old, next string) {
 		return ":::plan_task{#twin}\n" + strings.Join(all, "\n\n") + "\n:::"
 	}
 	return block(joinedWords(was)), block(joinedWords(is))
+}
+
+// requestBytes is about how many bytes of a request stand around the text of each part.
+const requestBytes = 70
+
+// longestWhole is how long a paragraph of a typed twin gets, which is asked whole.
+const longestWhole = 3500
+
+// signsOfMarks are the letters that markup is made of.
+const signsOfMarks = "`*_[]()<>~$\\"
+
+func marksIn(text string) int {
+	count := 0
+	for index := range len(text) {
+		if strings.IndexByte(signsOfMarks, text[index]) >= 0 {
+			count++
+		}
+	}
+	return count
+}
+
+// typedTwin is a typed block whose changed places stand in some of its paragraphs, from the first
+// changed letter to the last. The size of those paragraphs, their places and their markup are tried until
+// an upload hands over as many bytes as the shape says, within a twenty-fifth, with as many signs, within
+// a tenth, and changes as many places.
+func (w *writer) typedTwin(sh shape) (old, next string) {
+	changed := min(max((sh.sent-sh.grown+(sh.inner+requestBytes)/2)/(sh.inner+requestBytes), 1), sh.places)
+	changed = max(changed, (sh.sent+longestWhole-1)/longestWhole)
+	places := max(sh.places, changed)
+	asked := sh
+	asked.places, asked.inner = places, max(min(sh.inner, longestWhole), 60)
+	defer func(gap int) { w.gap = gap }(w.gap)
+	w.gap = max(4*sh.sent/max(sh.marks, 1), 2)
+	most := 1 << 30
+	for range 40 {
+		was, is, sent, marks := w.changedParagraphs(asked, changed)
+		_, _, found := changeSize(was, is)
+		off := abs(found-places)*25*sh.sent/places + 25*abs(sent-sh.sent) + 10*abs(marks-sh.marks)*sh.sent/max(sh.marks, 1)
+		if off < most {
+			old, next, most = was, is, off
+		}
+		if found == places && abs(sent-sh.sent) <= sh.sent/25 && abs(marks-sh.marks) <= max(sh.marks/10, 4) {
+			break
+		}
+		asked.inner = max(asked.inner+(sh.sent-sent)/changed, 60)
+		asked.places = max(asked.places+places-found, changed)
+		w.gap = min(max(w.gap*(marks+4)/(sh.marks+4), 2), 4000)
+	}
+	return old, next
+}
+
+func abs(number int) int { return max(number, -number) }
+
+// changedParagraphs gives a typed block of which so many paragraphs change, and the bytes of the request
+// that hands them over, with its signs of Markdown.
+func (w *writer) changedParagraphs(sh shape, changed int) (old, next string, sent, marks int) {
+	all := max(sh.span/(sh.inner+2), changed)
+	beside := max(sh.block-all*(sh.inner+2), 0) / 2
+	was := w.paragraphs(beside)
+	is := slices.Clone(was)
+	asked := request{Op: "upload"}
+	for index, done := 0, 0; index < all; index++ {
+		if done == changed || index*(changed-1) < done*(all-1) {
+			same := w.paragraph(sh.inner)
+			was, is = append(was, same), append(is, same)
+			continue
+		}
+		one := shape{block: sh.inner, inner: sh.inner, span: sh.inner * 3 / 4, kind: paragraphBlock, signs: sh.signs}
+		one.places = sh.places*(done+1)/changed - sh.places*done/changed
+		one.changed, one.grown = max(sh.changed*one.places/sh.places, 1), sh.grown*one.places/sh.places
+		before, after := w.twin(one)
+		was, is = append(was, before), append(is, after)
+		asked.Parts = append(asked.Parts, part{Markdown: after, Whole: true})
+		marks += marksIn(after)
+		done++
+	}
+	after := w.paragraphs(beside)
+	block := func(all []string) string {
+		return ":::plan_task{#twin}\n" + strings.Join(append(all, after...), "\n\n") + "\n:::"
+	}
+	return block(was), block(is), len(encodeRequest(asked)), marks
 }
 
 // besideInner are the paragraphs around the changed one: about as long as it in a list, and of any

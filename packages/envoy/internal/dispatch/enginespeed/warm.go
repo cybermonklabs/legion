@@ -46,7 +46,7 @@ func smallUpload(engine *mdengine.Engine, w *writer, s *subject) sample {
 	block := w.random.IntN(len(s.tops))
 	next, _ := w.rewritten(s.text(block))
 	return timed(func(c *clock) {
-		check(s.uploadParts(engineReader{engine}, s.withText(block, next), largeNeighbour, "", c).err)
+		check(s.uploadParts(engineReader{engine}, s.withText(block, next), standsFrom, "", c).err)
 	})
 }
 

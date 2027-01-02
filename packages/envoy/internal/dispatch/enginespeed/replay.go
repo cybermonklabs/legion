@@ -44,7 +44,7 @@ func (r *realRun) replay(h *history) {
 				from, to = older, newer
 			}
 			times[arm.name] = middle(func(c *clock) {
-				got := from.uploadParts(arm.r, to.rendered.Markdown, largeNeighbour, "", c)
+				got := from.uploadParts(arm.r, to.rendered.Markdown, standsFrom, "", c)
 				if arm.name == "engine" && got.whole != "" {
 					why = wordOf(got.whole)
 				}

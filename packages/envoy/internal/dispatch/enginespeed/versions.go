@@ -154,7 +154,7 @@ func (h *history) add(v version) {
 		}
 		return
 	}
-	got := h.last.uploadParts(goReader{}, v.Text, largeNeighbour, "", newClock())
+	got := h.last.uploadParts(goReader{}, v.Text, standsFrom, "", newClock())
 	if got.err != nil {
 		h.unread++
 		h.last = nil

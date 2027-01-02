@@ -19,7 +19,7 @@ func TestARuleIsWrittenAsItsPlaceAsks(t *testing.T) {
 	} {
 		for _, r := range []reader{goReader{}, engineReader{engine}} {
 			s := newSubjectOf(r, one.stored)
-			got, whole := s.uploadParts(r, one.next, largeNeighbour, "", newClock()), s.uploadWhole(r, one.next, newClock())
+			got, whole := s.uploadParts(r, one.next, standsFrom, "", newClock()), s.uploadWhole(r, one.next, newClock())
 			if got.err != nil || whole.err != nil || strings.Join(got.texts, "\n\n") != strings.Join(whole.texts, "\n\n") {
 				t.Errorf("%s, %s: %q (%v), and the whole document %q (%v)", r.name(), one.name, got.texts, got.err, whole.texts, whole.err)
 			}

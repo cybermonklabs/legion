@@ -87,14 +87,29 @@ func (r engineReader) pieces(given []blockGiven, c *clock) []writtenBlock {
 	return out
 }
 
+// runsToTheEnd begins HTML that goes on to the end of a text, with its last line break, until it is closed.
+var runsToTheEnd = regexp.MustCompile(`(?i)<(?:[!?]|script|pre|style|textarea)`)
+
+// withoutLastBreak is the text without the line break at its end, which no other block holds. The engine
+// writes none there, and where its writing has the bytes of the text, it does not read that writing again.
+func withoutLastBreak(text string) string {
+	if strings.HasSuffix(text, "\n\n") || runsToTheEnd.MatchString(text) {
+		return text
+	}
+	return strings.TrimSuffix(text, "\n")
+}
+
 func (r engineReader) readAll(texts []string, c *clock) []readPart {
 	asked := request{Op: "upload"}
 	for _, text := range texts {
-		asked.Parts = append(asked.Parts, part{Markdown: text, Whole: true})
+		asked.Parts = append(asked.Parts, part{Markdown: withoutLastBreak(text), Whole: true})
 	}
 	var encoded []byte
 	c.part("request", func() { encoded = encodeRequest(asked) })
 	c.request(len(encoded))
+	for _, one := range asked.Parts {
+		c.notes["signs of marks"] += marksIn(one.Markdown)
+	}
 	var answered string
 	c.part("engine", func() {
 		var err error
@@ -453,6 +468,34 @@ func (w *writer) mutate(text string) string {
 	return strings.Join(lines, "\n")
 }
 
+// lastBlocks are texts that stand last in a document or in a typed block: those whose last line break
+// could belong to them, and those that end with blanks.
+var lastBlocks = []string{
+	"```\none road\n```", "```\none road", "```\none road\n", "~~~\none road", "```", "$$\nx^2\n$$", "$$\nx^2", "$$",
+	"| a | b |\n| --- | --- |\n| one | road |", "| a |\n| --- |", "| a |\n| --- |\n| one", "- one\n- road", "- one\n-", "- one\n- ", "1. one\n\n   road", "- ```\n  one road", "- [ ]",
+	"<!-- one road", "<!--\none\n\nroad", "<!-- one road -->", "<?one road", "<!DOCTYPE html", "<div>\none road\n</div>", "<div>\none road", "<div", "<script>\none road", "<pre>\none road", "<style>one\n\nroad", "<textarea>", "one <!-- road",
+	"[^one]: one road", "[^one]: one\n\n    road", "[^one]:", "[one]: https://example.com", "[one]:", "[one]: <https://example.com> \"one\nroad",
+	"one road\\", "one road  ", "one road ", "one road\t", "\tone road", "    one road\n    ", "one road\r", "one\r\nroad\r", "- one\r\n- road\r", "```\r\none road\r", "one road&nbsp;", "one road<br>",
+	"> one road", "> one\nroad", "> ", "> ```\n> one road", "#", "# one road #", "one road\n---", "one road\n===", "one road\n-", "---", "**one road", "`one road", "[one road](", "![one](road)", "one road\u00a0", "one road\u2028",
+}
+
+// withLastBlock puts a text at the end of a document or of one of its typed blocks.
+func (w *writer) withLastBlock(text string, last int) string {
+	between := []string{"\n\n", "\n\n", "\n"}[w.random.IntN(3)]
+	var closes []int
+	lines := strings.Split(text, "\n")
+	for index, line := range lines {
+		if line == ":::" {
+			closes = append(closes, index)
+		}
+	}
+	if len(closes) > 0 && w.random.IntN(2) == 0 {
+		at := closes[w.random.IntN(len(closes))]
+		return strings.TrimRight(strings.Join(lines[:at], "\n"), "\n") + between + lastBlocks[last] + "\n" + strings.Join(lines[at:], "\n")
+	}
+	return strings.TrimRight(text, "\n") + between + lastBlocks[last] + "\n"
+}
+
 func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64, show int) {
 	holdersFrom, seatsFrom, seatsShare = 1, 1, 0
 	w := &writer{random: rand.New(rand.NewPCG(seed, 7))}
@@ -460,8 +503,9 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 	type tally struct{ uploads, parts, whole, grown, differ, cut int }
 	tallies := map[string]*tally{}
 	whys := map[string]int{}
+	ended, endedWhole, endedDiffer := make([]int, len(lastBlocks)), make([]int, len(lastBlocks)), make([]int, len(lastBlocks))
 	for _, r := range []reader{goReader{}, engineReader{engine}} {
-		for range count {
+		for index := range 2 * count {
 			var blocks []string
 			for range 2 + w.random.IntN(9) {
 				blocks = append(blocks, w.block(0))
@@ -474,7 +518,11 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 				whys["no stored text"]++
 				continue
 			}
-			text := w.mutate(s.rendered.Markdown)
+			text, last := w.mutate(s.rendered.Markdown), -1
+			if index >= count {
+				last = index % len(lastBlocks)
+				text = w.withLastBlock(s.rendered.Markdown, last)
+			}
 			whole := s.uploadWhole(r, text, silent())
 			for _, letterFrom := range []int{1 << 30, 0} {
 				key := r.name() + map[bool]string{false: ", with the neighbours", true: ", with a letter for a paragraph beside it"}[letterFrom == 0]
@@ -501,6 +549,15 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 				if difference == otherSpelling {
 					difference = sameUpload(whole, s.uploadWhole(r, strings.Join(got.texts, "\n\n")+"\n", silent()))
 				}
+				if last >= 0 && r.name() != (goReader{}).name() {
+					ended[last]++
+					if got.whole != "" {
+						endedWhole[last]++
+					}
+					if difference != "" {
+						endedDiffer[last]++
+					}
+				}
 				if difference != "" {
 					t.differ++
 					if t.differ <= show {
@@ -513,6 +570,9 @@ func compareUploads(engine *mdengine.Engine, count int, skip string, seed uint64
 	for _, key := range slices.Sorted(maps.Keys(tallies)) {
 		t := tallies[key]
 		fmt.Printf("UPLOADS %s, without rule %q: %d; read in parts %d, as a whole %d; a part grew in %d; a piece in %d; differ from the whole %d\n", key, skip, t.uploads, t.parts, t.whole, t.grown, t.cut, t.differ)
+	}
+	for index, text := range lastBlocks {
+		fmt.Printf("LAST %q: uploads %d, as a whole %d, differ %d\n", text, ended[index], endedWhole[index], endedDiffer[index])
 	}
 	for _, why := range slices.Sorted(maps.Keys(whys)) {
 		fmt.Printf("WHY %s: %d\n", why, whys[why])
