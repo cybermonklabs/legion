@@ -11,6 +11,7 @@ import (
 	"regexp/syntax"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 const noMatch = "a^"
@@ -176,9 +177,6 @@ func bazelPatterns(raw string, match func(string, string) (bool, error)) (string
 	if raw != "" {
 		for _, entry := range strings.Split(raw, ",") {
 			pattern, exclude := strings.CutPrefix(entry, "-")
-			if _, err := parseSelector("--test_filter", pattern, match); err != nil {
-				return "", "", err
-			}
 			if exclude {
 				skip = append(skip, pattern)
 			} else {
@@ -186,7 +184,13 @@ func bazelPatterns(raw string, match func(string, string) (bool, error)) (string
 			}
 		}
 	}
-	return strings.Join(run, "|"), strings.Join(skip, "|"), nil
+	inclusion, exclusion := strings.Join(run, "|"), strings.Join(skip, "|")
+	for _, pattern := range []string{inclusion, exclusion} {
+		if _, err := parseSelector("--test_filter", pattern, match); err != nil {
+			return "", "", err
+		}
+	}
+	return inclusion, exclusion, nil
 }
 
 func (s selector) includes(name []string, match func(string, string) (bool, error)) bool {
@@ -343,18 +347,22 @@ func selectTests(declared, shard []string, args []string, extraTests bool) (sele
 		if slices.ContainsFunc(runs, func(s selector) bool { return !s.includes(path, match) }) || skips[0].excludes(path, match) {
 			continue
 		}
-		positiveOnTarget = true
 		if skips[1].excludes(path, match) || skips[2].excludes(path, match) {
+			positiveOnTarget = true
 			continue
 		}
-		plan.selected = append(plan.selected, name)
 		if len(restrictedRuns) > 1 {
 			paths, err := intersect(name, restrictedRuns, match)
 			if err != nil {
 				return selection{}, err
 			}
+			if len(paths) == 0 {
+				continue
+			}
 			branches = append(branches, paths...)
 		}
+		positiveOnTarget = true
+		plan.selected = append(plan.selected, name)
 	}
 	switch len(restrictedRuns) {
 	case 0:
@@ -485,16 +493,19 @@ func pathOverlap(earlier, branch simpleMatch, match func(string, string) (bool, 
 		if wide == "" || wide == narrow {
 			continue
 		}
-		if name, ok := literal(narrow); ok {
-			if selects, _ := match(wide, name); !selects {
+		if names, finite := literalNames(narrow); finite {
+			matching := matchingNames(names, wide, match)
+			if len(matching) == 0 {
 				return false, false
 			}
+			contained = contained && len(matching) == len(names)
 			continue
 		}
-		if name, ok := literal(wide); ok {
-			if selects, _ := match(narrow, name); !selects {
-				return false, false
-			}
+		if names, finite := literalNames(wide); finite && len(matchingNames(names, narrow, match)) == 0 {
+			return false, false
+		}
+		if disjointPrefixes(wide, narrow) {
+			return false, false
 		}
 		contained = false
 	}
@@ -519,22 +530,39 @@ func intersect(name string, runs []selector, match func(string, string) (bool, e
 				continue
 			}
 			for _, path := range paths {
-				combined := make(simpleMatch, max(len(candidate), len(path)))
-				copy(combined, candidate)
-				combined[0] = path[0]
-				for level := 1; level < len(path); level++ {
-					piece, ok := intersectElement(path[level], combined[level], match)
-					if !ok {
-						return nil, &intersectionError{name, path[level], combined[level], level + 1}
-					}
-					combined[level] = piece
+				combined, err := intersectPaths(name, path, candidate, match)
+				if err != nil {
+					return nil, err
 				}
-				next = append(next, combined)
+				if combined != nil {
+					next = append(next, combined)
+				}
 			}
 		}
 		paths = next
 	}
 	return paths, nil
+}
+
+func intersectPaths(parent string, current, candidate simpleMatch, match func(string, string) (bool, error)) (simpleMatch, error) {
+	combined := make(simpleMatch, max(len(current), len(candidate)))
+	copy(combined, candidate)
+	combined[0] = current[0]
+	var conflict *intersectionError
+	for level := 1; level < len(current); level++ {
+		piece, ok := intersectElement(current[level], combined[level], match)
+		if piece == noMatch {
+			return nil, nil
+		}
+		if !ok && conflict == nil {
+			conflict = &intersectionError{parent, current[level], combined[level], level + 1}
+		}
+		combined[level] = piece
+	}
+	if conflict != nil {
+		return nil, conflict
+	}
+	return combined, nil
 }
 
 func literal(pattern string) (string, bool) {
@@ -557,13 +585,156 @@ func intersectElement(a, b string, match func(string, string) (bool, error)) (st
 		return a, true
 	}
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
-		if value, ok := literal(pair[0]); ok {
-			if ok, _ := match(pair[1], value); ok {
-				return pair[0], true
+		if names, finite := literalNames(pair[0]); finite {
+			common := matchingNames(names, pair[1], match)
+			switch len(common) {
+			case 0:
+				return noMatch, true
+			case 1:
+				return anchor(common[0]), true
+			default:
+				if len(common) == len(names) {
+					return pair[0], true
+				}
+				return anchoredList(common), true
 			}
 		}
 	}
+	if disjointPrefixes(a, b) {
+		return noMatch, true
+	}
 	return "", false
+}
+
+func matchingNames(names []string, pattern string, match func(string, string) (bool, error)) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		ok, _ := match(pattern, name)
+		return !ok
+	})
+}
+
+func withoutCapture(re *syntax.Regexp) *syntax.Regexp {
+	for re.Op == syntax.OpCapture {
+		re = re.Sub[0]
+	}
+	return re
+}
+
+func literalNames(pattern string) ([]string, bool) {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, false
+	}
+	re = withoutCapture(re)
+	if re.Op != syntax.OpConcat || len(re.Sub) < 2 ||
+		re.Sub[0].Op != syntax.OpBeginText || re.Sub[len(re.Sub)-1].Op != syntax.OpEndText {
+		return nil, false
+	}
+	names, finite := literalAlternatives(&syntax.Regexp{Op: syntax.OpConcat, Sub: re.Sub[1 : len(re.Sub)-1]})
+	return slices.DeleteFunc(names, func(name string) bool {
+		return strings.Contains(name, "/") || name != rewrite(name)
+	}), finite
+}
+
+func literalAlternatives(re *syntax.Regexp) ([]string, bool) {
+	re = withoutCapture(re)
+	switch re.Op {
+	case syntax.OpNoMatch:
+		return nil, true
+	case syntax.OpEmptyMatch:
+		return []string{""}, true
+	case syntax.OpLiteral:
+		if re.Flags&syntax.FoldCase == 0 {
+			return []string{string(re.Rune)}, true
+		}
+		names := []string{""}
+		for _, r := range re.Rune {
+			letters := []string{string(r)}
+			for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+				letters = append(letters, string(folded))
+			}
+			names = concatenateNames(names, letters)
+		}
+		return names, true
+	case syntax.OpCharClass:
+		var names []string
+		for i := 0; i < len(re.Rune); i += 2 {
+			for r := re.Rune[i]; r <= re.Rune[i+1]; r++ {
+				names = append(names, string(r))
+			}
+		}
+		return names, true
+	case syntax.OpAlternate, syntax.OpConcat:
+		var names []string
+		if re.Op == syntax.OpConcat {
+			names = []string{""}
+		}
+		for _, term := range re.Sub {
+			options, finite := literalAlternatives(term)
+			if !finite {
+				return nil, false
+			}
+			if re.Op == syntax.OpConcat {
+				names = concatenateNames(names, options)
+			} else {
+				names = append(names, options...)
+			}
+		}
+		return names, true
+	case syntax.OpQuest:
+		names, finite := literalAlternatives(re.Sub[0])
+		return append([]string{""}, names...), finite
+	case syntax.OpRepeat:
+		if re.Max >= 0 {
+			options, finite := literalAlternatives(re.Sub[0])
+			if !finite {
+				return nil, false
+			}
+			var names []string
+			terms := []string{""}
+			for count := 0; count <= re.Max; count++ {
+				if count >= re.Min {
+					names = append(names, terms...)
+				}
+				if count < re.Max {
+					terms = concatenateNames(terms, options)
+				}
+			}
+			return names, true
+		}
+	}
+	return nil, false
+}
+
+func concatenateNames(prefixes, terms []string) []string {
+	var names []string
+	for _, prefix := range prefixes {
+		for _, term := range terms {
+			names = append(names, prefix+term)
+		}
+	}
+	return names
+}
+
+func disjointPrefixes(a, b string) bool {
+	first, second := anchoredPrefix(a), anchoredPrefix(b)
+	return first != "" && second != "" && !strings.HasPrefix(first, second) && !strings.HasPrefix(second, first)
+}
+
+func anchoredPrefix(pattern string) string {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return ""
+	}
+	re = withoutCapture(re)
+	if re.Op != syntax.OpConcat || len(re.Sub) < 2 || re.Sub[0].Op != syntax.OpBeginText {
+		return ""
+	}
+	prefix := withoutCapture(re.Sub[1])
+	if prefix.Op != syntax.OpLiteral || prefix.Flags&syntax.FoldCase != 0 {
+		return ""
+	}
+	return string(prefix.Rune)
 }
 
 func verifyRecord(planned []string, path, emptyError string) error {

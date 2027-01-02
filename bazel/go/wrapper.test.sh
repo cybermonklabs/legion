@@ -495,7 +495,7 @@ select_filter='-,-^TestOther$' selection_row bare-bazel-exclusion observe 1 0 \
   "$work/select-inner" -test.skip '^TestThird$'
 selection_row empty-run-projection observe_run TestMine 3 "${own[@]}" --test.run=
 selection_row empty-parent-projection observe_run TestMine 3 "${own[@]}" --test.run '/^sub$'
-selection_row incompatible-literal-child-refused observe 2 2 "${nested[@]}" --test.run '^TestMine$/^right$'
+selection_row disjoint-literal-child-runs-nothing observe_run '' 2 "${nested[@]}" --test.run '^TestMine$/^right$'
 selection_row subtest-skip-keeps-parent observe_children right 2 "${nested_skip[@]}" -test.run '^TestMine$/^right$'
 selection_row whole-parent-skip-beats-partial-skip observe_run 'TestOther TestThird' \
   2 "${nested_skip[@]}" -test.skip '^TestMine$'

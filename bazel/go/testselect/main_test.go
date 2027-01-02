@@ -83,7 +83,7 @@ func TestSelection(t *testing.T) {
 		},
 		{
 			name: "Bazel inclusion fragments form a valid expression", bazel: `^Test(First,Other)$`,
-			selected: []string{"TestFirst", "TestOther"}, run: `^(TestFirst|TestOther)$`,
+			selected: []string{"TestFirst", "TestOther"}, run: `^Test(First|Other)$`,
 		},
 		{
 			name: "malformed skips cannot cancel", ownSkip: `[`, callerSkip: `]`, errorText: "invalid regexp for element 0 of -test.skip",
