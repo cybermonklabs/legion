@@ -293,7 +293,7 @@ func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool
 		return err
 	}
 	if invalidate {
-		if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=false, app_id=case when app_id=0 then $4 else app_id end
+		if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=false, app_id=case when app_id=0 and $4<0 then $4 else app_id end
 			where repo=$1 and head_sha=$2 and check_name=$3`, repo, head, j.checkName, appID); err != nil {
 			return err
 		}
