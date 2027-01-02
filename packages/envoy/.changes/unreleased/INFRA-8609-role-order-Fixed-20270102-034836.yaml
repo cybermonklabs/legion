@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The program beside an agent keeps the order of a role's messages when the agent's launcher refuses
+  one of them for now: the later messages of that role wait until it goes in. Before, they overtook
+  it. Messages to the session, to a topic or to another role do not wait. After five refusals of one
+  message the later ones go on, so one message cannot stop a role for good.
+time: 2027-01-02T03:48:37Z
+custom:
+  Issue: INFRA-8609

@@ -55,7 +55,7 @@ func loadBoardIssues(t *testing.T, issues map[string]apitest.StoredIssueMeta, qu
 // TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds q=, roots=, open_asks=, unread=,
 // claim=takeable, claim=unclaimed and roots=, claim=unclaimed and unread= together to the access
 // rule on both /api/v2 issue-list routes, in both sorts and beside ancestor=, over
-// issuelistseed.AccessTree with the board's asks and read marks (issuelistseed.WriteBoard), one
+// issuelistseed.AccessTree with the board's rows (issuelistseed.WriteBoard), one
 // claiming session the listener lists and one issue a person claims: as PB's member and as the
 // outsider PB is hidden from, every page joined is exactly the oracle's issues of the projects the
 // reader may read, with the oracle's count as total, and the first page with continuation=true keeps

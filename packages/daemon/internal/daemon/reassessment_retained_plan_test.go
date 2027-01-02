@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -125,6 +126,8 @@ func TestRetainedReassessmentFromTheReleasedPlanWriter(t *testing.T) {
 	if err != nil || before.Issue != receipt.Issue {
 		t.Fatalf("candidate could not read the original issue through broker authentication: %s, %v", before.Issue, err)
 	}
+	// The in-process daemon needs the current SQL fences, not the released writer's schema.
+	testpg.PreparedName(t)
 	r.boot()
 	var current dispatch.WorkflowSnapshot
 	var committed store.TaskWorkflowImportStage

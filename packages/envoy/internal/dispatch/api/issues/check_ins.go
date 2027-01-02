@@ -26,7 +26,7 @@ type CheckInView struct {
 	SessionID     string            `json:"session_id"`
 	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
 	State         string            `json:"state" enum:"active,paused"`
-	IntervalHours int               `json:"interval_hours" enum:"[1,2,4,12,24]"`
+	IntervalHours int               `json:"interval_hours" enum:"1,2,4,12,24"`
 	Prompt        string            `json:"prompt"`
 	NextDueAt     *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
 	Now           time.Time         `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`

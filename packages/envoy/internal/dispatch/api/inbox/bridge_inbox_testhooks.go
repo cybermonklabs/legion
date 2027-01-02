@@ -9,9 +9,9 @@ const InboxDismissAskPrefixForTest = inboxDismissAskPrefix
 
 const InboxDismissLockAgentRootsForTest = inboxDismissLockAgentRoots
 
-type InboxDismissResponseForTest = inboxDismissResponse
+const InboxDismissLockAgentThreadsForTest = inboxDismissLockAgentThreads
 
-type InboxReadResponseForTest = inboxReadResponse
+type InboxDismissResponseForTest = inboxDismissResponse
 
 var MyRepliesCursorOfForTest = myRepliesCursorOf
 

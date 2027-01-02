@@ -235,7 +235,7 @@ func TestWhileTheLooksFailTheLastAnswerStands(t *testing.T) {
 	h.sides(map[string]sessionpath.Side{"ses_none": sessionpath.Old})
 	require.Equal(t, 2, h.lines("every record"), h.log)
 	h.fails(denied)
-	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead}, h.Ask(h.ctx, "ses_none", nil), "a look has read the store, so it is not one that was never there")
+	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, "ses_none", nil), "a look has read the store, so it is not one that was never there")
 }
 
 func TestALookDoesNotReplaceANewerRead(t *testing.T) {

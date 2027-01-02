@@ -372,7 +372,7 @@ func TestTheArchitectHearsOfALaunchWhoseTextDispatchDoesNotTake(t *testing.T) {
 			t.Parallel()
 			p := newProducingLaunchRig(t)
 			p.tellsTheArchitect()
-			p.w.agentProgramRole = func(claim.Role) bool { return true }
+			p.w.agentProgramOf = everyRoleOnClaudeCode
 			p.dispatch.change(func() {
 				p.dispatch.refuse = func(sent report.Binding) error {
 					if sent.TaskText != nil {

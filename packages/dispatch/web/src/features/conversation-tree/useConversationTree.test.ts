@@ -132,3 +132,34 @@ for (const kind of ["first", "later"] as const) {
     }
   });
 }
+
+test("a first read of the tree that failed keeps its error while Retry's read is out, and drops it once that read answers", async () => {
+  let failing = true;
+  const answer = Promise.withResolvers<void>();
+  const get = spyOn(api, "get").mockImplementation((async () => {
+    if (failing) throw new ApiError(502, { code: "BAD_GATEWAY" });
+    await answer.promise;
+    return { ...samplePage(), cursor: null };
+  }) as never);
+  restore = () => get.mockRestore();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
+  const wrapper = ({ children }: { readonly children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const { result, unmount } = renderHook(() => useConversationTree(KEY, true), { wrapper });
+  try {
+    await waitFor(() => expect(result.current.error).not.toBeNull());
+    const failedWith = result.current.error;
+    failing = false;
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.retrying).toBe(true));
+    expect(result.current.error, "the error left while Retry's read is out").toBe(failedWith);
+    expect(result.current.first).toBeUndefined();
+
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(result.current.first).toBeDefined());
+    expect(result.current.error).toBeNull();
+  } finally {
+    unmount();
+    client.clear();
+  }
+});

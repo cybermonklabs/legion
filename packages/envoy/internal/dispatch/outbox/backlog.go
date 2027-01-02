@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -46,7 +45,7 @@ func (k unsentKind) with(count int64, since time.Time) unsentKind {
 
 var owedRowsSQL = `
 	select '` + sendIntent + `', count(distinct coalesce(d.event_id::text, d.id::text)), min(d.created_at)
-	from delivery_intents d where d.state = 'pending' and not ` + model.LaterReleaseIntentSQL("d") + `
+	from delivery_intents d where d.state = 'pending'
 	union all
 	select '` + sendRoleKept + `', count(distinct event_id), min(received_at)
 	from outbox_role_copy_expiries where settled_at is null

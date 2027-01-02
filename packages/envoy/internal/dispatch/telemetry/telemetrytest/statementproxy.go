@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const exceptionCode = "X-ClickHouse-Exception-Code"
@@ -29,7 +29,7 @@ type Edit func(ctx context.Context, statement string, params url.Values) (string
 // a statement, and edit changes it before the proxy sends it. When edit gives a Settle and
 // ClickHouse answers the statement without an exception, the proxy passes the answer on only after
 // Settle returns. An error from Settle is the proxy's answer in its place: a 500 with the error's
-// text and, when the error holds a *telemetry.Error, that error's exception code. stop closes the
+// text and, when the error holds a *eventstoreaccess.Error, that error's exception code. stop closes the
 // proxy.
 func ProxyStatements(endpoint string, edit Edit) (proxyURL string, stop func(), err error) {
 	target, err := url.Parse(endpoint)
@@ -92,7 +92,7 @@ func (t *statementTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 func refusal(r *http.Request, err error) *http.Response {
 	text := err.Error()
 	header := http.Header{"Content-Type": {"text/plain; charset=utf-8"}}
-	var refused *telemetry.Error
+	var refused *eventstoreaccess.Error
 	if errors.As(err, &refused) {
 		header.Set(exceptionCode, strconv.Itoa(refused.Code))
 	}

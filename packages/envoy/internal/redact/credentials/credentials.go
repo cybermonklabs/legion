@@ -70,26 +70,16 @@ func CurlCredentialOption(arg string) bool {
 // CurlCredentialShortOptions, whose value is the rest of the cluster or else the next word, as curl
 // and the broker's reader of an argument vector read it (-u<token>:, whose letters may hold a b or
 // an x), or any prefix of one of CurlCredentialLongOptions (--proxy-u reads as --proxy-user, as
-// curl reads it), before a blank or =. curlValue is its value: the word after it as a shell reads
-// it, of quoted and unquoted parts up to a blank outside quotes (joe:"my pass"), where a backslash
-// keeps the character after it in the word, a blank among them (a=1\;\ sid=…), also a quote inside
-// double quotes ("sid=a\" b"), and the inside of a word that one pair of quotes holds whole. A quote
-// that backslashes escape (\", \' or \\\") opens a part that runs to the next such quote, as a
-// command inside another pair of quotes (a JSON string, an argument to ssh) writes its value's
-// quotes. A quote that no quote closes runs to the line's end. A value may start with -: curl takes
-// the word after the option whatever it is (--oauth2-bearer -R7q9…), and curlSpans reads such a
-// word as an option too, as the broker's reader of an argument vector does, so the cluster of curl
-// -oindex, whose first of those letters is the x at its end, hides its -b and the cookie after it.
-// A letter of those inside the value of another short option is read as one too (the u of
-// -oout.txt), as that reader reads it: more is hidden, not less.
-const (
-	curlOption = `[ \t\r\n](?:-[0-9A-Za-z#]*?[<curl-short-options>][ \t]*|--(?:<curl-long-options>)(?:[ \t]+|=))`
-	curlValue  = `(?:"((?:[^"\\\r\n]|\\[^\r\n])*)"(?:\s|$)|'([^'\r\n]*)'(?:\s|$)|((?:"(?:[^"\\\r\n]|\\[^\r\n])*"?|'[^'\r\n]*'?|\\+"[^"\r\n]*"?|\\+'[^'\r\n]*'?|\\[^\r\n]?|[^\s"'\x60\\])+))`
-)
+// curl reads it), before a blank or =. curlValueSpan reads its value. A value may start with -:
+// curl takes the word after the option whatever it is (--oauth2-bearer -R7q9…), and curlSpans
+// reads such a word as an option too, as the broker's reader of an argument vector does, so the
+// cluster of curl -oindex, whose first of those letters is the x at its end, hides its -b and the
+// cookie after it. A letter of those inside the value of another short option is read as one too
+// (the u of -oout.txt), as that reader reads it: more is hidden, not less.
+const curlOption = `[ \t\r\n](?:-[0-9A-Za-z#]*?[<curl-short-options>][ \t]*|--(?:<curl-long-options>)(?:[ \t]+|=))`
 
-// curlOptionAt is curlOption with its slots filled from credentials.go's lists, cookieOptionAt is
-// curl's --cookie alone, at a line's start or after a blank, and curlValueAt is curlValue at the
-// start of a text (curlValues).
+// curlOptionAt is curlOption with its slots filled from credentials.go's lists, and cookieOptionAt
+// is curl's --cookie alone, at a line's start or after a blank.
 var (
 	curlOptionAt = sync.OnceValue(func() *stdregexp.Regexp {
 		seen := map[string]bool{}
@@ -112,7 +102,6 @@ var (
 		).Replace(curlOption))
 	})
 	cookieOptionAt = stdregexp.MustCompile(`(?:^|[ \t])--cookie(?:[ \t]+|=)`)
-	curlValueAt    = stdregexp.MustCompile(`^` + curlValue)
 )
 
 var detector = sync.OnceValue(func() *detect.Detector {
@@ -537,21 +526,108 @@ func curlValues(text string, from, to int, option *stdregexp.Regexp) (found [][]
 	return found, false
 }
 
-// curlValueSpan is the span of the value that starts at text[at] and ends by to (curlValue), or nil
-// where none does.
+// curlValueSpan is the span of the value that starts at text[at] and ends by to, or nil where none
+// does. The value is the word there as a shell reads it, of quoted and unquoted parts up to a blank
+// or a backtick outside quotes (joe:"my pass"), where a backslash keeps the character after it in
+// the word, a blank among them (a=1\;\ sid=…), also a quote inside double quotes ("sid=a\" b"), and
+// the inside of a word that one pair of quotes holds whole. A quote after backslashes (\", \' or
+// \\\") opens a part, as a command inside another pair of quotes (a JSON string, an argument to
+// ssh) writes its value's quotes. The part runs to the next same quote after exactly as many
+// backslashes. A quote after more backslashes belongs to a deeper pair (\"x=\\\"q r\\\"\"), and a
+// quote after none belongs to another value (the " of -b "a=1; sid=…" after joe:p\"q), so neither
+// closes the part. A part that no quote closes runs to to: the line's end, or the text's end where
+// the line breaks were taken out (withoutLineBreaks). This hides the lines after a value that holds
+// one escaped quote alone (joe:p\"q). But a terminal may wrap a quoted value over lines, and a cut
+// may take its closing quote away, and then the rest of the value stands on those lines.
 func curlValueSpan(text string, at, to int) []int {
-	match := curlValueAt.FindStringSubmatchIndex(text[at:to])
-	if g := firstGroup(match, nil); g >= 0 {
-		return []int{at + match[2*g], at + match[2*g+1]}
+	if at >= to {
+		return nil
 	}
-	return nil
+	if quote := text[at]; quote == '"' || quote == '\'' {
+		if end := closingQuote(text, at+1, to, quote, 0); end >= 0 && (end+1 == to || curlBlank(text[end+1])) {
+			if end == at+1 {
+				return nil
+			}
+			return []int{at + 1, end}
+		}
+	}
+	end := at
+word:
+	for end < to {
+		switch c := text[end]; {
+		case c == '"' || c == '\'':
+			end = afterPart(text, end+1, to, c, 0)
+		case c == '\\':
+			quote := end
+			for quote < to && text[quote] == '\\' {
+				quote++
+			}
+			if quote < to && (text[quote] == '"' || text[quote] == '\'') {
+				end = afterPart(text, quote+1, to, text[quote], quote-end)
+			} else {
+				end = min(end+2, to)
+			}
+		case c == '`' || curlBlank(c):
+			break word
+		default:
+			end++
+		}
+	}
+	if end == at {
+		return nil
+	}
+	return []int{at, end}
+}
+
+// afterPart is the end of a quoted part whose inside starts at text[from], after its closing quote
+// (closingQuote), or to where no quote closes it.
+func afterPart(text string, from, to int, quote byte, backslashes int) int {
+	if end := closingQuote(text, from, to, quote, backslashes); end >= 0 {
+		return end + 1
+	}
+	return to
+}
+
+// closingQuote is the index of the quote in text[from:to] that closes a part that quote opened
+// after backslashes backslashes, or -1 where none does. After none, a " closes at the first "
+// after an even run of backslashes, which keep the character after them in pairs, and a ' at the
+// first '. After one or more, the quote closes at the first same quote after exactly as many. The
+// quote that opened the part stands at text[from-1], so a run counted back from a quote in
+// text[from:to] holds no backslash before the part.
+func closingQuote(text string, from, to int, quote byte, backslashes int) int {
+	for from < to {
+		i := strings.IndexByte(text[from:to], quote)
+		if i < 0 {
+			return -1
+		}
+		at := from + i
+		run := 0
+		for text[at-run-1] == '\\' {
+			run++
+		}
+		closes := quote == '\'' || run%2 == 0
+		if backslashes > 0 {
+			closes = run == backslashes
+		}
+		if closes {
+			return at
+		}
+		from = at + 1
+	}
+	return -1
+}
+
+// curlBlank reports whether c ends a word outside quotes: a blank of Go's regexp \s, which is a
+// space, a tab, a line feed, a form feed or a carriage return.
+func curlBlank(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
 }
 
 // firstGroup is the first capture group of match, as FindStringSubmatchIndex returns it, that is
-// not empty and has no name in names (nil: any group), or -1 where there is none.
+// not empty and has no name in names, or -1 where there is none.
 func firstGroup(match []int, names []string) int {
 	for g := 1; 2*g+1 < len(match); g++ {
-		if match[2*g+1] > match[2*g] && (names == nil || names[g] == "") {
+		if match[2*g+1] > match[2*g] && names[g] == "" {
 			return g
 		}
 	}

@@ -1,6 +1,7 @@
 /** @stack real a pick by key writes the issue's priority, and a card that it moves to another lane
  *  keeps the focus on its control */
 import { createIssue, createProject, getIssue } from "./api";
+import { expectReadable } from "./contrast";
 import { listOf, listTrigger } from "./filters";
 import { untilRoutesSeeRequests } from "./held-press";
 import { openIssue } from "./keyboard-issue";
@@ -45,34 +46,6 @@ const pressHeights = (list: Locator) =>
     })
   );
 
-const lowestContrast = (list: Locator) =>
-  list.evaluate((panel) => {
-    const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-    if (context === null) throw new Error("no canvas");
-    const over = (colours: string[]) => {
-      context.clearRect(0, 0, 1, 1);
-      for (const colour of colours) {
-        context.fillStyle = colour;
-        context.fillRect(0, 0, 1, 1);
-      }
-      const [red = 0, green = 0, blue = 0] = [...context.getImageData(0, 0, 1, 1).data]
-        .slice(0, 3)
-        .map((part) => part / 255)
-        .map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    };
-    const ratios: number[] = [];
-    for (const words of panel.querySelectorAll('[role="option"] > span:not(:first-child)')) {
-      const grounds: string[] = [];
-      for (let at: Element | null = words; at !== null; at = at.parentElement)
-        grounds.unshift(getComputedStyle(at).backgroundColor);
-      const ground = over(grounds);
-      const ink = over([...grounds, getComputedStyle(words).color]);
-      ratios.push((Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05));
-    }
-    return { least: Math.min(...ratios), read: ratios.length };
-  });
-
 test("the priority list opens on the issue's priority, shows its keys, and 0 to 3 pick at once @webkit @firefox", async ({
   browser,
 }) => {
@@ -101,9 +74,10 @@ test("the priority list opens on the issue's priority, shows its keys, and 0 to 
       await page.emulateMedia({ colorScheme });
       for (const keys of ["Home", "End"]) {
         await page.keyboard.press(keys);
-        const { least, read } = await lowestContrast(list);
-        expect(read, "the words of five rows and four keys").toBe(9);
-        expect(least, `least contrast in ${colorScheme} after ${keys}`).toBeGreaterThanOrEqual(4.5);
+        expect(
+          await expectReadable(list, `in ${colorScheme} after ${keys}`),
+          "the words of five rows and four keys"
+        ).toBe(9);
       }
     }
     await page.keyboard.press("Escape");

@@ -19,7 +19,7 @@
   Run it for both programs before a version of an adapter, of `.claude-code-pin` or of `.codex-pin` moves, and after a change of `change-acp-adapter.sh`: no program promises to keep the ID.
   It fails when the program, or the adapter of Claude Code, has another version than the image.
 
-  Each case needs `LEGION_TEST_CODEX_ACP` or `LEGION_TEST_CLAUDE_ACP`, the directory of an install of `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp` that `packages/daemon/docker/change-acp-adapter.sh` changed;
+  For Codex and Claude Code, each case needs `LEGION_TEST_CODEX_ACP` or `LEGION_TEST_CLAUDE_ACP`, the directory of an install of `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp` that `packages/daemon/docker/change-acp-adapter.sh` changed;
   `LEGION_TEST_MODEL_URL`, a model gateway that speaks the APIs of OpenAI and Anthropic under `/v1`;
   and `LEGION_TEST_MODEL_TOKEN_FILE`, the file of its bearer token.
   `LEGION_TEST_MODEL_ROUTE` is what the gateway puts before the name of a model of OpenAI, `openai` when it is empty.
@@ -35,3 +35,12 @@
   Its record has each message of Claude Code about its tasks and turns, with what the gate said just before it, and each change of what the gate says as it reads it every 20 milliseconds, so a moment shorter than that between two messages can go unseen; for that record the adapter also passes on `task_started` and `task_updated`.
   Run it before a version of the adapter or of `.claude-code-pin` moves: the count rests on Claude Code's `background_tasks_changed`, `task_notification` and `session_state_changed`.
   It needs the variables that the item above names.
+
+- `agent-view.sh --program omp --case own-turns`
+
+  runs `TestOwnTurnsOnOhMyPi`: a background command and a background subagent each end while Oh My Pi is idle, while the model writes, in a later turn and after a stop.
+  Oh My Pi starts the turn with the result itself, and the agent gets each result once.
+  A result that comes while the model writes goes into that turn.
+  After a stop, the end of a job starts no turn, and the agent gets the result with its next message.
+  After a death of the program, the agent hears once which jobs still ran.
+  It needs `LEGION_TEST_OMP_ACP`, the command that starts it as an ACP agent, with spaces between its words, such as `/usr/local/bin/omp acp`, `LEGION_TEST_PG_DSN`, a PostgreSQL database for its conversations, and `LEGION_TEST_MODEL_URL` and `LEGION_TEST_MODEL_TOKEN_FILE` as above.

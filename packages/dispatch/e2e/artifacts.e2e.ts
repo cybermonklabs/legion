@@ -29,11 +29,12 @@ import {
 import { expectFieldRow } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { versionPath } from "./file-kinds";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
 import { openView, viewPanel, viewTab } from "./issue-views";
-import { answerTo } from "./keyed-writes";
+import { pressChord } from "./keyboard";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
@@ -502,8 +503,15 @@ async function seedRoleFile(
     SELECT artifact_id::text FROM seeded_version`);
 }
 
-function versionPath(id: string, number: number): string {
-  return `/api/v1/artifacts/${id}/versions/${number}`;
+function versionRead(page: Page, id: string, number: number): Promise<Response> {
+  return page.waitForResponse((response) => {
+    const { pathname, searchParams } = new URL(response.url());
+    return (
+      response.request().method() === "GET" &&
+      pathname === `/api/v2/artifacts/${id}` &&
+      searchParams.get("version") === String(number)
+    );
+  });
 }
 
 async function openPlanVersion(
@@ -512,17 +520,27 @@ async function openPlanVersion(
   artifactId: string,
   number: number
 ): Promise<Response> {
-  const served = answerTo(page, "GET", versionPath(artifactId, number));
+  const served = versionRead(page, artifactId, number);
   await page.goto(`/issues/${issueKey}/artifacts/plan-md?v=${number}`);
   return served;
 }
 
-async function servedBytes(page: Page, answer: Response): Promise<Buffer> {
-  const again = await page.request.get(answer.url());
-  expect(again.status(), `a second GET of ${answer.url()}`).toBe(200);
-  expect(again.headers()["content-type"]).toBe(answer.headers()["content-type"]);
-  expect(again.headers()["content-disposition"]).toBe(answer.headers()["content-disposition"]);
-  return again.body();
+async function expectStoredFile(
+  page: Page,
+  answer: Response,
+  id: string,
+  stored: { readonly bytes: Buffer; readonly type: string }
+): Promise<void> {
+  expect(answer.status()).toBe(200);
+  const read: unknown = await answer.json();
+  expect(read).toMatchObject({ id, selected_version: { mime: stored.type, number: 1 } });
+  expect(read, "a file's version holds no document text").not.toHaveProperty("markdown");
+  const file = await page.request.get(versionPath({ id }, 1));
+  expect(file.status(), "a GET of the file's bytes").toBe(200);
+  expect(file.headers()["content-type"]).toBe(stored.type);
+  expect(file.headers()["content-disposition"]).toMatch(/^attachment;/);
+  expect(file.headers()["content-length"]).toBe(String(stored.bytes.length));
+  expect(await file.body()).toEqual(stored.bytes);
 }
 
 function printed(run: CliRun): string {
@@ -580,11 +598,7 @@ test("stored file versions are not document text, and empty Markdown remains tex
   const unavailable = page.getByText("Could not load this document version.", { exact: true });
   const firstVersion = page.getByRole("region", { name: "Document version 1" });
   const jsonFile = await openPlanVersion(page, jsonIssue.key, jsonPlan, 1);
-  expect(jsonFile.status()).toBe(200);
-  expect(jsonFile.headers()["content-type"]).toBe("application/json");
-  expect(jsonFile.headers()["content-disposition"]).toMatch(/^attachment;/);
-  expect(await jsonFile.headerValue("content-length")).toBe(String(storedJson.length));
-  expect(await servedBytes(page, jsonFile)).toEqual(storedJson);
+  await expectStoredFile(page, jsonFile, jsonPlan, { bytes: storedJson, type: "application/json" });
   await jsonFile.finished();
   await expect(loading, "a version whose answer came is not left loading").toHaveCount(0);
   await expect(unavailable.or(firstVersion)).toBeVisible();
@@ -593,7 +607,7 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(unavailable, "a JSON file is not document text").toBeVisible();
 
   const compare = page.getByRole("region", { name: "Compare versions for plan.md" });
-  const markdownRead = answerTo(page, "GET", versionPath(jsonPlan, 2));
+  const markdownRead = versionRead(page, jsonPlan, 2);
   await compare.getByRole("button", { name: "Show comparison" }).click();
   await compare.getByRole("button", { name: "Compare plan.md from" }).click();
   await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
@@ -613,10 +627,7 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(compare.getByTestId("change-view")).toHaveCount(0);
 
   const textFile = await openPlanVersion(page, textIssue.key, textPlan, 1);
-  expect(textFile.headers()["content-type"]).toBe(textType);
-  expect(textFile.headers()["content-disposition"]).toMatch(/^attachment;/);
-  expect(await textFile.headerValue("content-length")).toBe(String(storedText.length));
-  expect(await servedBytes(page, textFile)).toEqual(storedText);
+  await expectStoredFile(page, textFile, textPlan, { bytes: storedText, type: textType });
   await expect(unavailable).toBeVisible();
   await expect(firstVersion).toHaveCount(0);
   await expect(loading).toHaveCount(0);
@@ -702,15 +713,14 @@ test("an approval diff stops loading when a completed version contains no text",
   await openInboxDrawer(page);
   const card = drawer(page).getByTestId(`ask-${requested.ask.id}`);
   await expect(card.getByText(/^Approved at version 1 on /)).toBeVisible();
-  const approvedRead = answerTo(page, "GET", versionPath(verification, 1));
-  const requestedRead = answerTo(page, "GET", versionPath(verification, 2));
+  const approvedRead = versionRead(page, verification, 1);
+  const requestedRead = versionRead(page, verification, 2);
   await card.getByRole("button", { name: "Show diff" }).click();
   const approvedFile = await approvedRead;
-  expect(approvedFile.status()).toBe(200);
-  expect(approvedFile.headers()["content-type"]).toBe("application/json");
-  expect(approvedFile.headers()["content-disposition"]).toMatch(/^attachment;/);
-  expect(await approvedFile.headerValue("content-length")).toBe(String(storedJson.length));
-  expect(await servedBytes(page, approvedFile)).toEqual(storedJson);
+  await expectStoredFile(page, approvedFile, verification, {
+    bytes: storedJson,
+    type: "application/json",
+  });
   const requestedText = await requestedRead;
   expect(requestedText.headers()["content-disposition"]).toBeUndefined();
   expect(await requestedText.json()).toMatchObject({
@@ -1169,8 +1179,7 @@ test("from an open document, the All artifacts link leads back to the list by a 
   await artifacts.focus();
   await page.keyboard.press("Enter");
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await theDocumentIsOpen();
   expect(await page.evaluate(() => history.length)).toBe(steps);
 });

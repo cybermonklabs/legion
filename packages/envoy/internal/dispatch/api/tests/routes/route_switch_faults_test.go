@@ -393,7 +393,7 @@ func TestTheCompositionTakesARouteWithCases(t *testing.T) {
 	t.Parallel()
 	route := core.Route{ModuleForAPI: "scratch", Route: requestkit.MountRowForTest(switchedResultsRow(t, composedServer(t)))[0]}
 	server := apptest.New(t, apptest.WithoutTestHooks(), apptest.WithModule(app.Module{
-		Name: "scratch", Bindings: func(core.Deps) []core.Route { return []core.Route{route} },
+		Name: "scratch", Build: func(core.Deps) app.Built { return app.Built{Rows: []core.Route{route}} },
 	}))
 	composed := make([]core.Route, len(server.Composed))
 	for index, held := range server.Composed {

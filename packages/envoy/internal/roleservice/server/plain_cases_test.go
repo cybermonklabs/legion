@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -629,41 +628,48 @@ func comment(t *testing.T, role string) contracts.Envelope {
 	t.Helper()
 	item := envelope(role, "dispatch", "", bus.PublishDedupePrefix+id.New())
 	item.SourceEventID = bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: commentID})
-	return withPayload(t, item, struct {
-		Event    model.Event    `json:"event"`
-		Delivery map[string]any `json:"delivery"`
-	}{commentCreated(role, item.PayloadSummary), map[string]any{"attempt": 1, "mode": "btw", "comment_id": commentID, "target": "role:" + role}})
+	return withPayload(t, item, map[string]any{
+		"event":    commentCreated(t, role, item.PayloadSummary),
+		"delivery": map[string]any{"attempt": 1, "mode": "btw", "comment_id": commentID, "target": "role:" + role},
+	})
 }
 
 func issueEvent(t *testing.T, role string) contracts.Envelope {
 	t.Helper()
 	item := envelope(role, "dispatch", "", "dispatch.event."+id.New())
-	event := commentCreated(role, item.PayloadSummary)
-	item.SourceEventID = strconv.FormatInt(event.ID, 10)
-	return withPayload(t, item, struct {
-		model.Event
-		Quiet bool `json:"quiet"`
-	}{Event: event})
+	event := commentCreated(t, role, item.PayloadSummary)
+	event["quiet"] = false
+	item.SourceEventID = fmt.Sprint(event["id"])
+	return withPayload(t, item, event)
 }
 
-func commentCreated(role, words string) model.Event {
-	issue, person, now := contracts.RoleProject(role)+"-1", model.Actor{Kind: "user", ID: "ada@example.com"}, time.Now().UTC()
-	return model.Event{
-		ID: 4711, IssueKey: &issue, Seq: 1, Type: "comment.created", Actor: person, Notify: true, CreatedAt: now,
-		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: commentID, IssueKey: &issue, Author: person, Body: words, CreatedAt: now, Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
-		}},
+func dispatchEvent(t *testing.T, name string) (event, payload map[string]any) {
+	t.Helper()
+	data, err := os.ReadFile("../../../cmd/listener/testdata/dispatch-frames.json")
+	require.NoError(t, err)
+	var written struct {
+		Events map[string]string `json:"events"`
 	}
+	require.NoError(t, json.Unmarshal(data, &written))
+	require.Contains(t, written.Events, name)
+	require.NoError(t, json.Unmarshal([]byte(written.Events[name]), &event))
+	return event, event["payload"].(map[string]any)
 }
 
-func messageCreated(message, session, words string) model.Event {
-	target, person, now := "session:"+session, model.Actor{Kind: "user", ID: "ada@example.com"}, time.Now().UTC()
-	return model.Event{
-		ID: 4712, Seq: 1, Type: "message.created", Actor: person, Notify: true, CreatedAt: now,
-		Payload: model.MessageEventPayload{Message: model.Message{
-			ID: message, Author: person, Body: words, Target: &target, CreatedAt: now, Deliveries: []model.MessageDelivery{},
-		}},
-	}
+func commentCreated(t *testing.T, role, words string) map[string]any {
+	t.Helper()
+	event, post := dispatchEvent(t, "edge: PUB's issue comment event")
+	project := contracts.RoleProject(role)
+	event["project"], event["issue_key"], post["issue_key"] = project, project+"-1", project+"-1"
+	post["id"], post["body"] = commentID, words
+	return event
+}
+
+func messageCreated(t *testing.T, message, session, words string) map[string]any {
+	t.Helper()
+	event, sent := dispatchEvent(t, "a person's direct message, as the API's frame carries it")
+	sent["id"], sent["body"], sent["target"] = message, words, "session:"+session
+	return event
 }
 
 func withPayload(t *testing.T, item contracts.Envelope, payload any) contracts.Envelope {
@@ -1086,10 +1092,10 @@ func (p *programs) besideDispatch(t *testing.T) {
 	})
 	t.Run("a-message-to-an-agent", func(t *testing.T) {
 		agent, message, words := p.register(t, receipts), uuid.NewString(), "words "+id.New()
-		payload := withPayload(t, contracts.Envelope{}, struct {
-			Event    model.Event    `json:"event"`
-			Delivery map[string]any `json:"delivery"`
-		}{messageCreated(message, agent.identity, words), map[string]any{"attempt": 1, "mode": "steer"}}).Payload
+		payload := withPayload(t, contracts.Envelope{}, map[string]any{
+			"event":    messageCreated(t, message, agent.identity, words),
+			"delivery": map[string]any{"attempt": 1, "mode": "steer"},
+		}).Payload
 		status, body := beside.post(t, nil, "/v1/messages/send", listenerwire.SendRequest{
 			MessageBody:   listenerwire.MessageBody{Source: "dispatch", Message: words, Payload: &payload, IdempotencyKey: id.New()},
 			TargetSession: agent.identity, DirectSend: &listenerwire.DirectSend{MessageID: message, Attempt: 1},

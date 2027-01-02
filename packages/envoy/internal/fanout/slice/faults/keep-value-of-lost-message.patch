@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -215,7 +215,7 @@
- 			next.Value, next.Through, next.At = s.now, through, at
+@@ -263,7 +263,7 @@
+ 			next.Value, next.Through, next.At = s.now, highest.Seq, millis(highest.StoredAt)
  			return next, nil
  		case verdict == look.Sign:
 -			next.Before, named = s.now, func(string) bool { return true }

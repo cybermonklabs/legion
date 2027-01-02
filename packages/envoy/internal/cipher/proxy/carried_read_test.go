@@ -262,19 +262,33 @@ func wantGrants(t *testing.T, r *rig, registry *metrics.Registry, grants ...stri
 	}
 }
 
-// watchedGrantIDs is every key of the proxy's watch, in order: one grant id for each grant a
-// carried call depends on.
+// watchedGrantIDs is the grant id of each entry of the proxy's watch, in order.
 func watchedGrantIDs(s *Server) []string {
 	s.carried.mu.Lock()
 	defer s.carried.mu.Unlock()
-	return slices.Sorted(maps.Keys(s.carried.watches))
+	grants := []string{}
+	for _, g := range s.carried.watches {
+		grants = append(grants, g.grant)
+	}
+	slices.Sort(grants)
+	return grants
+}
+
+// watchOf is grantID's entry of watch, whose lock its caller holds, and nil where it has none.
+func watchOf(watch *carriedCalls, grantID string) *grantWatch {
+	for _, g := range watch.watches {
+		if g.grant == grantID {
+			return g
+		}
+	}
+	return nil
 }
 
 // watchMembers is how many carried calls depend on grantID's entry of the watch, 0 for none.
 func watchMembers(s *Server, grantID string) int {
 	s.carried.mu.Lock()
 	defer s.carried.mu.Unlock()
-	if g := s.carried.watches[grantID]; g != nil {
+	if g := watchOf(s.carried, grantID); g != nil {
 		return len(g.members)
 	}
 	return 0
