@@ -8,6 +8,8 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/meaningwork",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

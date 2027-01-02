@@ -830,12 +830,14 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -862,6 +864,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
@@ -874,6 +877,7 @@ go_library(
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/versions/versionstest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
@@ -935,6 +939,7 @@ go_test(
     ],
     data = ["routes-polls.txt"],  # keep
     embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/roundtrip"],
 )
 
 # gazelle:exclude main_test.go
@@ -5473,6 +5478,7 @@ go_test(
     size = "small",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/roundtrip"],
 )
 
 # gazelle:exclude processes_window_test.go
