@@ -4,18 +4,22 @@ package going_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -424,5 +428,197 @@ func TestEveryBlockEditOfOneDocumentInARunIsTakenBack(t *testing.T) {
 	}
 	if text := f.Document(t).Markdown; text != testserver.CommandDocumentBefore {
 		t.Errorf("after the Undo the document reads %q, want %q", text, testserver.CommandDocumentBefore)
+	}
+}
+
+type possiblyMade struct {
+	w                     testserver.CommandWitness
+	path, renamed, raised string
+	priority              *int
+}
+
+type issueTitleAndPriority struct {
+	Title    string `json:"title"`
+	Priority *int   `json:"priority"`
+}
+
+func readTitleAndPriority(t *testing.T, w testserver.CommandWitness, key string) issueTitleAndPriority {
+	t.Helper()
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+key, nil, "")
+	apitest.RequireCommandStatus(t, "read "+key, res, http.StatusOK)
+	return apitest.DecodeBody[issueTitleAndPriority](t, res)
+}
+
+func priorityWords(priority *int) string {
+	if priority == nil {
+		return "none"
+	}
+	return fmt.Sprintf("P%d", *priority)
+}
+
+func raiseThenStop(t *testing.T, rename bool, lose string, later bool) possiblyMade {
+	t.Helper()
+	w := testserver.NewCommandWitness(t)
+	renamed := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	raised := w.FileIssue(t, "Harbour lights")
+	original := readTitleAndPriority(t, w, raised).Priority
+	if original != nil && *original == 1 {
+		t.Fatal("control: the lights already have priority P1 before the run")
+	}
+	raise := apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+raised, map[string]any{"priority": 1})
+	changes, row := []agentwire.PlanChange{raise}, 0
+	if rename {
+		changes, row = []agentwire.PlanChange{apitest.E4Rename(t, renamed, "Ferry timetable for May"), raise}, 1
+	}
+	path := w.CarryOutAll(t, "raise the lights", changes...)
+	if got := readTitleAndPriority(t, w, raised).Priority; got == nil || *got != 1 {
+		t.Fatalf("control: the raise left the priority %s, want P1", priorityWords(got))
+	}
+	if got := readTitleAndPriority(t, w, renamed).Title; rename && got != "Ferry timetable for May" {
+		t.Fatalf("control: the rename left the title %q", got)
+	}
+	run := apitest.RunIDOf(path)
+	switch lose {
+	case "landing_lost":
+		apitest.SeedExec(t, w.Db, "lose the landing of the raise, as a stop or a crash between its write and its landing leaves it",
+			`delete from going_plan_landings where run_id = $1::uuid and row = $2`, run, row)
+	case "landing_without_effect":
+		answer := apitest.CommandJSON(t, agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
+			Body: apirefusal.AgentBody(apicode.AgentCallUnknown, apiMoveGoing.GoingRowUnknownWordsForTest)})
+		apitest.SeedExec(t, w.Db, "keep the landing of the raise as Dispatch keeps a change whose answer it lost",
+			`update going_plan_landings set effect = null, answer = $3::jsonb where run_id = $1::uuid and row = $2`, run, row, string(answer))
+	}
+	if lose != "" {
+		apitest.SeedExec(t, w.Db, "leave the raise possibly made", `update going_plan_rows set state = 'unknown' where run_id = $1::uuid and row = $2`, run, row)
+	}
+	if later {
+		apitest.SeedExec(t, w.Db, "give the run a later plan", `insert into going_plans
+			select (jsonb_populate_record(p, jsonb_build_object('plan', 2, 'step', p.step + 1000, 'state', 'waiting'))).*
+			from going_plans p where p.run_id = $1::uuid and p.plan = 1`, run)
+		apitest.SeedExec(t, w.Db, "give the later plan the rows of the first", `insert into going_plan_rows
+			select (jsonb_populate_record(n, jsonb_build_object('plan', 2, 'state', 'waiting'))).*
+			from going_plan_rows n where n.run_id = $1::uuid and n.plan = 1`, run)
+	}
+	apitest.SeedExec(t, w.Db, "stop the run", `update going_runs set state = 'stopped' where id = $1::uuid`, run)
+	return possiblyMade{w: w, path: path, renamed: renamed, raised: raised, priority: original}
+}
+
+func pressUndo(t *testing.T, c possiblyMade, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPut, c.path+"/reversal", nil)
+	req.Header.Set(contracts.IdempotencyKeyHeader, key)
+	res := httptest.NewRecorder()
+	c.w.Alice.ServeHTTP(res, req)
+	return res
+}
+
+func unknownUndoLine(plan, row int) goingplan.UndoLine {
+	return goingplan.UndoLine{Plan: plan, Row: row, Fields: []goingplan.UndoField{{Field: "change", Message: apiMoveGoing.GoingRowUnknownUndoWordsForTest}}}
+}
+
+func requireUnknownUndoLine(t *testing.T, what string, lines []goingplan.UndoLine, plan, row int) {
+	t.Helper()
+	at := slices.IndexFunc(lines, func(line goingplan.UndoLine) bool { return line.Plan == plan && line.Row == row })
+	if at < 0 || !goingplan.SameValue(apitest.CommandJSON(t, lines[at]), apitest.CommandJSON(t, unknownUndoLine(plan, row))) {
+		t.Fatalf("%s gave the lines %+v, want plan %d change %d named as possibly made and not undone: %+v", what, lines, plan, row+1, unknownUndoLine(plan, row))
+	}
+}
+
+// TestAnUndoNamesAChangeThatMayHaveBeenMadeAndThatItLeaves: a change whose write committed but
+// whose answer Dispatch lost reads possibly made. An Undo of the run cannot reverse it, so it names
+// it, not reversed, after the changes it reversed: in its answer, in the same answer again under its
+// key, and in the run's reversals. A possibly made change of an earlier plan of the run is named too.
+func TestAnUndoNamesAChangeThatMayHaveBeenMadeAndThatItLeaves(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, lose string
+		later      bool
+	}{{"landing_lost", "landing_lost", false}, {"landing_without_effect", "landing_without_effect", false}, {"in_an_earlier_plan", "landing_lost", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := raiseThenStop(t, true, tc.lose, tc.later)
+			before := c.w.Reaches(t, c.path, "stopped")
+			if !before.Undoable {
+				t.Fatal("control: the stopped run offers no Undo, want it offered for the rename")
+			}
+			res := pressUndo(t, c, "undo-"+tc.name)
+			title, priority := readTitleAndPriority(t, c.w, c.renamed).Title, readTitleAndPriority(t, c.w, c.raised).Priority
+			after := c.w.Reaches(t, c.path, "stopped")
+			t.Logf("the Undo answered %d %s; the timetable is titled %q; the lights have priority %s; the run reads undoable %t and the reversals %+v",
+				res.Code, res.Body, title, priorityWords(priority), after.Undoable, after.Reversals)
+			apitest.RequireCommandStatus(t, "the Undo", res, http.StatusOK)
+			undone := apitest.DecodeBody[goingplan.Undo](t, res)
+			named := slices.ContainsFunc(undone.Lines, func(line goingplan.UndoLine) bool { return line.Row == 1 })
+			if !named {
+				rows := make([]int, 0, len(undone.Lines))
+				for _, line := range undone.Lines {
+					rows = append(rows, line.Row+1)
+				}
+				t.Fatalf("the Undo answered 200 with lines for changes %v alone and named nothing of change 2, which may have been made: the lights keep priority %s with no word of it in the Undo's answer",
+					rows, priorityWords(priority))
+			}
+			if len(undone.Lines) != 2 || undone.Lines[0].Row != 0 {
+				t.Fatalf("the Undo answered the lines %+v, want the rename reversed and then the raise named", undone.Lines)
+			}
+			requireOwnUndoField(t, undone.Lines[0], "title", true, "reversed")
+			requireUnknownUndoLine(t, "the Undo", undone.Lines[1:], 1, 1)
+			if title != "Ferry timetable" || priority == nil || *priority != 1 {
+				t.Errorf("after the Undo the timetable is titled %q and the lights have priority %s, want the title back and P1 left as the raise may have made it", title, priorityWords(priority))
+			}
+			if again := pressUndo(t, c, "undo-"+tc.name); again.Code != http.StatusOK || !apitest.Replayed(again) || !goingplan.SameValue(again.Body.Bytes(), res.Body.Bytes()) {
+				t.Errorf("the key of the Undo answers HTTP %d %s (replayed %t), want its first answer %s", again.Code, again.Body, apitest.Replayed(again), res.Body)
+			}
+			requireUnknownUndoLine(t, "the read of the run", after.Reversals, 1, 1)
+			if after.Undoable {
+				t.Error("after the Undo the run offers Undo again, want none: the raise that may have been made is no change an Undo can reverse")
+			}
+		})
+	}
+}
+
+// TestARunWhoseOnlyChangeMayHaveBeenMadeOffersNoUndo: a run whose one change may have been made
+// offers no Undo, since an Undo reverses nothing of it; its row reads possibly made. An Undo sent all
+// the same names the change and leaves it.
+func TestARunWhoseOnlyChangeMayHaveBeenMadeOffersNoUndo(t *testing.T) {
+	t.Parallel()
+	c := raiseThenStop(t, false, "landing_lost", false)
+	before := c.w.Reaches(t, c.path, "stopped")
+	if before.Plan == nil || len(before.Plan.Rows) != 1 || before.Plan.Rows[0].State != "unknown" || before.Undoable || before.Reversals != nil {
+		t.Fatalf("the run reads the plan %+v, undoable %t and the reversals %+v, want its one change possibly made and no Undo", before.Plan, before.Undoable, before.Reversals)
+	}
+	t.Logf("before any Undo the run reads undoable %t, no reversals, and its change %s (%q)", before.Undoable, before.Plan.Rows[0].State, before.Plan.Rows[0].Reason)
+	res := pressUndo(t, c, "undo-the-only-change")
+	after := c.w.Reaches(t, c.path, "stopped")
+	priority := readTitleAndPriority(t, c.w, c.raised).Priority
+	t.Logf("an Undo sent all the same answered %d %s; the lights have priority %s; the run reads undoable %t and the reversals %+v",
+		res.Code, res.Body, priorityWords(priority), after.Undoable, after.Reversals)
+	apitest.RequireCommandStatus(t, "the Undo", res, http.StatusOK)
+	undone := apitest.DecodeBody[goingplan.Undo](t, res)
+	if len(undone.Lines) != 1 {
+		t.Fatalf("the Undo answered the lines %+v, want the one change named", undone.Lines)
+	}
+	requireUnknownUndoLine(t, "the Undo", undone.Lines, 1, 0)
+	if priority == nil || *priority != 1 || after.Undoable {
+		t.Errorf("after the Undo the lights have priority %s and the run reads undoable %t, want P1 left and no Undo", priorityWords(priority), after.Undoable)
+	}
+}
+
+func TestAnUndoReversesBothChangesOfAStoppedRunWhoseLandingsItKeeps(t *testing.T) {
+	t.Parallel()
+	c := raiseThenStop(t, true, "", false)
+	undone := c.w.Undo(t, c.path, http.StatusOK)
+	t.Logf("the Undo answered %+v", undone.Lines)
+	requireOwnUndoField(t, undoLineOf(t, undone, 0), "title", true, "reversed")
+	if line := undoLineOf(t, undone, 1); !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "priority" && field.OK }) {
+		t.Fatalf("the Undo of change 2 answered %+v, want the priority reversed", line.Fields)
+	}
+	if len(undone.Lines) != 2 {
+		t.Errorf("the Undo answered %d lines, want the two reversed changes alone", len(undone.Lines))
+	}
+	if got := readTitleAndPriority(t, c.w, c.raised).Priority; priorityWords(got) != priorityWords(c.priority) {
+		t.Errorf("after the Undo the lights have priority %s, want %s, as before the run", priorityWords(got), priorityWords(c.priority))
+	}
+	if got := readTitleAndPriority(t, c.w, c.renamed).Title; got != "Ferry timetable" {
+		t.Errorf("after the Undo the timetable is titled %q, want %q", got, "Ferry timetable")
 	}
 }

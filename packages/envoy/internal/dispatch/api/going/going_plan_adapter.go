@@ -90,7 +90,7 @@ func (s *Server) goingRunFor(ctx context.Context, run goingrun.Run, replies []st
 	var reversals []goingplan.UndoLine
 	undoable, noUndo := false, ""
 	if len(landings) != 0 {
-		if reversals, undoable, err = goingRunReversals(ctx, reader, landings, goingrun.Ended(run.State)); err != nil {
+		if reversals, undoable, err = goingRunReversals(ctx, reader, run.ID, landings, goingrun.Ended(run.State)); err != nil {
 			return goingRunWithPlan{}, err
 		}
 	}

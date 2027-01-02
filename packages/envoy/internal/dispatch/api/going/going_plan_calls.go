@@ -293,6 +293,8 @@ const goingRowUnknownWords = "Dispatch lost the answer while it wrote this chang
 
 const goingRowBegunWords = "Dispatch began this change and did not finish it, so the change may have been made. Check before you ask for it again."
 
+const goingRowUnknownUndoWords = "This change may have been made. Undo cannot tell, so it was not undone. Check it."
+
 func (s *Server) goingGrantAtCommit(run, token string) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if err := goingrun.LockLease(ctx, tx, run, token); errors.Is(err, pgx.ErrNoRows) {

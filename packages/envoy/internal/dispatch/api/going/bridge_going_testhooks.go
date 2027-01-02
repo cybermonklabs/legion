@@ -235,6 +235,8 @@ const GoingRowSignInWordsForTest = goingRowSignInWords
 
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
+const GoingRowUnknownUndoWordsForTest = goingRowUnknownUndoWords
+
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
 
 const GoingAnswerLostWordsForTest = goingAnswerLostWords

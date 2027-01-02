@@ -185,6 +185,30 @@ func ReturnSent(ctx context.Context, tx pgx.Tx, run string, plan, row int) error
 	return err
 }
 
+// UnknownRow is a row of one of a run's plans whose outcome is unknown.
+type UnknownRow struct {
+	Plan int
+	Row  Row
+}
+
+// UnknownRows answers the rows of every plan of run whose outcome is unknown: their change may have
+// been made, and no landing of them holds an effect, so an Undo cannot reverse them. The newest plan
+// comes first, and in each plan the last row first, in the order an Undo reverses the changes.
+func UnknownRows(ctx context.Context, q planQueryer, run string) ([]UnknownRow, error) {
+	rows, err := q.Query(ctx, `select n.plan, n.row, n.change, n.shown from going_plan_rows n
+		where n.run_id = $1::uuid and n.state = 'unknown' order by n.plan desc, n.row desc`, run)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (UnknownRow, error) {
+		var unknown UnknownRow
+		var change storedChange
+		err := row.Scan(&unknown.Plan, &unknown.Row.Number, &change, &unknown.Row.Observation)
+		unknown.Row.State, unknown.Row.Tool, unknown.Row.Class, unknown.Row.Arguments = "unknown", change.Tool, change.Class, change.Arguments
+		return unknown, err
+	})
+}
+
 // KeepReversal stores what an Undo did to one change and announces it. Reason
 // says why the change was kept, and is empty when every field went back. The
 // event is stored for every later reader of the run, so reason must be fixed

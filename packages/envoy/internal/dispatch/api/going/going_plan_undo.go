@@ -61,11 +61,7 @@ func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	if len(lines) == 0 {
 		return body, true
 	}
-	plans, rowNumbers := make([]int32, len(lines)), make([]int32, len(lines))
-	for i, line := range lines {
-		plans[i], rowNumbers[i] = line.Plan, line.Row
-	}
-	visible, err := storedGoingReversalVisible(r.Context(), reader, id, held["lines"], plans, rowNumbers)
+	visible, err := storedGoingReversalVisible(r.Context(), reader, id, held["lines"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false
@@ -115,8 +111,34 @@ func refusedGoingUndo(line goingplan.UndoLine) bool {
 	return refused
 }
 
-func storedGoingReversalVisible(ctx context.Context, reader *PlanBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
+func storedGoingReversalVisible(ctx context.Context, reader *PlanBackend, run string, held json.RawMessage) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
+	var all []goingplan.UndoLine
+	if json.Unmarshal(held, &all) != nil || !goingplan.SameValue(held, core.GoingValue(all)) {
+		return false, nil
+	}
+	reversed := all
+	for len(reversed) != 0 && goingUnknownLine(reversed[len(reversed)-1]) {
+		reversed = reversed[:len(reversed)-1]
+	}
+	if len(reversed) != len(all) {
+		unknown, err := goingUnknownLines(ctx, reader, run)
+		if err != nil {
+			return false, err
+		}
+		for _, line := range all[len(reversed):] {
+			if !slices.ContainsFunc(unknown, func(now goingplan.UndoLine) bool { return now.Plan == line.Plan && now.Row == line.Row }) {
+				return false, nil
+			}
+		}
+	}
+	if len(reversed) == 0 {
+		return true, nil
+	}
+	plans, rowNumbers := make([]int, len(reversed)), make([]int, len(reversed))
+	for i, line := range reversed {
+		plans[i], rowNumbers[i] = line.Plan, line.Row
+	}
 	rows, err := reader.Q.Query(ctx, `select plan, row, effect, reversal
 		from going_plan_landings where run_id = $1::uuid and (plan, row) in
 		(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
@@ -132,6 +154,7 @@ func storedGoingReversalVisible(ctx context.Context, reader *PlanBackend, run st
 	if err != nil || len(landings) != len(plans) {
 		return false, err
 	}
+	held = core.GoingValue(reversed)
 	told, matches := toldGoingReversal(held, landings)
 	if !matches {
 		return false, nil
@@ -342,16 +365,47 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
 		return out, conflictAfterARow(ctx, err)
 	}
+	reader, err := s.GoingPlanReader(ctx, pool, person)
+	if err != nil {
+		return out, conflictAfterARow(ctx, err)
+	}
+	reader.Lookups.Lists = &goingplan.ListReads{}
 	if len(found) != 0 {
-		reader, err := s.GoingPlanReader(ctx, pool, person)
-		if err != nil {
-			return out, conflictAfterARow(ctx, err)
-		}
 		if out.Lines, err = readableGoingReversals(ctx, reader, found); err != nil {
 			return out, conflictAfterARow(ctx, err)
 		}
 	}
+	unknown, err := goingUnknownLines(ctx, reader, id)
+	if err != nil {
+		return out, conflictAfterARow(ctx, err)
+	}
+	out.Lines = append(out.Lines, unknown...)
 	return out, nil
+}
+
+func goingUnknownLines(ctx context.Context, reader *PlanBackend, run string) ([]goingplan.UndoLine, error) {
+	rows, err := goingplan.UnknownRows(ctx, reader.Q, run)
+	if err != nil {
+		return nil, err
+	}
+	var lines []goingplan.UndoLine
+	for _, unknown := range rows {
+		err := goingplan.CheckVisibility(ctx, reader.Lookups, unknown.Row)
+		var hidden goingplan.Refusal
+		if errors.As(err, &hidden) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, goingplan.UndoLine{Plan: unknown.Plan, Row: unknown.Row.Number,
+			Fields: []goingplan.UndoField{{Field: "change", Message: goingRowUnknownUndoWords}}})
+	}
+	return lines, nil
+}
+
+func goingUnknownLine(line goingplan.UndoLine) bool {
+	return len(line.Fields) == 1 && line.Fields[0] == goingplan.UndoField{Field: "change", Message: goingRowUnknownUndoWords}
 }
 
 type goingReversal struct {
@@ -447,7 +501,7 @@ func readableGoingReversals(ctx context.Context, reader *PlanBackend, found []go
 	return reader.ReadableUndo(ctx, lines)
 }
 
-func goingRunReversals(ctx context.Context, reader *PlanBackend, landings []goingplan.Landing, ended bool) ([]goingplan.UndoLine, bool, error) {
+func goingRunReversals(ctx context.Context, reader *PlanBackend, run string, landings []goingplan.Landing, ended bool) ([]goingplan.UndoLine, bool, error) {
 	var found []goingReversal
 	undoable := false
 	for i := len(landings) - 1; i >= 0; i-- {
@@ -488,7 +542,11 @@ func goingRunReversals(ctx context.Context, reader *PlanBackend, landings []goin
 		return nil, undoable, nil
 	}
 	lines, err := readableGoingReversals(ctx, reader, found)
-	if len(lines) == 0 {
+	if err != nil {
+		return nil, false, err
+	}
+	unknown, err := goingUnknownLines(ctx, reader, run)
+	if lines = append(lines, unknown...); len(lines) == 0 {
 		lines = nil
 	}
 	return lines, undoable, err
