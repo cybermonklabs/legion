@@ -163,7 +163,7 @@ func TestACountKeepsOneClaimAcrossFullPages(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedCountPages(t, database, 2*owedReadPage)
-	if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:reviewer' where key = 'T-1'`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update event_recipients set addressee_kind = 'role', addressee = 'reviewer'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update events set actor = jsonb_build_object('kind', 'session', 'id',

@@ -21,8 +21,8 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
-		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       coalesce(ar.slug, ''),
+		       exists (select from event_recipients_written w where w.event_id = e.id),
 		       `+eventRecipientsSQL+`,
 		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
 		       `+access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`,
@@ -30,7 +30,6 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
-		left join issues ai on ai.key = ar.issue_key
 		`+eventShownJoin+`
 		where e.id = any($1::bigint[])
 		order by e.id
@@ -43,7 +42,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		var actor, payload, recorded []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant,
+			&item.event.CreatedAt, &payload, &item.slug,
 			&item.marked, &recorded, &item.anyPrivate, &item.somebodyMisses,
 			&item.protected.Keys, &item.protected.Undecided, &item.protected.Login, &item.protected.Own); err != nil {
 			return nil, err
@@ -56,7 +55,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 			return nil, err
 		}
 		item.reachesNobody = events.ReachesNobody(item.event)
-		item.event, item.asksUnfollow = asPublished(item.event)
+		item.event = asPublished(item.event)
 		return item, nil
 	})
 }
@@ -72,9 +71,9 @@ func storedPayload(deps Deps, event model.Event, stored []byte) any {
 
 // SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
 // who holds each role within the context that envoy returns, every role at once, and the database
-// within ctx. It asks for that context only when an event goes to a role. An event with no recorded
-// recipients whose payload does not decode gives an error beside the destinations that are known,
-// its own and those of the other events.
+// within ctx. It asks for that context only when an event goes to a role. An event whose recorded
+// recipients are gone gives an error beside the destinations that are known, its own and those of
+// the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
@@ -85,9 +84,6 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	}
 	var failures []error
 	for _, item := range items {
-		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded && !item.marked {
-			failures = append(failures, fmt.Errorf("the payload of event %d (%s) does not decode, so whom else it reaches is unknown", item.event.ID, item.event.Type))
-		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
@@ -96,25 +92,15 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 			}
 		}
 	}
-	want := newWanted()
-	for _, item := range items {
-		if item.owner != "" {
-			_, _ = eventDestinations(item, want)
-		}
-	}
-	found, err := loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
-	if err != nil {
-		return nil, err
-	}
 	var routed []string
 	for _, item := range items {
 		if item.owner == "" {
 			continue
 		}
-		chosen, err := eventDestinations(item, found)
-		if err != nil {
-			failures = append(failures, err)
+		if !item.marked {
+			failures = append(failures, fmt.Errorf("the recorded recipients of event %d (%s) are gone, so whom else it reached is unknown", item.event.ID, item.event.Type))
 		}
+		chosen := eventDestinations(item)
 		item.destinationsOf = chosen.list
 		for _, dest := range chosen.list {
 			if dest.role != "" && !slices.Contains(routed, dest.role) {

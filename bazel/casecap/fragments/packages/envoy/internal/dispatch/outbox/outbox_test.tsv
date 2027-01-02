@@ -3,8 +3,6 @@
 ["TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore"]	300
 ["TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder"]	300
 ["TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead"]	300
-["TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopies"]	300
-["TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead"]	300
 ["TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld"]	300
 ["TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce"]	300
 ["TestACommentOnADocumentReachesTheSessionsThatWroteIt"]	300
@@ -14,7 +12,6 @@
 ["TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords"]	300
 ["TestADeliveredRoleIsLeftOutPastTheAddressBound"]	300
 ["TestADueEventPastItsOwnersWindowWaitsOnTheWindow"]	300
-["TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTopic"]	300
 ["TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure"]	300
 ["TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery"]	300
 ["TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered"]	300
@@ -36,7 +33,6 @@
 ["TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce"]	300
 ["TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry"]	300
 ["TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn"]	300
-["TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBeforeIt"]	300
 ["TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole"]	300
 ["TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles"]	300
 ["TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce"]	300
@@ -62,13 +58,11 @@
 ["TestARecordShapedEventOfAnotherTypeIsNotARecord"]	300
 ["TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting"]	300
 ["TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes"]	300
-["TestARefusedConnectionOrAFailingServerIsNoRefusedStatement"]	300
 ["TestARefusedDestinationIsRecordedAsFailed"]	300
 ["TestARefusedKeepEndsItsEventRecordedUndelivered"]	300
 ["TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes"]	300
 ["TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld"]	300
 ["TestARetriedEventLeavesTheHolderANewerEventStated"]	300
-["TestARetryReachesTheClaimantTheScanReads"]	300
 ["TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute"]	300
 ["TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey"]	300
 ["TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried"]	300
@@ -99,7 +93,6 @@
 ["TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses"]	300
 ["TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone"]	300
 ["TestAStepSummaryReadsChangedAsTheStoreNamesIt"]	300
-["TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed"]	300
 ["TestAStreamWithNoIdentityHasNoNoticeRead"]	300
 ["TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack"]	300
 ["TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord"]	300
@@ -107,7 +100,6 @@
 ["TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly"]	300
 ["TestAddAuthorRoutesSkipsAgentReplyingToItself"]	300
 ["TestAddAuthorRoutesSkipsSubscriptionRemovedWithoutASessionID"]	300
-["TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters"]	300
 ["TestAnAnswerGoesToEachAgentAndRoleItsTextNames"]	300
 ["TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases"]	300
 ["TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent"]	300
@@ -146,10 +138,7 @@
 ["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300
 ["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300
 ["TestEveryDenialNamesItsDestination"]	300
-["TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery"]	300
-["TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery"]	300
 ["TestNoEventEnvelopeSaysAnythingAboutAReply"]	300
-["TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving"]	300
 ["TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossThem"]	300
 ["TestOneRefusedSubjectFailsOnlyItsOwnEvent"]	300
 ["TestOwedKeysRecordWhatEachDestinationStillOwes"]	300
@@ -158,7 +147,6 @@
 ["TestR17UnrelatedAuthorCopyOrder"]	300
 ["TestReadingABatchWritesNoRow"]	300
 ["TestRecordBatchTakesAPrefixOfTheStoreLockOrder"]	300
-["TestRefusedStatementKeepsTheServerClasses"]	300
 ["TestRunAddsBoundRoutePublication"]	300
 ["TestRunCorrelatesAskReplyCommentToItsAsk"]	300
 ["TestRunCountsADeniedSubjectOncePerRefusedMessage"]	300

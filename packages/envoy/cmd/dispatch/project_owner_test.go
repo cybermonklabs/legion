@@ -72,7 +72,7 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 		t.Fatalf("events moved from %d to %d, want one project.access_changed", before, after)
 	}
 	if marks := lastEventMarks(); marks != 1 {
-		t.Errorf("with DISPATCH_RECIPIENTS_AT_COMMIT unset, WID's last event has %d recipients' marks, want 1", marks)
+		t.Errorf("WID's last event has %d recipients' marks, want 1", marks)
 	}
 	var eventType string
 	var actorJSON, payloadJSON []byte
@@ -131,13 +131,8 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'WID'`); err != nil {
 		t.Fatalf("make WID private: %v", err)
 	}
-	settings["DISPATCH_RECIPIENTS_AT_COMMIT"] = "off"
-	before = eventCount()
 	if code, out := run("WID", "olga@example.com"); code != 0 {
 		t.Fatalf("project-owner WID olga: exit %d, want 0:\n%s", code, out)
-	}
-	if after, marks := eventCount(), lastEventMarks(); after != before+1 || marks != 0 {
-		t.Errorf("with DISPATCH_RECIPIENTS_AT_COMMIT off, the command wrote %d events and the last has %d recipients' marks, want 1 and 0", after-before, marks)
 	}
 	var notes string
 	if err := database.Pool.QueryRow(ctx, `

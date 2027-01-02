@@ -135,36 +135,38 @@ func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
 
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
-// publish sends one event's copies as a batch of it alone would, deciding each copy of a comment
-// with delivery intents by its mentions (decideIntentCopy), and leaves the intents' own sends, the
-// relay's to make, out.
-func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
-	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
-		return nil
+// publish sends one written event's copies as a batch of it alone would, deciding each copy of a
+// comment with delivery intents by its mentions (decideIntentCopy), and leaves the intents' own
+// sends, the relay's to make, out.
+func publish(ctx context.Context, deps Deps, event model.Event, slug string) error {
+	single := &batchEvent{pendingEvent: pendingEvent{slug: slug}}
+	var payload, recorded []byte
+	if err := deps.Store.Pool.QueryRow(ctx, `select e.payload, `+eventRecipientsSQL+` from events e where e.id = $1`, event.ID).Scan(&payload, &recorded); err != nil {
+		return fmt.Errorf("read event %d: %w", event.ID, err)
 	}
-	item, err := envelope(event, slug, nil)
+	if err := decodeRecipients(recorded, &single.recipients); err != nil {
+		return err
+	}
+	var err error
+	if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
+		return err
+	}
+	single.event = asPublished(event)
+	item, err := envelope(single.event, slug, nil)
 	if err != nil {
 		return err
 	}
-	single := &batchEvent{
-		pendingEvent: pendingEvent{event: event, slug: slug, routing: routing},
-		item:         item,
-		delivered:    delivered,
-	}
-	want := newWanted()
-	_, _ = eventDestinations(single, want)
-	found, err := loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
-	if err != nil {
+	single.item = item
+	if err := readIntents(ctx, deps.Store.Pool, deps.relaying, []*batchEvent{single}); err != nil {
 		return err
 	}
-	to, resolveErr := eventDestinations(single, found)
-	single.destinationsOf = to.list
+	single.destinationsOf = eventDestinations(single).list
 	resolveRoleHolders(ctx, deps, []*batchEvent{single})
 	sender := deps.Publisher.WindowUntil(nil)
 	var failures []error
 	waits := false
 	for _, dest := range single.destinationsOf {
-		if delivered.has(dest.subject) || dest.intent != nil {
+		if dest.intent != nil {
 			continue
 		}
 		send := &chainSend{event: single, dest: dest}
@@ -202,7 +204,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 			failures = append(failures, fmt.Errorf("%s %q: %w", dest.label, dest.id, err))
 		}
 	}
-	if err := errors.Join(append(failures, resolveErr)...); err != nil {
+	if err := errors.Join(failures...); err != nil {
 		return err
 	}
 	if waits {
@@ -211,21 +213,13 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	return nil
 }
 
-func routeTopics(t *testing.T, database *store.Store, event model.Event, add func(model.Event, routing, lookup, *destinations) error) []string {
+// recordedTopics writes event and answers the topic of each recipient that its write recorded.
+func recordedTopics(t *testing.T, database *store.Store, event model.Event) []string {
 	t.Helper()
-	want := newWanted()
-	_ = add(event, routing{}, want, &destinations{seen: map[string]struct{}{}})
-	found, err := loadLookups(context.Background(), database.Pool, nil, want)
-	if err != nil {
-		t.Fatalf("read the lookups: %v", err)
-	}
-	d := &destinations{seen: map[string]struct{}{}}
-	if err := add(event, routing{}, found, d); err != nil {
-		t.Fatalf("add the routes: %v", err)
-	}
+	event = writeEvent(t, database, event)
 	topics := []string{}
-	for _, dest := range d.list {
-		topics = append(topics, dest.subject)
+	for _, row := range storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID] {
+		topics = append(topics, recipientSubject(row))
 	}
 	return topics
 }
@@ -549,11 +543,11 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
 			event := model.Event{
-				Type:    eventType,
+				IssueKey: new("T-1"), Type: eventType,
 				Actor:   model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.AskFollowerEventPayload{AskID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", SessionID: "session-asker"},
 			}
-			if got := routeTopics(t, database, event, addAuthorRoutes); !reflect.DeepEqual(got, []string{"notifications.agent.session-asker"}) {
+			if got := recordedTopics(t, database, event); !reflect.DeepEqual(got, []string{"notifications.agent.session-asker"}) {
 				t.Fatalf("%s routes = %#v, want the named session's own topic only", eventType, got)
 			}
 		})
@@ -697,12 +691,8 @@ func TestPublishPreviousClaimantTellsTheSessionThatLostTheClaim(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
-			event := model.Event{Type: tc.eventType, Actor: tc.actor, Payload: tc.payload}
-			previousClaimant := func(event model.Event, _ routing, _ lookup, d *destinations) error {
-				addPreviousClaimant(event, d)
-				return nil
-			}
-			if got := routeTopics(t, database, event, previousClaimant); !reflect.DeepEqual(got, tc.want) {
+			event := model.Event{IssueKey: new("T-1"), Type: tc.eventType, Actor: tc.actor, Payload: tc.payload}
+			if got := recordedTopics(t, database, event); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics = %#v, want %#v", got, tc.want)
 			}
 		})
@@ -1211,12 +1201,12 @@ func TestAddAuthorRoutesSkipsAgentReplyingToItself(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "session-writer"}, "Draft done.", nil)
 	event := model.Event{
-		Type:    "comment.created",
+		IssueKey: new("T-1"), Type: "comment.created",
 		Actor:   model.Actor{Kind: "session", ID: "session-writer"},
 		Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new(rootID)}},
 	}
-	if got := routeTopics(t, database, event, addAuthorRoutes); len(got) != 0 {
-		t.Fatalf("added %d author route(s) for an agent replying to itself, want 0: %#v", len(got), got)
+	if got := recordedTopics(t, database, event); len(got) != 0 {
+		t.Fatalf("recorded %d recipient(s) for an agent replying to itself, want 0: %#v", len(got), got)
 	}
 }
 
@@ -1225,12 +1215,12 @@ func TestAddAuthorRoutesSkipsSubscriptionRemovedWithoutASessionID(t *testing.T) 
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	event := model.Event{
-		Type:    "subscription.removed",
+		IssueKey: new("T-1"), Type: "subscription.removed",
 		Actor:   model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.SubscriptionRemovedEventPayload{By: model.Actor{Kind: "user", ID: "alice"}, Topics: []string{}},
 	}
-	if got := routeTopics(t, database, event, addAuthorRoutes); len(got) != 0 {
-		t.Fatalf("added %d author route(s) with no session_id, want 0: %#v", len(got), got)
+	if got := recordedTopics(t, database, event); len(got) != 0 {
+		t.Fatalf("recorded %d recipient(s) with no session_id, want 0: %#v", len(got), got)
 	}
 }
 
@@ -1429,18 +1419,9 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			}, model.ReferenceChanges{}, "")
 			payload.Quiet = tc.quiet
 			payload.ThreadLogins = []string{}
-			event := model.Event{ID: 100, IssueKey: new("T-1"), Project: "TT", Type: "ask.resolved", Actor: alice, CreatedAt: fixtureTime, Payload: payload}
-			event.Notify = events.NewBroker().Notify(event)
-			raw, err := json.Marshal(event.Payload)
-			if err != nil {
-				t.Fatalf("encode payload: %v", err)
-			}
-			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
-				t.Fatalf("decode payload: %v", err)
-			}
+			event := writeEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "ask.resolved", Actor: alice, Payload: payload})
 			publisher := &recordingPublisher{}
-			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, "",
-				routing{route: &route, claimant: "session-claimant"}, map[string]struct{}{}); err != nil {
+			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, ""); err != nil {
 				t.Fatalf("publish ask.resolved: %v", err)
 			}
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {

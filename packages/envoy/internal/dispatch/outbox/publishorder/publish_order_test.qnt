@@ -1,7 +1,7 @@
 /// Scripted orders of the outbox and the stream. Each fault in faults/ that manifest.json names with a run of this file
 /// lets that run break the property it ends on. Only the third event goes to the session too.
 module publish_order_test {
-  import publish_order(EVENTS = 3, FAULTS = 4, STOPS = 1, SECOND = Set(3), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(3), DESTS = Set("topic", "session")).* from "./publish_order"
+  import publish_order(EVENTS = 3, FAULTS = 4, STOPS = 1, SECOND = Set(3), MIN_BATCH = 2, DESTS = Set("topic", "session")).* from "./publish_order"
 
   // A fault can take a step away or add one. These take a step only where the model has it.
   action stay = all { same_process, same_rest }
@@ -85,6 +85,15 @@ module publish_order_test {
     .expect(rows.later == Set(1) and rows.marked == Set())
     .then(ask("p2")).then(readHighest("p2")).then(read("p2"))
     .expect(process.get("p2").due == Set(2) and process.get("p2").out.get(TOPIC).events == Set())
+
+  // p1 stops before the stream commits the first copy of its batch, and that copy is lost with the leader. p2 sends both.
+  run stopAndLostLeaderTest = twoEvents.then(read("p1")).then(arrive("p1", TOPIC)).then(shutDown("p1", Set()))
+    .expect(late.map(f => f.events) == Set(Set(2)) and rows.marked == Set() and rows.later == Set())
+    .then(ask("p2")).then(readHighest("p2")).then(loseLeader)
+    .expect(late == Set())
+    .then(read("p2")).then(arrive("p2", TOPIC)).then(replicate).then(hear("p2", TOPIC))
+    .then(arrive("p2", TOPIC)).then(replicate).then(hear("p2", TOPIC)).then(record("p2"))
+    .expect(rows.marked == Set(1, 2) and strictOrder and nothingLost)
 
   // p1 has no answer for its batch, whose messages the stream has not committed.
   run batchOfSentEventsTest = twoEvents.then(read("p1")).then(arrive("p1", TOPIC)).then(arrive("p1", TOPIC))

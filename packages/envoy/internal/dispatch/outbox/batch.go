@@ -45,8 +45,8 @@ type destination struct {
 	// under the failed mention's key where the newest ended failed, and holds it where one is
 	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
 	// and records nothing. An undecided copy, one kept only for an earlier mention of an edited
-	// comment that had not reached the session as the edit's write recorded it (recipients.Statement)
-	// or as the batch read it (destinations.keepsForMention), names the comment too, and the
+	// comment that had not reached the session as the edit's write recorded it (recipients.Statement),
+	// names the comment too, and the
 	// attempts to reach the session up to the edit's own decide it (decideUndecidedCopy): the copy is
 	// skipped where one was taken, held while one can still reach the session, and sent where none did:
 	// under the key of the edit's own mention, whose answer was lost or which failed, else under the edit's.
@@ -121,27 +121,25 @@ type batchEvent struct {
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
-	// when it does, and resolveLost that the error is the batch's context ending (a
-	// recipient read the process's stop cancelled), which releases the event rather than backing
-	// it off.
+	// when it does, and resolveLost that the error is the batch's context ending, which releases the
+	// event rather than backing it off.
 	delivered      recordedSet
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
 	directRefusals map[string]struct{}
-	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
-	// sessions that read would add are unknown, so the event holds its owner's later events back
-	// from every session key its list neither names nor it already reached or had refused
-	// (planChains).
-	incomplete bool
-	unread     bool
-	intents    []eventIntent
-	sends      []*chainSend
+	// unread is that the read of the issues the event wakes failed, so its list is not whole.
+	unread  bool
+	intents []eventIntent
+	sends   []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
-	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
+	// send of this batch: each is one that is not due (planChains).
 	held             []blocker
 	outcome          outcome
 	accountedIntents []string
+	// marked is that the event's recorded recipients are still kept. Only the answer to a write
+	// reads it (readEvents): a batch sends to the rows it finds.
+	marked bool
 }
 
 func newBatchEvent(pending pendingEvent, copyForm subjectnames.SessionCopyForm) *batchEvent {
@@ -167,10 +165,10 @@ func (e *batchEvent) skippedSubject(subject string) bool {
 
 // blocker is what held an event's send to a destination back: an earlier event of its owner that
 // had that destination unreached, or, on any key, the owner's topic family neither reached nor
-// refused for good; or whose list is incomplete and neither names nor reached it. It is either an
+// refused for good. It is either an
 // event of the batch, whose outcome then says when the held one is tried again - its send to the
 // destination failed or waits on a mention, or its topic send that this one waited for
-// (chainSend.after) failed, or its recipient read failed - or one that is not due, until its
+// (chainSend.after) failed - or one that is not due, until its
 // nextAttempt. It is never the held event itself: the copies of one event have no order among
 // themselves, so the batch reads a blocker only for the owner's later events, and the outcome read
 // of one is always an outcome the batch has settled already (planChains, holdBack).

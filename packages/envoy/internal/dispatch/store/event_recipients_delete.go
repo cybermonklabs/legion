@@ -39,8 +39,7 @@ var (
 // A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays it.
 // A key answers for contracts.IdempotencyKeyTTL from its row, which is made before its write, so a
 // caller's before is past that window. The key of a checked admission answers longer, while its
-// issue is in progress: after the pass its answer looks the recipients up, as for an event with no
-// mark.
+// issue is in progress: after the pass its answer says that the recipients are not known any more.
 // An event still unpublished keeps its rows and its mark, which its publish reads. A role's row also
 // waits until roleCopyKept and before have both passed since its event was published: it holds when the
 // copy was first tried and whether it may have arrived, which the outbox reads at the first expiry notice

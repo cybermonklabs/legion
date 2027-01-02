@@ -93,36 +93,10 @@ func writtenFeeds(t *testing.T, rig *roleRig, project string, since int64) []int
 	return ids
 }
 
-// TestTheFeedsOfAPersonsWritesReachTheNextControllerOnceEachWhateverItMayRead: a person creates an
-// issue in a private project, edits its title, changes its priority and closes it while no session
-// holds the project's controller role. Dispatch's own trigger writes one feed for the creation, one
-// for the priority change and one for the close, and none for the title edit, and each waits in
-// Dispatch. A session that cannot read the project, since it is private and lists no one but its
-// owner, then claims the role, and receives exactly those three feeds, once each, in the order of the
-// writes, each naming its write. The live controller of another project, whose controller record a
-// daemon published too, receives none. So it is whether the writes record their recipients, and
-// each feed with them, or leave both to the outbox.
-//
-// Negative controls: skip a controller feed's route while the role is vacant (eventRoleForward), and
-// the first feed is published to no one before the holder claims; take issue.closed out of the WHEN
-// of events_controller_feed, and the writes leave two feeds, not three.
 func TestTheFeedsOfAPersonsWritesReachTheNextControllerOnceEachWhateverItMayRead(t *testing.T) {
 	t.Parallel()
-	for _, recording := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the writes record recipients: %t", recording), func(t *testing.T) {
-			t.Parallel()
-			requirePersonsFeedsReachTheNextController(t, recording)
-		})
-	}
-}
-
-func requirePersonsFeedsReachTheNextController(t *testing.T, recording bool) {
-	t.Helper()
 	ctx := t.Context()
 	rig := newRoleRig(t)
-	if !recording {
-		rig.broker.LeaveRecipients()
-	}
 	const (
 		owner       = "alice"
 		nextHolder  = "ses_feed_next_holder"
@@ -177,11 +151,8 @@ func requirePersonsFeedsReachTheNextController(t *testing.T, recording bool) {
 	}
 
 	recorded := storetest.ReadRecipientRows(t, rig.database, feeds)
+	want := []storetest.RecipientRow{{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: true}}
 	for _, id := range feeds {
-		var want []storetest.RecipientRow
-		if recording {
-			want = []storetest.RecipientRow{{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: true}}
-		}
 		if !slices.Equal(recorded[id], want) {
 			t.Fatalf("the write of feed %d recorded the rows %+v, want %+v", id, recorded[id], want)
 		}

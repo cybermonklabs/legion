@@ -47,11 +47,9 @@ var legionForms = []string{
 // a Legion role's topic, under another project's name or none too, was routed to the role, by its own record
 // or by a fallback row an older build left; a destination in one form was reached by a copy recorded
 // in any other; an event that reached any form of a session's destination sends it
-// nothing again and owes it nothing; the publish of an event whose write recorded no recipients
-// writes the row of the session or the role for a copy an earlier batch recorded in any form, and
-// none for an address that batch was refused at; a delivery intent's lane is decided for the session
-// its subject names; and a copy behind an earlier event that owes a role's
-// topic waits for the holder of the role that topic names.
+// nothing again and owes it nothing; a delivery intent's lane is decided for the session its subject
+// names; and a copy behind an earlier event that owes a role's topic waits for the holder of the role
+// that topic names.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	nodes := []struct{ form, kind, id string }{
@@ -179,59 +177,6 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			if owed := owedKeys(event, nil, nil); len(owed) != 0 {
 				t.Errorf("an event that reached %s owes %q", form, owed)
 			}
-		}
-	})
-
-	t.Run("the publish of an unmarked event writes the row of what an earlier batch reached", func(t *testing.T) {
-		t.Parallel()
-		session, role := "session:"+namedSession, "role:"+namedLegion
-		for _, earlier := range []struct {
-			name, route string
-			published   []string
-			refused     map[string]string
-			rows        []string
-		}{
-			{"a session's copy in the old form", session, []string{sessionForms[0]}, map[string]string{}, []string{session}},
-			{"a session's copy under its project", session, []string{sessionForms[1]}, map[string]string{}, []string{session}},
-			{"a session's copy on Dispatch's form", session, []string{sessionForms[2]}, map[string]string{}, []string{session}},
-			{"a Legion role's copy under its project", role, []string{contracts.RoleSubject("TEST", namedLegion)}, map[string]string{}, []string{role}},
-			{"a session's address it was refused at", session, []string{}, map[string]string{sessionForms[0]: "refused"}, []string{}},
-		} {
-			t.Run(earlier.name, func(t *testing.T) {
-				t.Parallel()
-				database, publisher := storetest.Open(t), &recordingPublisher{}
-				seedIssue(t, database, "T-1", &earlier.route)
-				event := appendEvent(t, database, events.NewBroker(), model.Event{
-					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Take the flaky test next."}}, Notify: true,
-				})
-				storetest.ForgetRecipients(t, database, event.ID)
-				if _, err := database.Pool.Exec(t.Context(), `
-					update event_delivery_state set published_destinations = $2, refused_destinations = $3 where id = $1
-				`, event.ID, earlier.published, earlier.refused); err != nil {
-					t.Fatalf("record the earlier batch: %v", err)
-				}
-
-				holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher})).scan(t.Context(), unfenced{})
-
-				var published bool
-				var rows []string
-				if err := database.Pool.QueryRow(t.Context(), `
-					select published_at is not null,
-					       (select coalesce(array_agg(r.addressee_kind || ':' || r.addressee), '{}') from event_recipients r where r.event_id = e.id)
-					from event_delivery e where id = $1
-				`, event.ID).Scan(&published, &rows); err != nil {
-					t.Fatal(err)
-				}
-				if !published || !slices.Equal(rows, earlier.rows) {
-					t.Errorf("the event is published %t with the rows %q, want it published with %q", published, rows, earlier.rows)
-				}
-				for _, item := range publisher.all() {
-					if kind, id, named := nodeOfSubject(item.Topic); named {
-						t.Errorf("the event sends %s %s a copy on %s, want none", kind, id, item.Topic)
-					}
-				}
-			})
 		}
 	})
 
@@ -499,20 +444,6 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 		}
 		if got := copiesTo(publisher.all(), twinTopic); got != 1 {
 			t.Errorf("the retry sent %s %d copies, want one: the refusal of %s stood for it", twinTopic, got, refusedTopic)
-		}
-	})
-
-	t.Run("a refused address leaves its twin's later copy behind the failed recipient read", func(t *testing.T) {
-		t.Parallel()
-		refusals := recordedSet{}
-		refusals.add(refusedTopic)
-		unread := &batchEvent{pendingEvent: pendingEvent{owner: "T-1", due: true}, incomplete: true, delivered: refusals}
-		later := &batchEvent{pendingEvent: pendingEvent{owner: "T-1", due: true}, delivered: recordedSet{},
-			destinationsOf: []destination{{subject: twinTopic}}}
-		chains := planChains([]*batchEvent{unread, later})
-		if len(chains) != 0 || len(later.held) != 1 || later.held[0].event != unread {
-			t.Errorf("the later copy for %s goes on %d chains, held back by %d events; want it held behind the event whose recipient read failed, since that event had only %s refused",
-				twinTopic, len(chains), len(later.held), refusedTopic)
 		}
 	})
 }

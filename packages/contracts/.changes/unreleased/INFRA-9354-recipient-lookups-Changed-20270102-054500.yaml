@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The description of `GET /api/v1/agents/{session_id}/answers` no longer names the Dispatch setting
+  `DISPATCH_RECIPIENTS_AT_COMMIT`, which is gone. Each write records its recipients at its commit,
+  so an item no longer waits until its copy reached the session.
+time: 2027-01-02T05:45:00Z
+custom:
+  Issue: INFRA-9354

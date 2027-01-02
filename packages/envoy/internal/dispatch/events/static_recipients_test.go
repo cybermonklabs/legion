@@ -121,84 +121,71 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 func TestTheFeedThatTheDatabaseWritesIsRecordedAsTheBrokerRecordsOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, recording := range []bool{true, false} {
-		t.Run("recording "+strconv.FormatBool(recording), func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			seedEventOwners(t, database)
-			if _, err := database.Pool.Exec(ctx, `
-				insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
-				values ('PP', null, now(), 1, null)`); err != nil {
-				t.Fatalf("publish PP's controller record: %v", err)
-			}
-			broker := NewBroker()
-			if !recording {
-				broker.LeaveRecipients()
-			}
-			commit := func(event model.Event) {
-				t.Helper()
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the %s: %v", event.Type, err)
-				}
-				defer tx.Rollback(ctx)
-				if _, err := broker.Append(ctx, tx, event); err != nil {
-					t.Fatalf("append the %s: %v", event.Type, err)
-				}
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatalf("commit the %s: %v", event.Type, err)
-				}
-			}
-			newestFeed := func() (id int64, createdAt time.Time) {
-				t.Helper()
-				if err := database.Pool.QueryRow(ctx, `
-					select id, created_at from events where type = $1 order by id desc limit 1`, model.ControllerFeedEventType).Scan(&id, &createdAt); err != nil {
-					t.Fatalf("read the newest feed: %v", err)
-				}
-				return id, createdAt
-			}
-			commit(model.Event{
-				IssueKey: new("PP-1"), Type: "issue.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1", Project: "PP", Title: "One"}},
-			})
-			triggered, triggeredAt := newestFeed()
-			commit(model.Event{
-				ProjectKey: new("PP"), Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-				Payload: model.ControllerFeedEventPayload{Project: "PP", Text: "Created PP-1: One"},
-			})
-			appended, appendedAt := newestFeed()
-			if appended == triggered {
-				t.Fatalf("the create wrote no feed: %d is the broker's own", appended)
-			}
-
-			want, wantMarked := readStaticIntents(t, database.Pool, appended, "that the broker appended")
-			if wantMarked != recording || (len(want) == 1) != recording {
-				t.Fatalf("the broker's feed is marked: %t, with the rows %+v, want both exactly where it records", wantMarked, want)
-			}
-			for i := range want {
-				if !want[i].eventAt.Equal(appendedAt) {
-					t.Fatalf("the broker's row is of %s, want its event's %s", want[i].eventAt, appendedAt)
-				}
-				want[i].eventAt = triggeredAt
-			}
-			got, marked := readStaticIntents(t, database.Pool, triggered, "that the database wrote")
-			requireStaticIntents(t, "written by the database,", got, marked, want, wantMarked)
-		})
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+		values ('PP', null, now(), 1, null)`); err != nil {
+		t.Fatalf("publish PP's controller record: %v", err)
 	}
+	broker := NewBroker()
+	commit := func(event model.Event) {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the %s: %v", event.Type, err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := broker.Append(ctx, tx, event); err != nil {
+			t.Fatalf("append the %s: %v", event.Type, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the %s: %v", event.Type, err)
+		}
+	}
+	newestFeed := func() (id int64, createdAt time.Time) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select id, created_at from events where type = $1 order by id desc limit 1`, model.ControllerFeedEventType).Scan(&id, &createdAt); err != nil {
+			t.Fatalf("read the newest feed: %v", err)
+		}
+		return id, createdAt
+	}
+	commit(model.Event{
+		IssueKey: new("PP-1"), Type: "issue.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1", Project: "PP", Title: "One"}},
+	})
+	triggered, triggeredAt := newestFeed()
+	commit(model.Event{
+		ProjectKey: new("PP"), Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+		Payload: model.ControllerFeedEventPayload{Project: "PP", Text: "Created PP-1: One"},
+	})
+	appended, appendedAt := newestFeed()
+	if appended == triggered {
+		t.Fatalf("the create wrote no feed: %d is the broker's own", appended)
+	}
+
+	want, wantMarked := readStaticIntents(t, database.Pool, appended, "that the broker appended")
+	if !wantMarked || len(want) != 1 {
+		t.Fatalf("the broker's feed is marked: %t, with the rows %+v, want its mark and one row", wantMarked, want)
+	}
+	if !want[0].eventAt.Equal(appendedAt) {
+		t.Fatalf("the broker's row is of %s, want its event's %s", want[0].eventAt, appendedAt)
+	}
+	want[0].eventAt = triggeredAt
+	got, marked := readStaticIntents(t, database.Pool, triggered, "that the database wrote")
+	requireStaticIntents(t, "written by the database,", got, marked, want, true)
 }
 
 func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name     string
-		broker   *Broker
-		queue    func(*OwnerAppender, []model.Event, func(model.Event)) error
-		recorded bool
-		inserts  int
+		name    string
+		queue   func(*OwnerAppender, []model.Event, func(model.Event)) error
+		inserts int
 	}{
-		{name: "one at a time, recipients recorded", broker: NewBroker(), queue: queueEach, recorded: true, inserts: 10},
-		{name: "in runs, recipients recorded", broker: NewBroker(), queue: (*OwnerAppender).QueueRun, recorded: true, inserts: 7},
-		{name: "in runs, recipients not recorded", broker: NewBroker().LeaveRecipients(), queue: (*OwnerAppender).QueueRun, inserts: 3},
+		{name: "one at a time", queue: queueEach, inserts: 10},
+		{name: "in runs", queue: (*OwnerAppender).QueueRun, inserts: 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -239,7 +226,7 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 			since := log.mark()
 			var appended []model.Event
 			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-				return test.queue(test.broker.OwnerAppends(batch), planned, func(event model.Event) { appended = append(appended, event) })
+				return test.queue(NewBroker().OwnerAppends(batch), planned, func(event model.Event) { appended = append(appended, event) })
 			}); err != nil {
 				t.Fatalf("append the events: %v", err)
 			}
@@ -276,12 +263,12 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 						index, event.Type, stated, atCreation, published, queued, complete, !complete)
 				}
 				var want []staticIntent
-				if test.recorded && event.IssueKey != nil && event.Type == "comment.created" {
+				if event.IssueKey != nil && event.Type == "comment.created" {
 					want = []staticIntent{{kind: "session", addressee: routed, reason: "route", place: 1, personWords: true, atCommit: true, eventAt: event.CreatedAt}}
 				}
 				when := "for event " + strconv.Itoa(index) + " (" + event.Type + ")"
 				intents, marked := readStaticIntents(t, database.Pool, event.ID, when)
-				requireStaticIntents(t, when+",", intents, marked, want, test.recorded)
+				requireStaticIntents(t, when+",", intents, marked, want, true)
 			}
 		})
 	}

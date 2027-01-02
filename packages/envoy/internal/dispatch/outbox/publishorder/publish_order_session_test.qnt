@@ -1,6 +1,6 @@
 /// The constants of publish_order_ci, on a path that sends the session's copies as a fast batch.
 module publish_order_session_test {
-  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(1, 2, 3), DESTS = Set("topic", "session")).* from "./publish_order"
+  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, DESTS = Set("topic", "session")).* from "./publish_order"
 
   // The topic's answers for the first two events come before the session's first, so the next two go together.
   run sessionBatchTest = init.then(commit).then(commit).then(commit).then(read("p1"))

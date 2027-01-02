@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -161,41 +162,23 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 					t.Fatalf("make the spec the issue's primary document: %v", err)
 				}
 			}
-			event := tc.event
-			event.ID = 100
-			event.Project = "TT"
-			event.CreatedAt = fixtureTime
-			event.Notify = events.NewBroker().Notify(event)
+			event := writeEvent(t, database, tc.event)
 			if got := events.Quiet(event); got != tc.quieted {
 				t.Fatalf("events.Quiet = %v, want %v", got, tc.quieted)
 			}
-			raw, err := json.Marshal(event.Payload)
-			if err != nil {
-				t.Fatalf("encode payload: %v", err)
-			}
-			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
-				t.Fatalf("decode payload: %v", err)
-			}
-			var holder string
-			if tc.claim != nil {
-				holder = tc.claim.ID
-			}
 			publisher := &recordingPublisher{}
-			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, "",
-				routing{claimant: holder}, map[string]struct{}{}); err != nil {
+			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, ""); err != nil {
 				t.Fatalf("publish node.changed: %v", err)
 			}
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics = %#v, want %#v", got, tc.want)
 			}
-			requireRecordedAsLookedUp(t, database, tc.event, tc.want)
 		})
 	}
 }
 
-// The outbox reads the authors of the changed nodes from the payload it decodes, and the write from
-// the payload it encodes: both name the acting session of each author once, in the nodes' order.
-func TestTheWriteReadsTheAuthorsOfChangedNodesAsTheOutboxDoes(t *testing.T) {
+// The write names the acting session of each author once, in the nodes' order.
+func TestTheWriteReadsTheSessionOfEachChangedNodesAuthorOnce(t *testing.T) {
 	t.Parallel()
 	authors := []model.Actor{
 		{Kind: "session", ID: "session-first"},
@@ -210,10 +193,15 @@ func TestTheWriteReadsTheAuthorsOfChangedNodesAsTheOutboxDoes(t *testing.T) {
 	for _, author := range authors {
 		payload.Nodes = append(payload.Nodes, model.ChangedNode{Author: author})
 	}
-	want := []string{"session-first", "session-acting", "session-own"}
-	event := model.Event{Type: model.NodeChangedEventType, Payload: payload}
-	written := writtenEvent(t, event).Payload.NodeAuthors
-	if published := changedNodeAuthors(event); !slices.Equal(written, want) || !slices.Equal(published, want) {
-		t.Errorf("the write reads the authors %q and the outbox %q, want %q from both", written, published, want)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("encode payload: %v", err)
+	}
+	written, err := recipients.DecodePayload(raw)
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if want := []string{"session-first", "session-acting", "session-own"}; !slices.Equal(written.NodeAuthors, want) {
+		t.Errorf("the write reads the authors %q, want %q", written.NodeAuthors, want)
 	}
 }

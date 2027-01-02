@@ -139,21 +139,17 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				t.Fatalf("envelope: %v", err)
 			}
 			batched := &batchEvent{
-				pendingEvent: pendingEvent{event: event, routing: routing{route: new(roleTarget)}},
-				item:         item,
-				delivered:    recordedSet{},
+				pendingEvent: pendingEvent{event: event, recipients: []eventRecipient{
+					{Kind: model.RecipientKindRole, Addressee: role, Reason: model.RecipientReasonRoute},
+				}},
+				item:      item,
+				delivered: recordedSet{},
 			}
 			deps := Deps{Store: database}
-			want := newWanted()
-			_, _ = eventDestinations(batched, want)
-			found, err := loadLookups(ctx, database.Pool, nil, want)
-			if err != nil {
-				t.Fatalf("load the batch's lookups: %v", err)
+			if err := readIntents(ctx, database.Pool, nil, []*batchEvent{batched}); err != nil {
+				t.Fatalf("read the event's intents: %v", err)
 			}
-			to, err := eventDestinations(batched, found)
-			if err != nil {
-				t.Fatalf("the event's destinations: %v", err)
-			}
+			to := eventDestinations(batched)
 			var route *destination
 			for index := range to.list {
 				if to.list[index].subject == subjectnamestest.RoleTopic(role) {
@@ -467,11 +463,11 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 				}
 			}
 			read := func(relaying *relayingIntents) []eventIntent {
-				found := &lookups{eventIntents: map[int64][]eventIntent{}}
-				if err := loadEventIntents(t.Context(), database.Pool, relaying, []int64{event.ID}, found); err != nil {
+				found, err := loadEventIntents(t.Context(), database.Pool, relaying, []int64{event.ID})
+				if err != nil {
 					t.Fatalf("read the comment's intents: %v", err)
 				}
-				return found.intentsOfEvent(event.ID)
+				return found[event.ID]
 			}
 			relaying := &relayingIntents{}
 			if row.byTheIntentPass {

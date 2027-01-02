@@ -307,10 +307,9 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 	}
 }
 
-// The recipients that a write recorded are asked about as those that the outbox looks up: a session whose person may not see the
-// project by then gets no copy, its row stays, and the event is published without it. While that cannot be read, the later event waits
-// behind the first for their session, with no failed try of its own. The session's answers list the event only to a reader
-// who may see the project.
+// A recorded recipient whose person may not see the project by the time of the send gets no copy, its row stays, and the event is
+// published without it. While that cannot be read, the later event waits behind the first for their session, with no failed try of
+// its own. The session's answers list the event only to a reader who may see the project.
 func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 	t.Parallel()
 	const member, outsider = "of-a-member", "of-an-outsider"
@@ -324,7 +323,8 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 			comments := map[int64]string{}
 			write := func(recorded ...string) int64 {
 				comment := seedThreadComment(t, database, "T-1", "", alice, nil)
-				event := appendCommentEvent(t, database, events.NewBroker().LeaveRecipients(), "comment.created", alice, model.Comment{ID: comment}).ID
+				event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+					Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, IssueKey: new("T-1"), Author: alice}}}).ID
 				var rows []storetest.RecipientRow
 				for index, session := range recorded {
 					rows = append(rows, storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: session,
