@@ -372,23 +372,29 @@ func tail(text string) string {
 	return strings.Join(lines[max(0, len(lines)-30):], "\n")
 }
 
-func (r *setupRig) healthy(t *testing.T, task *setupTask) {
+func (r *setupRig) healthy(t *testing.T, tasks ...*setupTask) {
 	t.Helper()
+	var faults []string
+	for _, task := range tasks {
+		if fault := r.fault(task); fault != "" {
+			faults = append(faults, fault)
+		}
+	}
+	require.Empty(t, faults, strings.Join(faults, "\n\n"))
+}
+
+func (r *setupRig) fault(task *setupTask) string {
 	name := r.name(task.name, task.containers[0].Name)
-	eventually(t, setupStart, name+" is healthy", func() error {
+	for deadline := time.Now().Add(setupStart); ; time.Sleep(2 * time.Second) {
 		state, err := tryDocker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.Health.Status}} {{range .State.Health.Log}}{{.Output}}{{end}}", name)
 		switch {
-		case err != nil:
-			return fmt.Errorf("%s: %w", state, err)
-		case strings.HasPrefix(state, "running 0 healthy"):
-			return nil
-		case strings.HasPrefix(state, "exited"):
-			log, _ := tryDocker("logs", name)
-			t.Fatalf("%s ended before it was healthy: %s\n%s", name, state, tail(log))
+		case err == nil && strings.HasPrefix(state, "running 0 healthy"):
+			return ""
+		case err == nil && strings.HasPrefix(state, "exited"), time.Now().After(deadline):
+			log, _ := tryDocker("logs", "--tail", "30", name)
+			return fmt.Sprintf("%s is not healthy: %s\n%s", name, cmp.Or(state, "no state"), log)
 		}
-		log, _ := tryDocker("logs", "--tail", "15", name)
-		return fmt.Errorf("%s\n%s", cmp.Or(state, "no state"), log)
-	})
+	}
 }
 
 func (r *setupRig) job(t *testing.T, task *setupTask) string {

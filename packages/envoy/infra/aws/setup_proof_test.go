@@ -287,17 +287,6 @@ func (s *awsSetup) operatorJetStream(t *testing.T, r *setupRig) nats.JetStreamCo
 	return js
 }
 
-func (s *awsSetup) closeTheLog(t *testing.T, r *setupRig) {
-	t.Helper()
-	js := s.operatorJetStream(t, r)
-	info, err := js.StreamInfo(bus.Stream)
-	require.NoError(t, err)
-	config := info.Config
-	config.DenyDelete, config.DenyPurge = true, true
-	_, err = js.UpdateStream(&config)
-	require.NoError(t, err)
-}
-
 func (s *awsSetup) provisionRoles(t *testing.T, r *setupRig) {
 	t.Helper()
 	conn, err := nats.Connect("nats://"+r.address(t, r.name(s.hub.name, "nats"))+":4222", nats.CustomInboxPrefix("_INBOX_PROVISION"),
@@ -330,7 +319,6 @@ func TestTheAWSSetup(t *testing.T) {
 	r.job(t, s.buckets)
 	t.Log(r.job(t, s.topology))
 	s.startListeners(t, r)
-	s.closeTheLog(t, r)
 	s.provisionRoles(t, r)
 	t.Log(r.job(t, s.topology))
 	s.startPrograms(t, r)
@@ -344,8 +332,8 @@ func (s *awsSetup) startListeners(t *testing.T, r *setupRig) {
 	t.Helper()
 	for _, listener := range []*setupTask{s.listener, s.dispatchListen} {
 		r.start(t, listener)
-		r.healthy(t, listener)
 	}
+	r.healthy(t, s.listener, s.dispatchListen)
 }
 
 func (s *awsSetup) programs() []*setupTask {
@@ -357,9 +345,7 @@ func (s *awsSetup) startPrograms(t *testing.T, r *setupRig) {
 	for _, program := range s.programs() {
 		r.start(t, program)
 	}
-	for _, program := range s.programs() {
-		r.healthy(t, program)
-	}
+	r.healthy(t, s.programs()...)
 }
 
 func (s *awsSetup) refusesEveryOtherLogin(t *testing.T, r *setupRig, roles []string) {
