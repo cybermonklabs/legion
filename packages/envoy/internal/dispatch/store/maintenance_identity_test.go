@@ -11,19 +11,21 @@ import (
 )
 
 // TestMaintenanceIdentitiesDifferAndFit: every maintenance backend's application_name is one of an
-// index build's two or starts with the prefix the repair gate reads and names a kind after it. Each
-// is a name of its own and fits in the 63 bytes PostgreSQL keeps of an application_name
-// (NAMEDATALEN − 1), so the server never truncates one into another.
+// index build's two, that of a step of the search index compaction, or starts with the prefix the
+// repair gate reads and names a kind after it. Each is a name of its own and fits in the 63 bytes
+// PostgreSQL keeps of an application_name (NAMEDATALEN − 1), so the server never truncates one into
+// another.
 func TestMaintenanceIdentitiesDifferAndFit(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
 	for _, name := range []string{
 		IndexBuildApplication,
 		SearchBM25BuildApplication,
+		SearchIndexStepApplicationName,
 		MeaningVectorPassApplicationName,
 	} {
 		kind, found := strings.CutPrefix(name, MaintenanceApplicationPrefix)
-		if build := name == IndexBuildApplication || name == SearchBM25BuildApplication; !build && (!found || kind == "") {
+		if listed := name == IndexBuildApplication || name == SearchBM25BuildApplication || name == SearchIndexStepApplicationName; !listed && (!found || kind == "") {
 			t.Errorf("%q does not start with %q and name a kind after it", name, MaintenanceApplicationPrefix)
 		}
 		if len(name) > 63 {

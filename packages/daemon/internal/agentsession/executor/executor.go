@@ -64,8 +64,9 @@ import (
 type Log interface {
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
-	// EndNotStarted writes this executor's not_started result for one call, fenced by the live
-	// lease, the call's placement and every attempt of the call that may still start.
+	// EndNotStarted writes this executor's not_started result for one call, fenced by the call's
+	// placement, every attempt of the call that may still start and, unless the attempt's right
+	// was consumed and its gate proven shut, the live lease. It closes the attempt's right.
 	EndNotStarted(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, dir string, attempt *sessionlog.NotStartedAttempt, result event.Event) (int64, bool, error)
 	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
@@ -605,6 +606,17 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
+	// The call's kept attempt names the workspace, so any later not_started for it can go
+	// through the fenced door. One that already names an attempt is an earlier Run's, possibly
+	// with the proof that its gate stayed shut, and stays until the call's result is durable.
+	kept, _ := e.keptAttempt(r.Session, r.Call)
+	if kept.Attempt == uuid.Nil {
+		kept = callAttempt{Dir: r.Dir}
+		if err := e.keepAttempt(r.Session, r.Call, kept); err != nil {
+			e.removeCall(r.Session, r.Call, spec.Output)
+			return err
+		}
+	}
 	// A workspace directory that does not exist is refused here, before the log is asked for
 	// anything and before the reaper clones the helper, which enters the directory itself. The
 	// refusal then carries its proof: nothing was cloned. Anything short of a definite absence —
@@ -632,8 +644,28 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		return e.refuseStart(ctx, r, spec.Output, nil, ErrNoReaperLaunch)
 	}
 	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
+	if attempt != uuid.Nil && (kept.Attempt != attempt || (err == nil && kept.Proof != "")) {
+		// The attempt is kept before anything can fork for it, so whatever ends it, here or
+		// after a restart, names it. A right the log just granted was never consumed before, so
+		// no proof kept for it can be about this fork, and none is carried over.
+		kept = callAttempt{Dir: r.Dir, Attempt: attempt, Launcher: launcher}
+		if keepErr := e.keepAttempt(r.Session, r.Call, kept); keepErr != nil {
+			if err == nil {
+				return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
+					Proof: "the executor could not keep its attempt, so it did not ask the reaper to fork: " + keepErr.Error()},
+					fmt.Errorf("%w: %w", ErrNoFork, keepErr))
+			}
+			e.cfg.Logf("executor: %v", keepErr)
+		}
+	}
 	if err != nil {
 		if attempt == uuid.Nil {
+			if proven := kept.proven(); proven != nil && errors.Is(err, sessionlog.ErrAttemptOpen) {
+				// The open attempt is this executor's earlier one, under an incarnation since
+				// replaced, whose gate was proven shut. This Run, under the live lease, closes
+				// it and ends the call with that proof rather than leaving it to block the call.
+				return e.refuseStart(ctx, r, spec.Output, proven, fmt.Errorf("%w: attempt %s", errGateShut, proven.AttemptID))
+			}
 			return e.refuseStart(ctx, r, spec.Output, nil, err)
 		}
 		if errors.Is(err, sessionlog.ErrStarted) {
@@ -641,17 +673,11 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 			// refused under a lease that then moved kept the proof that its gate stayed shut; this
 			// Run, under the live lease, settles that attempt with the proof rather than passing it.
 			// With no proof, a process of the attempt may exist, and the driver must reconcile.
-			kept := e.keptGateAbort(r.Session, r.Call, attempt, launcher)
-			if kept == nil {
+			proven := kept.proven()
+			if proven == nil || proven.AttemptID != attempt || proven.LauncherID != launcher {
 				return e.refuseStart(ctx, r, spec.Output, nil, err)
 			}
-			err = e.refuseStart(ctx, r, spec.Output, kept, fmt.Errorf("%w: attempt %s: %w", errGateShut, attempt, err))
-			if errors.Is(err, command.ErrNotStarted) && !errors.Is(err, sessionlog.ErrFenced) {
-				if rmErr := toolwrap.RemoveFile(gateAbortPath(e.cfg.Dir, r.Session, r.Call)); rmErr != nil {
-					e.cfg.Logf("executor: %v", rmErr)
-				}
-			}
-			return err
+			return e.refuseStart(ctx, r, spec.Output, proven, fmt.Errorf("%w: attempt %s", errGateShut, attempt))
 		}
 		return e.refuseStart(ctx, r, spec.Output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher,
 			Proof: "the log refused the fork right before the reaper was asked to fork: " + err.Error()}, err)
@@ -683,17 +709,25 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		// The tool was held at its gate. Whether it stayed there is read from toolwrap's own
 		// record once toolwrap has ended, never assumed: toolwrap makes the record running before
 		// it opens the gate. Only with that proof does the call end as not_started, through the
-		// log's fenced door, with an error a driver reads as settled.
+		// log's fenced door, with an error a driver reads as settled. The proof is kept before
+		// the record it was read from goes, so a failed write, a moved lease or a restart still
+		// has it; without it kept, the record stays for the next follower to read again.
 		sup.abort(e.cfg.Grace)
 		proof, shut := gateShut(path)
-		e.removeCall(r.Session, r.Call, spec.Output)
 		if !shut {
+			e.removeCall(r.Session, r.Call, spec.Output)
 			return fmt.Errorf("executor: tool_started for %s failed, and its gate could not be proven shut, so whether the tool ran is unknown: %w", r.Call, err)
 		}
-		held := &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher, Proof: proof}
+		kept.Proof = proof
+		if keepErr := e.keepAttempt(r.Session, r.Call, kept); keepErr != nil {
+			return fmt.Errorf("executor: tool_started for %s failed, and the proof that its gate stayed shut could not be kept: %w", r.Call, errors.Join(err, keepErr))
+		}
+		e.removeCall(r.Session, r.Call, spec.Output)
+		held := kept.proven()
 		if !errors.Is(err, sessionlog.ErrFenced) {
 			resErr := e.writeNotStarted(ctx, r, held, err)
 			if resErr == nil {
+				e.dropAttempt(r.Session, r.Call)
 				return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
 			}
 			if !errors.Is(resErr, sessionlog.ErrFenced) {
@@ -703,11 +737,8 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 			err = errors.Join(err, resErr)
 		}
 		// The lease moved while the tool was held, so the call is the live holder's now, and this
-		// Run writes nothing. It keeps the gate proof, so the live holder's Run of this same
-		// attempt can settle it under its own lease.
-		if keepErr := e.keepGateAbort(r.Session, r.Call, gateAbort{Attempt: attempt, Launcher: launcher, Proof: proof}); keepErr != nil {
-			e.cfg.Logf("executor: %v", keepErr)
-		}
+		// Run writes nothing. The kept proof lets the live holder's Run of this attempt, or of a
+		// replacement's, settle it under its own lease.
 		return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
 	}
 	if err := sup.release(); err != nil {

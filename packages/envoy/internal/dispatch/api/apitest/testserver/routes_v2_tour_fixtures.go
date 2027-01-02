@@ -70,6 +70,7 @@ type RouteTour struct {
 	DocumentsDown               *atomic.Bool
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
+	beside                      []core.ApiRouteForTest
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -279,7 +280,13 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 }
 
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
-	return v2BoundRoutes(ServedRoutes(served))
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range ServedRoutes(served) {
+		if Toured(route) {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core.ApiRouteForTest {

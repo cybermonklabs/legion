@@ -66,6 +66,7 @@ export function dimensionValue(
 
 export const TYPE_LABELS: Record<InboxFilterType, string> = {
   approval: "Approval",
+  "check-in": "Check-ins",
   decision: "Decision",
   question: "Question",
   reply: "Threads",
@@ -139,7 +140,9 @@ function bandLabel(
 ): string | undefined {
   if (by === "none") return undefined;
   if (by === "waiting-on") return titles[key as InboxSection] ?? key;
-  if (by === "type" && key !== "reply") return `${dimensionValueLabel(by, key)}s`;
+  if (by === "type" && key !== "reply" && key !== "check-in") {
+    return `${dimensionValueLabel(by, key)}s`;
+  }
   return dimensionValueLabel(by, key);
 }
 

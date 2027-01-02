@@ -10,7 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -69,32 +72,38 @@ func gateShut(path string) (string, bool) {
 	return "", false
 }
 
-// gateAbort is the proof, kept beside the call's record, that an attempt's gate stayed shut when
-// its tool_started was refused under a lease that had moved. That Run may write nothing, since the
-// call is the live holder's; the live holder's retry names the same attempt, whose right is
-// consumed, and ends the call under its own lease with this proof, rather than leaving the earlier
-// attempt unresolved or starting a second one past it.
-type gateAbort struct {
-	Attempt  uuid.UUID `json:"attempt"`
-	Launcher uuid.UUID `json:"launcher"`
-	Proof    string    `json:"proof"`
+// callAttempt is what this executor keeps beside a call's record so that any later not_started
+// for the call can go through the fenced door: the workspace directory the Run named, the launch
+// attempt and launcher once the log admitted it, and the proof that the attempt's gate stayed
+// shut once toolwrap's own record showed it. It is written before the thing it describes can be
+// lost: the directory with the starting record, the attempt before anything is cloned, and the
+// proof before the record it was read from is removed. It is removed only once the call's result
+// is durable, so a crash, a failed write or a replaced executor on the same host still finds it.
+type callAttempt struct {
+	Dir      string    `json:"dir"`
+	Attempt  uuid.UUID `json:"attempt,omitzero"`
+	Launcher uuid.UUID `json:"launcher,omitzero"`
+	Proof    string    `json:"proof,omitempty"`
 }
 
-func gateAbortPath(dir string, session uuid.UUID, call string) string {
-	return filepath.Join(sessionDir(dir, session), call+".gate")
+func attemptPath(dir string, session uuid.UUID, call string) string {
+	return filepath.Join(sessionDir(dir, session), call+".attempt")
 }
 
-func (e *Executor) keepGateAbort(session uuid.UUID, call string, g gateAbort) error {
-	data, err := json.Marshal(g)
+func (e *Executor) keepAttempt(session uuid.UUID, call string, a callAttempt) error {
+	data, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
-	path := gateAbortPath(e.cfg.Dir, session, call)
+	path := attemptPath(e.cfg.Dir, session, call)
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
-		return fmt.Errorf("executor: keep the gate proof of %s: %w", call, err)
+		return fmt.Errorf("executor: keep the attempt of %s: %w", call, err)
 	}
 	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -103,27 +112,127 @@ func (e *Executor) keepGateAbort(session uuid.UUID, call string, g gateAbort) er
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("executor: keep the gate proof of %s: %w", call, err)
+		return fmt.Errorf("executor: keep the attempt of %s: %w", call, err)
 	}
 	return nil
 }
 
-// keptGateAbort is the gate proof kept for exactly this attempt of the call, or nil.
-func (e *Executor) keptGateAbort(session uuid.UUID, call string, attempt, launcher uuid.UUID) *sessionlog.NotStartedAttempt {
-	data, err := os.ReadFile(gateAbortPath(e.cfg.Dir, session, call))
+// keptAttempt is the call's kept attempt, and whether one is kept.
+func (e *Executor) keptAttempt(session uuid.UUID, call string) (callAttempt, bool) {
+	data, err := os.ReadFile(attemptPath(e.cfg.Dir, session, call))
 	if err != nil {
+		return callAttempt{}, false
+	}
+	var a callAttempt
+	if json.Unmarshal(data, &a) != nil {
+		return callAttempt{}, false
+	}
+	return a, true
+}
+
+// dropAttempt forgets the call's kept attempt once its result is durable.
+func (e *Executor) dropAttempt(session uuid.UUID, call string) {
+	if err := toolwrap.RemoveFile(attemptPath(e.cfg.Dir, session, call)); err != nil {
+		e.cfg.Logf("executor: %v", err)
+	}
+}
+
+// proven is the kept attempt with its gate proof, for the fenced door, or nil without one.
+func (a callAttempt) proven() *sessionlog.NotStartedAttempt {
+	if a.Attempt == uuid.Nil || a.Proof == "" {
 		return nil
 	}
-	var g gateAbort
-	if json.Unmarshal(data, &g) != nil || g.Attempt != attempt || g.Launcher != launcher || g.Proof == "" {
-		return nil
+	return &sessionlog.NotStartedAttempt{AttemptID: a.Attempt, LauncherID: a.Launcher, Proof: a.Proof}
+}
+
+// newestEpoch is the newest lease epoch this executor has been told for the session, which a
+// follower writes under: a follower has no command of its own, and the Run that launched the call
+// may have run under a lease that has since moved.
+func (e *Executor) newestEpoch(session uuid.UUID, fallback int64) int64 {
+	data, err := os.ReadFile(filepath.Join(sessionDir(e.cfg.Dir, session), "epoch"))
+	if err != nil {
+		return fallback
 	}
-	return &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher, Proof: g.Proof}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil || n < fallback {
+		return fallback
+	}
+	return n
+}
+
+// errLeftForDriver is a record that ended not started which this executor cannot settle: it kept
+// no workspace for the call, the log holds an attempt of the call that may still start or a start
+// this executor's kept attempt does not name, or no lease it learns of stays live long enough.
+// The executor writes nothing and drops its record, and the driver settles the call. Any kept
+// attempt and proof stay, so a later Run of the call can still close that attempt.
+var errLeftForDriver = errors.New("executor: this call's not_started cannot be settled here, so the driver settles it")
+
+// endRecordedNotStarted settles a call whose record ended not started and which a follower, not
+// the Run that launched it, found: after this executor restarted, for one. It goes through the
+// fenced door like every other not_started, naming the kept attempt with the gate proof read from
+// toolwrap's own record, which the door takes under any lease since the attempt's consumed right
+// lets no other attempt start. Without a consumed attempt the door needs the live lease: the
+// newest epoch this executor knows is retried for as long as a follower waits on a failing file,
+// since the live holder's next command teaches this executor its epoch.
+func (e *Executor) endRecordedNotStarted(session uuid.UUID, call string, rec *toolwrap.Record, result event.Event) error {
+	kept, ok := e.keptAttempt(session, call)
+	if !ok || kept.Dir == "" {
+		return fmt.Errorf("%w: no workspace of %s is kept", errLeftForDriver, call)
+	}
+	var attempt *sessionlog.NotStartedAttempt
+	if kept.Attempt != uuid.Nil {
+		if kept.Proof == "" {
+			proof, shut := gateShut(recordPath(e.cfg.Dir, session, call))
+			if !shut {
+				return fmt.Errorf("%w: the gate of %s cannot be proven shut", errLeftForDriver, call)
+			}
+			kept.Proof = proof
+			if err := e.keepAttempt(session, call, kept); err != nil {
+				return err
+			}
+		}
+		attempt = kept.proven()
+	}
+	var fenced time.Time
+	err := e.retryAppend(session, 1, func() error {
+		reporter, err := e.credential()
+		if err != nil {
+			return err
+		}
+		_, _, err = e.cfg.Log.EndNotStarted(e.ctx, session, reporter, e.newestEpoch(session, rec.Epoch), kept.Dir, attempt, result)
+		switch {
+		case errors.Is(err, sessionlog.ErrAttemptOpen), errors.Is(err, sessionlog.ErrStarted):
+			return fmt.Errorf("%w: %w", errLeftForDriver, err)
+		case errors.Is(err, sessionlog.ErrFenced):
+			if fenced.IsZero() {
+				fenced = time.Now()
+			}
+			if time.Since(fenced) >= e.cfg.FollowGiveUp {
+				return fmt.Errorf("%w: no live lease for %s within %s: %w", errLeftForDriver, call, e.cfg.FollowGiveUp, err)
+			}
+		default:
+			fenced = time.Time{}
+		}
+		return err
+	})
+	if err == nil {
+		e.dropAttempt(session, call)
+	}
+	return err
 }
 
 // errGateShut marks an attempt whose toolwrap ended with its gate shut, so its tool never ran. It
 // is set only with a proof read from toolwrap's own record once toolwrap had ended.
 var errGateShut = errors.New("executor: the attempt's toolwrap ended with its gate shut, so its tool did not run")
+
+// isNotStarted says whether ev is a not_started result, which only the fenced door may write.
+func isNotStarted(ev event.Event) bool {
+	if ev.Kind != event.KindToolResult {
+		return false
+	}
+	body, err := event.Decode[event.ToolResult](ev.Body)
+	return err == nil && body.Status == event.StatusNotStarted
+}
 
 // ErrNoFork marks a failure that happened before anything was cloned, so no process of this call
 // can exist and none can need releasing. It is the proof the not_started rule asks for, and it
@@ -187,6 +296,7 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 		e.cfg.Logf("executor: record that %s did not start: %v", r.Call, err)
 		return fmt.Errorf("executor: %s was refused but its result could not be recorded: %w", r.Call, errors.Join(cause, err))
 	}
+	e.dropAttempt(r.Session, r.Call)
 	return fmt.Errorf("%w: %s was refused before anything forked: %w", command.ErrNotStarted, r.Call, cause)
 }
 

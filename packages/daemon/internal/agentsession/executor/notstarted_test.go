@@ -3,10 +3,14 @@
 package executor
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -89,6 +93,9 @@ func TestALeaseThatMovesAtTheFencedStartEndsNothing(t *testing.T) {
 		t.Fatalf("the log holds the refused start %+v", started)
 	}
 	refusedEndedNothing(t, r, call)
+	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
+		t.Fatalf("the refused Run kept %+v, %v; want its attempt with the proof that its gate stayed shut", kept, ok)
+	}
 
 	live := run
 	live.Epoch = r.epoch + 1
@@ -107,6 +114,237 @@ func TestALeaseThatMovesAtTheFencedStartEndsNothing(t *testing.T) {
 	}
 	if started, ok := r.log.started(t, r.sid, call); ok {
 		t.Fatalf("the log holds a start %+v for a call whose tool never ran", started)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
+		t.Fatalf("the settled call still keeps its attempt %+v", kept)
+	}
+}
+
+// An executor replaced on the same host, after its predecessor's start was refused under a lease
+// that moved, cannot take a new attempt of the call past the predecessor's, whose right stays
+// consumed. It ends that attempt instead, under the live lease, with the proof the predecessor
+// kept, and the call ends once as not started. Without the kept proof the replacement's Run
+// answers that an attempt is open, with no result, which is the control.
+func TestAReplacedExecutorEndsItsPredecessorsShutAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "replaced"
+
+	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
+	moved := false
+	r.log.mu.Lock()
+	r.log.beforeStarted = func(sid uuid.UUID) {
+		if sid == r.sid && !moved {
+			moved = true
+			r.log.lease(t, r.sid, r.epoch+1)
+		}
+	}
+	r.log.mu.Unlock()
+	err := r.e.Run(ctx, run)
+	r.log.mu.Lock()
+	r.log.beforeStarted = nil
+	r.log.mu.Unlock()
+	if !moved || !errors.Is(err, command.ErrNotStarted) || !errors.Is(err, sessionlog.ErrFenced) {
+		t.Fatalf("the predecessor's Run answered %v (lease moved: %v); want ErrNotStarted and ErrFenced", err, moved)
+	}
+	refusedEndedNothing(t, r, call)
+
+	_ = r.e.Close()
+	r.e = r.open()
+	live := run
+	live.Epoch = r.epoch + 1
+	err = r.e.Run(ctx, live)
+	if !errors.Is(err, command.ErrNotStarted) || errors.Is(err, sessionlog.ErrFenced) {
+		t.Fatalf("the replacement's Run answered %v; want ErrNotStarted under the live lease", err)
+	}
+	if fileExists(r.file("ran")) {
+		t.Fatal("the tool of the held call ran")
+	}
+	res, n, _ := r.log.result(t, r.sid, call)
+	if n != 1 || res.Status != event.StatusNotStarted {
+		t.Fatalf("the log holds %d results for the call (%+v); want one not_started", n, res)
+	}
+	if started, ok := r.log.started(t, r.sid, call); ok {
+		t.Fatalf("the log holds a start %+v for a call whose tool never ran", started)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
+		t.Fatalf("the settled call still keeps its attempt %+v", kept)
+	}
+}
+
+// failingNotStarted refuses every tool_started with an error that is not a lease refusal and
+// fails the first n not_started writes, as a log that is briefly unreachable would.
+type failingNotStarted struct {
+	Log
+	fail atomic.Int32
+}
+
+var errInjectedStart = errors.New("injected: the log refused the tool_started")
+
+func (l *failingNotStarted) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if len(evs) == 1 && evs[0].Kind == event.KindToolStarted {
+		return nil, errInjectedStart
+	}
+	return l.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func (l *failingNotStarted) EndNotStarted(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, dir string, attempt *sessionlog.NotStartedAttempt, result event.Event) (int64, bool, error) {
+	if l.fail.Add(-1) >= 0 {
+		return 0, false, errors.New("injected: the not_started write failed")
+	}
+	return l.Log.EndNotStarted(ctx, sid, reporter, epoch, dir, attempt, result)
+}
+
+// reopenWith replaces the rig's executor with one on the same directories and host that reaches
+// the log through log.
+func (r *rig) reopenWith(log Log) {
+	r.t.Helper()
+	_ = r.e.Close()
+	cfg := r.e.cfg
+	cfg.Log = log
+	e, err := New(cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = e.Close() })
+	inc, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
+		Executor:    sessionlog.Executor{ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:     cmp.Or(r.hostRef, rigHost),
+		Evidence:    cmp.Or(r.evidence, EvidenceReaper),
+		RecordDirID: uuid.New(),
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	e.BindRegistration(inc)
+	r.e = e
+}
+
+// A not_started whose write fails leaves the call unsettled, and the Run says so rather than
+// that the tool did not start. The proof that the attempt's gate stayed shut was kept before the
+// record was removed, so the driver's next Run of the call, which names the same attempt and
+// finds its right consumed, ends the call with that proof, once. Without the kept proof the next
+// Run could only answer that the right was taken, with no result.
+func TestAFailedNotStartedWriteKeepsItsProofForTheNextRun(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "write-failed"
+	log := &failingNotStarted{Log: r.log}
+	log.fail.Store(1)
+	r.reopenWith(log)
+
+	run := r.command(call, shellArgs{Command: `echo ran >> ran`})
+	err := r.e.Run(ctx, run)
+	if err == nil || errors.Is(err, command.ErrNotStarted) || !errors.Is(err, errInjectedStart) {
+		t.Fatalf("the Run whose not_started failed answered %v; want the refused start, not ErrNotStarted", err)
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the failed write left %d results (%+v)", n, res)
+	}
+	if rec := r.record(call); rec != nil {
+		t.Fatalf("the Run left the record %+v after keeping its proof", rec)
+	}
+	kept, ok := r.e.keptAttempt(r.sid, call)
+	if !ok || kept.proven() == nil || kept.Dir != run.Dir {
+		t.Fatalf("the Run kept %+v, %v; want the attempt, its workspace and the proof its gate stayed shut", kept, ok)
+	}
+
+	err = r.e.Run(ctx, run)
+	if !errors.Is(err, command.ErrNotStarted) || errors.Is(err, sessionlog.ErrStarted) {
+		t.Fatalf("the next Run answered %v; want ErrNotStarted, and not ErrStarted, which a driver reads as a start", err)
+	}
+	if fileExists(r.file("ran")) {
+		t.Fatal("the tool ran")
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 1 || res.Status != event.StatusNotStarted {
+		t.Fatalf("the log holds %d results (%+v); want one not_started", n, res)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
+		t.Fatalf("the settled call still keeps its attempt %+v", kept)
+	}
+}
+
+// A follower that finds a call's record ended not started writes the result through the fenced
+// door, never the unfenced one. With the kept attempt, whose right was consumed, the door takes
+// it under the lease the executor last saw even after the lease moved: no other attempt can start
+// past that right, and the result closes it. With no attempt the door needs the live lease, so
+// the follower writes nothing until the live holder's command teaches the executor its epoch.
+func TestAFollowerEndsARecordedNotStartedThroughTheFencedDoor(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	follow := func(call string) {
+		t.Helper()
+		got, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{call}})
+		if err != nil || len(got.Live) != 1 {
+			t.Fatalf("Reconcile answered %+v, %v; want %s live", got, err, call)
+		}
+	}
+
+	const consumed = "consumed"
+	stdin, _ := r.held(consumed, heldTouch, "", nil)
+	attempt, launcher, err := r.e.admitLaunch(ctx, r.sid, r.epoch, consumed, r.generation())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.keepAttempt(r.sid, consumed, callAttempt{Dir: r.work, Attempt: attempt, Launcher: launcher}); err != nil {
+		t.Fatal(err)
+	}
+	follow(consumed)
+	r.log.lease(t, r.sid, r.epoch+1)
+	_ = stdin.Close()
+	r.requireNotStarted(consumed)
+	if kept, ok := r.e.keptAttempt(r.sid, consumed); ok {
+		t.Fatalf("the settled call still keeps its attempt %+v", kept)
+	}
+
+	const unclaimed = "unclaimed"
+	stdin, _ = r.held(unclaimed, heldTouch, "", nil)
+	follow(unclaimed)
+	_ = stdin.Close()
+	testwait.Eventually(t, "the record of "+unclaimed+" to end not started", func() bool {
+		rec := r.record(unclaimed)
+		return rec != nil && rec.Ended != ""
+	})
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		_, n, _ := r.log.result(t, r.sid, unclaimed)
+		return n != 0
+	}) {
+		t.Fatal("the follower wrote a not_started with no attempt under a lease that had moved")
+	}
+	if _, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: r.epoch + 1, Calls: []string{unclaimed}}); err != nil {
+		t.Fatal(err)
+	}
+	r.requireNotStarted(unclaimed)
+}
+
+// The unfenced door never carries a not_started, and refuses it before the log sees it. Control:
+// the same result goes through the fenced door.
+func TestTheUnfencedDoorRefusesANotStarted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "unfenced"
+	run := r.command(call, shellArgs{Command: `true`})
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: call, Status: event.StatusNotStarted, Result: event.TextResult("the tool did not run", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.append(r.sid, ev); !errors.Is(err, sessionlog.ErrWriter) {
+		t.Fatalf("the unfenced door answered %v for a not_started; want ErrWriter", err)
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the unfenced door wrote %d results (%+v)", n, res)
+	}
+	reporter, err := r.e.credential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, inserted, err := r.log.EndNotStarted(ctx, r.sid, reporter, r.epoch, run.Dir, nil, ev); err != nil || !inserted {
+		t.Fatalf("the fenced door answered %v, %v for the same result", inserted, err)
 	}
 }
 

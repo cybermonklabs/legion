@@ -80,7 +80,7 @@ func (c calls) open() []journal.Call {
 }
 
 func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
-	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
+	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped that turn on purpose."
 	if len(calls) == 0 {
 		text += "\n\nThis conversation shows no tool call of that turn without an answer."
 	} else {
@@ -93,6 +93,8 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	text += " A call from right before the end can be missing here. So before you repeat something that has an effect, for example a message that you send, check whether it was done."
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
+
+const anew = "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
 
 func cancelledMessage(cancelled journal.Cancelled) []acp.ContentBlock {
 	overdue := cancelled.Overdue
@@ -121,10 +123,11 @@ func goOnPrompt(taskAgain bool) []acp.ContentBlock {
 }
 
 func goOn(taskAgain bool) string {
+	const over = " A request that a person stopped is over: do not go on with it."
 	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+		return anew + " Then go on with your work where it broke off." + over
 	}
-	return "\n\nGo on with your work where it stopped."
+	return "\n\nGo on with your work where it broke off." + over
 }
 
 func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock {

@@ -1007,3 +1007,98 @@ func TestAnIdleRotationAddsABoundedStepAndTheStopStillOwes(t *testing.T) {
 		t.Fatalf("the stop after the fence: %v", err)
 	}
 }
+
+func TestAdoptConsumedLaunchFromSurvivingReaper(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"handoff", "abort", "other-host"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			l := openLog(t, time.Minute)
+			sid, start := registeredToolWorkspace(t, l, "adopt-exec")
+			old := reporterOf(t, start)
+			epoch := acquire(t, l, sid, "driver")
+
+			req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1, CgroupID: 1, LauncherID: uuid.New()}
+			ticket, err := l.ReserveToolAttempt(ctx, sid, old, epoch, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := l.ConsumeLaunchTicket(ctx, sid, old, req.AttemptID, req.LauncherID, reaperForker()); err != nil || !ok {
+				t.Fatalf("consume %v, %v", ok, err)
+			}
+			reg := testRegistration(Executor{ID: old.ExecutorID, URL: "http://127.0.0.1:1", Token: "replacement"})
+			if mode == "other-host" {
+				reg.HostRef = "host:other:b1"
+			}
+			if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+				t.Fatal(err)
+			}
+			fresh := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+			handoff := func(reaper, child Forker) error {
+				return l.AdoptLaunchTicket(ctx, sid, fresh, old.Incarnation, req.AttemptID, req.LauncherID, "tracked", reaper, child)
+			}
+			abort := func(proof string) error {
+				return l.AdoptAbortLaunchTicket(ctx, sid, fresh, old.Incarnation, req.AttemptID, req.LauncherID, proof, reaperForker())
+			}
+			child := testForker(6001)
+			if err := handoff(executorForker(), child); !errors.Is(err, ErrNoTicket) {
+				t.Fatalf("wrong reaper: %v", err)
+			}
+			if err := abort(""); !errors.Is(err, ErrNoTicket) {
+				t.Fatalf("missing proof: %v", err)
+			}
+			if mode == "other-host" {
+				if err := handoff(reaperForker(), child); !errors.Is(err, ErrNoTicket) {
+					t.Fatalf("other host: %v", err)
+				}
+				return
+			}
+			if mode == "handoff" {
+				for range 2 {
+					if err := handoff(reaperForker(), child); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := handoff(reaperForker(), testForker(6002)); !errors.Is(err, ErrNoTicket) {
+					t.Fatalf("changed child: %v", err)
+				}
+				if err := abort("aborted before fork"); !errors.Is(err, ErrNoTicket) {
+					t.Fatalf("abort after handoff: %v", err)
+				}
+				if head, err := l.Head(ctx, sid); err != nil || !head.AwaitingEvidence {
+					t.Fatalf("handoff still owes cleanup: %+v, %v", head, err)
+				}
+			}
+			request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "adopt-stop", Reason: "test"}), AppendOpts{})
+			complete := mustEvent(t, event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: request, DeliveryID: "adopt-stop"})
+			if _, err := l.Write(ctx, sid, epoch, complete); !errors.Is(err, ErrStopNotDone) {
+				t.Fatalf("completion before drain: %v", err)
+			}
+			drain, err := l.ConfirmDrained(ctx, sid, fresh, DrainRequest{RequestSeq: request, Incarnation: old.Incarnation, Generation: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+				Incarnation: event.Incarnation{ExecutorID: old.ExecutorID, Incarnation: old.Incarnation}, Generation: 1, Cutoff: drain.Cutoff, RequestSeq: request, DrainID: &drain.DrainID})
+			if _, err := l.AppendEvidence(ctx, sid, fresh, report); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "abort" {
+				if _, err := l.Write(ctx, sid, epoch, complete); !errors.Is(err, ErrStopNotDone) {
+					t.Fatalf("unclosed ticket after drain: %v", err)
+				}
+				if err := abort("aborted before fork"); err != nil {
+					t.Fatal(err)
+				}
+				if err := handoff(reaperForker(), child); !errors.Is(err, ErrNoTicket) {
+					t.Fatalf("handoff after abort: %v", err)
+				}
+			}
+			settled := lastSettlement(t, l, sid)
+			if settled.Incarnation.Incarnation != old.Incarnation || settled.CoveredThrough < ticket.Seq {
+				t.Fatalf("original reservation %d not settled: %+v", ticket.Seq, settled)
+			}
+			mustWrite(t, l, sid, epoch, complete)
+		})
+	}
+}

@@ -1402,6 +1402,11 @@ func (r *rig) held(call string, argv []string, file string, input []byte) (io.Wr
 		r.t.Fatal(err)
 	}
 	r.log.plan(r.t, r.sid, call)
+	// Run keeps the call's workspace before toolwrap exists, so a follower can end the call
+	// through the fenced door. This toolwrap took no launch right, so the kept attempt names none.
+	if err := r.e.keepAttempt(r.sid, call, callAttempt{Dir: r.work}); err != nil {
+		r.t.Fatal(err)
+	}
 	var inputPath string
 	if len(input) > 0 {
 		inputPath = stdinPath(r.dir, r.sid, call)
