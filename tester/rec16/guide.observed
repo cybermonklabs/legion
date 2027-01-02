@@ -1,0 +1,15 @@
+The section "Merging two tables" of packages/envoy/internal/dispatch/store/README.md has 14 new lines since my last result (3130f501). None changes a step that my programs follow, so their runs still count, and I checked the new lines on their own.
+
+1. The steps of the check, carried from result c836326d at 7e1b1453: two small tables that share a parent, through all three releases, with the older and the newer build of each release side by side. Four runs of 105 to 107 steps, none wrong. Races of 8 connections in each release: no deadlock, no lost value, no row that differs. The repaired cases and the other forms of that result are carried too.
+
+2. The new lines on locks, run at 3eddad65 on the cluster (@LOCKRUN@): I gave the forms that the guide names to the repository's own probe, which judges each migration (TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce).
+@LOCKRESULT@
+   The repository's own cases in the same run show the rest: a wait of 1 s for the busy table is refused, and so is a busy table beside one that stays.
+
+3. The other new lines, read against the rest of the guide and the rules of "Rolling releases": why the shorter way for an old place does not fit here, which forms were only raced, when a view's first step may write to a table that stood before, and which merges the guide has no order for. I found none that is wrong. @READER@
+
+Known and left: in the form with one trigger, a key with `restrict` is never deferred, so there the delete of a parent fails with an error. The view's third step locks new beside each parent; beside a busy parent the test refuses it.
+
+Programs: branch legion/INFRA-10502.tester-scratch, directory tester/faults.
+
+Rests on: packages/envoy/internal/dispatch/store/README.md, section "Merging two tables", and store/migration_lock_forms_generator_test.go.

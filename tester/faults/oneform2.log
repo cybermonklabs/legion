@@ -1,0 +1,25 @@
+ok    on update cascade | before the second release | key of old stands | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on update cascade | before the second release | key of old stands | a save that only adds one: wanted ('five', 2), new holds ('five', 2), rows written in old 1
+ok    on update cascade | before the second release | key of old stands | an update of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on update cascade | before the second release | key of old gone | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+WRONG on update cascade | before the second release | key of old gone | a save that only adds one: wanted ('five', 2), new holds ('c', 1), rows written in old 1
+WRONG on update cascade | before the second release | key of old gone | an update of the whole value: wanted ('w', 9), new holds ('five', 1), rows written in old 0
+ok    on update cascade | while the second release rolls out | key of old stands | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on update cascade | while the second release rolls out | key of old stands | a save that only adds one: wanted ('five', 2), new holds ('five', 2), rows written in old 1
+ok    on update cascade | while the second release rolls out | key of old stands | an update of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on update cascade | while the second release rolls out | key of old gone | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+WRONG on update cascade | while the second release rolls out | key of old gone | a save that only adds one: wanted ('five', 2), new holds ('c', 1), rows written in old 1
+WRONG on update cascade | while the second release rolls out | key of old gone | an update of the whole value: wanted ('w', 9), new holds ('five', 1), rows written in old 0
+ok    on delete cascade on update cascade | before the second release | key of old stands | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on delete cascade on update cascade | before the second release | key of old stands | a save that only adds one: wanted ('five', 2), new holds ('five', 2), rows written in old 1
+ok    on delete cascade on update cascade | before the second release | key of old stands | an update of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on delete cascade on update cascade | before the second release | key of old gone | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+WRONG on delete cascade on update cascade | before the second release | key of old gone | a save that only adds one: wanted ('five', 2), new holds ('c', 1), rows written in old 1
+WRONG on delete cascade on update cascade | before the second release | key of old gone | an update of the whole value: wanted ('w', 9), new holds ('five', 1), rows written in old 0
+ok    on delete cascade on update cascade | while the second release rolls out | key of old stands | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on delete cascade on update cascade | while the second release rolls out | key of old stands | a save that only adds one: wanted ('five', 2), new holds ('five', 2), rows written in old 1
+ok    on delete cascade on update cascade | while the second release rolls out | key of old stands | an update of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    on delete cascade on update cascade | while the second release rolls out | key of old gone | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+WRONG on delete cascade on update cascade | while the second release rolls out | key of old gone | a save that only adds one: wanted ('five', 2), new holds ('c', 1), rows written in old 1
+WRONG on delete cascade on update cascade | while the second release rolls out | key of old gone | an update of the whole value: wanted ('w', 9), new holds ('five', 1), rows written in old 0
+wrong: 8
