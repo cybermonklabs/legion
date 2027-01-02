@@ -81,7 +81,7 @@ type ListInput struct {
 	State     string                   `query:"state" enum:"pending,expired" doc:"Narrows the list to the requests that wait, or to those that expired."`
 	Sort      string                   `query:"sort" enum:"-requested_at,requested_at" default:"-requested_at" doc:"The newest first, or the oldest."`
 	Limit     int                      `query:"limit" minimum:"0" maximum:"200" default:"50" doc:"The most requests that the page holds. 0 answers none, and their number in total. A secrets broker that knows no pages puts its whole list on one page, whatever the limit."`
-	PageToken routing.Optional[string] `query:"page_token" allowEmptyValue:"true" doc:"The place of this page. The next of the page before it holds it: send that address as it stands. It names a place alone: with another sort or state, the page holds what follows that place in the order and the state now asked for."`
+	PageToken routing.Optional[string] `query:"page_token" allowEmptyValue:"true" doc:"The place of this page. The next of the page before it holds it: send that address as it stands. It names a place alone: with another sort or state, the page holds what follows that place in the order and the state now asked for. limit=0 reads no page_token."`
 }
 
 type ListAnswer struct{ Body CredentialRequestsPageV2 }

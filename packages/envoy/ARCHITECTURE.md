@@ -2582,7 +2582,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
   An address with cases states none: each case is paged in the orders of its own entry.
   The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
-  A list that Huma reads opens it in its handler, which refuses the same (`internal/dispatch/platform/resource`), where the page is one of Dispatch's own statements.
+  A list that Huma reads opens it in its handler, which refuses the same (`internal/dispatch/platform/resource`), where a statement of Dispatch's own reads the page.
   The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
   `OwnPage` on the row or the operation names the queries whose page the list reads itself: an issue list's `changed_after`, the token of a continued list, and every page of a person's credential requests.
   The secrets broker orders and cuts those pages, and their `page_token` is the broker's: it names a place alone, so a page with another `sort` or `state` starts behind that place and is not refused.
