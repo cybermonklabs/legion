@@ -129,10 +129,13 @@ func humaAsOfFaults(server http.Handler, probe func(query string) *http.Request,
 
 func TestARouteOfHumaThatTakesAsOfIsAFault(t *testing.T) {
 	t.Parallel()
-	invalid := []apicode.Refusal{{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}}
+	refusals := []apicode.Refusal{
+		{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+	}
 	policy := routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightOwn, Kind: routing.KindReport,
-		Versions: routing.OnlyV2, Refusals: invalid,
+		Versions: routing.OnlyV2, Refusals: refusals,
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	}
 	takes := policy
