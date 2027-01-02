@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func init() { addTourSteps("edit-ops", comparedAlone(editOpTourSteps)) }
@@ -126,7 +125,7 @@ func editedTourDocument(t *testing.T, tour *RouteTour, anchors string) (document
 		}
 		AwaitSettled(t, tour.Database, issue.Spec)
 	}
-	for _, block := range apitest.OutsideRead[[]model.ArtifactBlock](t, tour.Handler, "/api/v1/artifacts/"+issue.Spec+"/blocks") {
+	for _, block := range apitest.DocumentBlocks(t, tour.Handler, issue.Spec, "alice") {
 		if block.Type == "table" {
 			return issue.Spec, block.ID
 		}

@@ -1,4 +1,4 @@
-import { moveTheBox, nearestScroll } from "../doc/readers-place";
+import { moveTheBox, nearestScroll } from "../../lib/readers-place";
 import type { LivePlace } from "./live-views";
 
 const TURN_ID_ATTRIBUTE = "data-message-id";

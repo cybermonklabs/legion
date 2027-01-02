@@ -524,6 +524,8 @@ func privateActorFrames(t *testing.T) map[string]string {
 	return frames
 }
 
+// directPostFrames are the frames of a post to one session, which Dispatch writes as a comment on no
+// issue and no document.
 func directPostFrames(t *testing.T) map[string]string {
 	t.Helper()
 	target, session := "session:"+frameSession, frameSession
@@ -598,6 +600,10 @@ func directPostFrames(t *testing.T) map[string]string {
 		frames["a direct post: "+name] = post(edit)
 		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
 	}
+	frames["a direct post written by a session of PRIV"] = post(func(event *model.Event, payload, _ map[string]any) {
+		event.Actor = ownedByPriv("private-writer")
+		payload["author"] = event.Actor
+	})
 	return frames
 }
 

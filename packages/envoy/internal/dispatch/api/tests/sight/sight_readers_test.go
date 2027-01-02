@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,7 +115,7 @@ type sightWalk struct {
 	last                 string
 	ended                bool
 	t                    *testing.T
-	f                    *testserver.SightFixture
+	f                    *routedrives.SightFixture
 	tour                 *testserver.RouteTour
 	judge                *sightJudge
 	routed               sightRouted

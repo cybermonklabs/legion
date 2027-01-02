@@ -386,6 +386,7 @@ func withReads(change func(*repositoryReadBounds)) func(*workflowRuntime) {
 func quickInstallReads(w *workflowRuntime) {
 	withReads(func(reads *repositoryReadBounds) {
 		reads.retry.Initial, reads.retry.Max = 20*time.Millisecond, 40*time.Millisecond
+		reads.parkedRetry, reads.parkedTries = reads.retry.Max, 1<<30
 	})(w)
 }
 
@@ -957,6 +958,7 @@ func TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets(t *testing.T) {
 	refresher := newRefresherFake()
 	w, client, installs, _ := repositoryRigWith(t, &installations{}, withReads(func(reads *repositoryReadBounds) {
 		reads.retry.Initial, reads.retry.Max = 10*time.Millisecond, 80*time.Millisecond
+		reads.rereads = 1 << 30
 	}), refresher.install, func(w *workflowRuntime) {
 		w.log = slog.New(slog.NewJSONHandler(logs, nil))
 	})

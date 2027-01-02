@@ -61,7 +61,7 @@ func AgentText(t *testing.T, handler http.Handler, document string) string {
 	read := DecodeBody[struct {
 		Markdown string          `json:"markdown"`
 		Asks     []model.TextAsk `json:"asks"`
-	}](t, TextRead(t, handler, "/api/v1/artifacts/"+document+"/text", true))
+	}](t, TextRead(t, handler, "/api/v2/artifacts/"+document+"?include=text", true))
 	for _, line := range strings.Split(read.Markdown, "\n") {
 		kind, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(line, " \t>"))
 		if !opens || kind != "ask" {

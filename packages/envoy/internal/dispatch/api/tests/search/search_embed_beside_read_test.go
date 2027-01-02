@@ -164,8 +164,7 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Tracer: trace, CutStatementBound: apitest.PastTheRun})
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	issue := apitest.CreateInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The sextant needs oil."}, "alice")
-	apitest.EmbedWindowsAs(t, database, &embedder.FakeEmbedder, "message_block", "message/"+message.ID, apitest.QueryVector())
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The sextant needs oil."}, "alice")
 	apitest.ProcessAllPending(t, database, embedder)
 	testserver.AwaitBackgroundWrites(t, srv)
 	testserver.SafeHorizon(t, srv)
@@ -205,18 +204,18 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 	if at := sent("meaning_ask_candidates", false); at >= 0 {
 		t.Errorf("the page's statement was sent at %d, before the query was embedded", at)
 	}
-	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, "alice")
 	close(embedder.gate)
 	held := read(testwait.Receive(t, "the search at the cut", answered))
 	after := read(apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")))
 	names := func(answer displaymodel.SearchResponse, id string) bool {
 		return slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == id })
 	}
-	if !names(before, issue.Key) || !names(before, message.ID) || names(after, message.ID) {
-		t.Fatalf("the search answers %+v before the message's delete and %+v after it, want the message in the first alone", before.Results, after.Results)
+	if !names(before, issue.Key) || !names(before, comment.ID) || names(after, comment.ID) {
+		t.Fatalf("the search answers %+v before the comment's delete and %+v after it, want the comment in the first alone", before.Results, after.Results)
 	}
 	if !reflect.DeepEqual(held, before) {
-		t.Errorf("a message deleted between the words and the page changed the answer:\ngot  %+v\nwant %+v", held, before)
+		t.Errorf("a comment deleted between the words and the page changed the answer:\ngot  %+v\nwant %+v", held, before)
 	}
 }
 
