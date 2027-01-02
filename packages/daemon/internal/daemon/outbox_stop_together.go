@@ -37,8 +37,7 @@ func (r *outbox) runTogether(ctx context.Context, rows []record.OutboxRow) error
 			beside.Go(func() {
 				select {
 				case <-permit:
-					defer r.permits.release()
-					take(pg.Worker(ctx, pg.ClassOutbox))
+					_ = pg.Worker(ctx, pg.ClassOutbox)
 				case <-taken:
 					r.permits.cancel(permit)
 				}
