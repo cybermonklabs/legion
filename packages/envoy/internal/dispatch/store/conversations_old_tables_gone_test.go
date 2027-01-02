@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -147,34 +148,35 @@ func TestTheFoldRefusesADismissalThatWaitsForItsCopy(t *testing.T) {
 	}
 }
 
-// TestTheKeyFillEndsWithoutTheDismissedConversations: the key fill of the release before is about to begin its batch on
-// user_threads when the two older tables go, and ends. Then a restore opens every step again, and the fill of this release
-// ends too. In the control key_fills keeps the row of a table that is gone.
+// TestTheKeyFillEndsWithoutTheDismissedConversations: the key fill of the release before is about to begin its first batch on
+// the two tables of marks that stand when the two older ones go, and ends. Then a restore opens every step again, and the fill
+// of this release ends too. In the control key_fills keeps the row of a table that is gone.
 func TestTheKeyFillEndsWithoutTheDismissedConversations(t *testing.T) {
 	t.Parallel()
-	const threads = "user_threads"
+	filled := map[string]int64{"user_agent_reply_read": 0, "user_threads": 1}
+	tables := slices.Sorted(maps.Keys(filled))
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, migrationBefore(t, oldDismissalsStand))
 	seedDismissibleAgent(t, database)
 	root := insertReturningID(t, database, seedDismissibleQuestion)
 	changeRow(t, database, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('carol', $1, '2026-12-02Z')`, root)
+	changeRow(t, database, `insert into user_agent_reply_read (login, session_id, reply_id) values ('carol', 's1', $1)`, root)
 	if err := database.NameKeyFillSteps(ctx); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `update key_fills set started_at = now(), done_at = now() where table_name <> $1`, threads)
+	changeRow(t, database, `update key_fills set started_at = now(), done_at = now() where table_name <> all($1)`, tables)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(ctx, tx, `update `+threads+` set `+strings.Join(RowSecurityClasses.KeyColumns(threads), " = null, ")+` = null`)
+		for _, table := range tables {
+			if err := inReplicaRole(ctx, tx, `update `+table+` set `+strings.Join(RowSecurityClasses.KeyColumns(table), " = null, ")+` = null`); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	earlier := leftThrough(RowSecurityClasses, dismissedConversationsLeave)
-	var step []keyFill
-	for _, fill := range earlier.keyFills() {
-		if fill.table == threads {
-			step = append(step, fill)
-		}
-	}
-	fill := holdKeyFillOf(t, database, earlier, step)
+	fill := holdKeyFillOf(t, database, earlier, slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool { return !slices.Contains(tables, fill.table) }))
 	if err := database.MigrateThrough(context.WithoutCancel(ctx), oldDismissalsGone); err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +184,10 @@ func TestTheKeyFillEndsWithoutTheDismissedConversations(t *testing.T) {
 	if err := testwait.Receive(t, "the key fill of the release before to end", fill.ended); err != nil {
 		t.Errorf("the key fill of the release before ends with %v", err)
 	}
-	if record := readKeyFill(t, database, threads); !record.done || record.filled != 1 {
-		t.Errorf("the step of %s is %+v, want it done with its row filled", threads, record)
+	for _, table := range tables {
+		if record := readKeyFill(t, database, table); !record.done || record.filled != filled[table] {
+			t.Errorf("the step of %s is %+v, want it done with %d rows filled", table, record, filled[table])
+		}
 	}
 
 	fillAfterARestore := func(want ...string) {
