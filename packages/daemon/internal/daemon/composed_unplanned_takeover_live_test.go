@@ -93,7 +93,7 @@ func composedTakeoverFromHolder(t *testing.T, name string, silent bool) {
 	} else {
 		f.refuseHeldTake("live", incoming, source.Key, onSource)
 	}
-	released := f.releaseByHolderDaemon(onSource, source.Key)
+	released := f.releaseByHolderDaemon(onSource, source.Key, watch, !silent)
 	grant := f.takeFor("adopt-released-plan", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner", released.PlanTask.ReadinessRevision, http.StatusOK)
 	f.requireOutsidePlanGrant(source.Key, incoming, grant)
 	worker, checker, receipt, planID := f.runAdoptedPlan(watch, incoming, holder, source.Key, grant)
@@ -242,14 +242,18 @@ func (f *composedOutside) refuseHeldTake(state string, taker composedTeam, issue
 	}
 }
 
-func (f *composedOutside) releaseByHolderDaemon(holder composedTeam, issue string) composedOutsideWorkflow {
+func (f *composedOutside) releaseByHolderDaemon(holder composedTeam, issue string, watch *composedReconcileWatch, live bool) composedOutsideWorkflow {
 	f.t.Helper()
 	launched := f.launchesOfAttempt(holder.attempt)
 	if launched == 0 {
 		f.t.Fatalf("UNKNOWN: the daemon of team %s launched no work for its plan grant %s on %s", holder.issue, holder.attempt, issue)
 	}
 	mark := f.proxy.count()
+	home := len(f.workerRuntimes[f.home].launchesFor(issue))
 	holder.rig.setStatus(holder.issue, "icebox")
+	if live {
+		f.noLaunchWhileReleased(watch, holder, issue, home, mark)
+	}
 	var released composedOutsideWorkflow
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon of team "+holder.issue+" to release the plan task of "+issue, func() bool {
 		released = f.workflow("holder-released", issue)
@@ -992,5 +996,43 @@ func (f *composedOutside) raceLosersIdle(issue string, racers []*composedRacer, 
 	}
 	if len(work) != 1 || work[0] != grant.Attempt || reports != 1 {
 		f.t.Fatalf("the race left attempts %v with %d reports on %s, want only the winner's %s", work, reports, issue, grant.Attempt)
+	}
+}
+
+func (f *composedOutside) noLaunchWhileReleased(watch *composedReconcileWatch, holder composedTeam, issue string, home, mark int) {
+	f.t.Helper()
+	opened := func() bool {
+		for _, record := range f.proxy.arrivedSince(mark) {
+			if record.Method == http.MethodPost && record.Status == http.StatusOK &&
+				record.Route == "/api/v2/issues/"+issue+"/tasks/"+composedPlanTask+"/release/open" {
+				return true
+			}
+		}
+		return false
+	}
+	var released time.Time
+	var reads int64
+	var launch *composedLaunch
+	running, proven := false, false
+	settled := testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		if launches := f.workerRuntimes[f.home].launchesFor(issue); len(launches) > home {
+			launch = &launches[home]
+			running, proven = !f.processesEnded(holder.issue, issue), opened()
+			return true
+		}
+		if released.IsZero() {
+			if view := f.workflow("release-window", issue); view.PlanTask != nil && view.PlanTask.Attempt == "" && view.PlanTask.Ready {
+				released, reads = time.Now(), watch.readsOf(issue)
+			}
+			return false
+		}
+		return watch.readsOf(issue) > reads && time.Since(released) >= 2*time.Second
+	})
+	if launch != nil {
+		f.t.Fatalf("the home daemon launched task %s attempt %s for %s after team run %s of %s released its plan task and before another team took it (holder process still running %t, process-end proof given %t)",
+			launch.task, launch.attempt, issue, holder.run, holder.issue, running, proven)
+	}
+	if !settled {
+		f.t.Fatalf("UNKNOWN: the plan task of %s did not open to takers, or the home daemon did not read %s after it opened", issue, issue)
 	}
 }
