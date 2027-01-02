@@ -7551,8 +7551,9 @@ impl<'a> Engine<'a> {
         });
         let (maker, id) = (self.maker.clone(), String::new());
         let (took_ms, ended) = (ran.took_ms, ran.ended);
-        // A record that is never used needs none.
-        let sees = match view.flatten().filter(|_| ended == Ended::Done && complete == Complete::Yes) {
+        // One that is not complete is never used and is none of the last runs ([`Engine::is_a_run_of_now`]), so it needs none.
+        // A run that failed is one of them: what it used starts a later one as well.
+        let sees = match view.flatten().filter(|_| complete == Complete::Yes) {
             Some(view) => {
                 let before = self.held.get_mut(&unit).map(|held| std::mem::take(&mut held.used_before));
                 Some(self.saw(&unit, view, decided, keys, before.unwrap_or_default())?)

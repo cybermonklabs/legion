@@ -9,7 +9,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Given, Group, Output, Question, Ran, Seen, Two, Unit, Used, Why};
+use incremental::message::{Answer, Asked, Ended, Given, Group, Output, Question, Ran, Seen, Two, Unit, Used, Why};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -581,6 +581,27 @@ fn what_only_an_earlier_run_used_starts_a_unit_that_rests_on_its_last_runs() {
             "nothing is carried any more"
         );
     }
+}
+
+/// A run that failed is one of the last runs too: it took a way that the next one can take again.
+#[test]
+fn what_a_run_that_failed_used_starts_the_unit_as_well() {
+    let (scratch, language, uses, fails) =
+        (Scratch::new(), Language::default(), Cell::new(&["x"][..]), Cell::new(true));
+    let mut plugin = another_way(2, &language, &uses);
+    let (mut run, fails) = (plugin.run, &fails);
+    plugin.run =
+        Box::new(move |name| Ran { ended: if fails.get() { Ended::Failed } else { Ended::Done }, ..run(name) });
+    scratch.write("names.in", "x 1\ny 1\nz 1\n");
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Failed(..)));
+    fails.set(false);
+    uses.set(&["y"]);
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    scratch.write("names.in", "x 1\ny 1\nz 2\n");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "no run used z");
+    scratch.write("names.in", "x 2\ny 1\nz 2\n");
+    let end = scratch.drive(&mut plugin).remove("u").unwrap();
+    assert!(ran_for_key(&end, &file("names.in"), "x"), "WRONG KEEP: {end:?}");
 }
 
 /// A run that used the list itself counts on, and so does one of which nobody knows what it used.

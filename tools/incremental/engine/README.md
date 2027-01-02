@@ -84,6 +84,7 @@ Four questions exist for every language:
 
   A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
   It then rests on what its last 10 runs with a complete record asked.
+  A run that failed is one of them too, as the next run can take its way again.
   The record of its next run also holds each question that they asked and this run did not, with today's answer and with how many runs ago it was asked last.
   Such a question makes the unit run when its answer changes, as a question of the run does, and it goes away after 10 runs that did not ask it.
   What those runs used of a list that the unit sees in part (`sees`) counts in the same way, for the same number of runs.

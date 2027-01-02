@@ -150,7 +150,7 @@ fn one_thing_that_no_engine_wrote_is_enough() {
     let object: &str = &format!("objects/{digest}");
     let in_object: &str = &format!("{object}/a");
     let keeps: &str = &format!("keeps-{digest}");
-    let cases: [(&[(&str, &str)], &str); 19] = [
+    let cases: [(&[(&str, &str)], &str); 22] = [
         (&[("records/", ""), ("notes.txt", "")], "notes.txt"),
         (&[("records/2024.csv", "")], "records/2024.csv"),
         (&[(in_capitals, "")], in_capitals),
@@ -165,6 +165,9 @@ fn one_thing_that_no_engine_wrote_is_enough() {
         (&[("records/", ""), ("runs/1/log", "")], "runs/1"),
         (&[("records/", ""), ("key", "a text")], "key"),
         (&[("records/", ""), ("layers", "a text")], "layers"),
+        (&[("records/", ""), ("layers", "incremental design notes")], "layers"),
+        (&[("records/", ""), ("layers", "incremental layers of paint")], "layers"),
+        (&[("records/", ""), ("layers", "incremental stamps 5")], "layers"),
         (&[("records/", ""), ("left", "a text")], "left"),
         (&[("records/", ""), (keeps, "a text")], keeps),
         (&[("records/", ""), (mark::NAME, "a text")], mark::NAME),
@@ -190,6 +193,23 @@ fn one_thing_that_no_engine_wrote_is_enough() {
             assert!(said.contains(&format!("It has {named}, which no engine wrote")), "{way}, {named}: {said}");
             assert_eq!(changed(&before, &p), [""; 0], "{way}, {named}");
         }
+        fs::remove_dir_all(&p).unwrap();
+    }
+}
+
+/// The engine writes the rest of a mark that another engine began. Through a link it would write into a file of a person.
+#[test]
+fn a_link_in_the_place_of_the_mark_is_not_written_through() {
+    let scratch = Scratch::new();
+    let (p, file) = (scratch.dir().join("p"), scratch.dir().join("mine.txt"));
+    for text in ["", "incre", "incremental store\n"] {
+        fs::create_dir(&p).unwrap();
+        fs::write(&file, text).unwrap();
+        symlink(&file, p.join(mark::NAME)).unwrap();
+        let ended = engine(&["collect"], &p, &[]);
+        let said = String::from_utf8_lossy(&ended.stderr);
+        assert_eq!(fs::read_to_string(&file).unwrap(), text, "{said}");
+        assert!(ended.status.code() == Some(2) && said.contains("It has incremental-store, which"), "{text:?}: {said}");
         fs::remove_dir_all(&p).unwrap();
     }
 }

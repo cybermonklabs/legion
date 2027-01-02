@@ -5,6 +5,7 @@
 use crate::{Error, On, Result};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 /// The name of the mark.
@@ -33,15 +34,18 @@ pub fn make(dir: &Path) -> Result<()> {
     }
     fs::create_dir_all(dir).on(dir.display())?;
     // Two engines at once write the same bytes to the same places, so neither takes anything from the other. Where it can't be
-    // written, as in an older store that may only be read, each engine looks again at what is in the store.
-    let file = fs::File::options().write(true).create(true).truncate(false).open(dir.join(NAME));
+    // written, as in an older store that may only be read, each engine looks again at what is in the store. A link that somebody
+    // lays there meanwhile is not followed, as it leads to a file of theirs.
+    let mut options = fs::File::options();
+    let file = options.write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW).open(dir.join(NAME));
     let _ = file.and_then(|mut file| file.write_all(TEXT.as_bytes()));
     Ok(())
 }
 
 /// Whether this directory has the mark. One without it can become a store ([`make`]), or this is an error. Nothing is written.
 pub fn is_there(dir: &Path) -> Result<bool> {
-    let is_marked = || begins_with(&dir.join(NAME), BEGINS);
+    let mark = dir.join(NAME);
+    let is_marked = || Ok::<_, Error>(is_file(&mark) && begins_with(&mark, BEGINS)?);
     if is_marked()? {
         return Ok(true);
     }
@@ -113,21 +117,30 @@ fn names_in(part: &str) -> Option<fn(&str) -> bool> {
 /// Whether this at the top of a store is the engine's, where it is none of the directories with names of its own ([`names_in`]).
 fn is_engines(name: &str, path: &Path) -> bool {
     let size = fs::metadata(path).map_or(0, |there| there.len());
-    // One that a crash of the machine left empty holds nothing of anybody.
-    let has_format = || size == 0 || begins_with(path, "incremental ").unwrap_or(false);
+    // One that a crash of the machine left empty holds nothing of anybody. Each other one begins with what it is, and the version
+    // of that. A person can have written about "incremental layers" too, so the number counts.
+    let has_format = |kind: &str| {
+        let is_version = |digit| begins_with(path, &format!("incremental {kind} {digit}")).unwrap_or(false);
+        size == 0 || (0..10).any(is_version)
+    };
     match name {
-        NAME => fs::read(path).is_ok_and(|bytes| TEXT.as_bytes().starts_with(&bytes)),
+        NAME => is_file(path) && fs::read(path).is_ok_and(|bytes| TEXT.as_bytes().starts_with(&bytes)),
         "key" => size == 32,
         "last-time" => size == 0 || size == 8,
         // The engine had its layers in a file once.
-        "layers" | "stamps" | "sound" | "left" => has_format(),
+        "layers" | "stamps" | "sound" | "left" => has_format(name),
         // The engine takes nothing out of these. `leanplug` keeps the first one, and a check in another place the second.
         "cache" | "elsewhere" | "damaged" => true,
         _ => {
             let kind = name.split_once('-').filter(|(_, version)| is_digest(version)).map(|(kind, _)| kind);
-            matches!(kind, Some("keeps" | "refused" | "differs")) && has_format()
+            kind.is_some_and(|kind| matches!(kind, "keeps" | "refused" | "differs") && has_format(kind))
         }
     }
+}
+
+/// Whether this is a file itself, and no link to one: no engine makes its mark a link.
+fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|there| there.is_file())
 }
 
 fn is_digest(name: &str) -> bool {
