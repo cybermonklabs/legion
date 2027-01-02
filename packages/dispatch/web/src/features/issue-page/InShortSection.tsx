@@ -26,12 +26,8 @@ export interface InShort {
 
 const NO_REFERENCES: readonly string[] = [];
 
-function answered(read: {
-  readonly data: unknown;
-  readonly failureCount: number;
-  readonly fetchStatus: FetchStatus;
-}): boolean {
-  return read.data !== undefined || read.failureCount > 0 || read.fetchStatus !== "fetching";
+function answered(read: { readonly data: unknown; readonly fetchStatus: FetchStatus }): boolean {
+  return read.data !== undefined || read.fetchStatus !== "fetching";
 }
 
 export function useInShort(

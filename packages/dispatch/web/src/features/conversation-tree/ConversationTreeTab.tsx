@@ -99,7 +99,7 @@ import {
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
-import { roomToScroll } from "./tree-room";
+import { roomToScroll, useRowsBelowStill } from "./tree-room";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { TREE_WORDS } from "./tree-words";
@@ -493,8 +493,14 @@ function ReadersTree({
   const ownScroll = useRef<{ box: HTMLElement; top: number } | undefined>(undefined);
   const listSeen = useRef<number | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);
-  const anchorState = useRef({ itemOf, lineOf, list, selected, visible });
-  anchorState.current = { itemOf, lineOf, list, selected, visible };
+  const [above, setAbove] = useState<HTMLDivElement | null>(null);
+  const aboveSeen = useRef<number | undefined>(undefined);
+  const pane = useRef<HTMLDivElement>(null);
+  const paneRoom = useRef<HTMLDivElement>(null);
+  const [paneAbove, setPaneAbove] = useState<HTMLDivElement | null>(null);
+  useRowsBelowStill(paneAbove, pane, paneRoom);
+  const anchorState = useRef({ above, itemOf, lineOf, list, selected, visible });
+  anchorState.current = { above, itemOf, lineOf, list, selected, visible };
   const keeper = useRef({
     hold: () => {
       const before = anchor.current;
@@ -549,7 +555,7 @@ function ReadersTree({
     },
     waits: (): boolean => {
       const before = anchor.current;
-      const drawn = anchorState.current.list;
+      const { above: short, list: drawn } = anchorState.current;
       const seen = listSeen.current;
       if (before === undefined || drawn === null || seen === undefined) return false;
       const element = document.getElementById(rowDomId(before.id));
@@ -558,7 +564,10 @@ function ReadersTree({
       return (
         box === before.box &&
         (box?.scrollTop ?? 0) === before.scroll &&
-        Math.abs(drawn.getBoundingClientRect().height - seen) >= 0.5
+        (Math.abs(drawn.getBoundingClientRect().height - seen) >= 0.5 ||
+          (short !== null &&
+            aboveSeen.current !== undefined &&
+            Math.abs(short.getBoundingClientRect().height - aboveSeen.current) >= 0.5))
       );
     },
   });
@@ -574,6 +583,7 @@ function ReadersTree({
     const { hold, record } = keeper.current;
     const watch = new ResizeObserver(() => {
       listSeen.current = list.getBoundingClientRect().height;
+      aboveSeen.current = above?.getBoundingClientRect().height;
       hold();
       record();
     });
@@ -586,13 +596,15 @@ function ReadersTree({
       record();
     };
     watch.observe(list);
+    if (above !== null) watch.observe(above);
     window.addEventListener("scroll", scrolled, { capture: true, passive: true });
     return () => {
       watch.disconnect();
       listSeen.current = undefined;
+      aboveSeen.current = undefined;
       window.removeEventListener("scroll", scrolled, { capture: true });
     };
-  }, [list]);
+  }, [above, list]);
 
   const leaveRow = useCallback(
     (id: string) => {
@@ -1384,18 +1396,26 @@ function ReadersTree({
                 <div
                   className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3"
                   data-tree-map-pane=""
+                  ref={pane}
                 >
-                  {section === null ? null : <div className="-mx-3 -mt-3 mb-3">{section}</div>}
+                  {section === null ? null : (
+                    <div className="-mx-3 -mt-3 mb-3" ref={setPaneAbove}>
+                      {section}
+                    </div>
+                  )}
                   <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
                     {TREE_WORDS.contents}
                   </h2>
                   {map}
+                  <div aria-hidden data-tree-map-room="" ref={paneRoom} />
                 </div>
               </aside>
               <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
                   {section === null ? null : (
-                    <div className="-mt-3 mb-2 @min-[600px]/tab:hidden">{section}</div>
+                    <div className="-mt-3 mb-2 @min-[600px]/tab:hidden" ref={setAbove}>
+                      {section}
+                    </div>
                   )}
                   {entries.length === 0 ? null : (
                     <div className="mb-2 @min-[600px]/tab:hidden">
