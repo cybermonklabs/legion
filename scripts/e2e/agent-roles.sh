@@ -842,6 +842,19 @@ EOF
     done
   }
 
+  test_daemon_again() {
+    local held
+    held=$(
+      at=$(mktemp -d) replicas=1 hurry=30
+      sleep() { :; }
+      scale_daemon() { echo order >>"$at/orders" && [ "$(wc -l <"$at/orders")" -gt 1 ]; }
+      daemon_serves() { [ "$(wc -l <"$at/orders")" -gt 1 ]; }
+      if daemon_again >/dev/null; then echo true; else echo false; fi
+      rm -r "$at"
+    )
+    gives "the daemon serves again after its first order was killed" . "$held" true
+  }
+
   test_within() {
     local what limit hurry wanted
     while IFS='|' read -r what limit hurry wanted; do
@@ -995,6 +1008,7 @@ EOF
   test_turn_ends
   test_has_file
   test_finish
+  test_daemon_again
   test_within
   test_resume
   test_order
@@ -1399,7 +1413,9 @@ serves='def serves($n): .metadata.generation == .status.observedGeneration and
   all(.spec.replicas, .status.replicas, .status.updatedReplicas, .status.availableReplicas; . == $n);'
 scale_daemon() { cluster patch "deployment/$AGENT_ROLES_DAEMON" --patch "{\"spec\": {\"replicas\": $1}}" </dev/null >/dev/null; }
 daemon_serves() { cluster get "deployment/$AGENT_ROLES_DAEMON" --output json </dev/null | jq -e --argjson n "$replicas" "$serves"'serves($n)' >/dev/null; }
-daemon_again() { scale_daemon "$replicas" && within 300 "the daemon serves again" daemon_serves; }
+# A second Ctrl-C ends the kubectl that gives the order, so each look gives it again.
+daemon_back() { scale_daemon "$replicas" && daemon_serves; }
+daemon_again() { within 300 "the daemon serves again" daemon_back; }
 another_pod() { find_pod && [ "$pod" != "$1" ]; }
 run_errors() {
   local name=$1 since down next old token given
