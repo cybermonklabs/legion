@@ -8,10 +8,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/app/humaconfig"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
+
+func init() {
+	humaconfig.SetErrors(func(_ huma.Context, status int, message string, _ ...error) huma.StatusError {
+		return routing.NewProblem(status, "REFUSED", message, nil, nil)
+	})
+}
 
 type shelf struct {
 	Name string `json:"name"`

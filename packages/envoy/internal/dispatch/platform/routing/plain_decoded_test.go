@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -96,7 +97,7 @@ func decoded[I any](t *testing.T, method, path string, h func(context.Context, *
 func answerOf(t *testing.T, server http.Handler, method, path, body string, header http.Header) string {
 	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	request.Header = header
+	maps.Copy(request.Header, header)
 	recorder := httptest.NewRecorder()
 	server.ServeHTTP(recorder, request)
 	return fmt.Sprintf("%d %s", recorder.Code, strings.TrimSpace(recorder.Body.String()))
