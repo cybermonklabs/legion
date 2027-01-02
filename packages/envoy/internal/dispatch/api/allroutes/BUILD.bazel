@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/lists",
+        "//packages/envoy/internal/dispatch/api/issues/nodes",
         "//packages/envoy/internal/dispatch/api/issues/plans",
         "//packages/envoy/internal/dispatch/api/issues/results",
         "//packages/envoy/internal/dispatch/api/legion",

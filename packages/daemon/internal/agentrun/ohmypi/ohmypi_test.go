@@ -295,6 +295,10 @@ func TestEndingOfATurn(t *testing.T) {
 			failure: answered(`{"message":"Every model cools down.","retryable":true,"code":"model_cooldown","retryAtMs":1798693200000}`),
 			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "model_cooldown", Message: "Every model cools down.", Retryable: &yes, RetryAt: time.UnixMilli(1798693200000).UTC()}},
 		},
+		"a conversation that Oh My Pi has closed, so it can run no further turn": {
+			failure: &acp.RequestError{Code: -32002, Message: "Resource not found: " + conversation, Data: json.RawMessage(`{"uri":"` + conversation + `"}`)},
+			want:    journal.Ending{Reason: launcherwire.EndReasonInterrupted},
+		},
 		"an error that says nothing of the model": {
 			failure: &acp.RequestError{Code: -32602, Message: "Invalid params"},
 			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "-32602", Message: "Invalid params"}},
