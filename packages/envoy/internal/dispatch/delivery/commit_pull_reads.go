@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -209,7 +210,7 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // CommitPullSettledFor. A record that lasts longer is then of the repository that had the name
 // before, and this one replaces it.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, nameMoved bool) error {
-	if err := execDiscoveryWrite(ctx, pool, `
+	if err := execDiscoveryWrite(ctx, pool, store.OwnerKeepsCommitAnswers, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
@@ -226,7 +227,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 // but for those another transaction holds. No reader takes such a record as an answer
 // (AnsweredCommitPulls), so a results read sweeps once, after its last record.
 func SweepCommitPullReads(ctx context.Context, pool *store.Pool, now time.Time) error {
-	if err := execDiscoveryWrite(ctx, pool, `
+	if err := execDiscoveryWrite(ctx, pool, store.OwnerKeepsCommitAnswers, `
 		delete from commit_pull_reads where (repo, sha) in (
 			select repo, sha from commit_pull_reads where not_before <= $1 for update skip locked
 		)
@@ -241,15 +242,19 @@ const (
 	waitForLocks = `set local lock_timeout to default`
 )
 
-func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
+func execDiscoveryWrite(ctx context.Context, pool *store.Pool, rule ownerrule.Rule, sql string, args ...any) error {
 	ctx = store.AsideFromRequest(ctx)
-	if store.FenceStepOf(ctx) == nil {
-		_, err := duty.ExecFenced(ctx, pool, sql, args...)
-		return err
+	if store.FenceStepOf(ctx) == nil && !pool.IsRequest() {
+		return store.AsOwnerIn(ctx, pool, rule, func(store.Queryer) error {
+			_, err := duty.ExecFenced(ctx, pool, sql, args...)
+			return err
+		})
 	}
 	return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, sql, args...)
-		return err
+		return store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		})
 	})
 }
 
@@ -270,13 +275,16 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 }
 
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
-	rows, err := q.Query(ctx, `
-		select repo, sha, not_before from commit_pull_reads where answered and not_before > $1 and sha = any($2)
-	`, now, shas)
 	earliest := map[[2]string]time.Time{}
-	var repo, sha string
-	var until time.Time
-	if err == nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select repo, sha, not_before from commit_pull_reads where answered and not_before > $1 and sha = any($2)
+		`, now, shas)
+		if err != nil {
+			return err
+		}
+		var repo, sha string
+		var until time.Time
 		_, err = pgx.ForEachRow(rows, []any{&repo, &sha, &until}, func() error {
 			pair := [2]string{strings.ToLower(repo), sha}
 			if first, found := earliest[pair]; !found || until.Before(first) {
@@ -284,8 +292,8 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 			}
 			return nil
 		})
-	}
-	if err != nil {
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
 	}
 	answered := make(map[[2]string]bool, len(earliest))

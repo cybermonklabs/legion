@@ -103,7 +103,9 @@ func TestEveryRouteThatClosesIssuesMayAttributeAndStoreTheirPullRequests(t *test
 			continue
 		}
 		closing++
-		for _, rule := range []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads} {
+		for _, rule := range []store.OwnerRule{
+			store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads, store.OwnerReadsCommitRecords, store.OwnerKeepsCommitAnswers,
+		} {
 			if !slices.Contains(route.OwnerRules, rule) {
 				t.Errorf("%s %s reads the checks of the issues it closes, and its OwnerRules leave out %q", route.Method, route.Pattern, rule)
 			}

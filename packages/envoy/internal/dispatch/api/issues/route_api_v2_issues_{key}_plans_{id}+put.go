@@ -16,7 +16,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, FullMembersOnly: true, OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads},
+		Sight: routing.SightPath, FullMembersOnly: true, OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerKeepsCommitAnswers, store.OwnerReadsCommitRecords, store.OwnerStoresPullRequestHeads},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			legionkit.QualifiedNeedText +

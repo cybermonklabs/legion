@@ -69,3 +69,54 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheKeyedDeployRead(t *testing.T
 		}
 	}
 }
+
+// TestADeployOfAClosedRepositoryIsReadByItsProjectsAlone: VAULT alone names the repository. Once VAULT is private, bob, whom its
+// list does not name, is answered as for a repository with no deploys, by the list and by the key of a receipt. Alice, whom it
+// names, is answered what she was before, and so is bob once DPLY, which he sees, has the repository too.
+func TestADeployOfAClosedRepositoryIsReadByItsProjectsAlone(t *testing.T) {
+	t.Parallel()
+	rig := newReceiptRig(t, true)
+	apitest.SeedPeople(t, rig.Database, "alice", "bob")
+	apitest.CreateTestProject(t, rig.Handler, "VAULT")
+	apitest.SeedExec(t, rig.Database, "the repository moved from DPLY to VAULT",
+		`update projects set default_repo = case key when 'VAULT' then $1 end where key in ('VAULT', 'DPLY')`, receiptRepo)
+	rig.post(receiptSession, receiptBody(receiptProgram, fmt.Sprintf("%040d", 907202), "closed-apply", appliedHoursAgo(1)), http.StatusCreated)
+
+	targets := map[string]string{
+		"/api/v1/deploys?repo=example-org%2Fdeployment":                                                `"deploys":[]`,
+		"/api/v2/deploys?repo=example-org%2Fdeployment":                                                `"items":[]`,
+		"/api/v1/deploys?repo=example-org%2Fdeployment" + receiptQuery(receiptProgram, "closed-apply"): `"deploys":[]`,
+		"/api/v2/deploys?repo=example-org%2Fdeployment" + receiptQuery(receiptProgram, "closed-apply"): `"items":[]`,
+	}
+	read := func(login, target string) string {
+		t.Helper()
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s = %d %s, want 200", target, login, response.Code, response.Body)
+		}
+		return withoutClock(response.Body.Bytes())
+	}
+	before := map[string]string{}
+	for target, none := range targets {
+		before[target] = read("bob", target)
+		if strings.Contains(before[target], none) {
+			t.Fatalf("GET %s answers bob no deploy while VAULT is public: %s", target, before[target])
+		}
+	}
+
+	apitest.SeedExec(t, rig.Database, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+	for target, none := range targets {
+		if got := read("bob", target); !strings.Contains(got, none) {
+			t.Errorf("GET %s answers bob %s, want %s", target, got, none)
+		}
+		if got := read("alice", target); got != before[target] {
+			t.Errorf("GET %s answers alice\n%s\nwant\n%s", target, got, before[target])
+		}
+	}
+	apitest.SeedExec(t, rig.Database, "the repository of DPLY", `update projects set default_repo = $1 where key = 'DPLY'`, receiptRepo)
+	for target := range targets {
+		if got := read("bob", target); got != before[target] {
+			t.Errorf("GET %s answers bob, whose project DPLY has the repository too,\n%s\nwant\n%s", target, got, before[target])
+		}
+	}
+}

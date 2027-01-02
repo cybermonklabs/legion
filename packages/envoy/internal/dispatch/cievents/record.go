@@ -200,9 +200,11 @@ func (h Head) holds(name string, suiteID int64) bool {
 // ReadCheckRunIdentity returns the recorded name and head commit of a repository's check run.
 // It returns pgx.ErrNoRows when the record lacks either field.
 func ReadCheckRunIdentity(ctx context.Context, q store.Queryer, repo string, id int64) (name, headSHA string, err error) {
-	err = q.QueryRow(ctx, `select name, head_sha from ci_check_runs
-		where check_run_id = $1 and lower(repo) = lower($2) and not stub and name <> '' and head_sha <> ''`,
-		id, repo).Scan(&name, &headSHA)
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select name, head_sha from ci_check_runs
+			where check_run_id = $1 and lower(repo) = lower($2) and not stub and name <> '' and head_sha <> ''`,
+			id, repo).Scan(&name, &headSHA)
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", "", fmt.Errorf("cievents: read check run %d of %s: %w", id, repo, err)
 	}
@@ -216,7 +218,11 @@ func (h Head) SuiteEvents(ctx context.Context, q store.Queryer) (map[int64]strin
 	for _, run := range h.Runs {
 		ids = append(ids, run.CheckSuiteID)
 	}
-	attempts, err := collect(ctx, q, suiteAttempts, (*attemptRow).scanTargets, ids)
+	var attempts []attemptRow
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) (err error) {
+		attempts, err = collect(ctx, q, suiteAttempts, (*attemptRow).scanTargets, ids)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the events of %d suites: %w", len(ids), err)
 	}
@@ -359,6 +365,14 @@ type snapshots interface {
 	InSnapshot(ctx context.Context, read func(pgx.Tx) error) error
 }
 
+func readAsOwner(ctx context.Context, q store.Queryer, refs []HeadRef) (heads []Head, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsCommitRecords, func(q store.Queryer) (err error) {
+		heads, err = readHeads(ctx, q, refs)
+		return err
+	})
+	return heads, err
+}
+
 // ReadHeads is what Read answers for each of refs, in their order. The number of its statements does not grow with refs, so a
 // statement that fails leaves every head unread.
 //
@@ -372,11 +386,11 @@ func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	}
 	pool, opens := q.(snapshots)
 	if !opens {
-		return readHeads(ctx, q, refs)
+		return readAsOwner(ctx, q, refs)
 	}
 	var heads []Head
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
-		heads, err = readHeads(ctx, tx, refs)
+		heads, err = readAsOwner(ctx, tx, refs)
 		return err
 	})
 	return heads, err

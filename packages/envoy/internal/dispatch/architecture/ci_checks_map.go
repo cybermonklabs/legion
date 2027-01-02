@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -200,13 +201,15 @@ func (i *Importer) ciChecksMapRead(ctx context.Context, repo string) (int64, *ci
 	var id *int64
 	var blob, commit *string
 	var oldNames int
-	err := i.store.Pool.QueryRow(ctx, `
-		select nextval('ci_check_map_read_seq'), m.id, m.blob_sha, h.commit_sha,
-			(select count(*) from jsonb_object_keys(m.entries))
-		from (select 1) one
-		left join ci_check_map_heads h on h.repo = $1
-		left join ci_check_maps m on m.id = h.map_id
-	`, repo).Scan(&seq, &id, &blob, &commit, &oldNames)
+	err := store.AsOwnerIn(ctx, i.store.Pool, store.OwnerKeepsCheckMaps, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select nextval('ci_check_map_read_seq'), m.id, m.blob_sha, h.commit_sha,
+				(select count(*) from jsonb_object_keys(m.entries))
+			from (select 1) one
+			left join ci_check_map_heads h on h.repo = $1
+			left join ci_check_maps m on m.id = h.map_id
+		`, repo).Scan(&seq, &id, &blob, &commit, &oldNames)
+	})
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the head CI checks map of %s: %w", repo, err)
 	}
@@ -219,9 +222,11 @@ func (i *Importer) ciChecksMapRead(ctx context.Context, repo string) (int64, *ci
 func (i *Importer) storedCIChecksMap(ctx context.Context, repo, commit, blob string) (*ciChecksMapWrite, error) {
 	var id int64
 	var oldNames int
-	err := i.store.Pool.QueryRow(ctx, `
-		select id, (select count(*) from jsonb_object_keys(entries)) from ci_check_maps where repo = $1 and blob_sha = $2
-	`, repo, blob).Scan(&id, &oldNames)
+	err := store.AsOwnerIn(ctx, i.store.Pool, store.OwnerKeepsCheckMaps, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select id, (select count(*) from jsonb_object_keys(entries)) from ci_check_maps where repo = $1 and blob_sha = $2
+		`, repo, blob).Scan(&id, &oldNames)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -231,10 +236,30 @@ func (i *Importer) storedCIChecksMap(ctx context.Context, repo, commit, blob str
 	return &ciChecksMapWrite{id: id, repo: repo, commitSHA: commit, blobSHA: blob, oldNames: oldNames}, nil
 }
 
+// HeadChecksMapStandsAt says whether the CI checks map of repo, lower-case owner/name, is the one read at commit.
+func HeadChecksMapStandsAt(ctx context.Context, q store.Queryer, repo, commit string) (stands bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerKeepsCheckMaps, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (select from ci_check_map_heads
+			where repo = $1 and map_id is not null and commit_sha = $2)`, repo, commit).Scan(&stands)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the CI checks map of %s stands at %s: %w", repo, commit, err)
+	}
+	return stands, nil
+}
+
 func writeCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) (moved, added bool, err error) {
 	if write == nil {
 		return false, false, nil
 	}
+	err = store.AsOwner(ctx, tx, store.OwnerKeepsCheckMaps, func(tx pgx.Tx) (err error) {
+		moved, added, err = storeCIChecksMap(ctx, tx, write)
+		return err
+	})
+	return moved, added, err
+}
+
+func storeCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) (moved, added bool, err error) {
 	priorID, priorSeq, err := lockCIChecksMapHead(ctx, tx, write.repo)
 	if err != nil {
 		return false, false, err

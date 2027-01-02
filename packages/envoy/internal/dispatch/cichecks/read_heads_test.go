@@ -21,11 +21,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-var (
-	_ Querier = (*store.Pool)(nil)
-	_ Querier = pgx.Tx(nil)
-)
-
 func seedVersions(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -117,12 +112,17 @@ func (r *scriptedRows) Scan(dest ...any) error {
 	return nil
 }
 
-type scriptedQuerier struct {
+type scriptedQueryer struct {
+	store.Queryer
 	rows *scriptedRows
 	err  error
 }
 
-func (q scriptedQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
+func (q scriptedQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
+func (q scriptedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -140,13 +140,13 @@ func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 	}
 	for _, read := range []struct {
 		name string
-		q    scriptedQuerier
+		q    scriptedQueryer
 		is   error
 	}{
-		{name: "the statement fails", q: scriptedQuerier{err: failed}, is: failed},
-		{name: "a scan fails", q: scriptedQuerier{rows: &scriptedRows{rows: [][]any{row("{}", nil, nil)}, scanErr: failed}}, is: failed},
-		{name: "a stored map does not decode", q: scriptedQuerier{rows: &scriptedRows{rows: [][]any{row("1", nil, nil)}}}},
-		{name: "the rows fail once read", q: scriptedQuerier{rows: &scriptedRows{rows: [][]any{row("{}", nil, nil)}, err: failed}}, is: failed},
+		{name: "the statement fails", q: scriptedQueryer{err: failed}, is: failed},
+		{name: "a scan fails", q: scriptedQueryer{rows: &scriptedRows{rows: [][]any{row("{}", nil, nil)}, scanErr: failed}}, is: failed},
+		{name: "a stored map does not decode", q: scriptedQueryer{rows: &scriptedRows{rows: [][]any{row("1", nil, nil)}}}},
+		{name: "the rows fail once read", q: scriptedQueryer{rows: &scriptedRows{rows: [][]any{row("{}", nil, nil)}, err: failed}}, is: failed},
 	} {
 		got, err := ReadHeads(context.Background(), read.q, []string{"acme/widgets"})
 		if err == nil || got != nil || (read.is != nil && !errors.Is(err, read.is)) {
@@ -154,7 +154,7 @@ func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 		}
 	}
 	for _, half := range [][]any{row("{}", &login, nil), row("{}", nil, &id)} {
-		got, err := ReadHeads(context.Background(), scriptedQuerier{rows: &scriptedRows{rows: [][]any{half}}}, []string{"acme/widgets"})
+		got, err := ReadHeads(context.Background(), scriptedQueryer{rows: &scriptedRows{rows: [][]any{half}}}, []string{"acme/widgets"})
 		if err != nil || got["acme/widgets"].StatusCreator != nil {
 			t.Errorf("a row with login %v and id %v reads %#v, %v; want a map with no status creator", half[5], half[6], got, err)
 		}
@@ -183,9 +183,16 @@ func TestDecodeReadsEmptyColumnsAsEmptyAndRefusesOnesThatDoNotDecode(t *testing.
 	}
 }
 
-type refusingQuerier struct{ t *testing.T }
+type refusingQueryer struct {
+	store.Queryer
+	t *testing.T
+}
 
-func (q refusingQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
+func (q refusingQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
+func (q refusingQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	q.t.Error("ReadHeads sent a statement for no repository")
 	return nil, errors.New("refused")
 }
@@ -193,7 +200,7 @@ func (q refusingQuerier) Query(context.Context, string, ...any) (pgx.Rows, error
 // A read of no repository answers an empty map and sends the database no statement.
 func TestReadHeadsOfNoRepositorySendsNoStatement(t *testing.T) {
 	t.Parallel()
-	got, err := ReadHeads(context.Background(), refusingQuerier{t: t}, nil)
+	got, err := ReadHeads(context.Background(), refusingQueryer{t: t}, nil)
 	if err != nil {
 		t.Fatalf("ReadHeads(nil): %v", err)
 	}

@@ -792,7 +792,7 @@ func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
 	}
 }
 
-func markedIssues(t *testing.T, q cichecks.Querier) []string {
+func markedIssues(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select distinct issue_key from check_states_owed order by 1`)
 	if err != nil {

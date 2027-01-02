@@ -257,6 +257,7 @@ go_library(
         "routes_versions.go",
         "routing_names.go",
         "routing_names_testhooks.go",
+        "row_reader.go",
         "rule_call.go",
         "search.go",
         "search_meaning_filtered.go",
