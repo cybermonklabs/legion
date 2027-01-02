@@ -441,7 +441,7 @@ func playEveryOrder(t *testing.T, part orderPart) {
 
 func playOrders(t *testing.T, part orderPart, byLookup bool) {
 	t.Helper()
-	const worlds = 4
+	worlds := measuredWorlds()
 	orders, left := everyOrder(part)
 	for index, row := range impossibleOrders {
 		if want := row.orders[part]; left[index] != want {
@@ -451,6 +451,7 @@ func playOrders(t *testing.T, part orderPart, byLookup bool) {
 	var mu sync.Mutex
 	ran, limits := 0, map[string]int{}
 	began := time.Now()
+	report := measure(t)
 	t.Run("worlds", func(t *testing.T) {
 		for first := range worlds {
 			t.Run(fmt.Sprint(first+1), func(t *testing.T) {
@@ -475,6 +476,7 @@ func playOrders(t *testing.T, part orderPart, byLookup bool) {
 			})
 		}
 	})
+	report(worlds, ran)
 	for _, limit := range orderLimits {
 		if want := limit.ends[part]; limits[limit.name] != want {
 			t.Errorf("%d ends are within a limit, want %d: %s", limits[limit.name], want, limit.name)

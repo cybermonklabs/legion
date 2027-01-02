@@ -108,7 +108,7 @@ printf '%s %s\n' "$server" "$started" >"$data.started"
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
-  -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch,pg_stat_statements -c pg_stat_statements.track_planning=on \
   -c pg_textsearch.compress_segments=off \
   -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose \
   "$@" >>"$log" 2>&1

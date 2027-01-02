@@ -253,6 +253,7 @@ func (w *orderWorld) publish(session, streamID string, item contracts.Envelope) 
 // those copies are decided while the try is on its way. The copies of the role's holder, of the session that
 // the attempt names, and of each that can have the post by an earlier try wait for the answer.
 func (w *orderWorld) awaitCopies(ctx context.Context) {
+	defer stage("scan.awaitCopies")()
 	for {
 		w.mu.Lock()
 		waits := false
@@ -361,6 +362,7 @@ func (w *orderWorld) Send(ctx context.Context, request rolesend.Request) rolesen
 
 // reply is session's reply to the first attempt of the post, which it has.
 func (w *orderWorld) reply(session string) {
+	defer stage("reply")()
 	body := fmt.Sprintf(`{"actor":{"kind":"session","id":%q},"attempt":1,"body":"Done."}`, session)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/"+w.order.kind()+"s/"+w.post+"/reply", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -455,6 +457,7 @@ func (w *orderWorld) isBack(roles ...string) {
 
 func (w *orderWorld) exec(t *testing.T, statement string, args ...any) {
 	t.Helper()
+	defer stage("exec")()
 	if _, err := w.database.Pool.Exec(t.Context(), statement, args...); err != nil {
 		t.Fatalf("%s: %s: %v", w.order, statement, err)
 	}
@@ -463,6 +466,7 @@ func (w *orderWorld) exec(t *testing.T, statement string, args ...any) {
 // pass is one pass of a Dispatch that has just started, up to where the order stops it.
 func (w *orderWorld) pass(t *testing.T) {
 	t.Helper()
+	defer stage("pass")()
 	w.exec(t, `with intents as (update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null)
 		update event_delivery_state set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -472,13 +476,19 @@ func (w *orderWorld) pass(t *testing.T) {
 	w.stop, w.owes = cancel, owes
 	deps := w.atWay[w.service]
 	w.mu.Unlock()
+	held := stage("pass.holding")
 	outbox := holding(t, deps)
+	held()
+	scanned := stage("pass.scan")
 	outbox.scan(ctx, unfenced{})
+	scanned()
 	w.mu.Lock()
 	w.owes = false
 	w.mu.Unlock()
 	if ctx.Err() == nil {
+		relayed := stage("pass.relay")
 		outbox.relayDueIntents(ctx, unfenced{}, false)
+		relayed()
 	}
 }
 
@@ -522,6 +532,7 @@ func (w *orderWorld) answerAll(answer string) {
 
 func (w *orderWorld) begin(t *testing.T, o order) {
 	t.Helper()
+	defer stage("begin")()
 	w.sessions++
 	w.mu.Lock()
 	w.order, w.service, w.held, w.lost, w.post, w.event = o, !o.fromListener, o.copies == copiesSecond || o.copies == copiesLast, false, "", 0
@@ -554,14 +565,20 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	if o.reader == aFollows {
 		follows = append(follows, storetest.ThreadFollow{Root: w.root, Session: w.a, Follows: true})
 	}
+	followed := stage("begin.follow")
 	storetest.FollowThreads(t, w.database, follows...)
+	followed()
 	w.exec(t, `update issues set route = case when $1 then $2 end where key = $3`, o.reader == aHoldsRoute, "role:"+w.route, relayIssue)
 	path, body := "/comments", map[string]any{"body": "For the role.", "reply_to": w.root, "mentions": []map[string]any{{"target": "role:" + w.role}}}
 	if o.reader == noCopies {
 		path, body = "/messages", map[string]any{"body": "For the role.", "target": "role:" + w.role, "delivery": "steer"}
 	}
+	created := stage("begin.create")
 	post := createdID(t, o.String(), dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+path, body))
+	created()
+	found := stage("begin.event")
 	event := eventOfPost(t, w.database, o.kind()+".created", post)
+	found()
 	w.mu.Lock()
 	w.post, w.event = post, event
 	w.mu.Unlock()
@@ -571,6 +588,7 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 // owes a copy. A first attempt whose place a Retry has ends once that event's copies are out.
 func (w *orderWorld) open(t *testing.T) (post, last, event bool) {
 	t.Helper()
+	defer stage("open")()
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from delivery_intents where post_id = $1 and state = 'pending'),
 		       (select state = 'pending' from delivery_intents where post_id = $1 order by attempt desc limit 1),
@@ -614,6 +632,7 @@ func (w *orderWorld) expire(t *testing.T) {
 // run plays o and answers what went wrong in it, or nothing.
 func (w *orderWorld) run(t *testing.T, o order) []string {
 	t.Helper()
+	defer stage("run")()
 	w.begin(t, o)
 	w.disturb(t, o.read, o.try)
 
@@ -696,6 +715,7 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 
 func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	t.Helper()
+	defer stage("judge")()
 	if post, _, event := w.open(t); post || event {
 		return []string{fmt.Sprintf("it never ends: an attempt is pending %t, the event is owed %t", post, event)}
 	}

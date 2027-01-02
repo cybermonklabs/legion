@@ -460,6 +460,7 @@ go_test(
         "role_once_dispatch_test.go",
         "role_once_programs_test.go",
         "role_once_test.go",
+        "role_orders_measure_test.go",
         "role_orders_test.go",
         "role_orders_world_test.go",
         "role_retry_copy_test.go",
@@ -537,6 +538,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/conversations",
@@ -989,4 +991,31 @@ filegroup(
         tags = ["cpu:4"],
     )
     for name, test in ROLE_ORDERS.items()
+]
+
+[
+    go_test_part(
+        name = "measured_%s_%s_%d_test" % (part, service, worlds),
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored([ROLE_ORDERS["outbox_role_orders_%s_test" % part]]),
+            "-test.v",
+        ],
+        deadline = 60,
+        env = {"ORDER_WORLDS": str(worlds)},
+        services = [service],
+        shared = True,
+        tags = ["exclusive"],
+    )
+    for part in ["ended_route_lost", "before_follower_lost"]
+    for service, worlds in [
+        ("postgres", 4),
+        ("postgres_dispatch", 4),
+        ("postgres_dispatch", 8),
+        ("postgres_dispatch", 12),
+        ("postgres_dispatch", 16),
+    ]
 ]
