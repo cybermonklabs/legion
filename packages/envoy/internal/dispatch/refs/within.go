@@ -59,7 +59,7 @@ func edgesWithinStatement(who model.Actor, argument []byte, query Query) (string
 	sql.WriteString(`select ` + EdgesTag + ` e.kind, e.from_kind, e.from_id, e.at, e.legacy_source_seq, e.to_kind, e.to_id
 		from (select p.kind, p.from_kind, p.from_id, p.at, p.legacy_source_seq, p.asserted, ` + movedPostPlace("p") + ` from (` + strings.Join(ends, `
 			union all
-			`) + `) p) e
+			`) + `) p offset 0) e
 		where e.asserted
 		  and ` + liveNode(`e.from_kind`, `e.from_id`, gatedEnd(`e.from_kind`, `e.from_id`, false, seen)) + `
 		  and ` + gatedEnd(`e.to_kind`, `e.to_id`, true, seen))

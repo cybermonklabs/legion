@@ -65,11 +65,12 @@ var nodeSnapshotSQL = `
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 	left join graph_nodes node on node.kind = key.kind and node.id = key.id
 	left join lateral (
-		select c.body as words, c.author from comments c
-		where c.id = (case when key.kind = '` + graphstore.KindComment + `' then key.id end)::uuid
+		select c.body as words, c.author
+		from ` + store.RowByKey(`comments`, `c`, `id`, `(case when key.kind = '`+graphstore.KindComment+`' then key.id end)::uuid`) + `
 		union all
-		select a.question, a.author from ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author) + ` a
-		where a.id = (case when key.kind = '` + graphstore.KindAsk + `' then key.id end)::uuid
+		select a.question, a.author
+		from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.Question, askrows.Author), `a`, `id`,
+	`(case when key.kind = '`+graphstore.KindAsk+`' then key.id end)::uuid`) + `
 	) post on true
 	left join lateral (
 		select placed.to_kind, placed.to_id from (
