@@ -88,7 +88,8 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 		body["project"], body["title"], body["force"] = project, title, true
 		return apitest.CreatedIssue(t, title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
 	}
-	reasons := []string{"task_stopped", "design_gate", "tree_parked", "dispatch_blocker", "children_first", "awaiting_children", "a_word_of_tomorrow"}
+	const unknown = "a_word_of_tomorrow"
+	reasons := []string{"task_stopped", "design_gate", "tree_parked", "dispatch_blocker", "children_first", "awaiting_children", unknown}
 	for _, round := range []struct {
 		around string
 		change func()
@@ -117,7 +118,7 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 				}
 				for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
 					want := whole
-					if reader == apitest.SightOutsider && !slices.Contains(strings.Fields(round.told), reason) {
+					if reason == unknown || reader == apitest.SightOutsider && !slices.Contains(strings.Fields(round.told), reason) {
 						want = unheld + " "
 					}
 					response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+child+"?include=legion", nil, reader)
