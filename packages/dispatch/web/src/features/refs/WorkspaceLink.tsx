@@ -2,6 +2,7 @@ import {
   createContext,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type Ref,
   useContext,
   useEffect,
 } from "react";
@@ -64,7 +65,10 @@ export function useWorkspaceDocumentLinks(workspace: AgentWorkspaceLinkState): v
   }, [workspace]);
 }
 
-export function WorkspaceLink({ onClick, ...props }: LinkProps): ReactNode {
+export function WorkspaceLink({
+  onClick,
+  ...props
+}: LinkProps & { readonly ref?: Ref<HTMLAnchorElement> }): ReactNode {
   const workspace = useContext(AgentWorkspaceNavigation);
   return (
     <Link
