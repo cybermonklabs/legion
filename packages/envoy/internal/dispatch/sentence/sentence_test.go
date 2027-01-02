@@ -332,8 +332,12 @@ func TestAfterOfEveryPlaceIsWholeText(t *testing.T) {
 						continue
 					}
 					changed++
-					if got := After(doc, after, place); !utf8.ValidString(got) {
+					got := After(doc, after, place)
+					if !utf8.ValidString(got) {
 						t.Errorf("%q: After of %q at %v = %q, which is no whole text", markdown, with, place, got)
+					}
+					if !strings.Contains(got, with) {
+						t.Errorf("%q: After of %q at %v = %q, without the new text", markdown, with, place, got)
 					}
 				}
 			}
