@@ -20,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -343,7 +343,7 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 			commentID := apitest.DecodeBody[struct {
 				ID string `json:"id"`
 			}](t, comment).ID
-			edited := write(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/edits", map[string]any{
+			edited := write(http.MethodPost, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "replace", "find": credential.first, "with": credential.second}},
 			})
 			if edited.Code != http.StatusOK {
@@ -359,7 +359,7 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 				Comment commentAuthor `json:"comment"`
 			}](t, read).Comment.Author, credential.proven)
 			for _, number := range []string{"1", "2"} {
-				version := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/versions/"+number, nil)
+				version := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/versions/"+number, nil)
 				if version.Code != http.StatusOK {
 					t.Fatalf("read version %s: status=%d body=%s", number, version.Code, version.Body.String())
 				}
@@ -434,8 +434,8 @@ func TestAnOlderBrokersNamedAnswerWritesNothing(t *testing.T) {
 }
 
 // TestANamedBrokerTokenWritesAnotherProject: a token an operator's entry mapped to one project
-// writes that project, and writes another project as a credential that names no project does
-// (INFRA-4799): an issue made in either is made in the project its body names.
+// writes that project, and writes another project as a credential that names no project does: an
+// issue made in either is made in the project its body names.
 func TestANamedBrokerTokenWritesAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -824,8 +824,7 @@ func proofJTI(t *testing.T, proof string) string {
 // because the key set of that token's issuer could not be read. Dispatch answers 503
 // BROKER_UNAVAILABLE asking for that wait, a wait past a minute included, so its caller does not
 // send again sooner than the broker asked; a broker that answers nothing names no wait, and the
-// 503 carries no Retry-After, as it did before. The stub replays the broker's own answer, captured
-// from its server (unreadablekeysettest).
+// 503 carries no Retry-After.
 func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	const presented = "a-token-the-broker-could-not-check-its-caller-for"
@@ -840,7 +839,7 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 	}
 	for _, asking := range []string{"5", "90"} {
 		t.Run("the broker's 503 asking "+asking+" s", func(t *testing.T) {
-			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(asking)
+			outage := cipherfake.KeySetOutage(asking)
 			rig := testserver.NewBrokerTokenRig(t)
 			rig.Broker.Answers(presented, outage.Write)
 			unavailable(t, rig, asking)
@@ -1482,7 +1481,7 @@ func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 // person's. That answer is 201 for the issue made in the other project and for the comment on
 // the other project's issue, since a token that names one project writes a public project's
 // objects as a credential that names none does, and 403 PROJECT_SCOPE_DEPLOYMENT for the project
-// create (dispatch://INFRA-264). A person reads each write back: the job's write lands where the
+// create. A person reads each write back: the job's write lands where the
 // answer is 201, and lands nothing where it is a refusal. The job's writes into its own project
 // are TestAJobBrokerTokenWritesAsItsSessionForItsService's.
 func TestAJobsNamedTokenIsJudgedAsAPersonsNamedTokenForTheSameProject(t *testing.T) {

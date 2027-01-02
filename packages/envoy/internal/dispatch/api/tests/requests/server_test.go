@@ -1015,9 +1015,9 @@ func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":true`) {
-		t.Fatalf("message event: status=%d body=%s", log.Code, log.Body.String())
+	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	if event := apitest.CommentCreatedEventOf(t, handler, issue.Key, messageID); !event.Notify {
+		t.Fatalf("the message's comment.created = %+v, want notify true", event)
 	}
 }
 
@@ -1203,8 +1203,9 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, lock, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
 			"status": "done",
 		}, "alice")
 	}()

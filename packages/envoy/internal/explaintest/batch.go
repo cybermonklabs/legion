@@ -207,6 +207,8 @@ func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
 	return explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", format)
 }
 
+// ExplainEach runs statements one after the other under explain analyze. The first runs under the
+// plan_cache_mode mode, and each other one under the mode that those before it leave.
 func ExplainEach(t testing.TB, ctx context.Context, db Beginner, statements []Statement, mode string) []json.RawMessage {
 	t.Helper()
 	tx, err := db.Begin(ctx)
@@ -218,6 +220,9 @@ func ExplainEach(t testing.TB, ctx context.Context, db Beginner, statements []St
 	for index, statement := range statements {
 		if plans[index], err = explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", "json"); err != nil {
 			t.Fatalf("%v\n%s", err, statement.SQL)
+		}
+		if err := tx.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&mode); err != nil {
+			t.Fatalf("read how the next statement is planned: %v", err)
 		}
 	}
 	return plans

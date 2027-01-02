@@ -207,7 +207,7 @@ new.parties := k.key_parties;`
 			names          []string
 		}{
 			{"from public.asks p where (p.id = t.ask_id)", projectOnly, []string{
-				"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers",
+				"ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers",
 				"ask_rewrites", "push_waits", "user_ask_snooze",
 			}},
 			{"from public.comments p where (p.id = t.comment_id)", projectOnly, []string{
@@ -309,13 +309,25 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityDirectPostLookupsSQL,
 		RowSecurityClosedRowsSQL,
 		RowSecurityReplyPreviewsSQL,
+		func() (string, error) {
+			stamp, asks, artifacts, err := RowSecurityAgreementsSQL()
+			return stamp + asks + artifacts, err
+		},
 		RowSecurityMilestoneEventsSQL,
+		RowSecurityCommentActTablesSQL,
 	} {
 		text, err := render()
 		if err != nil {
 			t.Fatal(err)
 		}
 		texts = append(texts, text)
+	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		texts = append(texts, migration.Up)
 	}
 	var statements []string
 	for _, text := range texts {
@@ -326,6 +338,9 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
+	statements = slices.DeleteFunc(statements, func(statement string) bool {
+		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}

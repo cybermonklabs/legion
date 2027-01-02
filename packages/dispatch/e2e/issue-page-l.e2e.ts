@@ -1,9 +1,9 @@
 /** @stack real
  *  Each row writes from the box at the foot and then reads its own write: the comment, reply or
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
-import type { Locator, Page } from "@playwright/test";
 
-import type { ArtifactBlock } from "../web/src/api/types";
+import type { ArtifactBlock } from "@legion/contracts";
+import type { Locator, Page } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   ANSWER_LINES,
@@ -19,18 +19,16 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   deleteComment,
   getArtifactBlocks,
   getIssueEvents,
-  getMessage,
   getMyState,
   listComments,
   patchIssue,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { serveNextBuild, updateBanner } from "./foot-floats";
+import { offerReload, serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { afterPress, holdEnter } from "./held-press";
@@ -97,12 +95,13 @@ import {
 import { daemonOf, focusedNodeFacts, historyItem, historyPanel, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { loadThreads, recordEntry } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { expectClearPresses } from "./press-areas";
-import { spendPageClock } from "./round-trips";
+import { spendPageClock, spendTwoDwells } from "./round-trips";
 import { expect, test } from "./test";
-import { type ApiRequests, watchApiRequests } from "./traffic";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
@@ -702,16 +701,14 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   });
 });
 
-async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
+async function replyToPost(key: string, turn: string, words: string): Promise<string> {
   const read = async () =>
-    ((await getMessage(key, turn)).replies ?? []).find(
-      (one) => one.body === words && one.in_reply_to === turn
-    )?.id;
+    (await listComments(key)).find((one) => one.body === words && one.answers === turn)?.id;
   await expect
-    .poll(read, { message: `Dispatch holds no reply "${words}" to message ${turn}` })
+    .poll(read, { message: `Dispatch holds no reply "${words}" to post ${turn}` })
     .toBeDefined();
   const id = await read();
-  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to message ${turn}`);
+  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to post ${turn}`);
   return id;
 }
 
@@ -730,7 +727,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the daemon's turn, from the history.";
     await sendFromComposer(page, words);
-    const sent = await replyToMessage(seeded.key, seeded.daemon.id, words);
+    const sent = await replyToPost(seeded.key, seeded.daemon.id, words);
     const reply = historyItem(page, sent);
     await expect(reply, "the reply is not drawn in the panel's history").toBeVisible();
     await expect(
@@ -862,7 +859,7 @@ test("a reply to a turn of the history that lands after a live update took away 
     browser,
     async () => {
       const issue = await seedSendLanding();
-      const daemon = await createMessage(
+      const daemon = await createComment(
         issue.key,
         { body: "The planner's session was replaced; its claim moves to the new one." },
         daemonOf("CORE")
@@ -886,7 +883,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await expect(field, "the line at the foot took no caret").toBeFocused();
       const { held } = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${seeded.key}/messages(?:\\?|$)`),
+        new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
         { method: "POST" }
       );
       await field.press("Enter");
@@ -908,7 +905,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await nextFrames(page);
       expect(await moves(), "the focus left the page's body before the reply landed").toEqual([]);
       await send.continue();
-      const sent = await replyToMessage(seeded.key, seeded.daemon, words);
+      const sent = await replyToPost(seeded.key, seeded.daemon, words);
       await expect(
         historyItem(page, sent),
         "the reply landed and the panel's history draws no turn of it"
@@ -1099,8 +1096,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         Math.round((foot?.y ?? 0) + (foot?.height ?? 0)),
         `the box does not stand at the foot of the screen at ${at}`
       ).toBe(size.height);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page), `the update banner does not show at ${at}`).toBeVisible();
+      await offerReload(page);
       const wrapper = await composer(page).locator("..").boundingBox();
       const reach = size.height - (wrapper?.y ?? size.height);
       await expect
@@ -1534,8 +1530,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         })
         .toBe(seeded.own.id);
       if (size === PHONE) {
-        await page.keyboard.press("t");
-        await page.keyboard.press("t");
+        await pressChord(page, "t", "t");
       } else {
         await pickPreset(page, THREADS);
       }
@@ -1590,26 +1585,6 @@ async function seedReadMarks() {
       ":::requirement{#r-one}\nThe spec of this issue is read whole at its view.\n:::\n"
     ),
   };
-}
-
-async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
-  const ended = () => traffic.quietFor(0);
-  await expect
-    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
-    .toBe(true);
-  for (const half of ["first", "second"] as const) {
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const probe = new IntersectionObserver(() => {
-        probe.disconnect();
-        resolve();
-      });
-      probe.observe(document.documentElement);
-      return promise;
-    });
-    if (half === "first") await page.clock.runFor(DWELL_MS);
-    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
-  }
 }
 
 // SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.
@@ -2131,11 +2106,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
     await serveNextBuild(page);
     await page.setViewportSize(DESKTOP);
     await page.goto(`/issues/${key}/conversation`);
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      updateBanner(page),
-      "today's Conversation tab shows no update banner"
-    ).toBeVisible();
+    await offerReload(page);
     const docked = page.getByRole("form", { name: "Comment composer" });
     await expect(docked, "today's Conversation tab draws no docked composer").toBeVisible();
     const bottomOf = async () => {

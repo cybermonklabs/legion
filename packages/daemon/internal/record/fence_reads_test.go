@@ -158,6 +158,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.ReclaimDispatchRecovery(ctx, tx, "A", 1)
 			return err
 		},
+		"record Postgres.EarlierNotices": func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := records.EarlierNotices(ctx, tx, "A", 1)
+			return err
+		},
 		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {
 			now := time.Now()
 			_, err := records.RecentClaimIssues(ctx, tx, "TEST", now.Add(-time.Hour), now)
@@ -265,6 +269,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessAt(ctx, launch, locator)
+		},
+		"store Store.BindTaskProcessBeforeBrief": func(ctx context.Context, _ pgx.Tx) error {
+			return st.BindTaskProcessBeforeBrief(ctx, launch, locator)
 		},
 		"store Store.MarkTaskRecoveryNotice": func(ctx context.Context, _ pgx.Tx) error {
 			replacement := launch
@@ -491,6 +498,7 @@ var silentRefusals = []string{
 	"record Postgres.LatestRunPullRequest",
 	"record Postgres.MarkOwnerStepEnded",
 	"record Postgres.MarkOwnerStepTold",
+	"record Postgres.MarkRunEnded",
 	"record Postgres.MarkSignedOff",
 	"record Postgres.MoveTask",
 	"record Postgres.OpenTreeLifecycle",
@@ -571,6 +579,7 @@ var silentEmpty = []string{
 	"record Postgres.FillTold",
 	"record Postgres.ForgetKeptDecisions",
 	"record Postgres.Gates",
+	"record Postgres.ImportedTaskWorkflows",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
 	"record Postgres.MarkEndedUnmerged",
@@ -598,6 +607,7 @@ var silentEmpty = []string{
 	"record Postgres.SubmittedReviewOf",
 	"record Postgres.SweepPassedFailures",
 	"record Postgres.TaskPullRequestRowsOf",
+	"record Postgres.TaskRunMovements",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
 	"store Store.GrantClaim",

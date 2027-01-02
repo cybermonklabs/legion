@@ -41,6 +41,7 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 	t.Parallel()
 	for _, first := range []int{0, 1} {
 		t.Run([]string{"tester_first", "reviewer_first"}[first], func(t *testing.T) {
+			t.Parallel()
 			mux := http.NewServeMux()
 			front := httptest.NewServer(mux)
 			t.Cleanup(front.Close)
@@ -156,6 +157,7 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			name = "take_before_upgrade"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			setup := prepareGroupedReturn(t)
 			r, client := setup.rig, setup.client
 			head, pull := setup.join.Commit, setup.pull
@@ -911,9 +913,9 @@ func TestAReturnedTaskBriefNamesEachFindingOnceInTheSourceIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, once := range []string{
-		"Report t-report from task t.", "/api/v2/issues/" + heldReturnSource + "/runs/" + heldReturnTester + "/reports/t-report",
+		"Report t-report from task t.", "Report receipt t-report (attempt " + heldReturnTester + ", launch 1).",
 		"Test found that A fails the joined-input check.",
-		"Report r-report from task r.", "/api/v2/issues/" + heldReturnSource + "/runs/" + heldReturnReviewer + "/reports/r-report",
+		"Report r-report from task r.", "Report receipt r-report (attempt " + heldReturnReviewer + ", launch 1).",
 		"Review found that A omits the required input validation.",
 	} {
 		if n := strings.Count(brief, once); n != 1 {
@@ -923,7 +925,7 @@ func TestAReturnedTaskBriefNamesEachFindingOnceInTheSourceIssue(t *testing.T) {
 	_, encoded, _ := strings.Cut(brief, "\n\nTask report identity: ")
 	var identity reportTaskIdentity
 	if err := json.Unmarshal([]byte(encoded), &identity); err != nil || identity.Issue != heldReturnSource ||
-		identity.Run != heldReturnRepaired || strings.Contains(brief, "/issues/"+holder.issue+"/") {
+		identity.Run != heldReturnRepaired || strings.Contains(brief, holder.issue) {
 		t.Fatalf("the outside team's brief must name the returned attempt and reports in %s: %v\n%s", heldReturnSource, err, brief)
 	}
 }

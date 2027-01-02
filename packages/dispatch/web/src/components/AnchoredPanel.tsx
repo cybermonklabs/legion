@@ -11,8 +11,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { dialogOpenWithin } from "../hooks/useDialog";
 import { firstFocusableIn, focusableIn } from "./focus-place";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { PANEL_ATTRIBUTE } from "./panel-attribute";

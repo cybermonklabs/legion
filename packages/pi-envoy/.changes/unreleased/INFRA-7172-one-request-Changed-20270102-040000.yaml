@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch read`, `doc-read`, `search`, `answers`, `open-asks` and `results` no longer ask
+  Dispatch whose token they hold before they read, which saves each of them one request.
+  They still ask with a token that the command did not trade itself (`DISPATCH_TOKEN` or a token
+  file), with a token that reads a past time, and for a link to another address of Dispatch.
+  They print what they printed before.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-7172

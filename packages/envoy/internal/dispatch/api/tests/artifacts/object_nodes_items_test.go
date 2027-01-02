@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -74,26 +75,21 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 		eventNaming(t, database, "ask.opened", settled))
 }
 
-// TestEveryMessageCreateStoresItsNode holds every writer of a message to writing its node before
-// its row, caused by the event that records it: a message on an issue, in that issue's project; a
-// direct message to a session, between the person who sent it and that session; the session's
-// reply in that thread, between the same two, read off the root it joins; and a broadcast's copy,
-// between its sender and its recipient.
 func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
 	direct := []string{"person:alice", "session:s1"}
 
-	requireObjectNode(t, database, graphstore.KindMessage, root.ID, graphstore.SupertagMessage, "", direct,
-		eventNaming(t, database, "message.created", root.ID))
+	requireObjectNode(t, database, graphstore.KindComment, root.ID, graphstore.KindComment, "", direct,
+		eventNaming(t, database, "comment.created", root.ID))
 
 	answered := reply("The session's answer.")
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("the session's reply: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	sessionReply := apitest.DecodeBody[model.Message](t, answered).ID
-	requireObjectNode(t, database, graphstore.KindMessage, sessionReply, graphstore.SupertagMessage, "", direct,
-		eventNaming(t, database, "message.answered", sessionReply))
+	requireObjectNode(t, database, graphstore.KindComment, sessionReply, graphstore.KindComment, "", direct,
+		eventNaming(t, database, "comment.answered", sessionReply))
 
 	second := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
 		"body": "A second direct message.", "delivery": "btw",
@@ -102,8 +98,8 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 		t.Fatalf("a second direct message: status=%d body=%s", second.Code, second.Body.String())
 	}
 	secondID := apitest.DecodeBody[model.Message](t, second).ID
-	requireObjectNode(t, database, graphstore.KindMessage, secondID, graphstore.SupertagMessage, "", direct,
-		eventNaming(t, database, "message.created", secondID))
+	requireObjectNode(t, database, graphstore.KindComment, secondID, graphstore.KindComment, "", direct,
+		eventNaming(t, database, "comment.created", secondID))
 
 	broadcast := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"},
@@ -113,11 +109,11 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	}
 	var copyID string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select id::text from messages where broadcast_id is not null`).Scan(&copyID); err != nil {
+		`select id::text from comments where broadcast_id is not null`).Scan(&copyID); err != nil {
 		t.Fatalf("read the broadcast's copy: %v", err)
 	}
-	requireObjectNode(t, database, graphstore.KindMessage, copyID, graphstore.SupertagMessage, "", direct,
-		eventNaming(t, database, "message.created", copyID))
+	requireObjectNode(t, database, graphstore.KindComment, copyID, graphstore.KindComment, "", direct,
+		eventNaming(t, database, "comment.created", copyID))
 
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "MSGN", "name": "Messages name their project",
@@ -132,8 +128,8 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	}
 	issueKey := apitest.DecodeBody[model.Issue](t, created).Key
 	onIssue := apitest.CreateIssueMessage(t, handler, issueKey, map[string]any{"body": "A message on the issue."}, "alice")
-	requireObjectNode(t, database, graphstore.KindMessage, onIssue.ID, graphstore.SupertagMessage, "MSGN", nil,
-		eventNaming(t, database, "message.created", onIssue.ID))
+	requireObjectNode(t, database, graphstore.KindComment, onIssue.ID, graphstore.KindComment, "MSGN", nil,
+		eventNaming(t, database, "comment.created", onIssue.ID))
 }
 
 // TestACommentNodeCarriesItsProject holds the one comment writer (commentStored, through
@@ -142,7 +138,7 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 // session's reply to a mention (replyComment).
 func TestACommentNodeCarriesItsProject(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewStoreWriterRig(t)
+	rig := locksteps.NewStoreWriterRig(t)
 	for name, path := range map[string]string{
 		"an issue's comment":   "/api/v1/issues/" + rig.Issue + "/comments",
 		"a document's comment": "/api/v2/artifacts/" + rig.Document + "/comments",

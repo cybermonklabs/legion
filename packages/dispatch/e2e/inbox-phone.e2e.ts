@@ -22,6 +22,7 @@ import {
   backToList,
   expectMarkSquare,
   headControls,
+  headMenu,
   inboxPane,
   inboxRow,
   openCardMore,
@@ -431,7 +432,7 @@ test("on a phone emptying a search the address brought keeps the search box open
   }
 });
 
-// SLOW(>=2s): two questions and a thread seeded, then one item scrolled and walked by key.
+// SLOW(>=2s): two questions and a thread seeded, then one item scrolled twice and walked by key.
 // If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only", async ({
   browser,
@@ -455,9 +456,21 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await page.keyboard.press("Enter");
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    await page.keyboard.press("Tab");
-    await expect(view.locator("[data-ask-more-menu]")).toBeVisible();
+    await expect(headMenu(page)).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
+
+    await page.keyboard.press("Escape");
+    await expect(headMenu(page)).toBeHidden();
+    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect(more, "More keeps the focus while the reader scrolls it away").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(headMenu(page)).toBeVisible();
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect.poll(async () => (await edges(strip)).top).toBe(0);
+    expect((await edges(more)).top, "More stands under the strip, in sight").toBeGreaterThanOrEqual(
+      (await edges(strip)).bottom
+    );
   } finally {
     await alice.close();
   }
@@ -489,7 +502,7 @@ test("on a phone f opens the search and h focuses the question's Snooze without 
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
-    await expect(view.locator("[data-ask-more-menu]")).toBeHidden();
+    await expect(headMenu(page)).toBeHidden();
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
@@ -511,7 +524,7 @@ test("on a phone the search bar's key over an open More closes More first, and a
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, ask.id);
     const more = moreControl(page);
-    const menu = readingView(page).locator("[data-ask-more-menu]");
+    const menu = headMenu(page);
     const snooze = readingView(page).locator("[data-inbox-snooze]");
     const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
     const bar = page.getByRole("dialog", { name: "Search" });
@@ -522,7 +535,6 @@ test("on a phone the search bar's key over an open More closes More first, and a
         await more.click();
         await expect(more).toHaveAttribute("aria-expanded", "true");
         await expect(menu).toBeVisible();
-        await page.keyboard.press("Tab");
       } else {
         await snooze.click();
         await expect(list).toBeVisible();
@@ -605,7 +617,7 @@ test("on a phone Reviews in More and Request changes in the foot, pressed as Saf
     const foot = readingView(page).locator("[data-held-foot]");
 
     await more.click();
-    const reviews = readingView(page).locator("[data-ask-more-menu] [data-ask-reviews]");
+    const reviews = headMenu(page).getByRole("menuitem", { exact: true, name: "Reviews" });
     await reviews.evaluate((button) =>
       button.addEventListener("mousedown", (event) => event.preventDefault())
     );
@@ -689,19 +701,7 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
       menu.getByRole("menuitem", { exact: true, name: "Open page" }),
       "More's panel does not hold the question's controls"
     ).toHaveCount(1);
-    expect(
-      await menu.evaluate((panel) => {
-        const column = panel.closest('[data-testid="inbox-pane-scroller"]');
-        return (
-          column !== null &&
-          panel.getBoundingClientRect().bottom > column.getBoundingClientRect().bottom
-        );
-      }),
-      "More's panel at 320 by 180 is not taller than the room the reading column gives it"
-    ).toBe(true);
-    await expectRunsPast(paneScroller(page), "the reading column with More open at 320 by 180", {
-      axis: "y",
-    });
+    await expectRunsPast(menu, "More at 320 by 180", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone Inbox More at 320 by 180": stops });

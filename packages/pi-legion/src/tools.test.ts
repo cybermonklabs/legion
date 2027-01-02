@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contracts";
@@ -17,12 +17,16 @@ import {
   DispatchClient,
   RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
 } from "@legion/envoy-client/dispatch-http";
-import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
+import {
+  type FakeDispatchOptions,
+  fakeDispatchFetch,
+} from "@legion/envoy-client/test/fake-dispatch";
 import {
   createLegionDaemonClient,
   LegionDaemonApiError,
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client";
+import { readGoalContext } from "@legion/pi-shared/goal-context";
 import {
   findHandoffReport,
   type HandoffRecordFields,
@@ -34,9 +38,11 @@ import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { TaskReportStore } from "../../pi-shared/src/task-report-store";
 import pkg from "../package.json";
+import { GOAL_CONTEXT_DEADLINE_MS } from "./goal-context-hook";
 import { createLegionTool, type LegionToolSession } from "./tools";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
@@ -145,6 +151,10 @@ function recordingDaemon(options: {
     },
     state: async (reader: object) => {
       calls.push(["state", reader]);
+      return options.state ?? { issues: {} };
+    },
+    goalState: async (reader: object) => {
+      calls.push(["goalState", reader]);
       return options.state ?? { issues: {} };
     },
     record: async (issue: string, reading?: { readonly claim?: string }) => {
@@ -270,6 +280,10 @@ test("the schema exposed to Oh My Pi includes the phase operation fields", () =>
   expect(fields).toContain("wake_at");
   expect(fields).toContain("look_id");
   for (const field of Object.keys(phaseOpParameters(z))) expect(fields).toContain(field);
+  expect(schema.properties?.plan_in_force).toMatchObject({
+    type: "boolean",
+    description: expect.stringContaining("the plan Legion runs, as Dispatch selected it"),
+  });
 });
 
 test.each(["pushed", "merged"] as const)(
@@ -1176,7 +1190,7 @@ test("register_plan forwards native disposition from the public tool schema to t
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
-  expect(tool.description).toContain("at least one authored task");
+  expect(tool.description).toContain("The new version can have no tasks.");
   const request = {
     issue: "LEGION-208",
     artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
@@ -2384,6 +2398,366 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
   });
 }
 
+test("read_goal_context returns the three cuts using the root architect's state credential", async () => {
+  const root = "LEGION-208";
+  const active = claimSession("architect");
+  const words = "Keep the handoff clear. ".repeat(4).trimEnd();
+  const encoder = new TextEncoder();
+  let markdown = "## Summary\n\nKeep the reader informed.\n\n";
+  const blocks = Array.from({ length: 140 }, (_, i) => {
+    const id = `r${i + 1}`;
+    const from = encoder.encode(markdown).length;
+    markdown += `:::requirement{#${id}}\n**R${i + 1}. ${words}**\n:::\n\n`;
+    return { type: "requirement", id, from, to: encoder.encode(markdown).length };
+  });
+  const tasks = ["alpha", "beta", "gamma"];
+  const state = legionState({
+    issues: {
+      [root]: {
+        tree: root,
+        phase: "implementing",
+        status: "in_progress",
+        priority: null,
+        resolvedPriority: null,
+        goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
+        tasks: tasks.map((id) => ({ id, state: "running" })),
+      },
+    },
+  });
+  const board = fakeDispatchFetch({
+    routes: {
+      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
+      "/api/v1/artifacts/spec": { slug: "spec" },
+      "/api/v1/artifacts/spec/reviews": [
+        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
+      ],
+      "/api/v1/artifacts/spec/versions/3": { number: 3, markdown, blocks },
+      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
+        version: 1,
+        markdown: "## Outcome\n\nRead it.",
+      },
+    },
+  });
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(DISPATCH_TOKEN),
+    board.fetchImpl
+  );
+  const summary = await readGoalContext({ root, state, dispatch, now: Date.now });
+  if (summary.kind !== "read") throw new Error(JSON.stringify(summary));
+  const { calls, daemon } = recordingDaemon({ state });
+  let boardAvailable = true;
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () => (boardAvailable ? dispatch : undefined),
+    session: () => active,
+  });
+  const schema = tool.parameters as z.ZodType;
+  for (const part of ["tasks", "headlines", "unlinked"] as const) {
+    const section = {
+      tasks: "Open plan tasks and their state",
+      headlines: "Requirement headlines",
+      unlinked: "Unlinked requirements",
+    }[part];
+    const cut = summary.text.split("\n").find((line) => line.includes(`with part "${part}"`));
+    expect(cut).toBeDefined();
+    const after = / and after "([^"]+)"/.exec(cut ?? "")?.[1];
+    const listed = summary.text.split(`## ${section}\n`)[1]?.split("\n\n")[0] ?? "";
+    const all =
+      part === "tasks"
+        ? tasks.map((id) => `- ${root}/${id}: running; worker not working; never moved`)
+        : blocks.map(({ id }, i) => `- ${id}: R${i + 1}. ${words}`);
+    const lines = all.filter((line) => !listed.split("\n").includes(line));
+    expect(lines.length).toBeGreaterThan(0);
+    const input = schema.parse({
+      op: "read_goal_context",
+      part,
+      ...(after === undefined ? {} : { after }),
+    }) as Record<string, unknown>;
+    expect(await tool.execute("", input, undefined, undefined, context())).toEqual({
+      content: [{ type: "text", text: lines.join("\n") }],
+      details: { lines },
+    });
+  }
+  const continued = await tool.execute(
+    "",
+    { op: "read_goal_context", part: "headlines", after: "r139" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(continued.details).toEqual({ lines: [`- r140: R140. ${words}`] });
+  boardAvailable = false;
+  expect(
+    await tool.execute(
+      "",
+      { op: "read_goal_context", part: "tasks" },
+      undefined,
+      undefined,
+      context()
+    )
+  ).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "this session has no Dispatch configuration" }],
+  });
+  expect(calls).toEqual(
+    Array.from({ length: 5 }, () => [
+      "goalState",
+      { claimToken: roleToken("omp", root, "architect"), secret: CLAIM_SECRET },
+    ])
+  );
+  expect(schema.safeParse({ op: "read_goal_context", part: "plan" }).success).toBe(false);
+});
+
+test("read_goal_context refuses a non-root caller, subagent, or invalid part without reading state", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  for (const { active, part, caller = context(), refusal } of [
+    {
+      active: CONTROLLER_SESSION,
+      part: "tasks",
+      refusal: "read_goal_context is not available to a controller session",
+    },
+    {
+      active: claimSession("implementer"),
+      part: "tasks",
+      refusal: "read_goal_context is not available to a phase-worker session",
+    },
+    {
+      active: claimSession("architect", "LEGION-209"),
+      part: "tasks",
+      refusal: "read_goal_context is available only to the registered root architect",
+    },
+    {
+      active: claimSession("architect"),
+      part: "tasks",
+      caller: { ...context(), agent: { kind: "sub" } } satisfies SessionContext,
+      refusal: "read_goal_context is available only to the registered root architect",
+    },
+    {
+      active: claimSession("architect"),
+      part: "plan",
+      refusal: "read_goal_context requires part: tasks, headlines, or unlinked",
+    },
+  ]) {
+    const tool = createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: async () => {
+        throw new Error("Dispatch should not be read");
+      },
+      session: () => active,
+    });
+    const result = await tool.execute(
+      "",
+      { op: "read_goal_context", part },
+      undefined,
+      undefined,
+      caller
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: refusal }],
+    });
+  }
+  expect(calls).toEqual([]);
+});
+
+describe("a Legion tool given tellAgent beside the bounded dispatch and daemon readers", () => {
+  type Dispatched = Parameters<Parameters<typeof createLegionTool>[0]["dispatch"]>;
+
+  function rig(active: LegionToolSession, board: FakeDispatchOptions, state?: LegionState) {
+    const told: string[] = [];
+    const dispatched: Dispatched[] = [];
+    const daemonSignals: Array<AbortSignal | undefined> = [];
+    const { calls, daemon } = recordingDaemon({ state });
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential(DISPATCH_TOKEN),
+      fakeDispatchFetch(board).fetchImpl
+    );
+    let clock = 0;
+    const held = Promise.withResolvers<void>();
+    const tool = createLegionTool({
+      pi,
+      daemon: (signal) => {
+        daemonSignals.push(signal);
+        return daemon();
+      },
+      env: { DISPATCH_STATE_DIR: reportState() },
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: async (...asked) => {
+        dispatched.push(asked);
+        return client;
+      },
+      tellAgent: (message) => {
+        told.push(message);
+      },
+      // A task report answers its call after 45 seconds of retries, then waits 30 seconds
+      // before it asks Dispatch again: that wait holds until the test lets it go on.
+      restartClock: {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          if (ms >= 30_000) await held.promise;
+        },
+      },
+      session: () => active,
+    });
+    const schema = tool.parameters as z.ZodType<Record<string, unknown>>;
+    return {
+      told,
+      dispatched,
+      daemonSignals,
+      calls,
+      run: (parameters: Record<string, unknown>) =>
+        tool.execute("", schema.parse(parameters), undefined, undefined, context()),
+      goOn: () => held.resolve(),
+    };
+  }
+
+  // The tool's only caller of tellAgent is a task report Dispatch refuses after the call
+  // answered pending, so the test answers pending first and refuses only after that.
+  test("a phase operation hands tellAgent to the task report, which tells the agent of a refusal that comes after its call answered", async () => {
+    const worker = claimSession("implementer");
+    if (worker.kind !== "phase-worker") throw new Error("expected a worker fixture");
+    let refuse = false;
+    const retro = rig(
+      { ...worker, role: "retro" },
+      {
+        handler: () =>
+          refuse
+            ? Response.json(
+                { code: "RUN_REPORT_CONFLICT", error: "the run ended" },
+                { status: 409 }
+              )
+            : Response.json(
+                {
+                  code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE",
+                  error: "Dispatch cannot confirm the pull request yet.",
+                },
+                { status: 503 }
+              ),
+      }
+    );
+    const run = "00000000-0000-4000-8000-000000000941";
+    const report = {
+      op: "handoff_complete",
+      summary: "Reviewed the plan.",
+      task_report: {
+        run,
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000942",
+        phase: "step",
+        report_write_route: "reports",
+      },
+    };
+    const pending = await retro.run(report);
+    expect(pending.details).toMatchObject({ status: "pending" });
+
+    refuse = true;
+    retro.goOn();
+    // A repeat joins the running sender and answers pending until that sender meets the
+    // refusal, so the first repeat that sees the refusal comes after the agent was told.
+    const repeat = await until("a repeat of the call to see Dispatch's refusal", async () => {
+      const answer = await retro.run(report);
+      return answer.isError === true && answer;
+    });
+    expect(repeat.content).toEqual([
+      { type: "text", text: expect.stringContaining("RUN_REPORT_CONFLICT: the run ended") },
+    ]);
+    expect(retro.told).toEqual([
+      expect.stringContaining(`Dispatch refused your task report for LEGION-208, run ${run}.`),
+    ]);
+    expect(pending.details).toMatchObject({
+      note: expect.stringContaining("If Dispatch refuses the report, you get a message."),
+    });
+  });
+
+  // The goal context's reads share one bound: read_goal_context hands the Dispatch client and the
+  // daemon reader the same signal, with GOAL_CONTEXT_DEADLINE_MS and no wait for Dispatch's no-route
+  // answer. This test checks that those options are passed; it runs no read past the deadline.
+  test("read_goal_context passes the Dispatch client and the daemon reader one signal, the goal-context deadline and no wait for a route", async () => {
+    const root = "LEGION-208";
+    const encoder = new TextEncoder();
+    let markdown = "## Summary\n\nKeep the reader informed.\n\n";
+    const blocks = ["r1", "r2"].map((id, i) => {
+      const from = encoder.encode(markdown).length;
+      markdown += `:::requirement{#${id}}\n**R${i + 1}. Keep the handoff clear.**\n:::\n\n`;
+      return { type: "requirement", id, from, to: encoder.encode(markdown).length };
+    });
+    const state = legionState({
+      issues: {
+        [root]: {
+          tree: root,
+          phase: "implementing",
+          status: "in_progress",
+          priority: null,
+          resolvedPriority: null,
+          goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
+          tasks: [{ id: "alpha", state: "running" }],
+        },
+      },
+    });
+    const goal = rig(
+      claimSession("architect"),
+      {
+        routes: {
+          [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
+          "/api/v1/artifacts/spec": { slug: "spec" },
+          "/api/v1/artifacts/spec/reviews": [
+            {
+              version: 3,
+              state: "approved",
+              kind: "person",
+              actor: { kind: "user", id: "approver" },
+            },
+          ],
+          "/api/v1/artifacts/spec/versions/3": { number: 3, markdown, blocks },
+          [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
+            version: 1,
+            markdown: "## Outcome\n\nRead it.",
+          },
+        },
+      },
+      state
+    );
+
+    const lines = ["- r2: R2. Keep the handoff clear."];
+    expect(await goal.run({ op: "read_goal_context", part: "headlines", after: "r1" })).toEqual({
+      content: [{ type: "text", text: lines.join("\n") }],
+      details: { lines },
+    });
+    expect(goal.dispatched).toEqual([
+      [
+        "ses_208",
+        {
+          deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
+          retryNoRoute: false,
+          signal: expect.any(AbortSignal),
+        },
+      ],
+    ]);
+    expect(goal.daemonSignals).toEqual([expect.any(AbortSignal)]);
+    expect(goal.dispatched[0]?.[1]?.signal).toBe(goal.daemonSignals[0]);
+    expect(goal.calls).toEqual([
+      ["goalState", { claimToken: roleToken("omp", root, "architect"), secret: CLAIM_SECRET }],
+    ]);
+    expect(goal.told).toEqual([]);
+  });
+});
+
 const WORKER_ROLES = ["planner", "implementer", "tester", "reviewer", "merger"] as const;
 
 function stateOf92Issues(running = 46): LegionState {
@@ -2938,14 +3312,17 @@ test("an architect's operation set is the tree's operations and none of the agen
   ]) {
     expect(declared).not.toContain(retired);
   }
-  for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
+  for (const issue of ["LEGION-208", "LEGION-209"]) {
+    const architect = claimSession("architect", issue);
     const tool = toolFor(architect);
     const available: string[] = [];
     for (const op of declared) {
       const result = await tool.execute("", { op }, undefined, undefined, context());
       const refused = result.content.some(
         (part) =>
-          part.type === "text" && part.text === `${op} is not available to an architect session`
+          part.type === "text" &&
+          (part.text === `${op} is not available to an architect session` ||
+            part.text === "read_goal_context is available only to the registered root architect")
       );
       if (!refused) available.push(op);
     }
@@ -2964,6 +3341,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "declare_wait",
       "acknowledge_wait",
       "read_build",
+      ...(issue === "LEGION-208" ? ["read_goal_context"] : []),
     ]);
   }
   const controller = controllerTool(recordingDaemon({}).daemon, []);
@@ -4064,5 +4442,199 @@ test("read_state's filters answer full records, and name what they cannot select
     const result = await run(parameters);
     expect(result.isError).toBe(true);
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
+  }
+});
+
+test("read_goal_context names the goal view's 502 refusal for the task lines and unlinked requirements, still reads the requirement headlines, and never answers the daemon's copy of the tasks", async () => {
+  const root = "LEGION-208";
+  const active = claimSession("architect");
+  const words = "Keep the handoff clear. ".repeat(4).trimEnd();
+  const encoder = new TextEncoder();
+  let markdown = "## Summary\n\nKeep the reader informed.\n\n";
+  const blocks = Array.from({ length: 140 }, (_, i) => {
+    const id = `r${i + 1}`;
+    const from = encoder.encode(markdown).length;
+    markdown += `:::requirement{#${id}}\n**R${i + 1}. ${words}**\n:::\n\n`;
+    return { type: "requirement", id, from, to: encoder.encode(markdown).length };
+  });
+  const refusal = "GET /legion/v1/state?view=goal failed with 502: goal task state unavailable";
+  // The root's plain record holds the goal and the copy of the tasks an import read.
+  const state = legionState({
+    issues: {
+      [root]: {
+        tree: root,
+        phase: "implementing",
+        status: "in_progress",
+        priority: null,
+        resolvedPriority: null,
+        goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
+        tasks: [{ id: "copied-by-the-import", state: "running" }],
+      },
+    },
+  });
+  const board = fakeDispatchFetch({
+    routes: {
+      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
+      "/api/v1/artifacts/spec": { slug: "spec" },
+      "/api/v1/artifacts/spec/reviews": [
+        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
+      ],
+      "/api/v1/artifacts/spec/versions/3": { number: 3, markdown, blocks },
+      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
+        version: 1,
+        markdown: "## Outcome\n\nRead it.",
+      },
+    },
+  });
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(DISPATCH_TOKEN),
+    board.fetchImpl
+  );
+  const { calls, daemon } = recordingDaemon({ state });
+  const refusing = () =>
+    ({
+      ...(daemon() as object),
+      goalState: async (reader: object) => {
+        calls.push(["goalState", reader]);
+        throw new LegionDaemonApiError(
+          "GET",
+          "/legion/v1/state?view=goal",
+          502,
+          undefined,
+          "goal task state unavailable",
+          true,
+          0
+        );
+      },
+    }) as never;
+  const tool = createLegionTool({
+    pi,
+    daemon: refusing,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () => dispatch,
+    session: () => active,
+  });
+  const run = (input: Record<string, unknown>) =>
+    tool.execute("", { op: "read_goal_context", ...input }, undefined, undefined, context());
+
+  expect(await run({ part: "tasks" })).toMatchObject({
+    isError: true,
+    content: [
+      { type: "text", text: `The goal context's task lines could not be read: ${refusal}` },
+    ],
+  });
+  expect(await run({ part: "unlinked" })).toMatchObject({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `The goal context's unlinked requirements could not be read: ${refusal}`,
+      },
+    ],
+  });
+  const headlines = await run({ part: "headlines", after: "r139" });
+  expect(headlines.details).toEqual({ lines: [`- r140: R140. ${words}`] });
+  expect(JSON.stringify(headlines)).not.toContain("copied-by-the-import");
+  const reader = { claimToken: roleToken("omp", root, "architect"), secret: CLAIM_SECRET };
+  expect(calls).toEqual([
+    ["goalState", reader],
+    ["record", { issue: root }],
+    ["goalState", reader],
+    ["record", { issue: root }],
+    ["goalState", reader],
+    ["record", { issue: root }],
+  ]);
+});
+
+test("read_goal_context gives, for each cause the goal view's 502 names, that cause beside the refusal in its task and unlinked lines", async () => {
+  const root = "LEGION-208";
+  const active = claimSession("architect");
+  const imported = ", an issue imported into Dispatch's task workflow";
+  // The causes the daemon names (readNativeGoalPlans in packages/daemon/internal/api/goal_tasks.go,
+  // whose test holds each body to these words).
+  const reasons = [
+    `Dispatch holds no workflow for ${root}${imported}`,
+    `Dispatch omitted 2 selected goal tasks for ${root}${imported}`,
+    `Dispatch selected a step-based plan for ${root}${imported}`,
+    `no Dispatch workflow reader is configured for ${root}${imported}`,
+    `read the selected goal plan of ${root}: GET /api/v2/issues/${root}/workflow: HTTP 500 Internal Server Error`,
+  ];
+  const board = fakeDispatchFetch({
+    routes: {
+      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
+      "/api/v1/artifacts/spec": { slug: "spec" },
+      "/api/v1/artifacts/spec/reviews": [
+        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
+      ],
+      "/api/v1/artifacts/spec/versions/3": {
+        number: 3,
+        markdown: "## Summary\n\nRead.",
+        blocks: [],
+      },
+      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
+        version: 1,
+        markdown: "## Outcome\n\nRead it.",
+      },
+    },
+  });
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(DISPATCH_TOKEN),
+    board.fetchImpl
+  );
+  const record = {
+    tree: root,
+    phase: "implementing",
+    status: "in_progress",
+    priority: null,
+    resolvedPriority: null,
+    goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
+  };
+  for (const reason of reasons) {
+    // The daemon refuses the goal view with the reason, and the root's plain record holds the goal.
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch: (async (input: Parameters<typeof fetch>[0]) => {
+        const url = new URL(input.toString());
+        if (url.pathname === "/legion/v1/state" && url.search === "?view=goal") {
+          return Response.json({ error: "goal task state unavailable", reason }, { status: 502 });
+        }
+        if (url.pathname === `/legion/v1/issues/${root}/record`) return Response.json(record);
+        return Response.json({ error: `no route ${url.pathname}` }, { status: 404 });
+      }) as typeof fetch,
+    });
+    const tool = createLegionTool({
+      pi,
+      daemon: () => client,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: async () => dispatch,
+      session: () => active,
+    });
+    const run = (input: Record<string, unknown>) =>
+      tool.execute("", { op: "read_goal_context", ...input }, undefined, undefined, context());
+    const refusal = `GET /legion/v1/state?view=goal failed with 502: goal task state unavailable (reason: ${reason})`;
+
+    expect(await run({ part: "tasks" }), reason).toMatchObject({
+      isError: true,
+      content: [
+        { type: "text", text: `The goal context's task lines could not be read: ${refusal}` },
+      ],
+    });
+    expect(await run({ part: "unlinked" }), reason).toMatchObject({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `The goal context's unlinked requirements could not be read: ${refusal}`,
+        },
+      ],
+    });
   }
 });

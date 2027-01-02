@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,10 +21,12 @@ import (
 // limited member, at their own sign-in and with their personal token, at a project that they see, at one that they don't and
 // at one that doesn't exist. Each route gives one answer for all three, 403 RESTRICTED_MEMBER unless its caller rule refuses
 // the caller before. Such a rule can name the key that was sent, which is no difference. A full member is never refused so.
-// A route that has an address under /api/internal beside its public one is asked at both.
+// A route that has an address under /api/internal beside its public one is asked at both. Where a route's path has no {key},
+// the three requests are alike: an {id} is asked at two values by the parts of
+// TestALimitedMemberSeesNoUnlistedProjectOnEveryRow instead.
 func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
+	fixture := routedrives.NewSightFixtureServing(t, apptest.RegisterModules)
 	handler := fixture.Rig.Handler
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "a limited member's token", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v2/me/agent-tokens", map[string]any{"name": "an agent", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}, apitest.SightRestricted), http.StatusCreated)).Token

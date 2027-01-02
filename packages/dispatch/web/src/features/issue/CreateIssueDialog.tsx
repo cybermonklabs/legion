@@ -1,3 +1,4 @@
+import type { CreateIssueInput, Issue } from "@legion/contracts";
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, FIELD_LABEL, Field, Input } from "@legion/design/ui";
@@ -12,15 +13,14 @@ import {
   useState,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
-import type { CreateIssueInput, Issue } from "../../api/types";
 import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
@@ -29,7 +29,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { AppDialogActions } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { ModalForm } from "../shell/ModalForm";
-import { useCloseOnNavigation } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

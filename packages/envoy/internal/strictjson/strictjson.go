@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 )
@@ -45,7 +46,7 @@ func uniqueValue(decoder *json.Decoder) error {
 			}
 			name, ok := key.(string)
 			if !ok || seen[name] {
-				return errors.New("duplicate JSON field")
+				return fmt.Errorf("duplicate JSON field %q", name)
 			}
 			seen[name] = true
 			if err := uniqueValue(decoder); err != nil {

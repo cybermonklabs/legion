@@ -2,26 +2,22 @@ package usecases
 
 import (
 	"context"
-
 	"errors"
-
 	"net/http"
 	"slices"
-
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -99,7 +95,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		reach := apiissues.IssueReachV2{}
 		if parts.Issue.Route != nil || apiissues.IssueClaimSession(parts.Issue.Claim) != "" {
-			roster := s.RouteRosterOrUnknown(r.Context())
+			roster := s.RouteRosterOrUnknown(r.Context(), []core.RouteAndClaim{{Route: parts.Issue.Route, Claim: parts.Issue.Claim}})
 			reach.IssueRouteReach = roster.Reach(parts.Issue.Route)
 			reach.IssueClaimLiveness = roster.ClaimLiveness(parts.Issue.Claim, time.Now())
 		}
@@ -169,7 +165,7 @@ func (s *Server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 		open = asks.OpenInDocument(key, inDocument)
 	}
 	rows, undecoded, err := apiasks.Of(s.Server).AskRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
-	apiissues.Of(s.Server).WarnOfUndecodedQuestions(key, undecoded)
+	nodes.Of(s.Server).WarnOfUndecodedQuestions(key, undecoded)
 	return rows, err
 }
 
@@ -179,33 +175,33 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[apiissues.IssueDecisionsV2Query](r)
-	spec, specFound, err := (&apiissues.Server{Server: s.Server}).IssueSpecDocument(r.Context(), key)
+	spec, specFound, err := nodes.Of(s.Server).IssueSpecDocument(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	owed, err := (&apiissues.Server{Server: s.Server}).DecisionsIndexOwed(r.Context(), s.RequestReader(r), key)
+	owed, err := nodes.Of(s.Server).DecisionsIndexOwed(r.Context(), s.RequestReader(r), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	readDecisions := (&apiissues.Server{Server: s.Server}).DecisionEntries
+	readDecisions := nodes.Of(s.Server).DecisionEntries
 	if query.View != "" {
-		readDecisions = (&apiissues.Server{Server: s.Server}).SpecMarkDecisions
+		readDecisions = nodes.Of(s.Server).SpecMarkDecisions
 	}
 	entries, decisions, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	document, err := (&apiissues.Server{Server: s.Server}).StandingDecisionsDocument(r.Context(), key)
+	document, err := nodes.Of(s.Server).StandingDecisionsDocument(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	reader.Resolve()
-	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document, IndexOwed: owed}
+	answer := nodes.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document, IndexOwed: owed}
 	if slices.Contains(query.Include, "entries") {
 		answer.Entries = &entries
 	}

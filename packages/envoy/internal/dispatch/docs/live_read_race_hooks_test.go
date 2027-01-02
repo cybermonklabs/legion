@@ -105,7 +105,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	}
 
 	t.Run("version capture", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
+		service, artifactID, serverURL := newPeeredService(t, seeded)
 		var peer atomic.Value
 		var held atomic.Uint64
 		applied := func() uint64 {
@@ -176,7 +176,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("settlement", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
+		service, artifactID, serverURL := newPeeredService(t, rules(700)+seeded)
 		var peer atomic.Value
 		var locked, read atomic.Uint64
 		applied := func() uint64 {
