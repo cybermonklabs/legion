@@ -18,15 +18,15 @@ import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
+import { takesText } from "../../hooks/keymap";
 import { useNearCards } from "../../lib/near-cards";
+import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
-import { takesText } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
@@ -54,6 +54,7 @@ import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { DecidedProvider } from "./TreeDecided";
 import { TreeDropLine } from "./TreeDropLine";
 import { TreeFoot } from "./TreeFoot";
 import { TreeLineItem } from "./TreeLine";
@@ -110,6 +111,7 @@ import { useOptionEdits } from "./useOptionEdits";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 import { useWordsCut } from "./useWordsCut";
+import { rowWordsOf } from "./views/tree-views";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -239,6 +241,7 @@ function ReadersTree({
     () => withoutRows(withoutRows(answeredTree, cut.gone), options.gone),
     [answeredTree, cut.gone, options.gone]
   );
+  const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
   const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const drawnNow = useRef(tree);
   drawnNow.current = tree;
@@ -856,16 +859,7 @@ function ReadersTree({
     setReach(null);
   };
 
-  const rowWords = useMemo<ReadonlyMap<string, string>>(() => {
-    const words = new Map<string, string>();
-    for (const id of tree.order) {
-      const row = tree.rows.get(id);
-      if (row?.address === undefined) continue;
-      if (row.kind !== "requirement" && row.kind !== "check") continue;
-      words.set(row.address, firstLineIn(tree, row, REF_PICKER_TEXT_MAX));
-    }
-    return words;
-  }, [tree]);
+  const rowWords = useMemo(() => rowWordsOf(tree, REF_PICKER_TEXT_MAX), [tree]);
 
   const pickRows = useMemo<readonly RefPickerRow[]>(
     () =>
@@ -1328,7 +1322,7 @@ function ReadersTree({
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
-  return (
+  const outline = (
     <NoTooltips>
       <TreeRowWordsHeld words={rowWords}>
         <OptionEditsContext value={options.edits}>
@@ -1472,6 +1466,7 @@ function ReadersTree({
       </TreeRowWordsHeld>
     </NoTooltips>
   );
+  return <DecidedProvider value={decided}>{outline}</DecidedProvider>;
 }
 
 const NO_SERVES: readonly never[] = [];
