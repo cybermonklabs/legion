@@ -15,8 +15,9 @@ import (
 // Each attempt that waits is read beside the others that wait. A read of the whole table comes to more than that.
 func TestTheReadsOfWhatIsDueReadNoAttemptThatEnded(t *testing.T) {
 	t.Parallel()
-	const waiting, ended, most = 150, 20000, waiting * waiting
-	database := seedWaitingAmongEnded(t, waiting, ended)
+	const waits, ended = 150, 20000
+	const most = waits * waits
+	database := seedWaitingAmongEnded(t, waits, ended)
 	for _, relayOnly := range []bool{true, false} {
 		t.Run(fmt.Sprintf("relay only %t", relayOnly), func(t *testing.T) {
 			trace := &storetest.StatementArgsRecorder{}
@@ -26,8 +27,8 @@ func TestTheReadsOfWhatIsDueReadNoAttemptThatEnded(t *testing.T) {
 				t.Fatalf("the first read found %d attempts, want %d: %v", len(first), batchSize, err)
 			}
 			behind, err := outbox.loadDuePassIntents(t.Context(), relayOnly, &first[batchSize-1])
-			if err != nil || len(behind) != waiting-batchSize {
-				t.Fatalf("the read behind it found %d attempts, want %d: %v", len(behind), waiting-batchSize, err)
+			if err != nil || len(behind) != waits-batchSize {
+				t.Fatalf("the read behind it found %d attempts, want %d: %v", len(behind), waits-batchSize, err)
 			}
 			reads := trace.Matching("past_bound", "comment_deliveries d")
 			if len(reads) != 2 {
@@ -43,9 +44,9 @@ func TestTheReadsOfWhatIsDueReadNoAttemptThatEnded(t *testing.T) {
 							read += scan.RowsRead
 						}
 					}
-					if read < waiting || read > most {
+					if read < waits || read > most {
 						t.Errorf("under %s, beside %d ended attempts, %s reads %.0f attempts, want from the %d that wait to %d:\n%s",
-							planMode, ended, what, read, waiting, most, explaintest.Outline(t, plan))
+							planMode, ended, what, read, waits, most, explaintest.Outline(t, plan))
 					}
 				}
 			}
