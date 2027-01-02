@@ -1181,7 +1181,7 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-harness_test(
+tool_harness_test(
     name = "extract_envoy_image_test",
     size = "small",
     src = "extract-envoy-image.test.sh",
@@ -1190,9 +1190,10 @@ harness_test(
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
+    tools = ["tar"],
 )
 
-harness_test(
+tool_harness_test(
     name = "release_image_test",
     size = "small",
     src = "release-image.test.sh",
@@ -1202,6 +1203,7 @@ harness_test(
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
+    tools = ["tar"],
 )
 
 harness_test(
