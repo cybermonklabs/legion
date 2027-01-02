@@ -876,9 +876,28 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 	if heldToRefusals(route) {
 		handler = withinHandlerScope(handler)
 	}
-	for _, layer := range layers {
+	outermost := -1
+	for at, layer := range layers {
+		if layer.viewer == viewerBeforeBody {
+			outermost = at
+		}
+	}
+	again := http.HandlerFunc(core.HandOnCaller)
+	for at, layer := range layers {
 		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)
+			if layer.viewer == viewerBeforeBody {
+				ask := layer.again
+				if ask == nil {
+					ask = layer.wrap
+				}
+				again = ask(s, route, again)
+			}
+		}
+		if at == outermost && requestkit.RouteWrites(route) {
+			handler = s.KeepCallerPass(route, again, func(w http.ResponseWriter, r *http.Request) {
+				s.WriteHandlerError(w, r, requestkit.ShortIDNotFound(*route.IDs, r))
+			}, handler)
 		}
 	}
 	layered := handler
@@ -896,16 +915,27 @@ const (
 	credentialNarrow
 )
 
+type viewerLayer int
+
+const (
+	viewerNone viewerLayer = iota
+	viewerBeforeBody
+	viewerAfterBody
+	viewerRepeated
+)
+
 type routeLayer struct {
+	viewer  viewerLayer
 	applies func(core.ApiRoute) bool
 	wrap    func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
+	again   func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
 	judge   layerJudge
 	reads   credentialLayer
 }
 
 func routeLayerTable() []routeLayer {
 	return []routeLayer{
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerAfterBody, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			if !route.OnRequestPool {
 				return s.OffRequestPool(next)
 			}
@@ -913,7 +943,7 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerAfterBody, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).WithinSeenDocument(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeStepTargets(ctx, q, caller, step, arg4)
@@ -950,7 +980,7 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: usecases.KeyedMethod, wrap: func(s *server, mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerAfterBody, applies: usecases.KeyedMethod, wrap: func(s *server, mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).KeyedWrites(mounted, handler)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
@@ -958,7 +988,7 @@ func routeLayerTable() []routeLayer {
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
-		{applies: usecases.KeyedMethod, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerBeforeBody, applies: usecases.KeyedMethod, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).GateApproveOnlyAskAnswer(route, next)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeApproveOnlyAskAnswer(ctx, q, caller, step, arg4)
@@ -968,12 +998,12 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return (&conversations.Server{Server: s.Server}).JudgeDeliveryAnswer(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerBeforeBody, applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).RefuseUploadToAClosedIssue(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeClosedOwner(ctx, q, caller, step, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerRepeated, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).GateCallerRuleLate(route, next)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerRuleLate(ctx, q, caller, step, arg4)
@@ -1060,31 +1090,31 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerBeforeBody, applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).WithinProjectScope(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeProjectScope(ctx, q, caller, step, arg4)
 		}},
 		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
 		// handler reads (sight.go).
-		{applies: everyRoute, wrap: (*server).holdToSight, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+		{viewer: viewerBeforeBody, applies: everyRoute, wrap: (*server).holdToSight, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
 		}},
 		// Just inside the prefix layer and outside every other, so a request for an ask, or for a
 		// comment's create an issue, of a project its caller does not read is marked before any layer
 		// or the handler reads it, and each read of it by its name answers as for a name no row has
 		// (WithinSeenTarget).
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerBeforeBody, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return apiaccess2.Of(s.Server).WithinSeenTarget(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeSeenTarget(ctx, q, caller, step, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerBeforeBody, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).ResolveIDPrefixes(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeIDPrefixes(ctx, q, caller, step, arg4)
 		}},
-		{applies: apiaccess2.FullMembersOnly, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerBeforeBody, applies: apiaccess2.FullMembersOnly, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return apiaccess2.Of(s.Server).HoldToFullMembers(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeFullMembersOnly(ctx, q, caller, step, arg4)
@@ -1123,7 +1153,9 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{reads: credentialGate, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialGate, viewer: viewerBeforeBody, applies: everyRoute, again: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return requestkit.Of(s.Server).HoldProjectSettings(route, next)
+		}, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).GateCallerScopes(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
