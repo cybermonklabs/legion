@@ -4,16 +4,23 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
+
+// Each statement of a line answers the names of its locks in the order in which it takes them, and
+// then the name of each lock once it has it. PostgreSQL sends the rows that it has before the error
+// that ends the wait, so they tell which locks it got and which one was busy.
+const lineOfAdvisories = "with wanted as materialized (select listed.arg, listed.alone, %[2]s as key from rows from (" +
+	"pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::bool[])) as listed(arg, alone)" +
+	" order by key, listed.alone desc)" +
+	" select wanted.arg from wanted union all select wanted.arg from wanted where case when wanted.alone" +
+	" then pg_advisory_xact_lock(%[1]s)::text else pg_advisory_xact_lock_shared(%[1]s)::text end is not null"
 
 func lineStatement(wants []turnWant) (string, []any) {
 	locks, alone := make([]turnLock, len(wants)), make([]bool, len(wants))
 	for index, want := range wants {
 		locks[index], alone[index] = want.lock, want.mode != turnShared
 	}
-	return fmt.Sprintf(advisorystore.AdvisoryLine, locks[0].advisory.inSpace("wanted.key"), locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
+	return fmt.Sprintf(lineOfAdvisories, locks[0].advisory.inSpace("wanted.key"), locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
 }
 
 func turnStatement(locks []turnLock, mode turnMode) (string, []any) {
@@ -65,11 +72,10 @@ func (l turnLock) tryAnswer() string { return l.advisory.Arg }
 func turnTryStatement(locks []turnLock, mode turnMode) (string, []any) {
 	advisory := locks[0].advisory
 	names := "select listed.arg from " + listedAdvisories + " where "
-	try := strings.Replace(advisoryFunction(mode), "pg_", "pg_try_", 1) + "(" + advisory.inSpace(advisory.ofListed()) + ")"
 	if mode != turnShared {
-		return names + try, advisoryArgs(locks)
+		return names + "pg_try_advisory_xact_lock(" + advisory.inSpace(advisory.ofListed()) + ")", advisoryArgs(locks)
 	}
-	busy := names + "not " + try
+	busy := names + "not pg_try_advisory_xact_lock_shared(" + advisory.inSpace(advisory.ofListed()) + ")"
 	if len(locks) > 1 {
 		busy += " order by " + advisory.keyOfListed()
 	}
