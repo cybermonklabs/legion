@@ -38,13 +38,20 @@ const (
 	agentsWhole = `$2::text[] is null and $3::int is null`
 )
 
-func unreadReplies(replies string) string {
+func unlistedReplies(replies string) string {
 	return `with reply as materialized (` + replies + `)
-		select session_id, root_id, id, author from reply
-		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))
-		  and not exists (select from user_threads held where held.login = $1 and held.thread_id = reply.root_id
-			and held.agent_session_id is not null and (held.read_through >= reply.created_at
-				or held.dismissed_at is not null and not ` + inboxsql.ReplyLeftOut("reply") + `) offset 0)`
+		select session_id, root_id, id, author, created_at from reply
+		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))`
+}
+
+func repliesUnreadInTheirConversation(replies string) string {
+	return `select reply.* from ` + replies + ` reply full join (
+			select asked.root_id, mark.read_through, mark.dismissed_at from (select distinct root_id from ` + replies + `) asked cross join lateral (
+				select held.read_through, held.dismissed_at from user_threads held
+				where held.login = $1 and held.thread_id = asked.root_id and held.agent_session_id is not null offset 0) mark
+		) held on held.root_id = reply.root_id
+		where (held.read_through >= reply.created_at) is not true
+		  and (held.dismissed_at is null or ` + inboxsql.ReplyLeftOut("reply") + `)`
 }
 
 func answersToOwnPosts(agents string) string {
@@ -59,7 +66,7 @@ func answersToOwnPosts(agents string) string {
 func agentStatesQuery(viewer, listed string) string {
 	conversation, reply := "", ""
 	counted := func(unread, firstPost string) string {
-		return `select session_id from ` + unread + ` unread
+		return `select unread.* from ` + unread + ` unread
 		where (root_id in (select id from ` + firstPost + ` root where ` + agentRoot + conversation + `)) is true` + reply
 	}
 	countedWithoutMark := `
@@ -111,14 +118,18 @@ func agentStatesQuery(viewer, listed string) string {
 	-- from that time on: without a start, the read is of every post that anybody exchanged with the agent. An "in" or "not in" a
 	-- list that Postgres expects to be too long to hash goes through the whole list for each agent, hence "except" and in_cut.
 	-- Only the row tells that an agent is pinned and no more. So a read of all the agents counts its replies here, where the
-	-- access rule is asked once for every writer of a first post, and a page counts them in unread_on_page.
-	unread_without_mark as materialized (` + unreadReplies(answersToOwnPosts(`select session_id from written_to except (
+	-- access rule is asked once for every writer of a first post, and a page counts them in counted_on_page.
+	unlisted_without_mark as materialized (` + unlistedReplies(answersToOwnPosts(`select session_id from written_to except (
 					select session_id from every_row where num_nonnulls(cleared_before, read_through) > 0
 					union all
 					select session_id from marked where not (`+agentsWhole+`))`)) + `
-	),` + countedWithoutMark + `,
+	),
+	-- The person's row of a conversation is looked up once, and only in their own conversations: on a page, a reply to another
+	-- person is left out before it. Postgres expects one reply here and would run a left join as a loop that looks for each. It
+	-- cannot run a full join as a loop, and each row that the lookup gives has a reply.
+	unread_without_mark as materialized (` + repliesUnreadInTheirConversation("unlisted_without_mark") + `),` + countedWithoutMark + `,
 	listed as materialized (
-		select session_id from (select * from marked union select * from counted_without_mark) held` + listed + `
+		select session_id from (select * from marked union select session_id from counted_without_mark) held` + listed + `
 	),
 	cut as materialized (select session_id from listed order by session_id collate "C" limit $3 offset $4),
 	-- The marks of a page are looked up by its agents. To look up each of a person's thousands takes longer than to read them all.
@@ -134,7 +145,7 @@ func agentStatesQuery(viewer, listed string) string {
 			where login = $1 and not (` + agentsWhole + `) and session_id = any(array(select session_id from cut))
 		) mark group by session_id having bool_or(in_cut)
 	),
-	unread_on_page as materialized (` + unreadReplies(`
+	unlisted_on_page as materialized (` + unlistedReplies(`
 			select page.session_id, reply.root_id, reply.id, reply.author, reply.created_at from page cross join lateral (
 				select reply.reply_to as root_id, reply.id, reply.author, reply.created_at from comments reply
 				where reply.direct_session_id = page.session_id and reply.created_at > page.at
@@ -143,10 +154,11 @@ func agentStatesQuery(viewer, listed string) string {
 			where page.written_to and page.at is not null
 			union all`+answersToOwnPosts(`select session_id from page where written_to and at is null and pinned_at is not null and not (`+agentsWhole+`)`)) + `
 	),
-	first_post_on_page as materialized (` + access.FirstPostsSQL(`select root_id from unread_on_page`) + `),
-	counted_on_page as materialized (
-		` + counted("unread_on_page", "first_post_on_page") + `
-	)
+	first_post_on_page as materialized (` + access.FirstPostsSQL(`select root_id from unlisted_on_page`) + `),
+	own_on_page as materialized (
+		` + counted("unlisted_on_page", "first_post_on_page") + `
+	),
+	counted_on_page as materialized (` + repliesUnreadInTheirConversation("own_on_page") + `)
 	-- Postgres can only guess how many rows each of these relations holds, and where it guesses few, it joins two of them by a
 	-- loop over both. So they are grouped here, and "is true" above keeps the look for a first post from becoming a join.
 	select (select count(*)::int from listed), session_id, cleared_before, read_through, pinned_at, unread
