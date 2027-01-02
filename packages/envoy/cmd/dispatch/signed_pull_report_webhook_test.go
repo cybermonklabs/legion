@@ -263,11 +263,11 @@ func TestSignedPullReportWebhookAssignedLaunchCounter(t *testing.T) {
 	t.Run("ReconciliationReadsTheUnreadPull", func(t *testing.T) {
 		r := newWebhookPullRig(t, webhookPullConfig{body: true, github: true})
 		r.calibrateIdentityReads(t, "assigned launch preparation", func() httpAnswer {
-			r.requirePendingLaunch(t)
+			r.requirePendingLaunch(t, "without matching signed evidence")
 			return httpAnswer{}
 		})
 		r.withNoIdentityRead(t, "assigned launch preparation", func() httpAnswer {
-			r.requirePendingLaunch(t)
+			r.requirePendingLaunch(t, "without matching signed evidence")
 			return httpAnswer{}
 		})
 		r.observe(t, r.pull)

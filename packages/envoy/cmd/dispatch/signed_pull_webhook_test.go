@@ -403,13 +403,13 @@ func (r *webhookPullRig) launchCount(t *testing.T) int64 {
 	return apitest.CountRows(t, r.workflow.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`, r.workflow.Issue.Key, r.attempt)
 }
 
-func (r *webhookPullRig) requirePendingLaunch(t *testing.T) {
+func (r *webhookPullRig) requirePendingLaunch(t *testing.T, when string) {
 	t.Helper()
 	if got := r.launch(t); got.status != http.StatusServiceUnavailable || got.code() != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
-		t.Errorf("launch without matching signed evidence = %s, want HTTP 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", got)
+		t.Errorf("launch %s = %s, want HTTP 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", when, got)
 	}
 	if count := r.launchCount(t); count != 0 {
-		t.Errorf("launch without matching signed evidence wrote %d launch bindings, want 0", count)
+		t.Errorf("launch %s wrote %d launch bindings, want 0", when, count)
 	}
 }
 
@@ -467,9 +467,10 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 					t.Parallel()
 					r := newWebhookPullRig(t, webhookPullConfig{window: configuration.window, body: form.body})
 					p := r.pull
-					former, conflict := p, p
-					former.repoID, former.pullID, former.at, former.action = p.repoID-1, p.pullID-1, p.at.Add(-time.Second), "closed"
+					former, conflict, cached := p, p, p
+					former.repoID, former.pullID, former.at = p.repoID-1, p.pullID-1, p.at.Add(-time.Second)
 					conflict.repo, conflict.pullID, conflict.at = webhookPullRenamed, p.pullID+1, p.at.Add(time.Second)
+					cached.at = p.at.Add(-2 * time.Second)
 					unread := func(step string) {
 						t.Helper()
 						if r.githubReads != nil && r.githubReads.Load() != 0 {
@@ -477,7 +478,13 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 						}
 					}
 
-					r.requirePendingLaunch(t)
+					r.plantProviderRead(t, cached)
+					r.requirePendingLaunch(t, "with only a cached provider read")
+					r.observe(t, former)
+					if err := identityDiff(former.identity(), r.storedPull(t, p.repo)); err != nil {
+						t.Fatalf("stored event of the earlier repository: %v", err)
+					}
+					r.requirePendingLaunch(t, "with only the earlier repository's event")
 					release := r.holdIntake(t)
 					id := uuid.NewString()
 					first := r.sendPull(t, p, id)
@@ -485,8 +492,10 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 					if err := json.Unmarshal(first.Data, &envelope); err != nil || (envelope.GithubBody != "") != form.body {
 						t.Fatalf("event body present = %t, want %t: %v", envelope.GithubBody != "", form.body, err)
 					}
-					r.requireNoStoredPull(t, p)
-					r.requirePendingLaunch(t)
+					if err := identityDiff(former.identity(), r.storedPull(t, p.repo)); err != nil {
+						t.Errorf("stored event while the current event waited: %v", err)
+					}
+					r.requirePendingLaunch(t, "while the current event waited")
 					unread("while the signed event waited")
 					release()
 					r.awaitConsumption(t, first)
@@ -516,6 +525,7 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 					}
 					same("after the replay")
 
+					former.action = "closed"
 					r.observe(t, former)
 					same("after the late event from the former repository")
 
@@ -540,15 +550,20 @@ func TestSignedPullWebhookBypassIntakeWithInsertedRow(t *testing.T) {
 	t.Run("PlantedRowWithoutSignedDelivery", func(t *testing.T) {
 		r := newWebhookPullRig(t, webhookPullConfig{body: true})
 		p := r.pull
-		apitest.SeedExec(t, r.workflow.Database, "plant a matching row without a signed GitHub delivery", `insert into pull_request_heads
+		r.plantProviderRead(t, p)
+		r.requireNoWebhook(t, p)
+		r.requirePendingLaunch(t, "without matching signed evidence")
+	})
+}
+
+func (r *webhookPullRig) plantProviderRead(t *testing.T, p webhookPull) {
+	t.Helper()
+	apitest.SeedExec(t, r.workflow.Database, "plant a matching row without a signed GitHub delivery", `insert into pull_request_heads
 		(repo, number, head_sha, base_ref, base_sha, head_ref, state, issue_key, attribution_complete,
 		 pull_repository_id, pull_request_id, event_at, verified_head_repository, verified_repository_head_sha,
 		 verified_repository_event_at, verified_repository_pull_repository_id, verified_repository_pull_request_id)
 		values ($1, $2, $3, 'main', $4, 'legion/widgets', 'open', $5, true, $6, $7, $8, $1, $3, $8, $6, $7)`,
-			p.repo, webhookPullNumber, p.head, webhookPullBase, r.workflow.Issue.Key, p.repoID, p.pullID, p.at)
-		r.requireNoWebhook(t, p)
-		r.requirePendingLaunch(t)
-	})
+		p.repo, webhookPullNumber, p.head, webhookPullBase, r.workflow.Issue.Key, p.repoID, p.pullID, p.at)
 }
 
 func TestSignedPullWebhookOmittedConsumerWithoutWindow(t *testing.T) {
@@ -558,7 +573,7 @@ func TestSignedPullWebhookOmittedConsumerWithoutWindow(t *testing.T) {
 		p := r.pull
 		msg := r.sendPull(t, p, uuid.NewString())
 		r.requireNoStoredPull(t, p)
-		r.requirePendingLaunch(t)
+		r.requirePendingLaunch(t, "without matching signed evidence")
 		r.stopDispatch(t)
 		delete(r.env, "DISPATCH_NATS_DISABLED")
 		r.startDispatch(t, true)
@@ -580,7 +595,7 @@ func TestSignedPullWebhookInvalidSignature(t *testing.T) {
 			}
 			r.requireNoWebhook(t, p)
 			r.requireNoStoredPull(t, p)
-			r.requirePendingLaunch(t)
+			r.requirePendingLaunch(t, "without matching signed evidence")
 		})
 	}
 }
@@ -620,7 +635,7 @@ func TestSignedPullWebhookIdentityAndSpelling(t *testing.T) {
 			p.repo, webhookPullNumber, p.repoID, p.pullID); n != 0 {
 			t.Errorf("Dispatch stored %d rows that give the former repository's event an identifier of the current pull", n)
 		}
-		r.requirePendingLaunch(t)
+		r.requirePendingLaunch(t, "without matching signed evidence")
 		r.observe(t, p)
 		r.requireStored(t, p, "open", "")
 		binding := r.requireBinding(t, p)
