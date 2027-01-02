@@ -141,6 +141,8 @@ type Function struct {
 	inlined, numbers []int
 	// label is its name where others use it.
 	label string
+	// declared says that a declaration has it. The names of others can have numbers that differ from copy to copy.
+	declared bool
 }
 
 // Left reads the files of a built program's packages, and holds them against the program itself. own says which packages are the project's. dir is where the
@@ -164,6 +166,7 @@ func (p *Program) hold(l *linked, own func(pkg string) bool, whole bool) (err er
 			err = fmt.Errorf("the compiler's files have another form than this plug-in knows: %v", r)
 		}
 	}()
+	l.both = p.bothWays()
 	p.proof = p.prove(l, whole)
 	p.proof.several()
 	p.strangers = p.proof.strangers(own)
@@ -562,8 +565,14 @@ func unnumbered(name []byte) []byte {
 	if at == len(name) || from == word || !bytes.HasSuffix(name[:from], []byte("..")) {
 		return name
 	}
+	if bytes.HasSuffix(name[:at], unnamedValue) {
+		// Copies of one function in several packages have such values each, under the names of their packages.
+		return unnamedValue
+	}
 	return name[:at]
 }
+
+var unnamedValue = []byte("..stmp_")
 
 // numbered is a function without a name outside of all functions.
 var numbered = regexp.MustCompile(`(\.(?:glob\.|init)\.func)\d+`)
@@ -611,6 +620,7 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			continue
 		}
 		said.Functions++
+		f.declared = true
 		if Numbered(f.Name) {
 			at := strings.Join(homes[i], " ")
 			count[at]++
@@ -841,7 +851,7 @@ func (w *walk) sum(node int, inside map[int]sum) sum {
 	o, i := w.p.at(node)
 	s, content := o.symbol(i), o.content(i)
 	b := w.text[:0]
-	if at := w.p.of[node]; at > 0 {
+	if at := w.p.of[node]; at > 0 && w.p.functions[at-1].declared {
 		b = append(b, w.p.functions[at-1].label...)
 	} else {
 		b = append(b, unnumbered(o.called(i))...)
