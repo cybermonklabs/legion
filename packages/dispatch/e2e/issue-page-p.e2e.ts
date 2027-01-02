@@ -1679,10 +1679,13 @@ test("with a mouse at 1024 px the header's assignee takes a press down 44 px of 
     await nextFrames(page);
     const assignee = assigneeTrigger(page, seeded.key);
     await expect(assignee).toBeVisible();
-    expect(
-      (await pressAreaOf(assignee)).missed,
-      "px from its middle where no press counts"
-    ).toEqual([]);
+    const area = await pressAreaOf(assignee);
+    expect(area, "what the press area misses and covers").toEqual({
+      covered: [],
+      missed: [],
+      near: expect.any(Number),
+    });
+    expect(area.near, "UNKNOWN: no control stands over or under the assignee").toBeGreaterThan(0);
   } finally {
     await context.close();
   }

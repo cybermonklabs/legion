@@ -184,14 +184,12 @@ function RepositoryList({
           triggerLook="bare"
           value={value}
         >
-          <span className="flex min-w-0 items-center gap-1">
-            <PickerFace
-              wordsLook={`${badgeSelectCutBadge} font-mono ${tone.bg} ${tone.text}`}
-              wordsTitle={resolvedRepo === null ? undefined : description}
-            >
-              {shown}
-            </PickerFace>
-          </span>
+          <PickerFace
+            wordsLook={`${badgeSelectCutBadge} font-mono ${tone.bg} ${tone.text}`}
+            wordsTitle={resolvedRepo === null ? undefined : description}
+          >
+            {shown}
+          </PickerFace>
         </MultiSelect>
         <span className="sr-only" id={descriptionId}>
           {description}

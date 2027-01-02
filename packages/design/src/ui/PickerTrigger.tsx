@@ -7,6 +7,8 @@ import { pressOnce } from "./press-once";
 
 export type PickerTriggerLook = "field" | "compact" | "plain" | "bare" | "head";
 
+type OwnLook = Exclude<PickerTriggerLook, "field" | "compact">;
+
 type PickerTriggerShape =
   | {
       readonly look?: "field" | undefined;
@@ -19,7 +21,7 @@ type PickerTriggerShape =
       readonly wordsTitle?: string | undefined;
     }
   | {
-      readonly look: Exclude<PickerTriggerLook, "field" | "compact">;
+      readonly look: OwnLook;
       readonly sizing?: undefined;
       readonly wordsTitle?: undefined;
     };
@@ -32,7 +34,7 @@ export type PickerTriggerProps = Omit<
     readonly wordsId?: string | undefined;
   };
 
-const OWN_WORDS: Readonly<Partial<Record<PickerTriggerLook, string>>> = {
+const OWN_WORDS: Readonly<Record<OwnLook, string>> = {
   plain: `${buttonLook("plain", false)} ${APP_HEIGHT_FLOOR_OFF} min-w-9! justify-center md:min-w-7!`,
   bare: `${TOUCH_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex min-w-0 max-w-full cursor-pointer items-center self-stretch rounded-[inherit] any-pointer-coarse:min-w-11 aria-disabled:cursor-default aria-disabled:opacity-60`,
   head: `${TOUCH_TARGET} ${CARD_HEAD_LOOK} min-w-0 not-aria-disabled:hover:bg-page-hair aria-disabled:cursor-default aria-disabled:opacity-60`,
@@ -50,7 +52,7 @@ export function PickerTrigger({
   ...props
 }: PickerTriggerProps) {
   const field = usePickerLook(sizing);
-  const own = OWN_WORDS[look];
+  const own = look === "field" || look === "compact" ? undefined : OWN_WORDS[look];
   const face = own ?? (look === "compact" ? `${COMPACT_SECONDARY} gap-1` : field);
   return (
     <button
@@ -69,7 +71,7 @@ export function PickerTrigger({
           {children}
         </PickerFace>
       ) : (
-        <span className="flex min-w-0 items-center" id={wordsId}>
+        <span className="flex min-w-0 items-center gap-1" id={wordsId}>
           {children}
         </span>
       )}

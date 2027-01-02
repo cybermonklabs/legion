@@ -306,6 +306,7 @@ test("the update banner leaves the open New message dialog and the banner's Relo
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
     await serveNextBuild(page);
+    await expect(page.getByRole("button", { exact: true, name: "New message" })).toBeVisible();
     await page.keyboard.press("n");
     const dialog = page.getByRole("dialog", { name: "New message" });
     await listTrigger(dialog, "Recipients").click();

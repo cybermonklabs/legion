@@ -112,3 +112,13 @@ test("a held trigger stays a Tab stop, and the key that is held down on it press
   expect(fireEvent.keyDown(trigger, { key: "Enter", repeat: true })).toBe(false);
   expect(keys).toEqual(["Enter", "Enter"]);
 });
+
+test("a Select's button of another look takes no tooltip and no width, because it would drop both", () => {
+  const given = { render: <PickerTrigger look="head" /> };
+  // @ts-expect-error the button it draws does not cut its words
+  const titled = <SelectTrigger {...given} wordsTitle="P1" />;
+  expect(titled.props).toEqual({ ...given, wordsTitle: "P1" });
+  // @ts-expect-error the button it draws has the width of its words
+  const sized = <SelectTrigger {...given} sizing="content" />;
+  expect(sized.props).toEqual({ ...given, sizing: "content" });
+});

@@ -1,5 +1,5 @@
 import type { MyReplyRow } from "@legion/contracts";
-import { Button } from "@legion/design/ui";
+import { Button, CARD_HEAD_HEIGHT } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 import { heldPress } from "../../components/held-press";
 import type { InboxShow } from "../refs/routes";
@@ -15,7 +15,7 @@ export interface RowDismiss {
 
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
-const HEAD_LINE = "inline-flex shrink-0 items-center [&_button]:h-7 pointer-coarse:[&_button]:h-9";
+const HEAD_LINE = `inline-flex shrink-0 ${CARD_HEAD_HEIGHT}`;
 const ROW_LINE = "inline-flex min-h-11 items-center md:min-h-8";
 const ROW_LINE_AT_HAND = `${ROW_LINE} opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 any-pointer-coarse:opacity-100`;
 

@@ -1,9 +1,9 @@
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "@legion/contracts";
 import { useFittedTitle } from "@legion/design/compositions";
 import { Sign } from "@legion/design/forms";
+import { CARD_HEAD_HEIGHT } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
@@ -263,7 +263,7 @@ function IssueUnit({
     <Link
       aria-label={fullName}
       // biome-ignore lint/plugin/literal-style: the issue link's 4 px corner, which only its focus ring shows; rounded-md would round the ring around the key and title to 6 px
-      className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`}
+      className={`ds-control flex ${CARD_HEAD_HEIGHT} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`}
       data-issue-unit={issueKey}
       title={tooltips ? fullName : undefined}
       to={to ?? buildIssuePath(where)}
@@ -284,7 +284,7 @@ function IssueUnit({
 }
 
 // biome-ignore lint/plugin/literal-style: the document link's 4 px corner, as the issue link's above, which only its focus ring shows
-const DOCUMENT_CONTROL = `ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`;
+const DOCUMENT_CONTROL = `ds-control flex ${CARD_HEAD_HEIGHT} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`;
 
 function DocumentLink({ document }: { document: NonNullable<HeadIssue["document"]> }): ReactNode {
   const where = { kind: "document", project: document.project, slug: document.slug } as const;
