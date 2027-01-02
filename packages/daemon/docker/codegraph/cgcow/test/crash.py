@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from collections import Counter
+import fcntl
 from hashlib import sha256
 import json
 import os
@@ -342,6 +343,7 @@ def coherence(args):
         assert before == file_digest(base)
         print(f"{mode}: two processes exchanged writes and preserved writer locks across a local close and info")
     retirement(args, loader)
+    replaced_pointer_wal(args.directory, loader)
     loader.close()
 
 
@@ -383,6 +385,50 @@ def retirement(args, loader):
     assert current.execute("SELECT generation FROM t WHERE id=1").fetchone() == (0,)
     current.close()
     print("reattach preserved a live old generation and its WAL across processes, then reaped both")
+
+
+def replaced_pointer_wal(directory, loader):
+    root = directory / "replaced-pointer"
+    root.mkdir()
+    base = root / "base.db"
+    initialize(base)
+    pointer = root / "codegraph.db"
+    receipt = attach(loader, pointer, base)
+    old_wal = root / (receipt["container"] + "-wal")
+    mirror = root / "codegraph.db-wal"
+    old = sqlite3.connect(pointer, isolation_level=None)
+    configure(old, "wal")
+    execute_step(old, "UPDATE t SET generation=1 WHERE id=1")
+    assert old_wal.stat().st_size > 32 and mirror.is_file()
+    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+        pointer.unlink()
+        mirror.unlink()
+        current = sqlite3.connect(pointer, isolation_level=None)
+        try:
+            # A rebuild can open its new database while another operation
+            # holds the directory lock, so the orphan scan can be skipped.
+            assert not (root / (receipt["container"] + ".retired")).exists()
+            configure(current, "wal")
+            current.executescript(
+                "CREATE TABLE rows(id INTEGER PRIMARY KEY, data BLOB);"
+                "WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id < 300) "
+                "INSERT INTO rows SELECT id, CAST(printf('%.*c', 3000, 'R') AS BLOB) FROM ids;"
+            )
+            before = file_digest(mirror)
+            size = mirror.stat().st_size
+            assert size > old_wal.stat().st_size
+            execute_step(old, "UPDATE t SET generation=2 WHERE id=1")
+            checkpoint(old)
+            assert file_digest(mirror) == before, f"old generation changed the new WAL size from {size} to {mirror.stat().st_size}"
+            assert current.execute("SELECT count(*) FROM rows").fetchone() == (300,)
+        finally:
+            current.close()
+    finally:
+        os.close(dir_fd)
+        old.close()
+    print("a stale WAL writer and checkpointer left the rebuilt database's WAL intact")
 
 
 def main():

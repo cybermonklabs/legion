@@ -860,15 +860,19 @@ static int mirror_size(CowFile *f, bool wrote) {
         }
     }
     if (f->mirror_fd < 0) {
-        char retired[PATH_MAX];
-        size_t path_len = strlen(f->path);
-        if (path_len >= 4 && path_len - 4 + sizeof(".retired") <= sizeof(retired)) {
-            memcpy(retired, f->path, path_len - 4);
-            strcpy(retired + path_len - 4, ".retired");
-            if (lstat(retired, &st) == 0) return SQLITE_OK;
-        }
+        char pointer[PATH_MAX];
+        const char *container = sqlite3_filename_database(f->path);
+        if (!has_pointer(container, pointer, sizeof(pointer))) return SQLITE_OK;
         f->mirror_fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-        if (f->mirror_fd < 0 || fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
+        if (f->mirror_fd < 0) return SQLITE_IOERR_WRITE;
+        /* The pointer can disappear between checking it and opening the
+         * mirror. Bind the descriptor to this generation before resizing. */
+        if (!has_pointer(container, pointer, sizeof(pointer))) {
+            close(f->mirror_fd);
+            f->mirror_fd = -1;
+            return SQLITE_OK;
+        }
+        if (fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
     }
     if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return SQLITE_IOERR_WRITE;
     if (st.st_size != size)
