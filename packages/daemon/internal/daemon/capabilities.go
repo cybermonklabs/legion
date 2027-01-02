@@ -19,9 +19,6 @@ func Deployment(cfg config.Config) capabilities.Deployment {
 
 func (s *supervision) deployment() capabilities.Deployment {
 	d := Deployment(s.cfg)
-	if s.plan.secretsLogin != nil {
-		d.SecretsLogin = s.plan.secretsLogin.LoginStatus().State
-	}
 	d.Probed, d.ModelFallback = s.probed, s.imageReport.ModelFallback
 	d.ProbeCapacityWaits, d.ProbeCapacityReason = s.imageReport.CapacityWaits, s.imageReport.CapacityReason
 	if s.supervisor == nil {

@@ -114,7 +114,6 @@ go_test(
         "opens_linux_test.go",
         "opens_other_test.go",
         "plan_guidance_test.go",
-        "pod_update_grace_minutes_test.go",
         "pod_update_rounds_test.go",
         "prepush_repositories_retired_test.go",
         "private_name_rules_retired_test.go",

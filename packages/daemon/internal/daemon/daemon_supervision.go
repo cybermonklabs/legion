@@ -204,8 +204,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
 		StepStands:              p.stepStands,
 		RecordStartFailure:      p.recordStartFailure,
 		WaitHolds:               p.waitHolds,
@@ -273,9 +271,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,
-	}
-	if p.agentRuns != nil {
-		sup.deps.TaskWorkerKeyReady = p.agentRuns.readsIssuesOf
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {

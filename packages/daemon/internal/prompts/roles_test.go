@@ -71,16 +71,16 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 	own := map[claim.Role][]string{
 		claim.RoleMerger: {
 			"If evidence is missing, tell the architect which task or check is missing and wait for it.",
-			"After a base merge that you made, you decide each applicable non-CI `before_merge` check at the merge head, as “Base merge” in “In an issue's pod” says.",
+			"After a base merge that you made, you decide each applicable non-CI `before_merge` check at the merge head, as “Base merge” in “In an issue” says.",
 		},
 		claim.RoleImplementer: {
-			"except at a head that is a base merge: there you record none, whoever made the merge, and “Base merge” in “In an issue's pod” says who decides.",
+			"except at a head that is a base merge: there you record none, whoever made the merge, and “Base merge” in “In an issue” says who decides.",
 		},
 		claim.RoleTester: {
-			"At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.",
+			"At a head that is a base merge, “Base merge” in “In an issue” says who decides each such check and how.",
 		},
 		claim.RoleReviewer: {
-			"At a head that is a base merge, “Base merge” in “In an issue's pod”, not the two points above, says who decides each such check and how. Record a result for it only when that part names you.",
+			"At a head that is a base merge, “Base merge” in “In an issue”, not the two points above, says who decides each such check and how. Record a result for it only when that part names you.",
 		},
 		claim.RoleArchitect: {
 			"says who decides each such check: you, where the plan names neither a tester nor a reviewer and the merger did not make the merge. Otherwise get the role that it names to record the missing result.",

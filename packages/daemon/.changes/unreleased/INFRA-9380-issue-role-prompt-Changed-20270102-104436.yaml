@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-  The shared prompt part of the issue roles is now roles/issue.md (was roles/pod.md). A composed
-  replace prompt is now composed/issue+common.md. The part no longer says that no close or pod
+  The shared prompt part of the issue roles is now roles/issue.md (was roles/pod.md), and its heading
+  is now "In an issue" (was "In an issue's pod"). A composed replace prompt is now
+  composed/issue+common.md. The part no longer says that no close or pod
   update reads the workspace or keeps the pod for unpushed work.
 time: 2027-01-02T10:44:36Z
 custom:

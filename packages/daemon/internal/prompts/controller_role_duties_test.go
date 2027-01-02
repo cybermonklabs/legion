@@ -25,10 +25,8 @@ var controllerDuties = map[string]string{
 	"Status writes":                             "move a board issue at its sequence",
 	"Parked roots":                              "keep a parked root parked until its person moves it",
 	"Agent recovery":                            "act on an operator's request or an architect's escalation only",
-	"Pod that cannot start":                     "delete the pod, retire its node and tell the people of the issue",
 	"Architect that cannot start":               "find the cause and tell the people of the issue",
 	"Conversations that are not saved":          "find the one cause and keep the pods",
-	"Shell in an issue's pod":                   "how to open a shell, not a duty",
 	"Verification waits":                        "leave the wait to the architect",
 }
 

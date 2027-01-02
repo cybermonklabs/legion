@@ -90,8 +90,6 @@ type StartWorker struct {
 	HoldsSession bool
 	// Generation numbers the worker's last process.
 	Generation uint64
-	// KeyRegistered says that the broker confirmed the key of the live process.
-	KeyRegistered bool
 }
 
 // DispatchLaunch is the same launch as Dispatch records it.
@@ -140,10 +138,6 @@ type StartFacts struct {
 	// next one would.
 	RunsByCommand   bool
 	StartsByCommand bool
-	// RunsWithKey says that Dispatch knows the living process by a key that the daemon registers for its pod,
-	// StartsWithKey that it would know the next one so.
-	RunsWithKey   bool
-	StartsWithKey bool
 	// StartsForMessage says that a worker of this role starts for a message that belongs to no launch.
 	StartsForMessage bool
 	// PodPlaceOnly says that the task is bound to a pod of its own, which this runtime cannot provide.
@@ -265,7 +259,8 @@ const (
 	// MissingSession waits until the worker and the launch name one session.
 	MissingSession
 	MissingRegistration
-	// MissingKey waits until the broker confirms the key of the live process.
+	// MissingKey holds a launch that Dispatch bound to the key of a process: no runtime registers such a
+	// key now, so no live process serves it.
 	MissingKey
 	MissingOpenPull
 	MissingFormerEnd
@@ -304,10 +299,6 @@ type StartStep struct {
 	NoticeOnly bool
 	// Unbound says that Dispatch holds a session for a launch whose process is not recorded.
 	Unbound bool
-	// Keyed says that the launch is confirmed for the key of the live process, SessionUntold that the session
-	// which the start resumes is told only with the key of its new process.
-	Keyed         bool
-	SessionUntold bool
 }
 
 func startWaits(missing Missing) StartStep { return StartStep{Do: StartWaits, Missing: missing} }
@@ -510,12 +501,11 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	if (step.Notice || step.NoticeOnly) && replace != "" {
 		return startWaits(MissingMessageEnd)
 	}
-	boundSession := f.Dispatch.ReportRoute && f.Dispatch.Session == w.Session
-	keyed := attach && (f.Dispatch.KeyBound || f.RunsWithKey && !boundSession)
+	keyed := attach && f.Dispatch.KeyBound
 	switch {
 	case keyed && (l.Generation != 0 && l.Generation != w.Generation || l.Process && !w.OwnsLaunch):
 		return waits
-	case keyed && !w.KeyRegistered:
+	case keyed:
 		return startWaits(MissingKey)
 	}
 	awaits := l.Generation != 0 || replace == "" && !restart && runs
@@ -525,11 +515,11 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	step.ByCommand = f.StartsByCommand
 	switch {
 	case attach:
-		step.Do, step.ByCommand, step.Keyed = AttachProcess, f.RunsByCommand, keyed
+		step.Do, step.ByCommand = AttachProcess, f.RunsByCommand
 	case awaits:
 		step.Do, step.ByCommand = AwaitSession, f.RunsByCommand
 	case resume:
-		step.Do, step.SessionUntold = ResumeSession, f.StartsWithKey && f.Dispatch.Session == ""
+		step.Do = ResumeSession
 	case replace != "":
 		step.Do, step.Reason = ReplaceSession, replace
 	case restart:

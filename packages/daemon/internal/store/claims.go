@@ -51,8 +51,6 @@ const claimColumnsTail = `, c.session,
 	c.uncertain_streak, c.last_start_row, c.stopped_start_row, c.serving_generation,
 	c.given_entry, c.served_entry, c.role_entries, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
 	c.handshake_confirmed_at, c.serving_check_look, c.serving_check_opened_at, c.serving_retro_run,
-	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation,
-	coalesce(c.agent_secrets_registered_incarnation, ''),
 	c.plugin_contract, c.plugin_relaunch_for, c.agent_resume_generation,
 	coalesce(c.review_launch_head, ''), coalesce(c.review_launch_generation, 0), c.delivered_rows,
 	c.last_turn_start, c.last_turn_end, c.message_mark_at, coalesce(c.sign_off_mark_row, 0), c.sign_off_mark_at,
@@ -424,13 +422,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	if err != nil {
 		return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the entries of its other roles: %w", c.Token, err)
 	}
-	var enrollmentID, enrollmentIncarnation *string
-	if c.Enrollment != nil {
-		enrollmentID = &c.Enrollment.ID
-		if c.Enrollment.Incarnation != "" {
-			enrollmentIncarnation = &c.Enrollment.Incarnation
-		}
-	}
 	delivered := c.DeliveredRows
 	if delivered == nil {
 		delivered = []int64{}
@@ -667,7 +658,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.Session, c.SessionFile, locator, storedClaimState(c.State), c.Failure,
 		c.Budgets.LaunchFailures, c.Budgets.Deaths, c.Budgets.PromptFailures, c.Budgets.PromptRetires,
 		c.BootTokenHash, c.CapabilityHash, c.UncertainStreak, c.LastStartRow, int64(c.ServingGeneration), c.GivenEntry, c.ServedEntry,
-		enrollmentID, enrollmentIncarnation,
+		nil, nil,
 		c.PluginContract, c.PluginRelaunchFor, int64(c.AgentResumeGeneration), delivered,
 		instant(c.LastTurnStart), instant(c.LastTurnEnd),
 		c.LastDeathCause, c.LastStartFailure, instant(c.LastReady), outcomes, abandoned,
@@ -685,7 +676,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		launchFailureTimes, readmissions, launchingStates(),
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
-		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
+		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, "", c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
 		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
@@ -1642,7 +1633,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		handshakeGeneration                                  int64
 		handshakeQueued                                      *time.Time
 		handshakeConfirmed                                   *time.Time
-		enrollmentID, enrollmentIC                           *string
 		queuedAt, delivered                                  *time.Time
 		confirmed                                            *time.Time
 		interrupted, prompted                                *bool
@@ -1705,7 +1695,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.LastStartRow, &c.StoppedStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
 		&c.Handshake.Entry, &handshakeGeneration, &handshakeQueued, &handshakeConfirmed,
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
-		&enrollmentID, &enrollmentIC, &c.PodSessionRegistered,
 		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
 		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
@@ -1850,9 +1839,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	}
 	if c.WorkingRepository, err = workingRepositoryOf(working, workingIncarnation, c.Locator); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-	}
-	if enrollmentID != nil && enrollmentIC != nil {
-		c.Enrollment = &supervise.Enrollment{ID: *enrollmentID, Incarnation: *enrollmentIC}
 	}
 	if deliveryID != nil {
 		wait, err := resumeOf(resume, *deliveryID)

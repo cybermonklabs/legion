@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
@@ -225,12 +224,9 @@ type plan struct {
 	claimIndexRetry         func(attempt int) time.Duration
 	stopBudget              time.Duration
 	stopBegan               func()
-	secretsEnroller         supervise.Enroller
-	secretsRegistrar        supervise.Registrar
 	pluginRelaunchable      bool
 	plugins                 *runtime.PluginInstall
 	pluginsSource           string
-	secretsLogin            *cipher.Client
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
 	checkProcessStart       func(context.Context, supervise.Claim) error
