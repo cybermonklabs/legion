@@ -532,6 +532,176 @@ fn files_of_the_project_that_it_sees_in_part() {
     assert!(ran_for_key(&ends["u"], &file("a.in"), "x"), "{ends:?}");
 }
 
+/// A unit that sees `names.in` in part, uses these names of it, and says that it rests on so many of its last runs.
+fn another_way<'a>(older: usize, language: &'a Language, uses: &'a Cell<&'static [&'static str]>) -> Closures<'a> {
+    let one = Unit { sees: Some(vec![Seen::Asked(file("names.in"))]), carry_runs: older, ..unit("u") };
+    let run = |name: &str| {
+        let names = uses.get().iter().map(|name| key(name)).collect();
+        let used = Used { keys: vec![(vec![NAMES], names)], list: language.uses_list.get() };
+        Ran { used: (!language.says_nothing.get()).then_some(used), ..done(name, vec![]) }
+    };
+    let mut plugin = Closures::new(vec![one], |_, asked| yes(asked), run);
+    plugin.differs = Box::new(|two| language.differs(two));
+    plugin
+}
+
+/// A unit that takes another way from run to run says `"older"`. So what an earlier run used of a list starts it as what an
+/// earlier run asked does, for as many runs as it says, and not without the word.
+#[test]
+fn what_only_an_earlier_run_used_starts_a_unit_that_rests_on_its_last_runs() {
+    let names = file("names.in");
+    for older in [0, 2] {
+        let (scratch, language, uses) = (Scratch::new(), Language::default(), Cell::new(&["x"][..]));
+        let mut plugin = another_way(older, &language, &uses);
+        let write =
+            |of: [u8; 4]| scratch.write("names.in", &format!("x {}\ny {}\nz {}\nw {}\n", of[0], of[1], of[2], of[3]));
+        write([1, 1, 1, 1]);
+        runs_then_keeps(&scratch, &mut plugin);
+        uses.set(&["y"]);
+        write([2, 1, 1, 1]);
+        assert!(ran_for_key(&scratch.drive(&mut plugin)["u"], &names, "x"), "older: {older}");
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "older: {older}: nothing changed");
+        write([2, 1, 1, 2]);
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "older: {older}: no run used w");
+        // The run before the last one used x.
+        write([3, 1, 1, 2]);
+        let end = scratch.drive(&mut plugin).remove("u").unwrap();
+        if older == 0 {
+            assert_eq!(end, KEPT, "without the word it rests on what its last run used");
+            continue;
+        }
+        assert!(ran_for_key(&end, &names, "x"), "WRONG KEEP: {end:?}");
+        // Two more runs that use y alone, and x counts no more.
+        write([3, 2, 1, 2]);
+        assert!(ran_for_key(&scratch.drive(&mut plugin)["u"], &names, "y"));
+        write([4, 2, 1, 2]);
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "x was used three runs ago");
+        assert!(
+            scratch.store().records("u")[0].sees.as_ref().unwrap().carried.is_empty(),
+            "nothing is carried any more"
+        );
+    }
+}
+
+/// A run that used the list itself counts on, and so does one of which nobody knows what it used.
+#[test]
+fn an_earlier_run_that_used_the_list_or_all_of_it_counts_as_long() {
+    for all in [false, true] {
+        let (scratch, language, uses) = (Scratch::new(), Language::default(), Cell::new(&["x"][..]));
+        let mut plugin = another_way(3, &language, &uses);
+        language.says_nothing.set(all);
+        language.uses_list.set(true);
+        scratch.write("names.in", "x 1\ny 1\n");
+        scratch.drive(&mut plugin);
+        language.uses_list.set(false);
+        language.says_nothing.set(false);
+        scratch.write("names.in", "x 2\ny 1\n");
+        assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)), "all: {all}");
+        scratch.write("names.in", "x 2\ny 2\n");
+        let end = scratch.drive(&mut plugin).remove("u").unwrap();
+        // The list has the same files, so only who used all of it used y.
+        assert_eq!(matches!(end, End::Ran(..)), all, "all: {all}: {end:?}");
+        let sees = scratch.store().records("u")[0].sees.clone().unwrap();
+        assert!(!sees.list && sees.uses_list() && sees.uses_all() == all, "all: {all}: {sees:?}");
+    }
+}
+
+/// An earlier record holds after a step back only if its run used all that the later ones used: by the keys, and not by the names
+/// of the objects that have them.
+#[test]
+fn an_earlier_record_holds_after_a_step_back_if_it_used_what_the_later_runs_used() {
+    for wide in [true, false] {
+        let (scratch, language, uses) = (Scratch::new(), Language::default(), Cell::new(&["x", "y"][..]));
+        let mut plugin = another_way(5, &language, &uses);
+        if !wide {
+            uses.set(&["x"]);
+        }
+        scratch.write("names.in", "x 1\ny 1\n");
+        scratch.drive(&mut plugin);
+        uses.set(&["y"]);
+        scratch.write("names.in", "x 2\ny 1\n");
+        assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)), "wide: {wide}");
+        scratch.write("names.in", "x 1\ny 1\n");
+        let ends = scratch.drive(&mut plugin);
+        if wide {
+            assert_eq!(ends["u"], KEPT, "its first run used both");
+            continue;
+        }
+        assert!(
+            matches!(ends["u"], End::Ran(..)),
+            "WRONG KEEP: its last run used y, and the first one did not: {ends:?}"
+        );
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "once, and then its record has both");
+        scratch.write("names.in", "x 3\ny 1\n");
+        assert!(ran_for_key(&scratch.drive(&mut plugin)["u"], &file("names.in"), "x"));
+    }
+}
+
+/// The keys that an earlier run used stay in the store for as long as a record says that the unit rests on them, also once the
+/// record of that run is gone. Without them they would count as all, and each change would start the unit.
+#[test]
+fn what_a_record_carries_outlives_the_record_of_the_run_that_used_it() {
+    let (scratch, language, uses) = (Scratch::new(), Language::default(), Cell::new(&["x"][..]));
+    let mut plugin = another_way(3, &language, &uses);
+    scratch.write("names.in", "x 1\ny 1\nw 1\n");
+    scratch.drive(&mut plugin);
+    let records = scratch.store_dir().join("records");
+    let first = names(&records);
+    uses.set(&["y"]);
+    scratch.write("names.in", "x 2\ny 1\nw 1\n");
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    first.iter().for_each(|name| fs::remove_file(records.join(name)).unwrap());
+    let objects = || names(&scratch.store_dir().join("objects")).len();
+    let of_nobody = scratch.store().put_keys(&[(vec![NAMES], vec![key("nobody")])]).unwrap();
+    assert!(scratch.store().keys(&of_nobody).is_some());
+    let before = objects();
+    // What is young stays, whoever names it.
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 60 * 60);
+    for name in names(&scratch.store_dir().join("objects")) {
+        fs::File::open(scratch.store_dir().join("objects").join(name)).unwrap().set_modified(then).unwrap();
+    }
+    scratch.store().collect(std::time::Duration::from_secs(1000), incremental::store::LOOKED_AT).unwrap();
+    assert!(scratch.store().keys(&of_nobody).is_none(), "UNKNOWN: of {before} objects, {} are left", objects());
+    scratch.write("names.in", "x 2\ny 1\nw 2\n");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "no run used w");
+    scratch.write("names.in", "x 3\ny 1\nw 2\n");
+    assert!(ran_for_key(&scratch.drive(&mut plugin)["u"], &file("names.in"), "x"));
+}
+
+/// Two engines at once run the unit, and neither record has what the other run used.
+#[test]
+fn two_runs_at_once_forget_nothing_that_one_of_them_used() {
+    let (scratch, language, uses) = (Scratch::new(), Language::default(), Cell::new(&["x"][..]));
+    let mut plugin = another_way(3, &language, &uses);
+    scratch.write("names.in", "x 1\ny 1\n");
+    scratch.drive(&mut plugin);
+    let beside = scratch.path("../beside");
+    drop(incremental::store::Store::open(&beside).unwrap());
+    fs::create_dir_all(beside.join("objects")).unwrap();
+    uses.set(&["y"]);
+    let mut other = another_way(3, &language, &uses);
+    other.root = Some(scratch.path(""));
+    let world = incremental::world::World::new(scratch.path(""));
+    let store = incremental::store::Store::open(&beside).unwrap();
+    let mut engine = incremental::engine::Engine::new(world, store, Some(&mut other), Default::default()).unwrap();
+    drive(&mut engine, &[], 1).unwrap();
+    drop(engine);
+    for dir in ["records", "objects", "views"] {
+        let to = scratch.store_dir().join(dir);
+        for name in names(&beside.join(dir)).into_iter().filter(|name| !to.join(name).exists()) {
+            fs::copy(beside.join(dir).join(&name), to.join(&name)).unwrap();
+        }
+    }
+    assert_eq!(scratch.store().records("u").len(), 2, "UNKNOWN: the store has not both records");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "lacks", "another run used something"), "{ends:?}");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "its new record has both");
+    for (text, name) in [("x 2\ny 1\n", "x"), ("x 2\ny 2\n", "y")] {
+        scratch.write("names.in", text);
+        assert!(ran_for_key(&scratch.drive(&mut plugin)["u"], &file("names.in"), name), "{name}");
+    }
+}
+
 /// What it sees in part is a path that leads through a file, or a file that it may not read. There is no content that could be
 /// kept to compare it later. The run ends well, the unit is kept while that stays so, and it runs once a file is there.
 #[test]

@@ -12,7 +12,7 @@ use incremental::message::Kept;
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{self, because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
-use incremental::store::{self, Maker, Store, Withdrawal};
+use incremental::store::{self, Maker, Store, UsedBefore, Withdrawal};
 use incremental::views;
 use incremental::world::World;
 use incremental::{Error, Result, host, out, profile};
@@ -449,6 +449,10 @@ fn show(options: &Options) -> Result<()> {
         // The digest of the list of all that it saw, and the name of the object with the keys of what it used of that
         if let Some(sees) = &record.sees {
             shown["sees"] = json!({"view": views::to_hex(&sees.view), "keys": sees.keys, "list": sees.list});
+            if !sees.carried.is_empty() {
+                let of_before = |before: &UsedBefore| json!([before.keys, before.list, before.runs]);
+                shown["sees"]["carried"] = sees.carried.iter().map(of_before).collect();
+            }
         }
         if !carried.is_empty() {
             let lists = record.carried.iter().zip(carried);

@@ -17,7 +17,7 @@ use crate::file::{Differs, Keeps, Refusals};
 use crate::message::{Answer, Complete, Group, Kept, Question, Seen, Side, Two, Unit, Used, Why};
 use crate::profile::{Class, Span};
 use crate::reason::{Excluded, Gap, Missing, NotUsed};
-use crate::store::{Record, Sees};
+use crate::store::{Record, Sees, UsedBefore};
 use crate::today::{Key, highest};
 use crate::views::{self, Item, Keys, Pair, SetNo, ViewNo, Views};
 use crate::world::{Moment, Since, World};
@@ -213,7 +213,7 @@ impl Lists {
 
     /// What a run saw of this list of which nobody says what it used: all of it.
     pub fn all_of(&self, view: ViewNo) -> Sees {
-        Sees { view: self.views.digest(view), keys: None, list: true }
+        Sees { view: self.views.digest(view), keys: None, list: true, carried: Vec::new() }
     }
 
     /// Says that a unit made something else than it had made before in this engine.
@@ -447,7 +447,8 @@ impl Engine<'_> {
                 case.changes = self.lists.views.changes(&self.store.facts, from, case.now);
                 self.lists.results_compared += 1;
                 let changes = self.lists.views.set(case.changes);
-                let sees = case.record.sees.as_ref().filter(|sees| sees.keys.is_some() && !(sees.list && changes.list));
+                let in_part = |sees: &&Sees| !sees.uses_all() && !(sees.uses_list() && changes.list);
+                let sees = case.record.sees.as_ref().filter(in_part);
                 if sees.is_some() {
                     ask.extend(changes.pairs.iter().map(|pair| self.lists.views.pair(*pair)));
                     ask.extend(changes.moved.iter().map(|(note, _)| (None, Some(*note))));
@@ -469,7 +470,7 @@ impl Engine<'_> {
                 };
                 // The same lists refuse a record again for a key that its run used, or for the list itself where the run used
                 // that, as what the plug-in said of two answers stays. What rests on an answer that it did not know may not.
-                let uses_list = case.record.sees.as_ref().is_some_and(|sees| sees.list);
+                let uses_list = case.record.sees.as_ref().is_some_and(Sees::uses_list);
                 let is_sure = match &fault {
                     Some(Fault::Differs(_, key)) => {
                         key.is_some() || uses_list && self.lists.views.set(case.changes).list
@@ -573,8 +574,8 @@ impl Engine<'_> {
         let moved = || changes.moved.iter().map(|(note, passed)| ((None, Some(*note)), *passed));
         let Some(first) = pairs.first().copied().or_else(|| Some(moved().next()?.0)) else { return Ok(None) };
         let all = Ok(Some(Fault::Differs(first, None)));
-        let Some(Sees { keys: Some(keys), list, .. }) = &record.sees else { return all };
-        if *list && changes.list {
+        let Some(sees) = record.sees.as_ref().filter(|sees| !sees.uses_all()) else { return all };
+        if sees.uses_list() && changes.list {
             let is_of_list = |(then, now): &Pair| then.is_none() || now.is_none();
             let of_list = pairs.iter().copied().chain(moved().map(|(pair, _)| pair)).find(is_of_list);
             return Ok(Some(Fault::Differs(of_list.unwrap_or(first), None)));
@@ -590,7 +591,7 @@ impl Engine<'_> {
         if said.values().all(|groups| groups.is_empty()) {
             return Ok(None);
         }
-        let Some(keys) = self.store.keys(keys).map(Keys::new) else { return all };
+        let Some(keys) = self.keys_of(sees) else { return all };
         let used = |pair: &Pair| Some(Fault::Differs(*pair, Some(keys.first_of(said[pair])?)));
         if let Some(fault) = pairs.iter().find_map(used) {
             return Ok(Some(fault));
@@ -782,16 +783,66 @@ impl Engine<'_> {
         }
     }
 
-    /// What the record of a unit says that its run saw and used of that.
-    pub(super) fn saw(&mut self, unit: &str, view: ViewNo, at: Moment, used: Option<Used>) -> Result<Sees> {
-        let (mut keys, mut list) = (None, true);
-        if let Some(Used { keys: mut groups, list: uses_list }) = used {
-            views::sort(&mut groups);
-            keys = Some(self.store.put_keys(&groups)?);
-            list = uses_list;
-        }
+    /// What the record of a unit says that its run saw and used of that, and what the runs before it used.
+    pub(super) fn saw(
+        &mut self,
+        unit: &str,
+        view: ViewNo,
+        at: Moment,
+        used: Option<Used>,
+        before: Vec<UsedBefore>,
+    ) -> Result<Sees> {
         self.lists.ran.push((unit.to_owned(), at, view));
-        Ok(Sees { view: self.lists.views.digest(view), keys, list })
+        let Some(Used { keys: mut groups, list }) = used else { return Ok(self.lists.all_of(view)) };
+        views::sort(&mut groups);
+        let name = Some(self.store.put_keys(&groups)?);
+        let mut carried: Vec<UsedBefore> =
+            before.into_iter().filter(|one| one.keys != name || one.list && !list).collect();
+        if !carried.is_empty() {
+            let own = Keys::new(groups);
+            for one in carried.iter_mut().filter(|one| !one.is_within) {
+                // Where the store does not have them any more, they stay as they are, and count as all.
+                let keys = one.keys.as_ref().and_then(|keys| self.store.keys(keys));
+                one.is_within = keys.is_some_and(|keys| own.have_all(&keys));
+            }
+        }
+        Ok(Sees { view: self.lists.views.digest(view), keys: name, list, carried })
+    }
+
+    /// What these runs used of what their unit sees, each with how many runs before the next one that was, as far as the unit
+    /// rests on them. The same keys stand there once, with the last run that used them.
+    pub(super) fn used_before(last: &[(usize, &Rc<Record>)], runs: usize) -> Vec<UsedBefore> {
+        let mut all: Vec<UsedBefore> = Vec::new();
+        for (later, sees) in last.iter().filter_map(|(later, record)| Some((*later, record.sees.as_ref()?))) {
+            let itself = UsedBefore { runs: 0, keys: sees.keys.clone(), list: sees.list, is_within: false };
+            let used = std::iter::once(itself).chain(sees.carried.iter().cloned());
+            all.extend(used.map(|one| UsedBefore { runs: one.runs.saturating_add(later + 1), ..one }));
+        }
+        all.retain(|one| one.runs <= runs);
+        // Of two with the same number nobody knows which was later, so the keys have to be read if one of them says so.
+        all.sort_by_key(|one| (one.runs, one.is_within));
+        let mut met = HashSet::new();
+        all.retain(|one| met.insert((one.keys.clone(), one.list)));
+        all
+    }
+
+    /// Whether the unit of a record that says this rests on all that this run used. The names say it mostly. Where they do not, as
+    /// after a step back to an earlier state, the keys are compared.
+    pub(super) fn has_used(&self, sees: &Sees, used: &UsedBefore) -> bool {
+        if sees.names(used) {
+            return true;
+        }
+        if used.list && !sees.uses_list() {
+            return false;
+        }
+        let keys = used.keys.as_ref().and_then(|keys| self.store.keys(keys));
+        keys.is_some_and(|keys| self.keys_of(sees).is_none_or(|all| all.have_all(&keys)))
+    }
+
+    /// The keys on which the unit of a record that says this rests, or `None` where the store does not have all of them.
+    fn keys_of(&self, sees: &Sees) -> Option<Keys> {
+        let groups: Option<Vec<Vec<Group>>> = sees.objects().map(|name| self.store.keys(name)).collect();
+        Some(Keys::new(groups?.concat()))
     }
 
     /// Before these records are written: looks at each output once that the units saw, for all of them, and says of each record

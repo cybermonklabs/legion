@@ -523,6 +523,16 @@ impl Keys {
         None
     }
 
+    /// Whether each of these keys is among those used.
+    pub fn have_all(&self, keys: &[Group]) -> bool {
+        keys.iter().all(|(kinds, names)| {
+            kinds.iter().all(|kind| {
+                let mine = self.of_kinds(&[*kind]);
+                names.iter().all(|name| self.kind_with(&mine, *name).is_some())
+            })
+        })
+    }
+
     /// The places of the groups that have one of these kinds.
     fn of_kinds(&self, kinds: &[u64]) -> Vec<(u64, &Vec<usize>)> {
         kinds.iter().filter_map(|kind| Some((*kind, self.of_kind.get(kind)?))).collect()

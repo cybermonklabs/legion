@@ -9,7 +9,7 @@ use crate::hidden::{is_hidden, name_of};
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
 use crate::reason::{Gap, Missing};
-use crate::store::{Had, Maker, Record, Sees};
+use crate::store::{Had, Maker, Record, Sees, UsedBefore};
 use crate::today::{Back, Found, Key, Layer};
 use crate::views::{Digest, Item, Pair, ViewNo, Views, Written, WrittenItem};
 use crate::world::{Known, ReadOnce, Stamp, Stamps, digest};
@@ -253,6 +253,12 @@ impl<'a> Reader<'a> {
         let (byte, rest) = self.0.split_first()?;
         self.0 = rest;
         Some(*byte)
+    }
+
+    /// The first and the second bit of a byte that has no other.
+    fn two_bits(&mut self) -> Option<(bool, bool)> {
+        let byte = self.byte().filter(|byte| *byte < 4)?;
+        Some((byte & 1 != 0, byte & 2 != 0))
     }
 
     fn number(&mut self) -> Option<u64> {
@@ -578,7 +584,15 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
         rest.maybe(record.sees.as_ref(), |to, sees| {
             to.0.extend(sees.view);
             to.maybe(sees.keys.as_deref(), Writer::text);
-            to.0.push(u8::from(sees.list));
+            to.0.push(u8::from(sees.list) | u8::from(!sees.carried.is_empty()) << 1);
+            if !sees.carried.is_empty() {
+                to.count(sees.carried.len());
+                for before in &sees.carried {
+                    to.count(before.runs);
+                    to.maybe(before.keys.as_deref(), Writer::text);
+                    to.0.push(u8::from(before.list) | u8::from(before.is_within) << 1);
+                }
+            }
         });
         rest.count(record.notes.len());
         for list in &record.notes {
@@ -821,12 +835,13 @@ impl Of<'_> {
         let outputs = from.outputs()?;
         let sees = |from: &mut Reader| {
             let (view, keys) = (from.digest()?, from.maybe(Reader::string)?);
-            let list = match from.byte()? {
-                0 => false,
-                1 => true,
-                _ => return None,
+            let (list, carries) = from.two_bits()?;
+            let before = |from: &mut Reader| {
+                let (runs, keys) = (usize::try_from(from.number()?).ok()?, from.maybe(Reader::string)?);
+                let (list, is_within) = from.two_bits()?;
+                Some(UsedBefore { runs, keys, list, is_within })
             };
-            Some(Sees { view, keys, list })
+            Some(Sees { view, keys, list, carried: if carries { from.all(before)? } else { Vec::new() } })
         };
         let sees = if self.form == Form::Before { None } else { from.maybe(sees)? };
         let notes = from.all(|from| from.one_of(self.lists))?;
@@ -892,7 +907,14 @@ impl Of<'_> {
             from.maybe(|from| {
                 from.digest()?;
                 from.maybe(Reader::text)?;
-                (from.byte()? < 2).then_some(())
+                if from.two_bits()?.1 {
+                    from.pass(|from| {
+                        from.number()?;
+                        from.maybe(Reader::text)?;
+                        from.two_bits()
+                    })?;
+                }
+                Some(())
             })?;
         }
         let lists = start - from.0.len();

@@ -22,7 +22,8 @@ use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::say;
 use crate::store::{
-    Fill, Filled, LOOKED_AT, Listed, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output, tell_beside,
+    Fill, Filled, LOOKED_AT, Listed, Maker, Ranks, Record, Store, UsedBefore, Withdrawal, Withdrawn, output,
+    tell_beside,
 };
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Settled, Sources, Today, found, highest,
@@ -500,6 +501,8 @@ struct Held {
     /// What earlier runs asked, with the answer of now, where its own run may not ask it: how many runs ago, and the note
     /// ([`Unit::carry_runs`]). The latest first.
     carried: Vec<(usize, NoteNo)>,
+    /// What its last runs used of what it sees in part, for the record of its run.
+    used_before: Vec<UsedBefore>,
     /// What the engine found for the questions of the newest record that it answers itself.
     seen: Map<QuestionNo, Answer>,
     /// A time after each look that gave these. The looks can have begun long before, for another unit.
@@ -2711,6 +2714,7 @@ impl<'a> Engine<'a> {
                             before,
                             sight,
                             carried: Vec::new(),
+                            used_before: Vec::new(),
                             seen,
                             stamps,
                             seen_by: SystemTime::now(),
@@ -2796,6 +2800,13 @@ impl<'a> Engine<'a> {
         is_of_now && record.complete == Complete::Yes
     }
 
+    /// The records of the last runs of this unit, each with how many of them are later, the latest first.
+    fn last_runs(&self, unit: &str, runs: usize) -> Vec<(usize, &Rc<Record>)> {
+        let mut ranks = Ranks::default();
+        let records = self.store.each(unit).filter(|record| self.is_a_run_of_now(record));
+        records.map(|record| (ranks.newer_than(record), record)).take_while(|(later, _)| *later < runs).collect()
+    }
+
     /// What the last runs of this unit asked, in the lists of their records, each with how many runs before the next one
     /// that was, the latest first ([`Unit::carry_runs`]). It is taken from each record that is there. So a record that is
     /// gone takes nothing away that a later one has, and neither do two runs at once, of which none has what the other asked.
@@ -2804,12 +2815,7 @@ impl<'a> Engine<'a> {
     /// ([`Ranks`]): then neither holds without what the other one asked.
     fn of_last_runs(&self, unit: &str, runs: usize) -> Vec<(usize, &Notes)> {
         let mut lists = Vec::new();
-        let records = self.store.each(unit);
-        let mut ranks = Ranks::default();
-        let records = records.filter(|record| self.is_a_run_of_now(record));
-        for (later, record) in
-            records.map(|record| (ranks.newer_than(record), record)).take_while(|(later, _)| *later < runs)
-        {
+        for (later, record) in self.last_runs(unit, runs) {
             let itself = record.notes.len() - record.carried.len();
             let before = std::iter::repeat_n(0, itself).chain(record.carried.iter().copied());
             let before = before.map(|before| before.saturating_add(later + 1));
@@ -2842,8 +2848,16 @@ impl<'a> Engine<'a> {
         let has: Set<QuestionNo> =
             record.notes.iter().flat_map(|list| list.iter()).chain(&candidate.before).map(question_of).collect();
         let mut asked = lists.iter().flat_map(|(_, list)| list.iter()).map(question_of);
-        let other = asked.find(|question| !has.contains(question))?;
-        let why = format!("another run asked {}, and this one did not", text(facts.questions.get(other)));
+        if let Some(other) = asked.find(|question| !has.contains(question)) {
+            let why = format!("another run asked {}, and this one did not", text(facts.questions.get(other)));
+            return Some(Excluded::new(NotUsed::Lacks, why));
+        }
+        // Without what it saw it holds only for a unit that sees nothing in part now, which uses nothing of that either.
+        let sees = record.sees.as_ref()?;
+        let last = self.last_runs(candidate.unit, candidate.carry_runs);
+        let mut used = Self::used_before(&last, candidate.carry_runs).into_iter();
+        used.find(|used| !self.has_used(sees, used))?;
+        let why = "another run used something of what it sees that this one did not";
         Some(Excluded::new(NotUsed::Lacks, why))
     }
 
@@ -2852,7 +2866,7 @@ impl<'a> Engine<'a> {
     fn carry(&mut self, units: &[&Unit]) -> Result<()> {
         self.most_runs = units.iter().map(|unit| unit.carry_runs).chain([self.most_runs]).max().unwrap_or(0);
         let facts = &self.store.facts;
-        let mut carried = Vec::new();
+        let (mut carried, mut used_before) = (Vec::new(), Vec::new());
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         for unit in units.iter().filter(|unit| unit.carry_runs > 0) {
             // One that is held again may run already, and has its answers from before it started.
@@ -2866,6 +2880,11 @@ impl<'a> Engine<'a> {
             let new: Vec<(usize, QuestionNo)> = all.filter(|(_, question)| questions.insert(*question)).collect();
             of_asker.entry(held.asker).or_default().extend(new.iter().map(|(_, question)| *question));
             carried.push((&unit.unit, held.asker, new));
+            let last = self.last_runs(&unit.unit, unit.carry_runs);
+            used_before.push((&unit.unit, Self::used_before(&last, unit.carry_runs)));
+        }
+        for (unit, used) in used_before {
+            self.held.entry(unit.clone()).and_modify(|held| held.used_before = used);
         }
         self.find_all(&of_asker)?;
         for (unit, asker, questions) in carried {
@@ -7510,7 +7529,10 @@ impl<'a> Engine<'a> {
         let (took_ms, ended) = (ran.took_ms, ran.ended);
         // A record that is never used needs none.
         let sees = match view.flatten().filter(|_| ended == Ended::Done && complete == Complete::Yes) {
-            Some(view) => Some(self.saw(&unit, view, decided, keys)?),
+            Some(view) => {
+                let before = self.held.get_mut(&unit).map(|held| std::mem::take(&mut held.used_before));
+                Some(self.saw(&unit, view, decided, keys, before.unwrap_or_default())?)
+            }
             None => None,
         };
         Ok(Record {

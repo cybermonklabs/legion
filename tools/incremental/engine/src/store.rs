@@ -117,6 +117,46 @@ pub struct Sees {
     pub keys: Option<String>,
     /// Whether it used the list itself.
     pub list: bool,
+    /// What the runs before it used, as far as the unit rests on those ([`Unit::carry_runs`](crate::message::Unit::carry_runs)),
+    /// each only with the smallest number of runs ago.
+    pub carried: Vec<UsedBefore>,
+}
+
+/// What an earlier run used of what its unit sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsedBefore {
+    /// How many runs ago.
+    pub runs: usize,
+    /// As [`Sees::keys`].
+    pub keys: Option<String>,
+    /// As [`Sees::list`].
+    pub list: bool,
+    /// Whether a run after that one, up to that of the record, used all of these keys too. Then nobody has to read them.
+    pub is_within: bool,
+}
+
+impl Sees {
+    /// Whether the unit rests on all that it saw.
+    pub fn uses_all(&self) -> bool {
+        self.keys.is_none() || self.carried.iter().any(|before| before.keys.is_none())
+    }
+
+    /// Whether it rests on the list itself.
+    pub fn uses_list(&self) -> bool {
+        self.list || self.carried.iter().any(|before| before.list)
+    }
+
+    /// The names of the objects with all keys on which it rests, where it does not rest on all that it saw.
+    pub fn objects(&self) -> impl Iterator<Item = &String> {
+        let carried = self.carried.iter().filter(|before| !before.is_within);
+        self.keys.iter().chain(carried.filter_map(|before| before.keys.as_ref()))
+    }
+
+    /// Whether the record says by name that the unit rests on what this run used.
+    pub fn names(&self, used: &UsedBefore) -> bool {
+        let has = |keys: &Option<String>| keys.is_none() || *keys == used.keys;
+        (self.uses_list() || !used.list) && (has(&self.keys) || self.carried.iter().any(|before| has(&before.keys)))
+    }
 }
 
 impl Record {
@@ -3238,7 +3278,7 @@ impl Store {
     ) -> Result<HashSet<String>> {
         let records = self.each_record().filter(|record| !goes.contains(&record.id));
         let sees: Vec<Sees> = records.filter_map(|record| record.sees.clone()).collect();
-        named.extend(sees.iter().filter_map(|sees| sees.keys.clone()));
+        named.extend(sees.iter().flat_map(Sees::objects).cloned());
         let mut open: Vec<Digest> = sees.into_iter().map(|sees| sees.view).collect();
         for entry in fs::read_dir(&self.dir).on(self.dir.display())? {
             let entry = entry.on(self.dir.display())?;

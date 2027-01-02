@@ -86,7 +86,8 @@ Four questions exist for every language:
   It then rests on what its last 10 runs with a complete record asked.
   The record of its next run also holds each question that they asked and this run did not, with today's answer and with how many runs ago it was asked last.
   Such a question makes the unit run when its answer changes, as a question of the run does, and it goes away after 10 runs that did not ask it.
-  An earlier record holds only if it has all these questions too, so after a step back to an earlier state the unit can run once more than without the word.
+  What those runs used of a list that the unit sees in part (`sees`) counts in the same way, for the same number of runs.
+  An earlier record holds only if it has all these questions too and used all of that, so after a step back to an earlier state the unit can run once more than without the word.
   So use no name between the marks that is new in each run, such as a directory with a random name: that nothing was there is a question too, no earlier record has it, and then every step back runs the unit.
   Without the word, a unit rests only on what the run of its record asked.
 
@@ -287,6 +288,7 @@ Use them only if the new result is the same as one from nothing.
   A directory that it only made ends with `/`; any other path stands for all below it too.
   `/` alone stands for every place: say that for a unit that wrote where you do not know.
   `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
+  The engine compares these two with what other units changed, and not with what somebody outside of the build wrote there in between ([below](#edits-during-a-run-that-are-still-not-noticed)).
   `lists` has every directory whose names the unit read, whoever made it, also by a program that it started.
   A directory need not be named if the unit read its names only before it changed anything there itself, those names were still there right before that change, and they are there at the end but for its own.
   Leave `lists` out where you do not know all of them, and give `ended` with it: without that it says nothing.
@@ -313,6 +315,8 @@ Use them only if the new result is the same as one from nothing.
   It never counts where the recorder saw the run and the unit did not change the file, or where a moment says that somebody else changed it last, or where the run says that it got other text there.
   Somebody who writes other text into such a file while the unit reads it and puts the first text back before the end, in both runs, is not seen where the unit does not say what it got: the unit is kept on what it made of the other text.
   Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
+  Another unit that did not come to its end counts as one that changed all such places, since nobody says what it did: the plug-in broke, a time limit ended it, or it ended as `not_run`.
+  Only where the engine itself is killed does nobody compare the two: a unit whose record was written by then stays kept, and if it can have read there what the other one wrote, run it once with `--force`.
   So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
@@ -739,6 +743,9 @@ A unit can then be kept although what it rests on is another thing now.
   The engine then takes it for a file that only got another link.
 - Under the recorder, a unit rewrites a file that it also reads, and somebody puts the old text back at most 10 ms after the last call of the unit that changed the file.
   The time of the file can not say then which of the two wrote last, so the unit is kept, and what it had written is not there.
+- Somebody outside of the build writes into a file that a unit made itself, before the unit reads it back.
+  What a unit wrote is no input of it, and the last moment that the recorder knows is that at which the unit opened the file, so a later time says nothing of who wrote.
+  The unit is then kept with what it made of the other text.
 
 ## Running all again
 
@@ -746,6 +753,8 @@ A unit can then be kept although what it rests on is another thing now.
 Where such a unit fails and an earlier result of it still holds, the same content gave a result once and none now.
 Nobody knows which of the two is right, so the engine withdraws the earlier results, says so on standard error, and the next run starts the unit.
 A result of that next run is kept as any other: where nobody saw what the run used, the unit runs each time until a recorded run gives a result.
+This is so however the run ends; where it ends with an error, the engine asks the plug-in nothing more, and goes by what it can answer itself.
+If the engine is killed after such a failure, the earlier results stay, as if there had been no run.
 Where something that the unit uses changed meanwhile, or the unit did not run because of another one, the earlier results stay.
 Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
 
