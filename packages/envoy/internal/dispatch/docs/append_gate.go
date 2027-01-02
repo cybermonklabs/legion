@@ -219,40 +219,6 @@ func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, head int64)
 	return counted
 }
 
-func putsIn(update []byte, content ...crdt.ContentKind) bool {
-	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind { return content }))
-	return errors.Is(crdt.ApplyUpdateV1(probe, update, nil), crdt.ErrContentNotAllowed)
-}
-
-func wroteTextOrBlock(update []byte) bool {
-	return putsIn(update, crdt.ContentKindString, crdt.ContentKindType)
-}
-
-func wroteWhileWaiting(parts ...[]byte) bool {
-	var inserted, deleted uint64
-	for _, part := range parts {
-		if len(part) == 0 {
-			continue
-		}
-		ids, err := crdt.ContentIDsFromUpdateV1(part)
-		if err != nil || putsIn(part, crdt.ContentKindString, crdt.ContentKindType, crdt.ContentKindFormat) {
-			return true
-		}
-		inserted += unitsOf(ids.Inserts)
-		deleted += unitsOf(ids.Deletes)
-	}
-	return deleted > inserted
-}
-
-func unitsOf(ids *crdt.IDSet) (units uint64) {
-	for _, client := range ids.Clients() {
-		for _, span := range ids.Ranges(client) {
-			units += span.Len
-		}
-	}
-	return units
-}
-
 func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
 	err = idleWhileLoading(ctx, tx, func() error {
 		return loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {

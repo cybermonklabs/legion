@@ -179,12 +179,12 @@ type failingParkedStore struct {
 	appends atomic.Int64
 }
 
-func (s *failingParkedStore) AppendParkedUpdate(context.Context, string, []byte) (persistence.Version, error) {
+func (s *failingParkedStore) AppendParkedUpdate(context.Context, string, BrowserUpdate) (persistence.Version, error) {
 	s.appends.Add(1)
 	return 0, errParkedAppendBroke
 }
 
-func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room string, update []byte, _ *messageRecord) (persistence.Version, [][2]uint64, error) {
+func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room string, update BrowserUpdate) (persistence.Version, [][2]uint64, error) {
 	version, err := s.AppendParkedUpdate(ctx, room, update)
 	return version, nil, err
 }

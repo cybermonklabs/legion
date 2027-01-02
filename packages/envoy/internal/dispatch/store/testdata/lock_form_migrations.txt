@@ -4,6 +4,14 @@
 # a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225115754_merge_bot_build_tester.up.sql
 20261225151838_merge_bot_target_reports.up.sql
+#
+# The mark nowait lets a migration ask for its one table without waiting. Only the next one has it. A table such as
+# artifacts is free in so few samples (busy_tables.txt) that a release which never waits for it does not get through.
+# document_block_texts was free in 70.9% of 1500 samples over 340 s, its longest gap was 7.5 s, and the transaction of
+# its oldest holder was 4.5 s old (dispatch://INFRA-7288/artifact/block-texts-lock-sample-20261229-txt). So this rename
+# gets through between the runner's tries, 200 ms apart, and no read or save queues behind it.
+20261229071433_document_block_texts_kept_text.up.sql nowait
+20261229071434_document_block_text_ranges.up.sql
 20261229080307_check_result_supersession_keys.up.sql
 20261229080401_issues_open_role.up.sql
 20261229080405_search_records_policies.up.sql

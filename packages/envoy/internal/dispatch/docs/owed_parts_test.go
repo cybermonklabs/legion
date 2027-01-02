@@ -307,7 +307,7 @@ func TestADocumentStoresTheRowsOfWaitingDeletionsWithinTheSameLimit(t *testing.T
 			for index := range deletes {
 				deletes[index] = guardedRange{client: 1310, clock: uint64(2 * index), length: 1}
 			}
-			_, _, err = p.AppendGuardedUpdate(ctx, room, f.update, arrivedMessage(ranges, deletes, &messageSize{}).record)
+			_, _, err = p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: f.update, message: arrivedMessage(ranges, deletes, &messageSize{}).record})
 			if !row.fits {
 				if !errors.Is(err, ErrRoomBehindHead) {
 					t.Fatalf("a message past the limit: %v, want ErrRoomBehindHead", err)
