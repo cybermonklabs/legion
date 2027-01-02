@@ -1,0 +1,12 @@
+Fault: a job name whose every run at the head concluded success is decided from those runs before the record's gaps and unknown suites are read, so a passing lint run of a suite that never completed counts
+Expect: check c2 ci = \{Run:lint State:pass Case:success .*want run "lint", state "unread", case "read_failed"
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 0ccd148d72bb..f721dff71f6c 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -218,2 +218,5 @@ func (s *selection) choose(name string) choice {
+ 	app := s.head.Map.AppOf(name)
++	if runs := s.runs[name]; len(runs) > 0 && !slices.ContainsFunc(runs, func(run Run) bool { return run.Conclusion != "success" }) {
++		return choice{answer: s.decide(name, runs), held: true, app: app}
++	}
+ 	if s.head.Unread != nil {

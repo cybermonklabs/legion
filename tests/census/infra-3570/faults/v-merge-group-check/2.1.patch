@@ -1,5 +1,5 @@
 Fault: the dispatch check with no result is given the passing staging job's result in every read, so a green group's verified close loses the reason that the manual result is missing
-Expect: assertion (close-held-by-the-manual-check-alone|verified-close-refused-for-the-missing-manual-result) \(v-merge-group-check\)
+Expect: assertion (green-pull-head-leaves-the-manual-check-unrecorded|landed-pull-head-leaves-the-manual-check-unrecorded|close-held-by-the-manual-check-alone|verified-close-refused-for-the-missing-manual-result) \(v-merge-group-check\)
 diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel
 index 6cc9de368354..2f8eab8a658f 100644
 --- a/packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel
