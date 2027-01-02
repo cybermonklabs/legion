@@ -1300,9 +1300,6 @@
     },
     "react-hooks/preserve-manual-memoization": {
       "count": 2
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
     }
   },
   "packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.tsx": {
@@ -1543,9 +1540,11 @@
   "packages/dispatch/web/src/features/plan/PlanTab.tsx": {
     "react-hooks/immutability": {
       "count": 2
-    },
+    }
+  },
+  "packages/dispatch/web/src/features/plan/runs-fold.ts": {
     "react-hooks/set-state-in-effect": {
-      "count": 2
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/priorities/InPlaceField.test.tsx": {
