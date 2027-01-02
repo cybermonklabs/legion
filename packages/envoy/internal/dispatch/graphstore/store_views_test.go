@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const oldNamesSQL = `select string_agg(relname || '=' || relkind, ' ' order by relname) from pg_class
+const oldNamesSQL = `select string_agg(relname || '=' || relkind::text, ' ' order by relname) from pg_class
 	where relnamespace = 'public'::regnamespace and relname in ('priority_nodes', 'priority_tuples', 'workflow_nodes', 'workflow_tuples')`
 
 func storeWithProvedCopy(t *testing.T) *store.Store {

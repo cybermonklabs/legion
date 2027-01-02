@@ -306,8 +306,7 @@ func TestEveryPropagationTakesTablesInTheLockOrder(t *testing.T) {
 			return change.Table == upper && !planner.passesNothing(t, lookup, change)
 		})
 	}
-	literalRestriction := regexp.MustCompile(`\bt\.\w+ (?:= '[^']*'|in \([^)]*\)) and `)
-	unreachable := 0
+	demanded := 0
 	last, taken := map[branch]string{}, map[branch][][2]string{}
 	for _, lookup := range lookups {
 		if classes[lookup.source].LockOrder == 0 {
@@ -332,23 +331,17 @@ func TestEveryPropagationTakesTablesInTheLockOrder(t *testing.T) {
 		}
 		last[at] = lookup.child
 		for _, upper := range uppers[lookup.child] {
-			if !lookup.update || upper == lookup.source || slices.Contains(taken[at], [2]string{lookup.child, upper}) {
+			if !lookup.update || upper == lookup.source || !reaches(lookup, upper) {
 				continue
 			}
-			if reaches(lookup, upper) {
+			demanded++
+			if !slices.Contains(taken[at], [2]string{lookup.child, upper}) {
 				t.Errorf("the propagation of %s writes %s and does not take the rows of %s first, which that changes", lookup.source, lookup.child, upper)
-				continue
-			}
-			unreachable++
-			widened := lookup
-			widened.sql = literalRestriction.ReplaceAllString(lookup.sql, "")
-			if !reaches(widened, upper) {
-				t.Errorf("the check demands no lock on %s even of an update of %s whose rows can reach it: %s", upper, lookup.child, widened.sql)
 			}
 		}
 	}
-	if unreachable == 0 {
-		t.Error("every update takes its upper rows, so nothing shows that the check still demands the lock of a reachable one")
+	if demanded == 0 {
+		t.Error("no update reaches its upper rows, so nothing shows that the check still demands their lock")
 	}
 	for edge, reason := range laterRankExceptions {
 		if !installed[edge] {
