@@ -116,17 +116,13 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 }
 
 const (
-	shimArgument          = "worker-shim"
-	paneHostArgument      = "pane-host"
-	ompHelperPrefix       = "__omp_worker_"
-	ompEvalKernel         = "__omp_worker_js_eval_process"
-	claudeBridgeArgument  = "claude-bridge"
-	claudeMCPServerSuffix = "/claude-envoy/dist/envoy-channel.js"
+	paneHostArgument = "pane-host"
+	ompHelperPrefix  = "__omp_worker_"
+	ompEvalKernel    = "__omp_worker_js_eval_process"
 )
 
 type podClassifier struct {
 	launcher            int
-	exe                 string
 	testPGData          []string
 	testPGBootstrapUser string
 	managers            []*manager
@@ -134,7 +130,7 @@ type podClassifier struct {
 }
 
 func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self int) *podClassifier {
-	exe, _ := os.Readlink("/proc/self/exe")
+	_, _ = os.Readlink("/proc/self/exe")
 	data := filepath.Join(testPGDir(rolesDir), "data")
 	paths := []string{data}
 	if resolved, err := filepath.EvalSymlinks(rolesDir); err == nil {
@@ -142,7 +138,7 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self
 			paths = append(paths, again)
 		}
 	}
-	classifier := &podClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	classifier := &podClassifier{launcher: cmp.Or(self, os.Getpid()), testPGData: paths, managers: managers, pids: pids}
 	if account, err := user.LookupId(strconv.Itoa(os.Geteuid())); err == nil {
 		classifier.testPGBootstrapUser = account.Username
 	}
@@ -150,10 +146,9 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self
 }
 
 type runningRole struct {
-	pid     int
-	role    string
-	agent   string
-	program bool
+	pid   int
+	role  string
+	agent string
 }
 
 func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
@@ -164,7 +159,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	for _, m := range c.managers {
 		m.mu.Lock()
 		if m.child != nil {
-			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, program: m.child.runEnded != nil})
+			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent})
 		}
 		m.mu.Unlock()
 	}
@@ -207,42 +202,22 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		}
 		protected[init.PID] = true
 		session[init.PID] = true
-		if ri.program {
-			children := t.Children(init.PID)
-			if len(children) == 0 {
-				continue
-			}
-			if ri.agent == "" {
-				protectAdapter(t, children[0], protected, session)
-				continue
-			}
-			agent := roleAgent(t, init, ri.agent)
-			if agent != nil {
-				agents[agent.PID] = true
-			} else {
-				agent = children[0]
-			}
-			session[agent.PID] = true
-			protectAgent(t, agent, protected)
+		children := t.Children(init.PID)
+		if len(children) == 0 {
 			continue
 		}
-		shim := roleShim(t, init, c.exe)
-		if shim == nil {
+		if ri.agent == "" {
+			protectAdapter(t, children[0], protected, session)
 			continue
 		}
-		protected[shim.PID] = true
-		session[shim.PID] = true
-		for _, agent := range t.Children(shim.PID) {
-			session[agent.PID] = true
-			if codegraphWarmUp(agent) {
-				warmUps = append(warmUps, agent.PID)
-				continue
-			}
-			protectAgent(t, agent, protected)
-		}
-		if agent := roleAgent(t, shim, ri.agent); agent != nil && !codegraphWarmUp(agent) {
+		agent := roleAgent(t, init, ri.agent)
+		if agent != nil {
 			agents[agent.PID] = true
+		} else {
+			agent = children[0]
 		}
+		session[agent.PID] = true
+		protectAgent(t, agent, protected)
 	}
 	processes := t.Processes()
 	for _, p := range processes {
@@ -352,29 +327,11 @@ func protectAdapter(t *memoryguard.Table, adapter *memoryguard.Process, protecte
 func protectClaude(t *memoryguard.Table, parent *memoryguard.Process, protected map[int]bool) {
 	for _, p := range t.Children(parent.PID) {
 		protected[p.PID] = true
-		for _, server := range t.Children(p.PID) {
-			if strings.HasSuffix(argument(server, 1), claudeMCPServerSuffix) {
-				protected[server.PID] = true
-			}
-		}
 	}
 }
 
 func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected map[int]bool) {
 	protected[agent.PID] = true
-	if argument(agent, 1) == claudeBridgeArgument {
-		protectClaude(t, agent, protected)
-		return
-	}
-	if argument(agent, 1) == "codex-bridge" && argument(agent, 2) == "--" && argument(agent, 4) == "app-server" {
-		binary := argument(agent, 3)
-		for _, p := range t.Children(agent.PID) {
-			if filepath.IsAbs(binary) && p.Exe == binary && argument(p, 1) == "app-server" {
-				protected[p.PID] = true
-			}
-		}
-		return
-	}
 	parents := []int{agent.PID}
 	for seen := map[int]bool{agent.PID: true}; len(parents) > 0; {
 		parent := parents[0]
@@ -387,26 +344,6 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 			}
 		}
 	}
-}
-
-// codegraphLockHelper is the program that the worker image's codegraph (packages/daemon/docker/codegraph) execs with
-// python3 -I for init and index; it runs CodeGraph's CLI as its child under the pod's build lock. So a warm-up whose
-// process ran /opt/codegraph/bin/codegraph is that helper once its build starts or waits for the lock.
-const codegraphLockHelper = "codegraph-build-lock.py"
-
-func codegraphWarmUp(p *memoryguard.Process) bool {
-	program := filepath.Base(argument(p, 0))
-	if strings.HasPrefix(program, "python") && argument(p, 1) == "-I" && filepath.Base(argument(p, 2)) == codegraphLockHelper {
-		return true
-	}
-	node := program == "node"
-	for i, arg := range p.Args {
-		switch base := filepath.Base(arg); {
-		case base == "codegraph" && i <= 1, base == "codegraph.js" && node:
-			return true
-		}
-	}
-	return false
 }
 
 func codegraphBuild(p *memoryguard.Process) bool {
@@ -458,17 +395,8 @@ func testPGLoopbackHost(host string) bool {
 	return err == nil && n != 0
 }
 
-func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memoryguard.Process {
-	for _, p := range t.Children(init.PID) {
-		if isShim(exe, p) {
-			return p
-		}
-	}
-	return nil
-}
-
-// roleAgent gives the oldest direct child of parent that runs exe. The parent is the shim, or role-init where the
-// launcher speaks to the agent itself; an orphan that role-init took over is younger than the agent.
+// roleAgent gives the oldest direct child of parent that runs exe. The parent is role-init; an orphan that role-init
+// took over is younger than the agent.
 func roleAgent(t *memoryguard.Table, parent *memoryguard.Process, exe string) *memoryguard.Process {
 	if exe == "" {
 		return nil
@@ -479,10 +407,6 @@ func roleAgent(t *memoryguard.Table, parent *memoryguard.Process, exe string) *m
 		}
 	}
 	return nil
-}
-
-func isShim(exe string, p *memoryguard.Process) bool {
-	return exe != "" && p.Exe == exe && argument(p, 1) == shimArgument
 }
 
 func ompHelper(agent, p *memoryguard.Process) bool {

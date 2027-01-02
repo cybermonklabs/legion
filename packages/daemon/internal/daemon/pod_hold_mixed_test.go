@@ -62,11 +62,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 	r.restart()
 	rt := r.rt
 	rt.Now = clock.Now
-	oldPrompts, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	commandPrompts, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +70,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 		t.Helper()
 		sup := r.w.outbox.supervisor
 		registry, runs := taskway.NewRegistry(), newTaskwayRuns()
-		pods := &launcherPods{Runtime: rt, registry: registry, image: []string{shimwire.AgentProgramClaudeCode}}
+		pods := &launcherPods{Runtime: rt, registry: registry, image: []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramOhMyPi}}
 		runs.serve(taskway.NewAgents(), registry, sup.post, st, clock.Now, quietLogger())
 		moves := func(role claim.Role) bool { return role == claim.RoleImplementer }
 		backendFor := func(role claim.Role) runtime.Backend {
@@ -83,17 +79,16 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 			}
 			return runtime.BackendOmp
 		}
-		programOf := agentPrograms(moves, backendFor)
-		r.w.agentRuns, r.w.agentProgramOf = runs, programOf
+		r.w.agentRuns = runs
 		r.w.now, r.w.limits = clock.Now, supervise.Limits{LaunchFailures: 3}
 		sup.deps.Runtime, sup.deps.Clock = pods, clock
 		sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 		sup.deps.Store = launchGatedStore{Store: st, release: &projectRelease{}, podTries: r.w.podTriesStopped}
 		sup.deps.CheckProcessStart = r.w.checkProcessStart
-		sup.deps.AgentRun, sup.deps.TaskByCommand = runs.ordered, taskByCommand(programOf, pods, runs)
+		sup.deps.AgentRun = runs.ordered
 		sup.deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse(repo), Specs: specs{
-			stateDir: t.TempDir(), project: r.w.projectID, prompts: oldPrompts, commandPrompts: commandPrompts,
-			appOwners: noAppOwners, log: quietLogger(), agentRole: moves, agentRun: runs.ordered, runtime: pods,
+			stateDir: t.TempDir(), project: r.w.projectID, prompts: composer,
+			appOwners: noAppOwners, log: quietLogger(), runtime: pods,
 			backendFor: backendFor,
 		}}
 		return sup

@@ -64,7 +64,7 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	if err := os.Symlink(omp, link); err != nil {
 		t.Fatal(err)
 	}
-	ompStart := shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", `exec "$@"`, "legion-start", link}, AgentExecutable: link}
+	ompStart := shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", `exec "$@"`, "legion-start", link}}
 	agent, err := resolveAgentExecutable(ompStart, ompStart.Env)
 	if err != nil {
 		t.Fatalf("the Oh My Pi start's agent executable does not resolve: %v", err)
@@ -72,13 +72,13 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	if resolved, err := filepath.EvalSymlinks(link); err != nil || agent != resolved || agent == link {
 		t.Fatalf("the Oh My Pi start's agent executable is %q, want %q, its link %s resolved (%v)", agent, resolved, link, err)
 	}
-	claudeStart := shimwire.LauncherStart{ID: "start-2", Generation: 1, Argv: []string{exe, claudeBridgeArgument}, AgentExecutable: exe,
+	claudeStart := shimwire.LauncherStart{ID: "start-2", Generation: 1, Argv: []string{exe, claudeBridgeArgument},
 		Env: []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()}}
 	claudeAgent, err := resolveAgentExecutable(claudeStart, claudeStart.Env)
 	if err != nil || claudeAgent != "" {
 		t.Fatalf("the Claude Code start's agent executable is %q (%v), want none and no error", claudeAgent, err)
 	}
-	for _, start := range []shimwire.LauncherStart{{Generation: 1}, {Generation: 1, AgentExecutable: "omp"}, {Generation: 1, AgentExecutable: filepath.Join(bin, "gone")}} {
+	for _, start := range []shimwire.LauncherStart{{Generation: 1}, {Generation: 1}, {Generation: 1}} {
 		if got, err := resolveAgentExecutable(start, nil); err == nil || got != "" {
 			t.Fatalf("a start naming the agent executable %q has the agent executable %q and the error %v, want none and an error", start.AgentExecutable, got, err)
 		}

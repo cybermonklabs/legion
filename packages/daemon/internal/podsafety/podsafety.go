@@ -1,9 +1,7 @@
 package podsafety
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,94 +80,9 @@ func StateHome(environ []string) (string, error) {
 	return dir, nil
 }
 
-func EnsureStateHome(environ []string) error {
-	env := lookup(environ)
-	dir, err := StateHome(environ)
-	if err != nil || dir == "" {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("pod safety: make Oh My Pi's state directory %s: %w", dir, err)
-	}
-	workDir, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("pod safety: the working directory Oh My Pi starts in: %w", err)
-	}
-	root, _, err := ompdirs.StateRoot(env, workDir)
-	if err != nil {
-		return fmt.Errorf("pod safety: %w", err)
-	}
-	if root != dir {
-		return fmt.Errorf("pod safety: Oh My Pi would keep its state under %s, not under %s, the directory made under XDG_STATE_HOME: the state home changes nothing (an honoured PI_CODING_AGENT_DIR elsewhere turns Oh My Pi's XDG lookup off)", root, dir)
-	}
-	return nil
-}
-
 var ScratchVariables = []string{"TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR"}
 
-func EnsureScratch(environ []string) error {
-	env := lookup(environ)
-	for _, name := range ScratchVariables {
-		dir := env[name]
-		if dir == "" || !filepath.IsAbs(dir) {
-			continue
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("pod safety: make the directory %s names, %s: %w", name, dir, err)
-		}
-		if name != "TMPDIR" {
-			continue
-		}
-		if err := clearSetgid(dir); err != nil {
-			return fmt.Errorf("pod safety: clear the set-group-ID bit of the directory TMPDIR names, %s: %w", dir, err)
-		}
-	}
-	return nil
-}
-
-func clearSetgid(dir string) error {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSetgid == 0 {
-		return nil
-	}
-	return os.Chmod(dir, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSticky))
-}
-
 const GhExtensionsDir = "/opt/legion/gh-extensions"
-
-func EnsureGhExtensions(environ []string, shipped string) error {
-	data := lookup(environ)["XDG_DATA_HOME"]
-	if data == "" || !filepath.IsAbs(data) {
-		return nil
-	}
-	entries, err := os.ReadDir(shipped)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("pod safety: read the image's gh extensions, %s: %w", shipped, err)
-	}
-	extensions := filepath.Join(data, "gh", "extensions")
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "gh-") {
-			continue
-		}
-		if err := os.MkdirAll(extensions, 0o700); err != nil {
-			return fmt.Errorf("pod safety: make gh's extension directory %s: %w", extensions, err)
-		}
-		link := filepath.Join(extensions, entry.Name())
-		if _, err := os.Lstat(link); err == nil {
-			continue
-		}
-		if err := os.Symlink(filepath.Join(shipped, entry.Name()), link); err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("pod safety: link the gh extension %s at %s: %w", entry.Name(), link, err)
-		}
-	}
-	return nil
-}
 
 const prepareVolume = `umask 077
 shipped=$1; shift

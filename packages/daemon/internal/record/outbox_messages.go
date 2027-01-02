@@ -2,7 +2,6 @@ package record
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -156,8 +155,4 @@ func (m MessagePost) Posted(id int64) string {
 
 func (m MessagePost) RawPost(id int64) string {
 	return lineending.ToLF(m.Body + messageSeparator + MessageMarker(id))
-}
-
-func LongestPost(body string) string {
-	return MessagePost{Body: body}.Posted(math.MaxInt64)
 }

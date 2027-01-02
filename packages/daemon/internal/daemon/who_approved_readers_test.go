@@ -69,7 +69,7 @@ func (m whoMaker) fact(key, artifact string, version int) intake.DispatchArtifac
 
 func (m whoMaker) approval(version, latest int) dispatch.Approval {
 	return dispatch.Approval{State: "approved", Version: new(version), LatestVersion: latest, By: m.actor, Kind: m.kind, CarriesVersion: m.carries,
-		CarryKnown: true, At: basisAt(9), Seq: 9, Primary: true}
+		CarryKnown: true, At: basisAt(9), Seq: 9}
 }
 
 func (m whoMaker) line(version int) string {

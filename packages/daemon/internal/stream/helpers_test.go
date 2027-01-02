@@ -119,12 +119,11 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 		listen = func(string, string) (net.Listener, error) { return pipe, nil }
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	listener, err := Listen(ctx, options.addr, options.resolver.resolve, Options{
-		RPCTimeout:                    options.rpcTimeout,
-		LauncherWait:                  options.launcherWait,
-		Log:                           slog.New(logs),
-		Listen:                        listen,
-		NegotiateModelTotalsOnConnect: options.negotiateModelTotalsOnConnect,
+	listener, err := Listen(ctx, options.addr, Options{
+		RPCTimeout:   options.rpcTimeout,
+		LauncherWait: options.launcherWait,
+		Log:          slog.New(logs),
+		Listen:       listen,
 	})
 	if err != nil {
 		cancel()

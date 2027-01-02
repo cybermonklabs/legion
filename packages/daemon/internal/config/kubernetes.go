@@ -28,28 +28,27 @@ import (
 )
 
 type Kubernetes struct {
-	Namespace              string
-	Image                  string
-	StorageClass           string
-	IssueVolume            string
-	Kubeconfig             string
-	Context                string
-	Scheduling             Scheduling
-	Sandbox                SandboxConfig
-	Resources              PodResources
-	controllerNamed        bool
-	Pod                    PodConfig
-	AgentSecrets           *AgentSecretsConfig
-	SessionStore           ompsessions.Store
-	CaptureSessionEvidence bool
-	Plugins                *PluginsConfig
-	PluginsFromBinary      bool
-	Setup                  []string
-	RepositoryCache        RepositoryCacheConfig
-	TestPostgres           bool
-	TestPostgresDisk       string
-	MemoryGuard            MemoryGuardConfig
-	VolumeTrim             VolumeTrimConfig
+	Namespace         string
+	Image             string
+	StorageClass      string
+	IssueVolume       string
+	Kubeconfig        string
+	Context           string
+	Scheduling        Scheduling
+	Sandbox           SandboxConfig
+	Resources         PodResources
+	controllerNamed   bool
+	Pod               PodConfig
+	AgentSecrets      *AgentSecretsConfig
+	SessionStore      ompsessions.Store
+	Plugins           *PluginsConfig
+	PluginsFromBinary bool
+	Setup             []string
+	RepositoryCache   RepositoryCacheConfig
+	TestPostgres      bool
+	TestPostgresDisk  string
+	MemoryGuard       MemoryGuardConfig
+	VolumeTrim        VolumeTrimConfig
 }
 
 type RepositoryCacheConfig struct {
@@ -535,17 +534,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	}
 	if block.AgentSecrets, err = readAgentSecrets(fields["agent_secrets"]); err != nil {
 		return nil, err
-	}
-	if enabled, err := readBool(fields["capture_session_evidence"], kubernetesKey+".capture_session_evidence"); err != nil {
-		return nil, err
-	} else if enabled != nil && *enabled {
-		if block.SessionStore.Kind != ompsessions.StorePostgres {
-			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.session_store: postgres")
-		}
-		if block.AgentSecrets == nil || block.AgentSecrets.ExchangeAudience == "" {
-			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.agent_secrets.exchange_audience")
-		}
-		block.CaptureSessionEvidence = true
 	}
 	if block.Plugins, err = readPlugins(fields["plugins"]); err != nil {
 		return nil, err
@@ -2367,7 +2355,7 @@ func checkPodReachable(cfg Config) error {
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
 	if isLoopbackHost(host) || isUnspecifiedHost(host) {
-		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
+		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's launcher dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
 	addresses := []struct{ key, value string }{

@@ -349,7 +349,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		LaunchSecrets:          launchSecretNames(cfg, lookup),
 		ProvidersSecrets:       providersSecrets(cfg, lookup),
 		SessionStore:           k.SessionStore,
-		CaptureSessionEvidence: k.CaptureSessionEvidence,
 		Setup:                  k.Setup,
 		Plugins:                plugins,
 		TestPostgres:           k.TestPostgres,
@@ -534,7 +533,7 @@ func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(gh
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		opts := *configured
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = address, st, cached, renames
 		opts.LaunchersClosed = listener.Closed()
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps

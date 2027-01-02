@@ -172,7 +172,7 @@ func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandb
 		SlowCommandTimeout: 5 * time.Minute,
 		Tokens:             issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
 		ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, log),
-		GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: log,
+		GitHubDirs:           legionDirs, Log: log,
 		RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
 	}
 }

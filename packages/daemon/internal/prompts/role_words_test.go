@@ -20,15 +20,15 @@ var legionToolWords = []string{
 	"HANDOFF_ALREADY_RECORDED", "register_plan", "take_task", "sign_off", "close_root", "escalate`", "withdraw_defect", "<!--",
 }
 
-// pluginsName is a skill or a helper under the name of a plugin that an agent by command does not load.
+// pluginsName is a skill or a helper under the name of a plugin that an agent does not load.
 var pluginsName = regexp.MustCompile("(legion|superpowers|compound-engineering):[a-z<]")
 
 var rolesByCommand = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 
-func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) {
+func TestTheTextOfEachRoleNamesNoLegionOperation(t *testing.T) {
 	t.Parallel()
-	texts := func(options Options) map[string]string {
-		composer, err := NewFor(t.TempDir(), options)
+	texts := func() map[string]string {
+		composer, err := New(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,39 +65,32 @@ func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) 
 	named := func(text string) []string {
 		return slices.DeleteFunc(slices.Clone(legionToolWords), func(word string) bool { return !strings.Contains(text, word) })
 	}
-	today := texts(Options{Review: ReviewApprove})
-	for name, text := range texts(Options{Review: ReviewApprove, TaskByCommand: true}) {
+	for name, text := range texts() {
 		if words := named(text); len(words) != 0 {
-			t.Errorf("%s for a task by command holds %q, want none of them", name, words)
-		}
-		if len(named(today[name])) == 0 {
-			t.Errorf("today's %s holds none of %q, so this test could not see one", name, legionToolWords)
+			t.Errorf("%s holds %q, want none of them", name, words)
 		}
 		if name != "the Claude Code part" && name != "the Codex part" && !strings.Contains(text, "`dispatch task start`") {
-			t.Errorf("%s for a task by command does not name `dispatch task start`", name)
+			t.Errorf("%s does not name `dispatch task start`", name)
 		}
 		if prefixed := pluginsName.FindString(text); prefixed != "" {
-			t.Errorf("%s for a task by command names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
+			t.Errorf("%s names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
 		}
 		if name == "the Codex part" && (strings.Contains(text, "envoy_") || !strings.Contains(text, "`envoy --help`")) {
-			t.Errorf("%s for a task by command names a tool of Envoy or not `envoy --help`, and Codex has only the command", name)
+			t.Errorf("%s names a tool of Envoy or not `envoy --help`, and Codex has only the command", name)
 		}
 		if name == "the Claude Code part" {
 			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`"} {
 				if !strings.Contains(text, words) {
-					t.Errorf("%s for a task by command does not say %q", name, words)
+					t.Errorf("%s does not say %q", name, words)
 				}
-			}
-			if !pluginsName.MatchString(today[name]) {
-				t.Errorf("today's %s names no plugin's helper, so this test could not see one", name)
 			}
 		}
 	}
 }
 
-func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
+func TestTheTextOfAPlansRoleNamesNoLegionOperation(t *testing.T) {
 	t.Parallel()
-	composer, err := NewFor(t.TempDir(), Options{Review: ReviewApprove, TaskByCommand: true})
+	composer, err := NewFor(t.TempDir(), ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +120,7 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 		}
 		for _, word := range legionToolWords {
 			if strings.Contains(text.String(), word) {
-				t.Errorf("the text of a role of the type %s holds %q, which an agent by command does not have", typ, word)
+				t.Errorf("the text of a role of the type %s holds %q, which an agent does not have", typ, word)
 			}
 		}
 	}
@@ -135,10 +128,10 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 
 var controllerToolWords = append(slices.Clone(legionToolWords), "read_state", "fresh_session", "interactive `ask` tool")
 
-func TestTheTextOfAControllerByCommandNamesCommandsAndNoOperation(t *testing.T) {
+func TestTheTextOfAControllerNamesCommandsAndNoOperation(t *testing.T) {
 	t.Parallel()
-	texts := func(options Options) []string {
-		composer, err := NewFor(t.TempDir(), options)
+	texts := func() []string {
+		composer, err := New(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,40 +152,27 @@ func TestTheTextOfAControllerByCommandNamesCommandsAndNoOperation(t *testing.T) 
 	named := func(text string) []string {
 		return slices.DeleteFunc(slices.Clone(controllerToolWords), func(word string) bool { return !strings.Contains(text, word) })
 	}
-	today := texts(Options{Review: ReviewApprove})
-	for i, text := range texts(Options{Review: ReviewApprove, TaskByCommand: true}) {
+	for i, text := range texts() {
 		if words := named(text); len(words) != 0 {
-			t.Errorf("text %d of a controller by command holds %q, want none of them", i, words)
-		}
-		if len(named(today[i])) == 0 {
-			t.Errorf("today's text %d of the controller holds none of %q, so this test could not see one", i, controllerToolWords)
+			t.Errorf("text %d of a controller holds %q, want none of them", i, words)
 		}
 		if i > 0 {
 			continue
 		}
 		for _, command := range []string{"`legion controller state`", "`legion controller state --json`", "`legion controller stop`", "`legion controller retry`", "`legion controller compact`", "`legion controller new-conversation`"} {
 			if !strings.Contains(text, command) {
-				t.Errorf("the text of a controller by command does not name %s", command)
+				t.Errorf("the text of a controller does not name %s", command)
 			}
 		}
 	}
 }
 
-func TestATaskByCommandHasNoTextForATypeThatNoWorkerHas(t *testing.T) {
+func TestTheComposerWritesOnlyTheTextsThatARoleGets(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	composer, err := NewFor(stateDir, Options{Review: ReviewApprove, TaskByCommand: true})
-	if err != nil {
+	if _, err := New(stateDir); err != nil {
 		t.Fatal(err)
 	}
-	refused := func(name string, err error) {
-		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "not ready") {
-			t.Errorf("the text of %q for a task by command: %v, want a refusal that names it and says its text is not ready", name, err)
-		}
-	}
-	_, err = composer.ComposeStep("curation", "checker.md")
-	refused("curation", err)
 	var written []string
 	if err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() {
@@ -208,6 +188,6 @@ func TestATaskByCommandHasNoTextForATypeThatNoWorkerHas(t *testing.T) {
 		"implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md",
 		"implementer.md", "planner.md", "pod.md", "reviewer.md", "tester.md"}
 	if !slices.Equal(written, want) {
-		t.Errorf("the composer for tasks by command writes %q, want only %q", written, want)
+		t.Errorf("the composer writes %q, want only %q", written, want)
 	}
 }

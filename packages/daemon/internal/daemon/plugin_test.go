@@ -298,7 +298,7 @@ func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 			ctx := t.Context()
 			st := openClaimsStore(t, isolatedOutboxPool(t))
 			cfg := config.Config{
-				Project: "LEGION", StateDir: t.TempDir(), CodexIssues: []string{},
+				Project: "LEGION", StateDir: t.TempDir(),
 				WorkerBackends:      map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendOmp, claim.RoleImplementer: runtime.BackendOmp},
 				DispatchTokenBroker: true,
 				Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
@@ -371,7 +371,7 @@ func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 			}
 			builder := specs{
 				stateDir: cfg.StateDir, project: c.Project, runtimeName: cfg.Runtime.Name, prompts: promptBundle, log: quietLogger(),
-				backendFor: cfg.BackendFor, codexIssues: policy, plugins: &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1"},
+				backendFor: cfg.BackendFor, plugins: &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1"},
 			}
 			spec, err := builder.SpawnSpec(ctx, stored[0])
 			if tc.launch == "" {
@@ -389,14 +389,14 @@ func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 			gated := gateLaunch(st, &projectRelease{}, nil)
 			gated.codexIssues = policy
 			sup.deps.Store = gated
-			sup.deps.Specs, sup.deps.NoPluginInstall = builder, noPluginInstallWithAdmission(cfg, policy)
+			sup.deps.Specs, sup.deps.NoPluginInstall = builder, noPluginInstall(cfg)
 			sup.deps.Worker = func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) }
 			rt.ScriptSpawn(fake.SpawnResult{Locator: locator(c.Generation + 1)})
 			if _, err := sup.restore(ctx, stored); err != nil {
 				t.Fatalf("restore the claim from the store: %v", err)
 			}
 			queuedForRefresh := false
-			s := &supervision{cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true, codexIssues: policy},
+			s := &supervision{cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true},
 				refreshGate: sup.deps.RefreshGate,
 				afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
 					queuedForRefresh = token == c.Token

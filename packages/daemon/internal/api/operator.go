@@ -52,10 +52,6 @@ const PromptNotReadHeader = "Legion-Prompt-Not-Read"
 const promptNotRead = "the daemon composes every claim's role prompt, from Legion's role parts, the issue's plan " +
 	"and the repository's .legion/roles, and read nothing from this request's prompt"
 
-type DeliverRequest struct {
-	Task string `json:"task"`
-}
-
 type RetryRequest struct {
 	FreshSession bool `json:"freshSession,omitempty"`
 }
@@ -192,10 +188,6 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if req.Task != "" && m.TakesTasksByCommand() {
-		s.refuse(w, r, http.StatusConflict, "spawn refused: "+supervise.ErrTaskByCommand.Error()+". This request launched no agent and sent no task.")
-		return
-	}
 	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, req.PlanTask, token))
 	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
 		if errors.Is(err, supervise.ErrStepLeft) {
@@ -214,12 +206,6 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		}
 		s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 		return
-	}
-	if req.Task != "" {
-		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task, Reason: operatorTaskReason}); err != nil {
-			s.operationFailure(w, r, supervise.AskedByOperator, "deliver", token, err)
-			return
-		}
 	}
 	status := http.StatusOK
 	if created {
@@ -283,22 +269,6 @@ func (s *server) claimRequest(request string, event func(http.ResponseWriter, *h
 func (s *server) answeredStatus(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	request string, ev supervise.Event) (int, bool) {
 	if !s.claimEvent(w, r, m, token, supervise.AskedByOperator, request, ev) {
-		return 0, false
-	}
-	return http.StatusOK, true
-}
-
-func (s *server) startedStatus(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	request string, ev supervise.Event) (int, bool) {
-	underWay, stopping, err := s.startUnderWay(r, m, token, request, ev)
-	switch {
-	case stopping != "":
-		s.refuse(w, r, http.StatusServiceUnavailable, stopping)
-		return 0, false
-	case underWay:
-		return http.StatusAccepted, true
-	case err != nil:
-		s.operationFailure(w, r, supervise.AskedByOperator, request, token, err)
 		return 0, false
 	}
 	return http.StatusOK, true
@@ -371,22 +341,6 @@ func (s *server) logStartEnded(token claim.Token, request string, err error) {
 		return
 	}
 	s.log.Info("api: a start answered while it ran ended", "request", request, "claim", token)
-}
-
-const operatorTaskReason = "operator task"
-
-func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	if s.releaseRefused(w, r, "deliver") {
-		return nil, false
-	}
-	var req DeliverRequest
-	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r, field{"task", req.Task}) {
-		return nil, false
-	}
-	if s.refusedWhilePaused(w, r, "deliver", c) {
-		return nil, false
-	}
-	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task, Reason: operatorTaskReason}, true
 }
 
 func stopEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {

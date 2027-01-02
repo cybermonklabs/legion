@@ -202,7 +202,7 @@ func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: r.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
-		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, ClaimTasks: engine, Now: r.clock.Now,
+		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, Now: r.clock.Now,
 	}).Handler
 	r.s.olderPluginTasks = (&workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", log: quietLogger(),
 		engine: engine, handlers: []intake.Handler{engine}}).olderPluginTasks

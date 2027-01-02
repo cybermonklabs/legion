@@ -107,19 +107,17 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 			return refuse("the variant instructions %q is not an absolute path", instruction.Path)
 		}
 	}
-	backend, err := LookupBackend(spec.Backend)
-	if err != nil {
+	if _, err := LookupBackend(spec.Backend); err != nil {
 		return refuse("%v", err)
 	}
-	if serves := cmp.Or(spec.ServesAs, spec.Role); !backend.Runs(serves) && (spec.AgentProgram == "" || !backend.RunsOrdered(serves)) {
-		return refuse("the %s does not run on %s (%s), which runs only %s: %s", spec.Role, Of(spec.Backend), backend.Name, backend.RunsWhat(), backend.Why)
+	if !claim.IsLegionRole(cmp.Or(spec.ServesAs, spec.Role)) {
+		return refuse("the %s serves as no role of Legion, and the launcher runs the program of these roles only: %s", spec.Role, JoinRoles(claim.LegionRoles))
 	}
 	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {
 		switch {
 		case !IsEnvName(name):
 			return refuse("Env name %q is not an environment variable name", name)
-		case runtimeOwned[name] || slices.Contains(CodexRuntimeVariables, name) || name == CodexURLVariable || name == CodexModelVariable ||
-			name == CodexTagsCommandVariable:
+		case runtimeOwned[name] || name == CodexURLVariable || name == CodexModelVariable:
 			return refuse("Env sets %s, which the runtime sets itself", name)
 		case HoldsSecretValue(name):
 			return refuse("Env carries %s, a credential-shaped name; a secret travels in Secrets, as a file", name)
@@ -130,7 +128,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		switch {
 		case !IsEnvName(name):
 			return refuse("secret %q is not an environment variable name", name)
-		case runtimeOwned[pointer] || slices.Contains(CodexRuntimeVariables, name) || slices.Contains(CodexRuntimeVariables, pointer):
+		case runtimeOwned[pointer]:
 			return refuse("secret %s's pointer %s is a variable the runtime sets itself", name, pointer)
 		case spec.Env[pointer] != "":
 			return refuse("secret %s's pointer %s is also set in Env", name, pointer)

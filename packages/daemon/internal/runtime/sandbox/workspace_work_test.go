@@ -130,10 +130,10 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 	}
 	g.store.mu.Unlock()
 	clone, shared := fake.NewConn(), fake.NewConn()
-	shared.SetUnpushedWork(runtime.UnpushedWork{Commits: 1, WorkingCopyChanged: true})
+	shared.SetUnpushedWork(runtime.UnpushedWork{})
 	g.conns.Register(otherToken, clone)
 	g.conns.Register(workerToken, shared)
-	read := runtime.UnpushedRead{Issue: testTree, Sessions: []string{"ses_tester"}}
+	read := runtime.UnpushedRead{}
 
 	work, err := g.r.ReadUnpushed(g.ctx, read, otherToken)
 	want := "read " + testTree + "'s workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace"
@@ -169,10 +169,10 @@ func TestReadUnpushedReadsThroughAKeyedClaim(t *testing.T) {
 	}
 	g.store.mu.Unlock()
 	shared, clone := fake.NewConn(), fake.NewConn()
-	shared.SetUnpushedWork(runtime.UnpushedWork{Commits: 2, WorkingCopyChanged: true})
+	shared.SetUnpushedWork(runtime.UnpushedWork{})
 	g.conns.Register(secondImplementer, shared)
 	g.conns.Register(secondReviewer, clone)
-	read := runtime.UnpushedRead{Issue: testTree, Sessions: []string{"ses_impl_2"}}
+	read := runtime.UnpushedRead{}
 
 	work, err := g.r.ReadUnpushed(g.ctx, read, secondImplementer)
 	if err != nil || work.Commits != 2 || !work.WorkingCopyChanged {
@@ -271,7 +271,7 @@ type cannotRead struct{ reason string }
 
 func (e cannotRead) Error() string         { return "worker-stream: refused workspace-work: " + e.reason }
 func (e cannotRead) RefusalReason() string { return e.reason }
-func (e cannotRead) Is(target error) bool  { return target == runtime.ErrShimCannotReadWorkspace }
+func (e cannotRead) Is(target error) bool  { return target == runtime.ErrLauncherCannotReadWorkspace }
 
 const unknownCommand = "Unknown command: workspace-work"
 

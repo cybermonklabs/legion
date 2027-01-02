@@ -14,7 +14,6 @@ var (
 	_ runtime.IssuePodMergedHeads       = (*Runtime)(nil)
 	_ runtime.IssuePodReviewCommits     = (*Runtime)(nil)
 	_ runtime.IssuePodSHA256ReviewHeads = (*Runtime)(nil)
-	_ runtime.IssuePodPrograms          = (*Runtime)(nil)
 )
 
 const contractAnnotation = "legion.dev/daemon-api-version"

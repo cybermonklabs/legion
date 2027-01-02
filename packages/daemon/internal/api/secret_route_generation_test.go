@@ -22,8 +22,7 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 		request func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, advance func()) func() *httptest.ResponseRecorder
 	}{
 		{"ready", nil, func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, advance func()) func() *httptest.ResponseRecorder {
-			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet,
-				RoleHoldersChanged: func(context.Context, supervise.Claim) error { advance(); return nil }})
+			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet})
 			return func() *httptest.ResponseRecorder {
 				return h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1,

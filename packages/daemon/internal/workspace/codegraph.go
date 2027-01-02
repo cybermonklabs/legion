@@ -69,10 +69,6 @@ func WarmCodegraphIndexNow(ctx context.Context, start procgroup.Starter, dir, re
 	warmCodegraphIndexOn(ctx, clock.Real(), start, false, dir, time.Now(), repairer, "")
 }
 
-func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
-	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "", "")
-}
-
 // WarmCodegraphIndexUnder is WarmCodegraphIndex for an agent that the pod's launcher runs. The launcher ends the
 // build with the agent, by SIGKILL, so its record names run, the run of the agent: a build that a stop ended is no failed one.
 // ForgetStoppedCodegraphBuild takes such a build back.

@@ -414,7 +414,7 @@ func TestAnAgentThatIsNotTheControllerHasNoLoginForItsOrders(t *testing.T) {
 
 func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
 	t.Parallel()
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}

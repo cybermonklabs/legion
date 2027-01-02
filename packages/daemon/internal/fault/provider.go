@@ -45,13 +45,6 @@ func ProviderTurn(status int, code string, err error) *Error {
 	return f
 }
 
-func ProviderReportStatus(status int) (normalized int, valid bool) {
-	if status != 0 && (status < 100 || status > 599) {
-		return 0, false
-	}
-	return status, true
-}
-
 type providerInput struct {
 	status     int
 	code       string

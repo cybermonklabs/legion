@@ -86,8 +86,8 @@ func TestTheLaunchedControllersRegistrationCarriesItsRepositorysSkills(t *testin
 				ControllerRepository: func(context.Context) (ControllerRepository, error) {
 					return ControllerRepository{Skills: goldenRepositorySkills}, nil
 				},
-				ControllerSkills: func() []RepositorySkillFile { return goldenRepositorySkills },
-				Supervisor:       h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 				Controller: h.store, Grants: credential.New(nil), ControllerLaunched: tc.launched,
 			}).Handler
 			body := h.controllerRegistration(tc.launched, "ses_skills")

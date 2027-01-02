@@ -66,7 +66,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
 	}
-	if spec.AgentProgram != "" && prev != nil && prev.Sandbox != nil {
+	if prev != nil && prev.Sandbox != nil {
 		state, connected := r.launchers.State(spec.Claim, prev.Sandbox.PodUID)
 		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
 			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
@@ -306,10 +306,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replacement = volumeReset(s, pod)
 		}
 	}
-	if replacement != "" && l.runsCodexBridge() && (spec.ResumeSessionFile != "" ||
-		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
-		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
-	}
 	covered := roundCovers(l.kind)
 	liveVirtual := live && pod.Labels[labelWorkspace] == workspaceVirtual
 	shape := l.shapeKey()
@@ -349,15 +345,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
 	}
 	waitForSlot := nativeTaskStart && live && lacks.Any()
-	if !replace && !waitForSlot && l.runsCodexBridge() {
-		_, otherImage := imageDrift(pod, r.image)
-		if !ownsKeptVolume(s) || otherImage {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-				Reason: fmt.Sprintf("pod %s needs the configured worker image and a kept issue volume before Codex can start", pod.Name),
-			})
-		}
-	}
 	if !replace && !lacks.Any() {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
@@ -460,20 +447,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.listenerCredential(&l, pod); err != nil {
 		return runtime.Locator{}, err
 	}
-	trades := l.trades(r)
-	if r.captureSessionEvidence && !trades && l.runsOMPBridge() {
-		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
-	}
-	if !trades && l.runsOMPBridge() {
-		l.omp = ompInputs{}
-	}
 	if err := l.ompResumeRefusal(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
-	}
-	if !replace {
-		if err := r.resumeDirectoryUnknown(l, s, pod); err != nil {
-			return runtime.Locator{}, err
-		}
 	}
 	if installing && replace {
 		l.spec.Plugins = nil
@@ -642,12 +617,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		r.join(loc)
 		return loc, nil
-	}
-	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && runtime.Of(spec.Backend) != runtime.BackendClaude &&
-		!r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
-		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
-			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
-			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
 	if state, connected := r.launchers.State(spec.Claim, string(pod.UID)); taskPod {
 		if !connected || state.Child != nil {
@@ -1116,26 +1085,6 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
 		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
 	})
-}
-
-func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.resumesOMP() || l.spec.AgentProgram != "" {
-		return nil
-	}
-	mismatch := r.workerImageDrift(pod)
-	if mismatch == nil {
-		return nil
-	}
-	raw, recorded := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
-	if !r.contracts.BelowResumeInCWD(PodContract{Pod: string(pod.UID), Recorded: raw, Present: recorded}) {
-		return nil
-	}
-	record := "records no maker's contract"
-	if recorded {
-		record = fmt.Sprintf("records its maker's contract as %q", raw)
-	}
-	return fmt.Errorf("launch %s: %s runs image %s, not the configured %s, and %s, below %d, the first contract whose pods' Oh My Pi is known to take --resume-in-cwd, so the launch resumes no session there: %w",
-		l.spec.Claim, mismatch.subject("pod "+string(pod.UID)), mismatch.image, mismatch.expected, record, r.contracts.ResumeInCWD, runtime.ErrResumeDirectoryUnknown)
 }
 
 func (r *Runtime) listenerCredential(l *launch, pod *corev1.Pod) error {
@@ -1618,9 +1567,6 @@ func (l launch) checkIssueVolume(s *sandbox) error {
 		if l.microVM == nil || l.virtual != nil && s == nil {
 			return errors.New("a kept issue volume requires a non-virtual microVM")
 		}
-	}
-	if l.runsCodexBridge() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
-		return errCodexVolume
 	}
 	return nil
 }

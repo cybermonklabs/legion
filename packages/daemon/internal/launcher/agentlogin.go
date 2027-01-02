@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
@@ -49,10 +48,9 @@ const (
 	loginClosed
 )
 
-// AgentLogin is the Dispatch login and the model provider's keys of one run of an agent whose
-// program the launcher speaks to itself; a shim gives its worker both today. One value serves one
-// run and knows that run's generation. A run of today's way has none, and every method of a login
-// that is nil answers as the run that gives none.
+// AgentLogin is the Dispatch login and the model provider's keys of one run of an agent. One value
+// serves one run and knows that run's generation. Every method of a login that is nil answers as the
+// run that gives none.
 //
 // In a tmux pane there is no pod to enrol. The launcher makes the key of the run itself, and the state
 // carries its thumbprint alone (ProcessKey).
@@ -100,12 +98,8 @@ type AgentLogin struct {
 	podToken   string
 }
 
-// NewAgentLogin makes the login of the run that command orders. A start of today's way, which has a
-// shim of its own, gets none.
+// NewAgentLogin makes the login of the run that command orders.
 func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
-	if command.Agent == nil {
-		return nil
-	}
 	path := cmp.Or(shimwire.EnvValue(command.Env, "PATH"), os.Getenv("PATH"))
 	return &AgentLogin{
 		generation: command.Generation,
@@ -477,7 +471,7 @@ func (l *AgentLogin) providerEnv(env []string) ([]string, error) {
 	if l.providers == "" {
 		return env, nil
 	}
-	keys, err := shim.ReadProviderEnv(l.providers, func(name string) (string, bool) {
+	keys, err := ReadProviderEnv(l.providers, func(name string) (string, bool) {
 		for _, set := range env {
 			if value, ok := strings.CutPrefix(set, name+"="); ok {
 				return value, true

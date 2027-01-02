@@ -200,7 +200,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 			BootTimeout: 300 * time.Millisecond, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: 100 * time.Millisecond, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
 			Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, logger),
 			ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, logger),
-			GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: logger,
+			GitHubDirs:           legionDirs, Log: logger,
 			RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
 		})
 		if err != nil {

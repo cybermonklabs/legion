@@ -200,7 +200,7 @@ func TestMain(m *testing.M) {
 		if gate := os.Getenv(testLauncherGateEnv); gate != "" {
 			beforeLauncherRun = func() { holdLauncherRun(gate) }
 		}
-		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
+		ghIsAgent = func(env map[string]string, pid int) bool { return env[testGhAgentPIDEnv] == strconv.Itoa(pid) }
 		main()
 	}
 	testtransport.Install()

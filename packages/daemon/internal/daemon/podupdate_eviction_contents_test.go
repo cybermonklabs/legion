@@ -32,7 +32,7 @@ func TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone(t *te
 			const role = claim.RoleImplementer
 			rig := newPodUpdateRig(t, readyWorker(role))
 			rig.rt.ScriptWorkspaceWork(podUpdateIssue, tc.work)
-			rig.workers[role].SetUnpushedWork(runtime.UnpushedWork{Commits: tc.work.Count, WorkingCopyChanged: tc.work.Changed})
+			rig.workers[role].SetUnpushedWork(runtime.UnpushedWork{})
 			rig.drifts(podUpdateDrift)
 
 			rig.tick()

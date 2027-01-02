@@ -28,7 +28,7 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 	controller := testSpec()
 	controller.Role = claim.RoleController
 	launchClaude := func(_ *testing.T, stateDir string) error {
-		_, _, err := NewClaudeLauncher(testClaude).Launch(claudeSpec, Host{StateDir: stateDir, Legion: "/opt/legion/legion", Modes: modes}, "/state/secrets/c-system-prompt.md")
+		_, _, err := NewClaudeLauncher(testClaude).Launch(claudeSpec, Host{StateDir: stateDir, Modes: modes}, "/state/secrets/c-system-prompt.md")
 		return err
 	}
 	ompSpec := testSpec()

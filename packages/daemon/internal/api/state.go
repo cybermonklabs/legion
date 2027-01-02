@@ -57,7 +57,7 @@ const ClaimsToRefreshField = "claimsToRefresh"
 // daemon's Sandbox store, against runtime.kubernetes.sandbox.microvm.keep_volume_limit (Limit
 // absent: no limit), and how many times this daemon process refused a kept volume because the
 // count was at the limit: a new issue Sandbox made with a pod-owned disk, or a wait of a launch
-// under codex_issues.
+// that needs one.
 type KeptVolumesView struct {
 	Claims   int   `json:"claims"`
 	Limit    *int  `json:"limit,omitempty"`

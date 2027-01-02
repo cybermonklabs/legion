@@ -28,13 +28,13 @@ func TestScopedOperatorSpawnDistinguishesAdmissionConflictFromReadFailure(t *tes
 	if _, err := claims.OpenTreeLifecycle(ctx, project, otherTree, treelifecycle.AuthorityOperator); err != nil {
 		t.Fatal(err)
 	}
-	policy, err := readCodexIssuePolicy(ctx, config.Config{Project: "LEGION", CodexIssues: []string{selected}}, pool)
+	policy, err := readCodexIssuePolicy(ctx, config.Config{Project: "LEGION"}, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, project, t.TempDir())
 	onTheClaimsStore(sup, claims, false)
-	sup.deps.Store = launchGatedStore{Store: claims, release: &projectRelease{}, codexIssues: policy}
+	sup.deps.Store = launchGatedStore{Store: claims, release: &projectRelease{}}
 	records := record.NewStore()
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Supervisor: sup, Project: project, DispatchProject: "LEGION", OperatorToken: testOperatorToken,

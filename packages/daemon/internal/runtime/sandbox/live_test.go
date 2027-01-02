@@ -755,7 +755,6 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		ControllerCredential:  r.tokens.ControllerCredential,
 		GitHubDirs:            r.tokens.ProjectDirs,
 		Contracts:             Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor},
-		Conns:                 ln,
 		Log:                   r.log,
 		SessionStore:          r.sessionStore,
 		RepositoryCache:       liveRepositoryCache(),
@@ -786,7 +785,7 @@ func (r *liveRig) startRuntime() error {
 	}
 	ctx, stop := context.WithCancel(r.ctx)
 	bind := r.streamBindAddress()
-	ln, err := stream.Listen(ctx, bind, r.reg.resolve, stream.Options{RPCTimeout: 30 * time.Second, Log: r.log})
+	ln, err := stream.Listen(ctx, bind, stream.Options{RPCTimeout: 30 * time.Second, Log: r.log})
 	if err != nil {
 		stop()
 		holder, _ := exec.Command("ss", "-Hltnp", "sport = :"+r.env.streamPort).CombinedOutput()

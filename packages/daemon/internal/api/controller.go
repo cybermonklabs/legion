@@ -309,46 +309,6 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 	})
 }
 
-func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest, launch BootToken, m *supervise.Machine) {
-	ctx, decided := s.decision(r, launch.Claim)
-	secret := rand.Text()
-	s.controllerMu.Lock()
-	defer s.controllerMu.Unlock()
-	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
-		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
-		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
-	})
-	if !ended {
-		return
-	}
-	defer decided()
-	if err != nil {
-		s.claimFailure(w, r, "register", launch.Claim, err)
-		return
-	}
-	replaced := replacedSession(m.Claim(), req.SessionID)
-	registered, err := RecordLaunchedController(ctx, s.controller, s.project, req.SessionID, capabilityHash(secret), req.PluginContract, s.revokeReplacedControllers)
-	if err != nil || !registered {
-		s.logFailure("api: record the launched controller's registration", "claim", launch.Claim, "registered", registered, "error", err)
-		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not record its controller")
-		return
-	}
-	s.log.Info("api: launched controller registered", "claim", launch.Claim, "generation", launch.Generation,
-		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-	var skills []RepositorySkillFile
-	if s.controllerSkills != nil {
-		skills = s.controllerSkills()
-	}
-	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
-		ClaimToken:       launch.Claim,
-		Role:             claim.RoleController,
-		Generation:       launch.Generation,
-		Secret:           secret,
-		Replaces:         replaced,
-		RepositorySkills: skills,
-	})
-}
-
 func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()

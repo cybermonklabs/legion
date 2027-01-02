@@ -3,7 +3,6 @@ package capabilities
 import (
 	"context"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -117,8 +116,6 @@ func unanswered(name Name, err error) State {
 
 func Decidable() []Name { return namesAtSite(SiteDeployment) }
 
-func Live() []Name { return namesAtSite(SiteLive) }
-
 func namesAtSite(site Site) []Name {
 	var names []Name
 	for _, row := range Table {
@@ -160,31 +157,6 @@ type Session struct {
 }
 
 const MaxReportDetail = 1024
-
-func Normalize(rows []claim.CapabilityRow) (kept []Row, dropped []string) {
-	live := Live()
-	byName := make(map[Name]Row, len(live))
-	for _, row := range rows {
-		name := Name(row.Name)
-		if !slices.Contains(live, name) {
-			dropped = append(dropped, cleanDetail(row.Name))
-			continue
-		}
-		if _, seen := byName[name]; seen {
-			continue
-		}
-		byName[name] = NewRow(name, row.OK, row.Detail)
-	}
-	kept = make([]Row, 0, len(live))
-	for _, name := range live {
-		row, ok := byName[name]
-		if !ok {
-			row = Row{Name: name, Detail: "not reported by this session"}
-		}
-		kept = append(kept, row)
-	}
-	return kept, dropped
-}
 
 func cleanDetail(text string) string {
 	marked := strings.Map(func(r rune) rune {

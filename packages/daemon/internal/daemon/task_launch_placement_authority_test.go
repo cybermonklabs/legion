@@ -395,7 +395,7 @@ func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc
 	authority := reconnectTaskAuthority{snapshot: snapshot, held: held}
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{Supervisor: r.sup, BootTokens: api.NewBootTokens(st), Project: r.project,
 		DispatchProject: "LEGION", Pool: st.Pool(), Record: record.NewStore(), Trees: st, Dispatch: authority,
-		Pause: retroLaunchPause{store: st}, TaskDeliveryCheck: w.verifyTaskDeliveryPlacement, Log: quietLogger()}).Handler)
+		Pause: retroLaunchPause{store: st}, Log: quietLogger()}).Handler)
 	t.Cleanup(server.Close)
 	boot, err := os.ReadFile(filepath.Join(runtime.SecretsDir(stateDir), string(loc.Claim)))
 	if err != nil {

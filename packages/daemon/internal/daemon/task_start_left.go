@@ -52,7 +52,7 @@ func (s *taskStart) readLeft() {
 		// The claim runs the start, so an earlier look that had no answer says nothing more.
 		s.w.unprovedEnds.Delete(launch.TaskLaunch)
 	}
-	s.facts.Outside, s.facts.RunsByCommand = s.outside, s.w.agentRunOrdered(c.Token, c.Generation)
+	s.facts.Outside = s.outside
 	s.facts.Worker.State, s.facts.Worker.Process = startWorkerState(c.State), startProcess(c)
 	s.facts.Launch.Ended = launch.EndedAt != nil
 	open := s.found && launch.EndedAt == nil
@@ -424,12 +424,7 @@ func (s *taskStart) tellLaunchEnd(ctx context.Context) (over bool, err error) {
 			return true, fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 		}
 	}
-	if s.byCommand = w.agentProgramOf != nil && w.agentProgramOf(s.role) != ""; !claim.IsBuiltin(s.role) {
-		if s.byCommand, err = w.ranByCommand(ctx, launch); err != nil {
-			return true, err
-		}
-	}
-	if why := w.awaitsReport(launch, s.byCommand); why != "" {
+	if why := w.awaitsReport(launch); why != "" {
 		w.log.Info("an ended task launch stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
 			"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
 		s.facts.Left.ReportsOwed = true

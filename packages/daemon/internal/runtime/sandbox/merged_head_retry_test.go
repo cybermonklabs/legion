@@ -54,7 +54,7 @@ func (c *olderMergedReader) ReadUnpushed(_ context.Context, read runtime.Unpushe
 	if len(c.reads) > 1 && c.again != nil {
 		return runtime.UnpushedWork{}, c.again
 	}
-	return runtime.UnpushedWork{Commits: 2, WorkingCopyChanged: true}, nil
+	return runtime.UnpushedWork{}, nil
 }
 
 func (c *olderMergedReader) WorkspaceWork(_ context.Context, issue string, budget time.Duration, heads []string) (runtime.WorkspaceWork, error) {
@@ -102,7 +102,7 @@ func TestFirstShimReadsRetryOnlyTheirExactMergedHeadWidthRefusal(t *testing.T) {
 				heads := []string{short, long}
 				var err error
 				if kind == "read-unpushed" {
-					request := runtime.UnpushedRead{Issue: testTree, Merged: true, Sessions: []string{"session-a"}, MergedHeads: heads}
+					request := runtime.UnpushedRead{MergedHeads: heads}
 					var work runtime.UnpushedWork
 					work, err = g.r.ReadUnpushed(g.ctx, request, workerToken)
 					if tc.retry && (work.Commits != 2 || !work.WorkingCopyChanged) {
@@ -160,7 +160,7 @@ func TestFirstShimReadsKeepTheirBudgetAndDoNotRetryASecondRefusal(t *testing.T) 
 				ctx := runtime.WithWorkspaceReadBudget(g.ctx, 2*testSlowCommandTimeout)
 				var err error
 				if kind == "read-unpushed" {
-					_, err = g.r.ReadUnpushed(ctx, runtime.UnpushedRead{Issue: testTree, Merged: true, MergedHeads: heads}, workerToken)
+					_, err = g.r.ReadUnpushed(ctx, runtime.UnpushedRead{MergedHeads: heads}, workerToken)
 				} else {
 					_, err = g.r.WorkspaceWork(ctx, testTree, workerToken, heads)
 				}
@@ -323,7 +323,7 @@ func TestAFirstReadOverTheWorkerStreamRetriesOnlyItsOwnResultFramesRefusal(t *te
 				var work runtime.WorkspaceWork
 				var err error
 				if kind == shimwire.TypeReadUnpushed {
-					_, err = g.r.ReadUnpushed(g.ctx, runtime.UnpushedRead{Issue: testTree, MergedHeads: full}, workerToken)
+					_, err = g.r.ReadUnpushed(g.ctx, runtime.UnpushedRead{MergedHeads: full}, workerToken)
 				} else {
 					work, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, full)
 				}
@@ -351,9 +351,7 @@ func TestAFirstReadOverTheWorkerStreamRetriesOnlyItsOwnResultFramesRefusal(t *te
 func streamedShim(t *testing.T, answer func(request int, id string) shimwire.Frame) (conn runtime.Conn, sent func() [][]string) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(string) (claim.Token, uint64, bool, bool, error) {
-		return workerToken, 1, false, true, nil
-	}, stream.Options{RPCTimeout: testwait.Remaining(t)})
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: testwait.Remaining(t)})
 	if err != nil {
 		stop()
 		t.Fatal(err)

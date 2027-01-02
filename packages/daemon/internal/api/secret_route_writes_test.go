@@ -33,10 +33,6 @@ func TestAReadyWhoseGenerationEndsAfterItsSecretCheckPublishesNothing(t *testing
 			}
 			return true
 		},
-		RoleHoldersChanged: func(_ context.Context, c supervise.Claim) error {
-			published = append(published, c)
-			return nil
-		},
 	})
 
 	response := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{

@@ -97,8 +97,3 @@ func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, targe
 func agentActionAnswer(c supervise.Claim, notRestarted string) AgentActionResponse {
 	return AgentActionResponse{State: string(ClaimWordOf(c.State)), stored: c.State, PhaseNotRestarted: notRestarted}
 }
-
-func (s *server) removedSuspensionRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
-		"This route is removed: stop an agent with stop, start it again in its session with retry, or start it in a new session with fresh_session.")
-}

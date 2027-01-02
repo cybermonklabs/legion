@@ -27,8 +27,8 @@ func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		PromptAgents: testPromptAgents, PluginRelaunchable: true,
-		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		PluginRelaunchable: true,
+		State:              fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Log:            slog.New(slog.NewJSONHandler(logs, nil)),
 		ProjectRelease: &fakeProjectRelease{},
 	}).Handler
@@ -42,7 +42,7 @@ func newNoInstallHarness(t *testing.T, noInstall func(supervise.Claim) bool) *ha
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		PromptAgents: testPromptAgents, PluginRelaunchable: true, NoPluginInstall: noInstall,
+		PluginRelaunchable: true, NoPluginInstall: noInstall,
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	}).Handler

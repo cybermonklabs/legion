@@ -174,7 +174,7 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		}
 		return token, 1, false, true, nil
 	}
-	listener, err := stream.Listen(ctx, "unix://"+filepath.Join(shortTempDir(t), "worker-stream.sock"), resolve,
+	listener, err := stream.Listen(ctx, "unix://"+filepath.Join(shortTempDir(t), "worker-stream.sock"),
 		stream.Options{RPCTimeout: rpc, Log: quietLogger()})
 	if err != nil {
 		t.Fatalf("listen: %v", err)

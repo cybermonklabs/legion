@@ -373,19 +373,10 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ClaimActivity: st,
+		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st,
 		PluginRelaunchable: relaunchable,
-		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
-		PromptAgents:       testPromptAgents,
-		PodUpdateRounds:    func() PodUpdateRounds { return *rounds },
-		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
-			*reported = append(*reported, report)
-			*reportedContextErr = append(*reportedContextErr, ctx.Err())
-		},
-		RoleHoldersChanged: func(_ context.Context, c supervise.Claim) error {
-			*roleHolders = append(*roleHolders, c)
-			return *roleHoldersErr
-		},
+
+		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
 	})
 	h.handler = server.Handler
 	return h

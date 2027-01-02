@@ -131,8 +131,7 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 	oldSupervisor.deps.Runtime = rt
 	close(oldSupervisor.restored)
 	listener, err := stream.Listen(oldCtx, "tcp://"+testport.LoopbackIP().String()+":0",
-		oldSupervisor.helloResolver(api.NewBootTokens(r.st), 15*time.Second),
-		stream.Options{RPCTimeout: 15 * time.Second, Log: log, NegotiateModelTotalsOnConnect: true})
+		stream.Options{RPCTimeout: 15 * time.Second, Log: log})
 	if err != nil {
 		t.Fatalf("listen for the original worker stream: %v", err)
 	}

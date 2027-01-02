@@ -140,14 +140,13 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 
 func actorInputOf(r *Runtime, l launch, spec runtime.SpawnSpec) actorstart.Input {
 	in := actorstart.Input{
-		Spec: spec, Project: spec.Project, ActorUID: actorParityUID, StopGrace: r.terminationGrace,
-		Connect: actorParityStream, StreamCAFile: actorParityStreamCA, Workspace: l.workspace,
-		Legion: r.tools.Legion, GH: r.tools.GH, Agent: r.agent, Setup: r.setup,
+		Spec: spec, Project: spec.Project, ActorUID: actorParityUID,
+		Workspace: l.workspace,
+		Legion:    r.tools.Legion, GH: r.tools.GH, Setup: r.setup,
 		BootTimeout: r.bootTimeout, RegistrationIntervals: r.registrationIntervals,
 		DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNATSURLs, DispatchURL: r.dispatchURL,
 		GitHubOwner: l.gitHubDefault, LeakCheck: r.leakCheck, SessionDSNFile: r.sessionDSNFile(l),
-		RoleConfigFiles: r.roleConfigFiles, OMPRules: l.ompRules,
-		ModelToken: actorstart.ModelToken{Route: actorParityRoute},
+		RoleConfigFiles: r.roleConfigFiles,
 	}
 	for _, entry := range r.operatorEnv() {
 		in.Operator = append(in.Operator, entry.Name+"="+entry.Value)

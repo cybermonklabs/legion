@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -86,7 +85,7 @@ func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	if mark == "" || mark == bootprobe.OmpFlagTaken {
 		return nil
 	}
-	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which the worker shim names each fresh session of a virtual-mode pod", mark)
+	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which a virtual-mode pod names each fresh session", mark)
 }
 
 func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath, agentPreload string) *cobra.Command {
@@ -104,8 +103,8 @@ func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath, agentPreload strin
 	flags.StringVar(&f.envoyPluginRoot, "envoy-plugin-root", "", "the Envoy plugin directory a pod loads as its other explicit extension, which the load probe loads the same way (required)")
 	flags.StringVar(&f.claudeRoot, "claude-root", imageClaudeRoot, "the claude-envoy package root a worker on the `claude` backend loads, which the image build's Claude lane and the `claude-code` row check")
 	flags.StringVar(&f.claudeCodePin, "claude-code-pin", imageClaudeCodePin, "the directory of the package.json and package-lock.json a pod installs Claude Code from at launch, which the image build's Claude lane and the `claude-code` row check")
-	flags.BoolVar(&f.podSafety, "pod-safety", false, "run the probes on a pod's baseline (internal/podsafety), as a pod's shim starts Oh My Pi")
-	flags.StringVar(&f.providerEnvDir, "provider-env-dir", "", "a directory whose files NAME=contents the probes' Oh My Pi gets, as a worker's shim exports them")
+	flags.BoolVar(&f.podSafety, "pod-safety", false, "run the probes on a pod's baseline (internal/podsafety), as a pod's launcher starts Oh My Pi")
+	flags.StringVar(&f.providerEnvDir, "provider-env-dir", "", "a directory whose files NAME=contents the probes' Oh My Pi gets, as a worker's launcher exports them")
 	flags.DurationVar(&f.probeBudget, "probe-budget", 0, "the duration the daemon's probe pod reserves for this command")
 	flags.BoolVar(&f.skipAgentModels, "skip-agent-models", false, "leave the prompt-named task agents' models unresolved (the image build's probe)")
 	flags.BoolVar(&f.skipBrowser, "skip-browser", false, "leave the browser row unchecked: the build of an image for a deployment that turns Oh My Pi's browser off (browser.enabled: false), which carries no Chromium")
@@ -225,7 +224,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		environ = podsafety.Apply(environ)
 	}
 	if f.providerEnvDir != "" {
-		providerEnv, err := shim.ReadProviderEnv(f.providerEnvDir, os.LookupEnv)
+		providerEnv, err := launcher.ReadProviderEnv(f.providerEnvDir, os.LookupEnv)
 		if err != nil {
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 			return 1

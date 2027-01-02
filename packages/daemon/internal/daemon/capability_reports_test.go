@@ -208,10 +208,10 @@ func TestCapabilityReportedKeepsPersistsAndLogsTheReport(t *testing.T) {
 			var logged bytes.Buffer
 			store := &fakeReportStore{err: tc.storeErr}
 			s := &supervision{
-				cfg:         config.Config{Runtime: config.Runtime{Name: "tmux"}},
-				log:         slog.New(slog.NewTextHandler(&logged, nil)),
-				supervisor:  supervisorOf(t, c),
-				reportStore: store,
+				cfg:        config.Config{Runtime: config.Runtime{Name: "tmux"}},
+				log:        slog.New(slog.NewTextHandler(&logged, nil)),
+				supervisor: supervisorOf(t, c),
+
 				refreshGate: supervise.NewRefreshGate(0),
 			}
 

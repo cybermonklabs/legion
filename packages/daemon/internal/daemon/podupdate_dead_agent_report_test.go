@@ -327,7 +327,7 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 	firstEnds()
 	pod := testwait.Receive(t, "the pod of the issue", ready)
 
-	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil },
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0",
 		stream.Options{RPCTimeout: 10 * time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)

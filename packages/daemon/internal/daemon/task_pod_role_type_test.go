@@ -138,19 +138,17 @@ func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment})
+			composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewComment)
 			if err != nil {
 				t.Fatal(err)
 			}
-			commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment, TaskByCommand: true})
+			commandComposer, err := prompts.NewFor(t.TempDir(), prompts.ReviewComment)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, byCommand := range []bool{false, true} {
 				builder := specs{project: project, runtimeName: "kubernetes", prompts: composer,
-					commandPrompts: commandComposer,
-					backendFor:     func(claim.Role) runtime.Backend { return runtime.BackendClaude },
-					agentRole:      func(claim.Role) bool { return byCommand },
+					backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
 					roleFile: func(context.Context, ghrepo.Repository, string, claim.Role) (prompts.RepositoryRole, error) {
 						return prompts.ParseRepositoryRole(tc.roleFile)
 					},

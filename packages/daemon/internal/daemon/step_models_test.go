@@ -602,16 +602,7 @@ func TestAnExitingReplacementConnectionMarksItsOwnLaunch(t *testing.T) {
 
 func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.ModelTotalsResult, afterReply func()) (workflow.FactReads, workflow.FactPendingFinals) {
 	t.Helper()
-	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(bootToken string) (claim.Token, uint64, bool, bool, error) {
-		switch bootToken {
-		case "first-launch":
-			return totalsPlanner, 2, false, true, nil
-		case "replacement-launch":
-			return totalsPlanner, 3, false, true, nil
-		default:
-			return "", 0, false, false, nil
-		}
-	}, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

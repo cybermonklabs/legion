@@ -201,7 +201,7 @@ func checkStoredFinalWithoutDiscovery(t *testing.T, atBoot, inexact bool) {
 		final.StableSince = time.Time{}
 	}
 	read := record.LaunchRead{Totals: final.Totals, At: final.ObservedAt, StableSince: final.StableSince}
-	s := &supervision{supervisor: oldSupervisor, log: log, finalKept: engine.CountLateFinal}
+	s := &supervision{supervisor: oldSupervisor, log: log}
 	if !s.writeFinal(final, key, read, "", oldSupervisor.finals.begin(key, read)) {
 		t.Fatal("the original planner's final did not commit")
 	}

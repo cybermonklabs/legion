@@ -347,7 +347,7 @@ func (r *turnTaskRig) serves() {
 	runs.decide(r.st)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), bootStore: r.st, life: ctx, dispatch: r.board,
 		dispatchProject: "LEGION", projectID: r.rig.project, taskEnds: &taskEnds{}, agentRuns: runs, log: quietLogger(), now: time.Now,
-		agentProgramOf: agentPrograms(func(claim.Role) bool { return r.command }, onClaudeCode), issueReconcileWake: make(chan struct{}, 1)}
+		issueReconcileWake: make(chan struct{}, 1)}
 	send := func(_ context.Context, message notify.Message) error {
 		r.sent = append(r.sent, message)
 		if !slices.ContainsFunc(r.heard, func(known notify.Message) bool { return known.IdempotencyKey == message.IdempotencyKey }) {

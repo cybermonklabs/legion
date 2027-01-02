@@ -232,7 +232,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 			Claim: token, Role: role, Backend: runtime.BackendClaude,
 			Generation: 3, Model: model,
 		},
-		claude: claudeInputs{legion: recorder.path, session: session, resume: resume},
+		claude: claudeInputs{session: session, resume: resume},
 	}
 	prompt := filepath.Join(dir, "prompt file 'quoted' $value.md")
 	argv := l.claudeArgv()
@@ -499,7 +499,7 @@ func TestClaudePluginSelectionRunsAfterSetup(t *testing.T) {
 		spec: runtime.SpawnSpec{
 			Claim: token, Role: claim.RoleTester, Backend: runtime.BackendClaude, Generation: 3,
 		},
-		claude: claudeInputs{legion: recorder.path, session: "11111111-2222-4333-8444-555555555555"},
+		claude: claudeInputs{session: "11111111-2222-4333-8444-555555555555"},
 	}
 	agent := l.claudeArgv()
 	setup := []string{"/bin/sh", "-c", `rm -rf -- "$1"`, "legion-test-setup", filepath.Join(root, "legion", "roles")}

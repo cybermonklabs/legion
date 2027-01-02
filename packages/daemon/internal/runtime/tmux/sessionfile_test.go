@@ -327,7 +327,7 @@ func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *test
 	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	unresolved := func(o *Options) {
-		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp")}}
+		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp", "omp")}}
 	}
 	refused := func(t *testing.T, f *fakeServerRuntime, err error) {
 		t.Helper()

@@ -194,8 +194,8 @@ esac
 			}
 			rt, err := tmux.New(tmux.Options{
 				Project: "omp", StateDir: stateDir, TmuxPath: bin, StreamAddress: "unix:///fixture",
-				DaemonURL: "http://127.0.0.1:1", EnvoyURL: "http://127.0.0.1:2", Conns: fake.NewConns(),
-				Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, "omp")},
+				DaemonURL: "http://127.0.0.1:1", EnvoyURL: "http://127.0.0.1:2",
+				Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, "omp", "omp")},
 				StopGrace: time.Second, ProbeInterval: time.Second, Environ: []string{"PATH=" + stateDir},
 			})
 			if err != nil {

@@ -407,7 +407,7 @@ func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 		ghRelayReply{Status: 201, Body: `{"id":42}`, Arrived: second})
 	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Status: 200, Body: `[]`})
 	args := []string{"api", "--method", "POST", comments[1:], "-f", "body=Review done."}
-	runs := make(chan ghShimRun, 2)
+	runs := make(chan ghAgentRun, 2)
 	go func() { runs <- ghRelayRun(t, env, args...) }()
 	select {
 	case <-first:

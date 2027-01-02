@@ -2,7 +2,6 @@ package claudelaunch
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -10,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -23,10 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
-
-type Paths struct {
-	Legion, Claude, PluginDir string
-}
 
 const MCPServer = "legion"
 
@@ -54,68 +48,6 @@ func PluginFiles() []string {
 	return files
 }
 
-type Args struct {
-	Role       claim.Role
-	MCPConfig  string
-	Session    string
-	Resume     bool
-	PromptFile string
-	Model      string
-}
-
-func Argv(paths Paths, args Args) []string {
-	command, _ := argv(paths, args, false)
-	return command
-}
-
-type Layout struct {
-	Argv     []string
-	Manifest string
-}
-
-func Layouts(paths Paths, args Args) (current, legacy Layout) {
-	var currentDir, legacyDir string
-	current.Argv, currentDir = argv(paths, args, false)
-	current.Manifest = filepath.Join(currentDir, ".claude-plugin", "plugin.json")
-	legacy.Argv, legacyDir = argv(paths, args, true)
-	legacy.Manifest = filepath.Join(legacyDir, ".claude-plugin", "plugin.json")
-	return current, legacy
-}
-
-func argv(paths Paths, args Args, legacy bool) ([]string, string) {
-	flag := "--session-id"
-	if args.Resume {
-		flag = "--resume"
-	}
-	argv := []string{
-		paths.Legion, "claude-bridge", "--", paths.Claude,
-		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--replay-user-messages",
-		"--thinking-display", "summarized",
-		"--permission-mode", "bypassPermissions",
-		"--system-prompt-snapshot", "off",
-		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
-		"--plugin-dir", paths.PluginDir,
-	}
-	var legionDir string
-	if legacy {
-		legionDir = filepath.Join(paths.PluginDir, "legion")
-		argv = append(argv, "--plugin-dir", legionDir)
-	} else {
-		for _, plugin := range rolePlugins {
-			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)
-			if plugin == "legion" {
-				legionDir = dir
-			}
-			argv = append(argv, "--plugin-dir", dir)
-		}
-	}
-	if args.Model != "" {
-		argv = append(argv, "--model", args.Model)
-	}
-	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile), legionDir
-}
-
 // Server is a tool server of the agent: the command that runs it, and its whole environment.
 type Server struct {
 	Args    []string          `json:"args"`
@@ -132,10 +64,6 @@ func MCPServers(bun, pluginDir, configDir string) map[string]Server {
 		Command: bun,
 		Env:     map[string]string{"CLAUDE_PLUGIN_DATA": filepath.Join(configDir, "envoy-plugin-data")},
 	}}
-}
-
-func MCPConfig(bun, pluginDir, configDir string) ([]byte, error) {
-	return json.Marshal(map[string]any{"mcpServers": MCPServers(bun, pluginDir, configDir)})
 }
 
 func Environment(configDir string) []string {
@@ -198,21 +126,6 @@ type ModelRouteSettings struct {
 	QuietFile string
 }
 
-// PrepareModelRoute returns the launch settings argument and the native process environment.
-// The caller removes any launch-owned settings file after Claude Code exits.
-// The host-auth marker keeps the native helper enabled while filtering model-routing variables from settings.
-// Command-line settings keep the proxy and TLS trust tied to the host environment and system defaults.
-// When system CA paths are absent, empty SSL paths block repository overrides and Claude Code still loads its bundled roots.
-// An absent proxy alias takes the host's other spelling so clients that prefer lowercase use the host proxy.
-// The helper subprocess receives the original host proxy and trust environment.
-// The two routes that the host holds, the environment key's and the helper's, report the launch's
-// issue to the model gateway; the role's own route does not, as the role's settings choose its
-// address (spendTagged).
-func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, []string, error) {
-	dir := shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable)
-	return prepareModelRoute(ctx, env, settingsFileIn(dir), checkModelKeyCommand, systemCAFiles, systemCADirectories)
-}
-
 // PrepareModelRouteOfRole is PrepareModelRoute for a launcher, which is outside the role. The settings file goes
 // into dir, and no symlink is followed on the way there. The command that prints the credential runs through run, as
 // a command of the role, and its output stays there: the launcher never holds the credential.
@@ -268,13 +181,6 @@ func WithoutHooks(settings string) (map[string]any, error) {
 }
 
 const hooksOff = "disableAllHooks"
-
-func settingsFileIn(dir string) settingsFile {
-	return settingsFile{
-		create: func() (*os.File, error) { return os.CreateTemp(dir, settingsFilePrefix+"*"+settingsFileSuffix) },
-		remove: os.Remove,
-	}
-}
 
 var (
 	systemCAFiles = []string{
@@ -405,26 +311,6 @@ func CheckModelKeyCommandOfRole(
 		return fmt.Errorf("model_key_command did not finish: %w", ctx.Err())
 	}
 	return err
-}
-
-func checkModelKeyCommand(ctx context.Context, path string, env []string) error {
-	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", path)
-	cmd.Env = runtime.WithoutNATSSeeds(env)
-	cmd.Stderr = io.Discard
-	cmd.WaitDelay = 2 * time.Second
-	output, err := cmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("model_key_command did not finish: %w", ctx.Err())
-		}
-		return fmt.Errorf("model_key_command failed (%v)", err)
-	}
-	if len(bytes.TrimSpace(output)) == 0 {
-		return errors.New("model_key_command produced empty output")
-	}
-	return nil
 }
 
 const SessionVariable = "LEGION_CLAUDE_SESSION_ID"

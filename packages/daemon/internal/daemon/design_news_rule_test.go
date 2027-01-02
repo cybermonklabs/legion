@@ -28,14 +28,13 @@ type newsRuleRig struct {
 	token   claim.Token
 }
 
-// newNewsRuleRig starts the tree root's architect, typed or by command, and lets it answer and say that it is ready.
+// newNewsRuleRig starts the tree root's architect, and lets it answer and say that it is ready.
 // It took version 4, which is approved.
-func newNewsRuleRig(t *testing.T, byCommand bool) *newsRuleRig {
+func newNewsRuleRig(t *testing.T) *newsRuleRig {
 	t.Helper()
 	r := &newsRuleRig{newsPathRig: newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing}),
 		token: mustClaimToken(t, pathRoot, claim.RoleArchitect)}
 	st := r.sup.deps.Store.(*store.Store)
-	r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return byCommand && supervise.TaskByCommand(c, true, true) }
 	r.sup.deps.StopRow, r.sup.deps.LiftStop = outboxStopRow(st), st.LiftClaimStop
 	r.runner.reportSender = r.send
 	r.told(pathRoot, record.AudienceHolder, 4)
@@ -45,10 +44,6 @@ func newNewsRuleRig(t *testing.T, byCommand bool) *newsRuleRig {
 	r.runs(record.OutboxKindSupervise)
 	r.machine, _ = r.connect(pathRoot, claim.RoleArchitect)
 	testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-	if !byCommand {
-		r.startTurn(r.machine)
-		endTurn(r.ctx, t, r.machine, r.token)
-	}
 	r.runs(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges)
 	return r
 }
@@ -84,55 +79,48 @@ func (r *newsRuleRig) left() (looks, starts, messages int) {
 
 // TestNewsRuleALookBesideAStartThatFindsNothing: the gate is closed when a start of news runs, so the start finds
 // nothing owed. Before its end is written, a person approves and the look runs. On main the look skips the agent,
-// because the start is queued, and nobody looks again. A start that has begun keeps no look from its agent. By command
-// the start reads no news: the message that it queues reads them when it is written, after the start's end, so there
-// the case holds on main too.
+// because the start is queued, and nobody looks again. A start that has begun keeps no look from its agent.
 func TestNewsRuleALookBesideAStartThatFindsNothing(t *testing.T) {
 	t.Parallel()
-	for _, byCommand := range []bool{false, true} {
-		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
-			t.Parallel()
-			r := newNewsRuleRig(t, byCommand)
-			r.approves(5)
-			r.runs(record.OutboxKindDesignChanges)
-			if _, starts, _ := r.left(); starts != 1 {
-				t.Fatalf("UNKNOWN: %d starts of news are queued, want one", starts)
-			}
-			r.inTx(func(tx pgx.Tx) error { return record.QueueDesignNews(r.ctx, r.records, tx, pathRoot, time.Now().UTC()) })
-			r.runs(record.OutboxKindDesignChanges)
-			if _, starts, _ := r.left(); starts != 1 {
-				t.Fatalf("a look beside the start of news that has not begun left %d starts queued, want the one: it leaves the agent to that start", starts)
-			}
-			r.dispatchEvent(intake.DispatchArtifactVersion, 6)
-			start := r.held(startOf(pathRoot, claim.RoleArchitect, true))[0].id
-			reached, queued := false, false
-			r.runner.failFinish = func(row record.OutboxRow) error {
-				if row.ID != start || reached {
-					return nil
-				}
-				reached = true
-				r.dispatchEvent(intake.DispatchArtifactApproved, 6)
-				for _, look := range r.held(ofKind(record.OutboxKindDesignChanges)) {
-					runLeased(t, r.runner, look.id)
-				}
-				_, starts, _ := r.left()
-				queued = starts == 2
-				return nil
-			}
-			runLeased(t, r.runner, start)
-			if !reached {
-				t.Fatal("UNKNOWN: the end of the start of news was not reached")
-			}
-			t.Logf("OBSERVED: the look beside the start that has begun queued a start of its own: %t", queued)
-			r.takesItsTasks()
-			looks, starts, messages := r.left()
-			pending := r.machine.Claim().Pending
-			t.Logf("OBSERVED: told of version %d, holds %+v; %d looks, %d starts, %d messages wait", r.architectTook(), pending, looks, starts, messages)
-			if r.architectTook() != 6 {
-				t.Fatalf("version 6 is owed and the architect took version %d; %d looks, %d starts and %d messages wait", r.architectTook(),
-					looks, starts, messages)
-			}
-		})
+	r := newNewsRuleRig(t)
+	r.approves(5)
+	r.runs(record.OutboxKindDesignChanges)
+	if _, starts, _ := r.left(); starts != 1 {
+		t.Fatalf("UNKNOWN: %d starts of news are queued, want one", starts)
+	}
+	r.inTx(func(tx pgx.Tx) error { return record.QueueDesignNews(r.ctx, r.records, tx, pathRoot, time.Now().UTC()) })
+	r.runs(record.OutboxKindDesignChanges)
+	if _, starts, _ := r.left(); starts != 1 {
+		t.Fatalf("a look beside the start of news that has not begun left %d starts queued, want the one: it leaves the agent to that start", starts)
+	}
+	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
+	start := r.held(startOf(pathRoot, claim.RoleArchitect, true))[0].id
+	reached, queued := false, false
+	r.runner.failFinish = func(row record.OutboxRow) error {
+		if row.ID != start || reached {
+			return nil
+		}
+		reached = true
+		r.dispatchEvent(intake.DispatchArtifactApproved, 6)
+		for _, look := range r.held(ofKind(record.OutboxKindDesignChanges)) {
+			runLeased(t, r.runner, look.id)
+		}
+		_, starts, _ := r.left()
+		queued = starts == 2
+		return nil
+	}
+	runLeased(t, r.runner, start)
+	if !reached {
+		t.Fatal("UNKNOWN: the end of the start of news was not reached")
+	}
+	t.Logf("OBSERVED: the look beside the start that has begun queued a start of its own: %t", queued)
+	r.takesItsTasks()
+	looks, starts, messages := r.left()
+	pending := r.machine.Claim().Pending
+	t.Logf("OBSERVED: told of version %d, holds %+v; %d looks, %d starts, %d messages wait", r.architectTook(), pending, looks, starts, messages)
+	if r.architectTook() != 6 {
+		t.Fatalf("version 6 is owed and the architect took version %d; %d looks, %d starts and %d messages wait", r.architectTook(),
+			looks, starts, messages)
 	}
 }
 
@@ -202,96 +190,78 @@ func (r *newsRuleRig) wantsTold(before, version int) {
 // leaves failed, and that has to look again.
 func TestNewsRuleAnApprovalWhileTheArchitectIsFailed(t *testing.T) {
 	t.Parallel()
-	for _, byCommand := range []bool{false, true} {
-		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
-			t.Parallel()
-			r := newNewsRuleRig(t, byCommand)
-			before := len(r.sent)
-			if looks, starts, messages := r.left(); looks+starts+messages != 0 || r.machine.Claim().Pending != nil && r.machine.Claim().Pending.ConfirmedAt.IsZero() {
-				t.Fatalf("UNKNOWN: %d looks, %d starts, %d messages wait and it holds %+v, want nothing", looks, starts, messages, r.machine.Claim().Pending)
-			}
-			r.anErrorThatCannotClearFailsIt()
-			r.approves(5)
-			for range 3 {
-				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			}
-			looks, starts, messages := r.left()
-			t.Logf("OBSERVED: while it is failed %d looks, %d starts, %d messages wait", looks, starts, messages)
-			r.aPersonStartsItAgain()
-			r.wantsTold(before, 5)
-		})
+	r := newNewsRuleRig(t)
+	before := len(r.sent)
+	if looks, starts, messages := r.left(); looks+starts+messages != 0 || r.machine.Claim().Pending != nil && r.machine.Claim().Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("UNKNOWN: %d looks, %d starts, %d messages wait and it holds %+v, want nothing", looks, starts, messages, r.machine.Claim().Pending)
 	}
+	r.anErrorThatCannotClearFailsIt()
+	r.approves(5)
+	for range 3 {
+		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	}
+	looks, starts, messages := r.left()
+	t.Logf("OBSERVED: while it is failed %d looks, %d starts, %d messages wait", looks, starts, messages)
+	r.aPersonStartsItAgain()
+	r.wantsTold(before, 5)
 }
 
 // TestNewsRuleAFailedArchitectAndANewerVersion: news waits, a provider's refusal fails the architect, a newer version is
 // approved, and a person starts the architect again.
 func TestNewsRuleAFailedArchitectAndANewerVersion(t *testing.T) {
 	t.Parallel()
-	for _, byCommand := range []bool{false, true} {
-		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
-			t.Parallel()
-			r := newNewsRuleRig(t, byCommand)
-			before := len(r.sent)
-			if !byCommand {
-				ownTurn(r.ctx, t, r.machine, r.token)
-			}
-			r.approves(5)
-			r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
-			if p := r.machine.Claim().Pending; !byCommand && (p == nil || !p.NewsOnly) {
-				t.Fatalf("UNKNOWN: the typed architect holds %+v, want its news behind the turn", p)
-			}
-			r.anErrorThatCannotClearFailsIt()
-			r.approves(6)
-			for range 3 {
-				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			}
-			r.aPersonStartsItAgain()
-			r.wantsTold(before, 6)
-		})
+	r := newNewsRuleRig(t)
+	before := len(r.sent)
+	r.approves(5)
+	r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	r.anErrorThatCannotClearFailsIt()
+	r.approves(6)
+	for range 3 {
+		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 	}
+	r.aPersonStartsItAgain()
+	r.wantsTold(before, 6)
 }
 
 // TestNewsRuleAPersonsStopAndStart: a version is approved and the look queues the start of news. A person stops the
 // architect before that start runs, so the start finishes without acting. Then a person starts the architect again. That
-// lifts the stop, and has to look again. By command the dropped start queues its message, which the next session gets,
-// so there the case holds on main too.
+// lifts the stop, and the next session gets the message that the dropped start queued.
 func TestNewsRuleAPersonsStopAndStart(t *testing.T) {
 	t.Parallel()
-	for _, byCommand := range []bool{false, true} {
-		for name, request := range map[string]func(claim.Token) supervise.Event{
-			"a retry": func(token claim.Token) supervise.Event {
-				return supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByOperator}
-			},
-			"a fresh session": func(token claim.Token) supervise.Event {
-				return supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}
-			},
-		} {
-			t.Run(fmt.Sprintf("%s, by command=%t", name, byCommand), func(t *testing.T) {
-				t.Parallel()
-				r := newNewsRuleRig(t, byCommand)
-				before := len(r.sent)
-				r.approves(5)
-				r.runs(record.OutboxKindDesignChanges)
-				if _, starts, _ := r.left(); starts != 1 {
-					t.Fatalf("UNKNOWN: %d starts of news are queued, want one", starts)
-				}
-				if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
-					t.Fatal(err)
-				}
-				testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-				r.runs(record.OutboxKindSupervise, record.OutboxKindDesignChanges)
-				looks, starts, messages := r.left()
-				held := r.machine.Claim()
-				t.Logf("OBSERVED: under the stop %d looks, %d starts, %d messages wait", looks, starts, messages)
-				if !held.StopHolds() || looks+starts != 0 || r.architectTook() != 4 {
-					t.Fatalf("UNKNOWN: the stop holds: %t, %d looks and %d starts wait, and it was told of version %d; want the stop to hold, nothing to wait and version 4",
-						held.StopHolds(), looks, starts, r.architectTook())
-				}
-				r.comesBackBy(request(r.token))
-				r.wantsTold(before, 5)
-			})
-		}
+	for name, request := range map[string]func(claim.Token) supervise.Event{
+		"a retry": func(token claim.Token) supervise.Event {
+			return supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByOperator}
+		},
+		"a fresh session": func(token claim.Token) supervise.Event {
+			return supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRuleRig(t)
+			before := len(r.sent)
+			r.approves(5)
+			r.runs(record.OutboxKindDesignChanges)
+			if _, starts, _ := r.left(); starts != 1 {
+				t.Fatalf("UNKNOWN: %d starts of news are queued, want one", starts)
+			}
+			if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+			r.runs(record.OutboxKindSupervise, record.OutboxKindDesignChanges)
+			looks, starts, messages := r.left()
+			held := r.machine.Claim()
+			t.Logf("OBSERVED: under the stop %d looks, %d starts, %d messages wait", looks, starts, messages)
+			if !held.StopHolds() || looks+starts != 0 || r.architectTook() != 4 {
+				t.Fatalf("UNKNOWN: the stop holds: %t, %d looks and %d starts wait, and it was told of version %d; want the stop to hold, nothing to wait and version 4",
+					held.StopHolds(), looks, starts, r.architectTook())
+			}
+			r.comesBackBy(request(r.token))
+			r.wantsTold(before, 5)
+		})
 	}
+
 }
 
 // TestNewsRuleALookLeavesAStoppedAgentAlone: a person stopped the architect, and a look at the news of its tree comes
@@ -299,103 +269,53 @@ func TestNewsRuleAPersonsStopAndStart(t *testing.T) {
 // queues is newer than the stop and may not lift it. The architect hears of the version when a person starts it again.
 func TestNewsRuleALookLeavesAStoppedAgentAlone(t *testing.T) {
 	t.Parallel()
-	for _, byCommand := range []bool{false, true} {
-		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
-			t.Parallel()
-			r := newNewsRuleRig(t, byCommand)
-			before := len(r.sent)
-			if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-			if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() {
-				t.Fatalf("UNKNOWN: the stop left the architect %s, and holds: %t; want it queued under the stop", held.State, held.StopHolds())
-			}
-			r.approves(5)
-			for range 2 {
-				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-			looks, starts, messages := r.left()
-			t.Logf("OBSERVED: under the stop %d looks, %d starts, %d messages wait", looks, starts, messages)
-			if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() || r.architectTook() != 4 {
-				t.Fatalf("after a look at the news the architect that a person stopped is %s, its stop holds: %t, and it was told of version %d; want it queued under its stop, and version 4",
-					held.State, held.StopHolds(), r.architectTook())
-			}
-			r.aPersonStartsItAgain()
-			r.wantsTold(before, 5)
-		})
+	r := newNewsRuleRig(t)
+	before := len(r.sent)
+	if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// TestNewsRuleAnApprovalWhileATypedTaskWaits: a typed agent holds a task that it has not taken, and a version is
-// approved. The look leaves the agent to that task. The task was written before the approval, so when the agent has
-// taken it, somebody has to look again.
-func TestNewsRuleAnApprovalWhileATypedTaskWaits(t *testing.T) {
-	t.Parallel()
-	for name, c := range map[string]struct {
-		version int
-		gives   func(*newsRuleRig)
-	}{
-		"a task of news": {version: 6, gives: func(r *newsRuleRig) {
-			r.approves(5)
-			r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
-		}},
-		"a task of its step": {version: 5, gives: func(r *newsRuleRig) {
-			r.architectRow(2, "Take the tree up again.")
-			r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up again.", Entry: 2})
-			r.runs(record.OutboxKindSupervise)
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newNewsRuleRig(t, false)
-			before := len(r.sent)
-			c.gives(r)
-			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-			if p := r.machine.Claim().Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("UNKNOWN: the architect holds %+v, want a task that was typed and not taken", p)
-			}
-			r.approves(c.version)
-			for range 2 {
-				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			}
-			looks, starts, messages := r.left()
-			t.Logf("OBSERVED: while the task waits %d looks, %d starts, %d messages wait", looks, starts, messages)
-			r.takesItsTasks()
-			r.wantsTold(before, c.version)
-		})
+	testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+	if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() {
+		t.Fatalf("UNKNOWN: the stop left the architect %s, and holds: %t; want it queued under the stop", held.State, held.StopHolds())
 	}
+	r.approves(5)
+	for range 2 {
+		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+	looks, starts, messages := r.left()
+	t.Logf("OBSERVED: under the stop %d looks, %d starts, %d messages wait", looks, starts, messages)
+	if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() || r.architectTook() != 4 {
+		t.Fatalf("after a look at the news the architect that a person stopped is %s, its stop holds: %t, and it was told of version %d; want it queued under its stop, and version 4",
+			held.State, held.StopHolds(), r.architectTook())
+	}
+	r.aPersonStartsItAgain()
+	r.wantsTold(before, 5)
 }
 
 // TestNewsRuleAPersonStopsTheFailedArchitect: the architect is failed and a version is approved. A person stops it, which
 // takes its claim out of failed too. The architect stays stopped. It hears of the version when a person starts it.
 func TestNewsRuleAPersonStopsTheFailedArchitect(t *testing.T) {
 	t.Parallel()
-	for _, byCommand := range []bool{false, true} {
-		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
-			t.Parallel()
-			r := newNewsRuleRig(t, byCommand)
-			before := len(r.sent)
-			r.anErrorThatCannotClearFailsIt()
-			r.approves(5)
-			r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
-			if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() {
-				t.Fatalf("UNKNOWN: the stop left the architect %s, and holds: %t; want it queued under the stop", held.State, held.StopHolds())
-			}
-			for range 2 {
-				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			}
-			if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() || held.Pending != nil {
-				t.Fatalf("after the stop the architect is %s, its stop holds: %t, and it holds %+v; want it to stay stopped with nothing",
-					held.State, held.StopHolds(), held.Pending)
-			}
-			r.comesBackBy(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})
-			r.wantsTold(before, 5)
-		})
+	r := newNewsRuleRig(t)
+	before := len(r.sent)
+	r.anErrorThatCannotClearFailsIt()
+	r.approves(5)
+	r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+		t.Fatal(err)
 	}
+	testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+	if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() {
+		t.Fatalf("UNKNOWN: the stop left the architect %s, and holds: %t; want it queued under the stop", held.State, held.StopHolds())
+	}
+	for range 2 {
+		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	}
+	if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() || held.Pending != nil {
+		t.Fatalf("after the stop the architect is %s, its stop holds: %t, and it holds %+v; want it to stay stopped with nothing",
+			held.State, held.StopHolds(), held.Pending)
+	}
+	r.comesBackBy(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})
+	r.wantsTold(before, 5)
 }

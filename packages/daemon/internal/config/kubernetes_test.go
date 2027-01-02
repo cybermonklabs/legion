@@ -42,7 +42,15 @@ runtime:
     storage_class: gp2
     session_store: postgres
     session_dsn_secret: SESSION_DSN
-`
+` + exchangeAudienceBlock
+
+// withoutSecrets is a file without its agent_secrets block, for a test that writes its own.
+func withoutSecrets(file string) string {
+	if !strings.Contains(file, exchangeAudienceBlock) {
+		panic("the file has no agent_secrets block")
+	}
+	return strings.Replace(file, exchangeAudienceBlock, "", 1)
+}
 
 func kubernetesWith(line, replacement string) string {
 	if !strings.Contains(kubernetesFile, line) {
@@ -53,7 +61,12 @@ func kubernetesWith(line, replacement string) string {
 
 const sessionStoreLines = "    session_store: postgres\n    session_dsn_secret: SESSION_DSN\n"
 
-func withSessionStore(lines string) string { return kubernetesWith(sessionStoreLines, lines) }
+func withSessionStore(lines string) string {
+	if strings.Contains(lines, "    agent_secrets:\n") {
+		return strings.Replace(withoutSecrets(kubernetesFile), sessionStoreLines, lines, 1)
+	}
+	return kubernetesWith(sessionStoreLines, lines)
+}
 
 const sessionStoreRefusal = "runtime.kubernetes.session_store must name a store that keeps sessions in a database, and is required (INFRA-80):" +
 	" an issue pod's disk is the pod's own ephemeral volume, deleted with the pod, so a session kept as a file on it ('pvc', also what an omitted session_store means) dies with it," +
@@ -880,7 +893,7 @@ func TestConfigCheckTakesAWriterAudienceThatNoRoleReadableTokenCarries(t *testin
 		" user: legion-sessions@example-project.iam, impersonate_service_account: legion-sessions@example-project.iam.gserviceaccount.com," +
 		" writer_audience: \"" + testWriterAudience + "\"}\n" +
 		"    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-		"      audience: \"https://secrets.internal.example\"\n" +
+		"      audience: \"https://secrets.internal.example\"\n      exchange_audience: legion-broker-exchange\n" +
 		"    pod:\n      volumes:\n        - name: operator-token\n" +
 		"          projected: {sources: [{service_account_token: {audience: model-gateway.example.com, expiration_seconds: 3600, path: token}}]}\n" +
 		"      volume_mounts:\n        - {volume: operator-token, mount_path: /var/run/operator}\n")
@@ -2051,7 +2064,7 @@ runtime:
 const agentSecretsTokenFile = "      token_file: /var/run/legion/agent-secrets-token/token\n"
 
 func TestAgentSecretsBlockSettlesWithDefaults(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: https://secrets.internal.example\n"+agentSecretsTokenFile)
+	path := writeConfigFile(t, kubernetesFile)
 	cfg, err := LoadForValidation(path, noEnv)
 	if err != nil {
 		t.Fatal(err)
@@ -2059,7 +2072,7 @@ func TestAgentSecretsBlockSettlesWithDefaults(t *testing.T) {
 	got := cfg.Runtime.Kubernetes.AgentSecrets
 	want := &AgentSecretsConfig{
 		URL: "https://secrets.internal.example", TokenFile: "/var/run/legion/agent-secrets-token/token", Audience: "cipher", TokenExpirySeconds: 3600,
-		LauncherService: "legion-daemon",
+		LauncherService: "legion-daemon", ExchangeAudience: "legion-broker-exchange",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("agent_secrets = %+v, want %+v", got, want)
@@ -2067,7 +2080,7 @@ func TestAgentSecretsBlockSettlesWithDefaults(t *testing.T) {
 }
 
 func TestAgentSecretsLauncherServiceNamesTheLoginsService(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: https://secrets.internal.example\n"+agentSecretsTokenFile+"      launcher_service: example-daemon\n")
+	path := writeConfigFile(t, kubernetesFile+"      launcher_service: example-daemon\n")
 	cfg, err := LoadForValidation(path, noEnv)
 	if err != nil {
 		t.Fatal(err)
@@ -2093,7 +2106,7 @@ func TestAgentSecretsLauncherServiceNamesTheLoginsService(t *testing.T) {
 }
 
 func TestKubernetesAudienceDefaultsToCipher(t *testing.T) {
-	path := writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: https://secrets.internal.example\n"+agentSecretsTokenFile)
+	path := writeConfigFile(t, kubernetesFile)
 	cfg, err := LoadForValidation(path, noEnv)
 	if err != nil {
 		t.Fatal(err)
@@ -2115,16 +2128,6 @@ func TestKubernetesAudienceDefaultsToCipher(t *testing.T) {
 		t.Errorf("the config reference has no row for %s", key)
 	case row.Default != "`cipher`":
 		t.Errorf("the config reference gives %s the default %q, want `cipher`", key, row.Default)
-	}
-}
-
-func TestAgentSecretsBlockIsAbsentByDefault(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Runtime.Kubernetes.AgentSecrets != nil {
-		t.Fatalf("agent_secrets = %+v without the block", cfg.Runtime.Kubernetes.AgentSecrets)
 	}
 }
 
@@ -2154,7 +2157,7 @@ func TestAgentSecretsBlockRefusals(t *testing.T) {
 		"not a mapping": {"    agent_secrets: yes\n", "runtime.kubernetes.agent_secrets must be a mapping"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.block), noEnv)
+			_, err := LoadForValidation(writeConfigFile(t, withoutSecrets(kubernetesFile)+tc.block), noEnv)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err %v, want %q", err, tc.want)
 			}
@@ -2187,25 +2190,18 @@ func TestExchangeAudienceNeedsAgentSecrets(t *testing.T) {
 			"runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.block), noEnv)
+			_, err := LoadForValidation(writeConfigFile(t, withoutSecrets(kubernetesFile)+tc.block), noEnv)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err %v, want %q", err, tc.want)
 			}
 		})
 	}
-	for name, tc := range map[string]struct{ block, want string }{
-		"set":   {"      exchange_audience: legion-broker-exchange\n", "legion-broker-exchange"},
-		"unset": {"", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: https://secrets.internal.example\n"+tf+tc.block), noEnv)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := cfg.Runtime.Kubernetes.AgentSecrets.ExchangeAudience; got != tc.want {
-				t.Fatalf("agent_secrets.exchange_audience settled as %q, want %q", got, tc.want)
-			}
-		})
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Runtime.Kubernetes.AgentSecrets.ExchangeAudience; got != "legion-broker-exchange" {
+		t.Fatalf("agent_secrets.exchange_audience settled as %q, want legion-broker-exchange", got)
 	}
 }
 
@@ -2217,7 +2213,7 @@ func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
 	)
 	block := "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile
 	for name, body := range map[string]string{
-		"agent_secrets, no exchange_audience": kubernetesWith(bearer, "") + block,
+		"agent_secrets, no exchange_audience": withoutSecrets(kubernetesWith(bearer, "")) + block,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, body), noEnv)
@@ -2230,8 +2226,8 @@ func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
 		body, want string
 		broker     bool
 	}{
-		"exchange_audience and no envoy_token_file": {kubernetesWith(bearer, "") + block + exchange, "", true},
-		"exchange_audience and envoy_token_file":    {kubernetesFile + block + exchange, "/var/run/legion/ENVOY_TOKEN", false},
+		"exchange_audience and no envoy_token_file": {withoutSecrets(kubernetesWith(bearer, "")) + block + exchange, "", true},
+		"exchange_audience and envoy_token_file":    {withoutSecrets(kubernetesFile) + block + exchange, "/var/run/legion/ENVOY_TOKEN", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -2258,7 +2254,7 @@ func TestAgentSecretsURLRefusalNamesNoCredential(t *testing.T) {
 		"https://secrets.example/#qtok77",
 		"https://tokuser9f3:hunter2pw%zz@secrets.example",
 	} {
-		_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: \""+raw+"\"\n"+agentSecretsTokenFile), noEnv)
+		_, err := LoadForValidation(writeConfigFile(t, withoutSecrets(kubernetesFile)+"    agent_secrets:\n      url: \""+raw+"\"\n"+agentSecretsTokenFile), noEnv)
 		if err == nil || !strings.Contains(err.Error(), "agent_secrets.url must be an absolute URL") {
 			t.Fatalf("url %q: err %v, want the url refused", raw, err)
 		}
@@ -2285,7 +2281,7 @@ func TestBrokerMayBePlainHTTPOnlyWhereNoProxyTakesTheRequest(t *testing.T) {
 			if err != nil || (proxy == nil) != direct {
 				t.Fatalf("HTTP_PROXY takes %s: %v, %v; want %t", url, proxy, err, !direct)
 			}
-			_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: \""+url+"\"\n"+agentSecretsTokenFile), noEnv)
+			_, err = LoadForValidation(writeConfigFile(t, withoutSecrets(kubernetesFile)+"    agent_secrets:\n      url: \""+url+"\"\n"+agentSecretsTokenFile), noEnv)
 			switch {
 			case direct && err != nil:
 				t.Fatal(err)
@@ -2324,7 +2320,7 @@ func TestPodURLHostMustBeASCII(t *testing.T) {
 			"bind" + notASCII},
 		"bind with a Kelvin sign beside advertise_host": {kubernetesWith("bind: 10.0.0.5", "bind: \"\u212Aube.example\"\nadvertise_host: legion-daemon.legion.svc"),
 			"bind" + notASCII},
-		"agent_secrets.url with a long s": {kubernetesFile + "    agent_secrets:\n      url: http://localho\u017Ft:13380\n" + agentSecretsTokenFile,
+		"agent_secrets.url with a long s": {withoutSecrets(kubernetesFile) + "    agent_secrets:\n      url: http://localho\u017Ft:13380\n" + agentSecretsTokenFile,
 			"runtime.kubernetes.agent_secrets.url host" + notASCII},
 		"envoy_url with a password holding an @ and a tail that is not ASCII": {kubernetesWith("envoy_url: http://envoy-listener.internal.example:9020",
 			"envoy_url: \"http://"+passwordAt+"sswmadeuptail0123\u00f6rd.example:9020\""),

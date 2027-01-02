@@ -1811,7 +1811,6 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			st := taskCustodyTestStore(t)
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
-			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)

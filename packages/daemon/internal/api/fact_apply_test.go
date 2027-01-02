@@ -55,14 +55,6 @@ func newAwaitRig(t *testing.T) *awaitRig {
 		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true,
 		Releaser: h.runtime, Trees: h.store, Tokens: handoffTokens{}, GitHubAPI: newHandoffGitHub(t).url,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		AwaitStream: func(ctx context.Context, token claim.Token) {
-			if r.drains != nil {
-				r.drains(ctx, token)
-			}
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.waits = append(r.waits, streamWait{claim: token, applied: len(r.facts.recorded())})
-		},
 	}).Handler
 	return r
 }

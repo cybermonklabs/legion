@@ -127,7 +127,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_stream_port", Default: "`port` + 1", RequiredBy: "no",
-			Description: "The TCP port the worker stream listens on, which every pod's shim dials; it must differ from `port`.",
+			Description: "The TCP port the worker stream listens on, which every pod's launcher dials; it must differ from `port`.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerStreamPort = v }),
 		},
 		{
@@ -187,7 +187,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "model_key_command", Default: "Claude Code uses its existing credentials, and Codex its projected token", RequiredBy: "no",
-			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code, and for the roles on Codex that `acp_roles` names. Use a command such as `cat /path/to/key`, with the file readable from the role. The program runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
+			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code, and for the roles on Codex. Use a command such as `cat /path/to/key`, with the file readable from the role. The program runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
 			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ModelKeyCommand = v }),
 		},
 		{
@@ -227,7 +227,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_token_transition_file", Default: "none: a launch into a pod built before `dispatch_token_broker` was on is refused until its update round replaces the pod", RequiredBy: "no",
-			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before. With `envoy_token_file` set too, the pod keeps working until it is next made, and no update round opens for the missing identity alone. There a launch that needs the pod's own identity, a Codex role's or an Oh My Pi role's under `capture_session_evidence`, is still refused, and it waits. Its wait opens an update round only if the pod also has another difference that opens one: one that breaks the pod, as a missing broker enrollment does, or one of a kind that a start waits on, as a missing slot of the issue's plan is. The daemon never calls Dispatch with the token, only `dispatch_token_broker: true` takes the file, and a deployment removes it once no live launch holds a Dispatch token.",
+			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before. With `envoy_token_file` set too, the pod keeps working until it is next made, and no update round opens for the missing identity alone. There a launch that needs the pod's own identity, a Codex role's, is still refused, and it waits. Its wait opens an update round only if the pod also has another difference that opens one: one that breaks the pod, as a missing broker enrollment does, or one of a kind that a start waits on, as a missing slot of the issue's plan is. The daemon never calls Dispatch with the token, only `dispatch_token_broker: true` takes the file, and a deployment removes it once no live launch holds a Dispatch token.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenTransitionFile = v }),
 		},
 		{
@@ -342,18 +342,8 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers, and the architect and the controller where `acp_roles` names them. Codex (`codex`) runs the implementer, and each other role that `acp_roles` names. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Under Kubernetes an implementer on Codex that `acp_roles` does not name requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. A controller that a person starts runs on Oh My Pi. A role that a plan or a repository defines runs the program of the built-in role of its type where `acp_roles` names that role, and Oh My Pi otherwise.",
+			Description: "The roles that run on another program than Oh My Pi (`omp`), which every role runs on by default: Claude Code (`claude`) or Codex (`codex`). The pod's or pane's launcher runs the program and speaks ACP to it. The controller runs on another program only with `controller: daemon`; one that a person starts runs on Oh My Pi. Configure Codex's Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Under Kubernetes, Codex needs `NATS_AUTH: broker`, and a key for its gateway: `model_key_command`, or a rotating service account token projected at `/var/run/operator/token`. It runs in no microVM and with no kept volume. A role that a plan or a repository defines runs the program of the built-in role of its type.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
-		},
-		{
-			Name: codexIssuesKey, Default: "`[]`", RequiredBy: "no",
-			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. Each selected issue needs a Kubernetes microVM with a disk workspace and a rotating service account token projected at `/var/run/operator/token`. The daemon retains that issue's volume even when the profile has `keep_volume: false`. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`, and its request tags with `LEGION_CODEX_TAGS_COMMAND` as `worker_backends` says.",
-			Read:        readCodexIssues,
-		},
-		{
-			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
-			Description: "The roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller` are taken. `worker_backends` must give each role listed `omp`, the default, `claude` or `codex`. Codex needs Kubernetes. It needs no microVM and no kept volume there, `model_key_command` can take the place of its projected token, and the pods need `NATS_AUTH: broker`, because only Envoy's own program brings it its messages. Its requests carry no tags from `LEGION_CODEX_TAGS_COMMAND`. With `implementer` or a role on Codex listed, `codex_issues` must be empty. On Kubernetes each of them but `controller` needs `runtime.kubernetes.agent_secrets.exchange_audience`, with which the daemon registers the key that the agent reads its task with. `controller` needs `controller: daemon`; it has no task, and gets its first words as a message. Under tmux each such agent presents the token of `dispatch_token_file` to Dispatch, and for a role on Claude Code the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
-			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
 		},
 		{
 			Name: "role_config_files", Default: "no role-specific overlays are configured", RequiredBy: "no",
@@ -460,12 +450,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_stop_timeout_seconds", RequiredBy: "no",
-			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is also the pod's termination grace. Under Kubernetes and actors the role's launcher ends its shim when this grace runs out, so the shim's own stop must fit inside it, and the loader refuses a shorter value than that stop needs.",
+			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is also the pod's termination grace. The launcher's own stop must fit inside it, so the loader refuses a shorter value than that stop needs.",
 			Positive:    &positiveKey{Value: 20, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
 		},
 		{
 			Name: "tool_call_limit_seconds", RequiredBy: "no",
-			Description: "How long a tool call of an agent in `acp_roles` may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
+			Description: "How long a tool call of an agent may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ToolCallLimit }},
 		},
 		{
@@ -753,8 +743,6 @@ var nestedKeys = []memberGroup{
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
 			Description: "Where Oh My Pi keeps its conversation. Use `postgres` with a URL from the providers Secret or `cloudsql-iam` for Cloud SQL IAM. Config check and startup refuse `rds-iam` with Agent Sandbox. It requires the Agent Substrate runtime with a peer-admitted session proxy. A conversation on an issue pod's disk dies with the pod, so `pvc` and an omitted key are refused."},
-		{Name: "capture_session_evidence", Default: "`false`", RequiredBy: "no",
-			Description: "Off-production only. Keep the exact composed launch prompt and complete Oh My Pi turn-end records in the shared session PostgreSQL database. Requires `session_store: postgres` and the broker's `exchange_audience` to bind each write to the native session ID. Records may contain private prompt or transcript data. Leave this off in production."},
 		{Name: "session_dsn_secret", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The key of the providers Secret holding that database's `postgres://…` URL, which every pod mounts read-only."},
 		{Name: "session_database", Default: "none", RequiredBy: "when `session_store` is `cloudsql-iam` or `rds-iam`",

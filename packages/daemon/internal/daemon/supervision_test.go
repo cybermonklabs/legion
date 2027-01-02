@@ -1511,8 +1511,7 @@ func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testin
 	admitted(t, machine)
 	listening, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)
-	listener, err := stream.Listen(listening, "tcp://127.0.0.1:0",
-		func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	listener, err := stream.Listen(listening, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

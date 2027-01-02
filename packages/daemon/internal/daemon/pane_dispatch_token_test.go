@@ -109,7 +109,7 @@ func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForLegacyOrClaude(t *testin
 			}
 			reads := tmuxReads{launches: map[runtime.Backend]launchReads{}}
 			for _, backend := range cfg.Backends() {
-				reads.launches[backend] = launchReads{launcher: tmux.NewOmpLauncher(nil, "omp")}
+				reads.launches[backend] = launchReads{launcher: tmux.NewOmpLauncher(nil, "omp", "omp")}
 			}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			if err := prepareTmux(cfg, quietLogger(), o, "fixture-bearer", reads, &plan{}); err != nil {

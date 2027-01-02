@@ -110,23 +110,22 @@ type TmuxSettings struct {
 }
 
 type KubernetesSettings struct {
-	Namespace              string                  `json:"namespace"`
-	Image                  string                  `json:"image"`
-	StorageClass           string                  `json:"storage_class"`
-	IssueVolume            string                  `json:"issue_volume"`
-	Scheduling             SchedulingSettings      `json:"scheduling"`
-	Resources              PodResourcesSettings    `json:"resources"`
-	SessionStore           string                  `json:"session_store"`
-	CaptureSessionEvidence bool                    `json:"capture_session_evidence,omitempty"`
-	AgentSecrets           *AgentSecretsSettings   `json:"agent_secrets,omitempty"`
-	Plugins                *PluginsSettings        `json:"plugins,omitempty"`
-	Setup                  []string                `json:"setup"`
-	TestPostgres           bool                    `json:"test_postgres"`
-	TestPostgresDisk       string                  `json:"test_postgres_disk,omitempty"`
-	RepositoryCache        RepositoryCacheSettings `json:"repository_cache"`
-	MemoryGuard            MemoryGuardSettings     `json:"memory_guard"`
-	VolumeTrim             VolumeTrimSettings      `json:"volume_trim"`
-	Sandbox                SandboxSettings         `json:"sandbox"`
+	Namespace        string                  `json:"namespace"`
+	Image            string                  `json:"image"`
+	StorageClass     string                  `json:"storage_class"`
+	IssueVolume      string                  `json:"issue_volume"`
+	Scheduling       SchedulingSettings      `json:"scheduling"`
+	Resources        PodResourcesSettings    `json:"resources"`
+	SessionStore     string                  `json:"session_store"`
+	AgentSecrets     *AgentSecretsSettings   `json:"agent_secrets,omitempty"`
+	Plugins          *PluginsSettings        `json:"plugins,omitempty"`
+	Setup            []string                `json:"setup"`
+	TestPostgres     bool                    `json:"test_postgres"`
+	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
+	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
+	MemoryGuard      MemoryGuardSettings     `json:"memory_guard"`
+	VolumeTrim       VolumeTrimSettings      `json:"volume_trim"`
+	Sandbox          SandboxSettings         `json:"sandbox"`
 }
 
 type SandboxSettings struct {
@@ -462,11 +461,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Issue:      reservationSettingsOf(block.Resources.Issue),
 			Controller: reservationSettingsOf(block.Resources.Controller),
 		},
-		SessionStore:           string(block.SessionStore.Kind),
-		CaptureSessionEvidence: block.CaptureSessionEvidence,
-		Setup:                  stringsOf(block.Setup),
-		TestPostgres:           block.TestPostgres,
-		TestPostgresDisk:       block.TestPostgresDisk,
+		SessionStore:     string(block.SessionStore.Kind),
+		Setup:            stringsOf(block.Setup),
+		TestPostgres:     block.TestPostgres,
+		TestPostgresDisk: block.TestPostgresDisk,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,

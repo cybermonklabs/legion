@@ -344,16 +344,6 @@ type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 
-// IssuePodPrograms names the live pod of the claim's issue whose launcher takes no run of an agent program: it does
-// not run the program, or it gives the reports of its agent to the daemon, which takes none.
-// The pod keeps the launcher that it was made with, so the claim can start that program only in a later pod.
-// A pod whose launcher is not connected is not named, as after each restart of the daemon: its programs are
-// unknown, and a role that runs a program there already would lose its conversation in a start without it.
-// The start waits for that launcher, and then refuses a program that is missing with ErrProgramMissing.
-type IssuePodPrograms interface {
-	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
-}
-
 // IssuePodSlots names the slots of the issue's live pod, its free places (claim.PodPlace) too, or the slots that
 // the pod that is being made gets. While a launch builds that pod and its slots are not known yet, it names none
 // and answers building: the launch may have read the issue's agents before the newest plan. Otherwise it names
@@ -613,15 +603,12 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
-var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
-
 var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
 
 type NoWorkspaceReaderError struct {
-	Issue       string
-	PodUID      string
-	Evidence    []string
-	ShimRefused bool
+	Issue    string
+	PodUID   string
+	Evidence []string
 }
 
 func (e *NoWorkspaceReaderError) Error() string {
@@ -815,7 +802,7 @@ type SpawnSpec struct {
 	Role            claim.Role
 	RoleType        string
 	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
-	// empty for a built-in role, and for a role of a plan or a repository that the worker shim runs.
+	// empty for a built-in role.
 	ServesAs      claim.Role
 	Generation    uint64
 	BootToken     string

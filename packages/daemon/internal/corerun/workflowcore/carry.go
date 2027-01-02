@@ -511,10 +511,6 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 }
 
 type RefusedStart struct {
-	Task  string
-	Place record.TaskPlace
-	Role  claim.Role
-	Entry int64
 }
 
 func RefusedStarts(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]RefusedStart, error) {
@@ -523,8 +519,8 @@ func RefusedStarts(ctx context.Context, tx pgx.Tx, records record.Store, issue r
 		return nil, err
 	}
 	starts := make([]RefusedStart, 0, len(refused))
-	for _, r := range refused {
-		starts = append(starts, RefusedStart{Task: r.on.line.task.Task, Place: r.on.place, Role: claim.Role(r.owe.Owe.Role), Entry: r.owe.Owe.Entry})
+	for range refused {
+		starts = append(starts, RefusedStart{})
 	}
 	return starts, nil
 }

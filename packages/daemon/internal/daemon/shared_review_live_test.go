@@ -338,7 +338,7 @@ func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Log
 	var listener *stream.Listener
 	var err error
 	if !testwait.Holds(30*time.Second, time.Second, func() bool {
-		listener, err = stream.Listen(ctx, addr, resolve, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
+		listener, err = stream.Listen(ctx, addr, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
 		return err == nil
 	}) {
 		l.t.Fatalf("the worker stream at %s: %v", addr, err)

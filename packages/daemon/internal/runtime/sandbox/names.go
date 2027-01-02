@@ -301,8 +301,6 @@ func generationDir(generation uint64) string {
 	return LauncherPrivateDir + "/" + shimwire.GenerationDir(generation)
 }
 
-const claudeMCPFile = "claude-mcp.json"
-
 func systemPromptPath(generation uint64) string {
 	return generationDir(generation) + "/" + runtime.SystemPromptFile
 }

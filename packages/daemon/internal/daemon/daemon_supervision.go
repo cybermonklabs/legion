@@ -75,8 +75,6 @@ type supervision struct {
 	podUpdateRestated       map[string]string
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
-	reportStore             capabilityReportStore
-	finalKept               func(ctx context.Context, tx pgx.Tx) error
 	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
 
 	cancel         context.CancelFunc
@@ -114,7 +112,7 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
-	p.agentRegistry, p.agentRuns, p.agentProgramOf = nil, nil, nil
+	p.agentRegistry, p.agentRuns = nil, nil
 	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
 	if err := restoreAgentRuns(ctx, st, claims, registry, runs); err != nil {
 		return err
@@ -122,22 +120,12 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	if err := p.taskEnds.restore(ctx, st, registry.Runs()); err != nil {
 		return err
 	}
-	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
-		p.agentRegistry, p.agentRuns = registry, runs
-		p.agentRuns.limits = callLimits(cfg)
-		p.agentProgramOf = agentPrograms(cfg.ACPRole, cfg.BackendFor)
-		if len(cfg.ACPRoles) > 0 {
-			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
-		}
-	}
+	p.agentRegistry, p.agentRuns = registry, runs
+	p.agentRuns.limits = callLimits(cfg)
 	if p.setAgentRuns != nil {
 		p.setAgentRuns(p.agentRuns)
 	}
 	return nil
-}
-
-func configuredByCommand(programOf func(claim.Role) string, c supervise.Claim) bool {
-	return programOf != nil && programOf(c.ServedRole()) != ""
 }
 
 var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
@@ -160,11 +148,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	p.codexIssues, err = readCodexIssuePolicy(boot, cfg, st.Pool())
-	if err != nil {
-		return nil, err
-	}
-
 	background := context.Background()
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
@@ -173,18 +156,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	hello := sup.helloResolver(tokens, cfg.WorkerRPCTimeout)
-	listener, err := stream.Listen(draining, p.stream,
-		hello, stream.Options{
-			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
-			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
-			NegotiateModelTotalsOnConnect: true,
-		})
+	listener, err := stream.Listen(draining, p.stream, stream.Options{
+		RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+	})
 	if err != nil {
 		cancel()
 		endDrain()
 		return nil, err
 	}
-	sup.streamPassed = listener.Pass
 	dial, err := shimAddress(listener.Addr(), cfg.AdvertiseHost)
 	if err != nil {
 		cancel()
@@ -213,13 +192,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
-	launches.runtime, launches.oldPods = rt, &sync.Map{}
-	conns, specs := stagedSupervision(listener, launches, sup, log)
-	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
-		conns = taskway.Conns(conns, agentRuns, launcher)
+	launcher, ok := rt.(taskway.Launcher)
+	if !ok {
+		cancel()
+		endDrain()
+		return nil, fmt.Errorf("the %s runtime starts no launcher", cfg.Runtime.Name)
 	}
+	conns, specs := stagedSupervision(taskway.Conns(agentRuns, launcher), launches, sup, log)
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
-	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
+	gated.podTries = p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
 		Conns:             conns,
@@ -228,13 +209,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		OrderProcessStart: p.orderProcessStart,
 		Specs:             specs,
 		AgentRun: func(token claim.Token, generation uint64) bool {
-			if agentRuns == nil {
-				return false
-			}
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		TaskByCommand:           taskByCommand(p.agentProgramOf, rt, p.agentRuns),
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
 		WorkerPrompt:            p.workerPrompt,
@@ -306,7 +283,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
-		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
+		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
 		PodRoundYields:      p.taskEnds.waitsForOthers,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
@@ -339,7 +316,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	stopping, beginStop := context.WithCancel(background)
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
-	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.stream, supervisionOf.tokens, _, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.agentRuns = agentRuns
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
@@ -516,21 +493,16 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	s.wg.Add(3)
+	s.wg.Add(2)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
 			s.supervisor.post(observation.Locator.Claim, supervise.RuntimeObservation{Observation: observation})
 		}
 	}()
-	s.supervisor.pumping.Store(true)
 	if s.plan.agentRuns != nil {
 		s.plan.agentRuns.pumping()
 	}
-	go func() {
-		defer s.wg.Done()
-		s.pump()
-	}()
 	go func() {
 		defer s.wg.Done()
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))

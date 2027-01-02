@@ -850,12 +850,12 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		issueKey = *response.IssueKey
 	}
 	approved := Approval{
-		IssueKey:       issueKey,
-		State:          response.Approval.State,
-		LatestVersion:  response.Approval.LatestVersion,
-		Version:        response.Approval.Version,
-		Reason:         response.Approval.Reason,
-		Primary:        response.Primary,
+		IssueKey:      issueKey,
+		State:         response.Approval.State,
+		LatestVersion: response.Approval.LatestVersion,
+		Version:       response.Approval.Version,
+		Reason:        response.Approval.Reason,
+
 		Role:           response.Role,
 		Slug:           response.Slug,
 		CurrentSHA256:  response.Approval.CurrentSHA256,

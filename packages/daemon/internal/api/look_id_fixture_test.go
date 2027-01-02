@@ -144,11 +144,11 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Record:            record.NewStore(),
 		Releaser:          h.runtime,
 		Trees:             h.store,
-		ClaimActivity:     h.store,
-		Handlers:          []intake.Handler{engine},
-		Dispatch:          h.handoffs,
-		Tokens:            handoffTokens{},
-		GitHubAPI:         github.url,
+
+		Handlers:  []intake.Handler{engine},
+		Dispatch:  h.handoffs,
+		Tokens:    handoffTokens{},
+		GitHubAPI: github.url,
 	}).Handler
 
 	parent := hiddenCheckRoot

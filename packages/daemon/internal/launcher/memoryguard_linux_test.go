@@ -743,7 +743,6 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	pod := newGuardPod(t)
 	pod.setKernelKills(0, guardGiB, 32*guardMiB)
 	classifier := newPodClassifier(t.TempDir(), []*manager{g.m}, &pidGuard{}, os.Getpid())
-	classifier.exe = g.exe
 	clock := newGuardClock()
 	lines := &lockedBuffer{}
 	guest := memoryguard.NewGuest(memoryguard.GuestConfig{

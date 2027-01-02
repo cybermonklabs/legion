@@ -53,7 +53,6 @@ func commandedControllerOn(t *testing.T, state supervise.ClaimState, session str
 }
 
 func byCommand(sup *supervisor) {
-	sup.deps.TaskByCommand = func(supervise.Claim) bool { return true }
 }
 
 func (r *commandedController) restart() {

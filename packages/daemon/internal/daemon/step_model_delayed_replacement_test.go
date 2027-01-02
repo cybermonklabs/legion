@@ -114,14 +114,7 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	}
 	activate(original)
 	boot := func(generation uint64) string { return fmt.Sprintf("delayed-replacement-fixture-%d", generation) }
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
-		for _, key := range []record.LaunchKey{original, replacement} {
-			if token == boot(key.Generation) {
-				return key.Claim, key.Generation, false, true, nil
-			}
-		}
-		return "", 0, false, false, nil
-	}, stream.Options{RPCTimeout: 15 * time.Second, Log: quietLogger(), NegotiateModelTotalsOnConnect: true})
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: 15 * time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +264,7 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 		t.Fatalf("final = %+v, want a final stable only after the covering receipt %v and the end boundary %v",
 			finalRead, held.totals.ObservedAt, sample.Boundary)
 	}
-	supervision := &supervision{supervisor: walk.sup, log: walk.sup.log, finalKept: engine.CountLateFinal}
+	supervision := &supervision{supervisor: walk.sup, log: walk.sup.log}
 	if !supervision.writeFinal(final, original, finalRead, "", walk.sup.finals.begin(original, finalRead)) {
 		t.Fatal("the original launch's final did not commit")
 	}
