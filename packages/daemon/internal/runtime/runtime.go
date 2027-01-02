@@ -44,6 +44,16 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+type TaskProcessAbsenceVerifier interface {
+	TaskProcessFinder
+	TaskProcessMissProvesAbsence() bool
+}
+
+type PreparedTaskPodReader interface {
+	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
+	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
+}
+
 // RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
 // then fetches instead of waiting for its backstop. An empty branch means the repository
 // itself changed: a rename, a transfer or a new default branch.
@@ -164,7 +174,7 @@ type AwaitingPodRound struct {
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
 
-func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingPodRound }
+func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
@@ -752,6 +762,9 @@ var ErrProcessStartStopped = errors.New("the issue stopped before process creati
 // run before saved. Only the login of that run can send it, and the next run ends that login.
 var ErrReportsWait = wait.New("the start waits for the answer to a report of the run before")
 
+// ErrPreparedCheckoutNeedsScopeProof marks a prepared Start whose checkout failed and whose scope may still run.
+var ErrPreparedCheckoutNeedsScopeProof = errors.New("the prepared task start could not open its checkout and needs scope-end proof")
+
 // ErrProgramMissing says that the launcher of the pod takes no run of the agent program of the start.
 var ErrProgramMissing = wait.New("the pod's launcher is too old to run the agent program of this start")
 
@@ -793,13 +806,16 @@ type SpawnSpec struct {
 	KeepIssueVolume bool
 	Role            claim.Role
 	RoleType        string
-	Generation      uint64
-	BootToken       string
-	Env             map[string]string
-	Secrets         map[string]string
-	Prompt          PromptParts
-	Repository      ghrepo.Repository
-	DefaultBranch   string
+	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
+	// empty for a built-in role, and for a role of a plan or a repository that the worker shim runs.
+	ServesAs      claim.Role
+	Generation    uint64
+	BootToken     string
+	Env           map[string]string
+	Secrets       map[string]string
+	Prompt        PromptParts
+	Repository    ghrepo.Repository
+	DefaultBranch string
 	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
 	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
 	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.

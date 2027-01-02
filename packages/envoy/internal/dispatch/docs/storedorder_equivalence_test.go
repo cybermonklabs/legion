@@ -58,7 +58,7 @@ func (r *storedOrderHistoryRows) Scan(dest ...any) error {
 	return nil
 }
 
-func checkStoredOrderEquivalence(t *testing.T, updates [][]byte, gapped bool, since time.Time) {
+func checkStoredOrderEquivalence(t *testing.T, name string, updates [][]byte, gapped bool, since time.Time) {
 	t.Helper()
 	versions := make([]int64, len(updates))
 	for i := range versions {
@@ -75,7 +75,7 @@ func checkStoredOrderEquivalence(t *testing.T, updates [][]byte, gapped bool, si
 		for i, update := range updates {
 			t.Logf("row %d: %x", versions[i], update)
 		}
-		t.Fatalf("optimized replay = %+v, error %v; full-prefix replay = %+v, error %v", got, gotErr, want, wantErr)
+		t.Fatalf("history %s: optimized replay = %+v, error %v; full-prefix replay = %+v, error %v", name, got, gotErr, want, wantErr)
 	}
 }
 
@@ -98,7 +98,7 @@ func storedOrderOverlappingHistory(t *testing.T) [][]byte {
 // If this test fails because it is brittle, delete it.
 func TestStoredOrderReplayWithOverlappingParkedUpdates(t *testing.T) {
 	t.Parallel()
-	checkStoredOrderEquivalence(t, storedOrderOverlappingHistory(t), false, time.Time{})
+	checkStoredOrderEquivalence(t, "with overlapping parked updates", storedOrderOverlappingHistory(t), false, time.Time{})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -126,9 +126,7 @@ func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
 	checks := 0
 	check := func(name string, sequence [][]byte, gapped bool, since time.Time) {
 		t.Helper()
-		t.Run(name, func(t *testing.T) {
-			checkStoredOrderEquivalence(t, append([][]byte{base}, sequence...), gapped, since)
-		})
+		checkStoredOrderEquivalence(t, name, append([][]byte{base}, sequence...), gapped, since)
 		checks++
 	}
 	perm := []int{0, 1, 2, 5, 6, 7}

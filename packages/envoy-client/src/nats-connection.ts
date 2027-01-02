@@ -6,7 +6,7 @@ import {
   type WsConnectionOptions,
   wsconnect,
 } from "@nats-io/nats-core";
-import { NatsConnectionImpl, Servers, wsUrlParseFn } from "@nats-io/nats-core/internal";
+import { NatsConnectionImpl, wsUrlParseFn } from "@nats-io/nats-core/internal";
 import {
   LoggableError,
   NATS_NO_ECHO_TEXT,
@@ -203,22 +203,6 @@ export function brokerRedialDelays(
     dueAt = at + brokerRedialWaitMs(waits, random);
     return 0;
   };
-}
-
-export function natsDialedAddress(setting: string): { host: string; port: number } | undefined {
-  const server = setting.trim();
-  try {
-    const websocket = WSS_SERVER.test(server);
-    if (websocket) checkWssServer(server);
-    const list = new Servers({
-      urlParseFn: websocket ? wsUrlParseFn : (entry: string) => entry,
-    });
-    list.setServers([server]);
-    const { hostname, port } = list.getCurrentServer();
-    return { host: hostname.toLowerCase(), port };
-  } catch {
-    return undefined;
-  }
 }
 
 export interface NatsServers {

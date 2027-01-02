@@ -1,6 +1,7 @@
 import type { HandoffSummary, IssueSteps } from "@legion/contracts";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
+import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import {
   pageInkText,
   pageLineBorder,
@@ -10,7 +11,7 @@ import {
 import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
 import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";

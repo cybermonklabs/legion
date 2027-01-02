@@ -1,4 +1,17 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactText,
+  AskRead,
+  Comment,
+  DecisionEntry,
+  DecisionKeep,
+  DecisionLink,
+  DisplayTree,
+  IssueAskRow,
+  IssueDecisions,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,19 +25,6 @@ import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/que
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  Artifact,
-  ArtifactText,
-  AskRead,
-  Comment,
-  DecisionEntry,
-  DecisionKeep,
-  DecisionLink,
-  DisplayTree,
-  IssueAskRow,
-  IssueDecisions,
-  ReferenceTarget,
-} from "../../api/types";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";

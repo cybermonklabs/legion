@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   Each row of a project's done issues takes two lines at most, so more issues fit on a screen.
   Priority shows the level alone and names the issue that it comes from on hover.
-  Labels shows one label and the number of the others, which a press opens, and a long agent name is cut after its second line.
+  A long agent name is cut after its second line.
   The table goes down to the foot of the page, in Open too until an issue is ticked: the room for the selection bar comes with the bar.
   In Done and in Open, an issue's key stays on one line.
   A press on another column's heading reads the names of the agents on screen, not of every issue's agent, so the new order comes sooner.
