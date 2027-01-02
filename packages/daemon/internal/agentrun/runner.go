@@ -433,6 +433,9 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("start the agent program: %w", err)
 	}
+	if translator, translates := r.program.(Translator); translates {
+		process = translator.Translate(process)
+	}
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
 

@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,11 +19,12 @@ func unmarked(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t)
 	r.agent.Unchanged = true
+	state := t.TempDir()
 	r.wrap = func(agentrun.Program) agentrun.Program {
 		program, err := fromfile.Prepare(fromfile.Settings{
 			Command:     []string{"/usr/local/bin/helper", "acp"},
 			File:        &shimwire.LauncherProgramFile{RoleText: "HELPER_ROLE", Skills: "/skills"},
-			Environment: r.settings.Environment,
+			Environment: append(slices.Clone(r.settings.Environment), "XDG_STATE_HOME="+state),
 			Directory:   r.settings.Directory,
 			Socket:      r.settings.Socket,
 		})

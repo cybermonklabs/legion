@@ -63,6 +63,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   Only the ID of a message proves that the conversation shows it.
   A program of `fromfile` keeps no such ID: there the work or the completed end of a turn proves its message, and no message goes into a turn that runs.
+  Legion gives each conversation of such a program a UUID of its own, and the runner's connection to the program puts the program's ID in its place.
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
   The hello of a launcher that sends them itself says `sendsReports`, and it says `dispatchTaskStart` when its image has `dispatch task start`, by which the agent gets its task.
