@@ -6,6 +6,9 @@
 use observer::{Ask, Fact, Got, Seen, Settings, Way, answer};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
+use std::fmt::Display;
+use std::io::{self, ErrorKind, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -174,9 +177,37 @@ fn run(options: &Options) -> Result<i32, String> {
         std::fs::write(out, text).map_err(|error| format!("{}: {error}", out.display()))?;
     }
     for (one, what) in observer::accept::tally().unfit() {
-        eprintln!("--accept {one:?} took nothing, and {what:?} begins with it: a beginning needs a * at the end");
+        let what =
+            format!("--accept {one:?} took nothing, and {what:?} begins with it: a beginning needs a * at the end");
+        let _ = line(io::stderr().lock(), what);
     }
     Ok(ended)
+}
+
+/// Writes a line. Whether a full pipe lets its writer wait or refuses more is a setting of the pipe, and the work has the same one and can
+/// change it. `println!` ends this program where the pipe refuses more, and then nobody gets the exit code of the work.
+fn line(mut to: impl Write + AsFd, text: impl Display) -> io::Result<()> {
+    let text = format!("{text}\n");
+    let mut left = text.as_bytes();
+    while !left.is_empty() {
+        match to.write(left) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(done) => left = &left[done..],
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let mut poll = libc::pollfd { fd: to.as_fd().as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+                // SAFETY: it is one struct, and the output is open. Where a signal ends the wait, the next write waits again.
+                unsafe { libc::poll(&raw mut poll, 1, -1) };
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    to.flush()
+}
+
+/// Writes a line of what was asked for.
+fn print(text: impl Display) -> Result<(), String> {
+    line(io::stdout().lock(), text).map_err(|error| format!("the standard output: {error}"))
 }
 
 /// The processor time that this process used so far, without its children.
@@ -210,13 +241,13 @@ fn check(file: &str) -> Result<i32, String> {
         }
     }
     for one in &changed {
-        println!("changed: {one}");
+        print(format_args!("changed: {one}"))?;
     }
     for gap in &record.gaps {
-        println!("gap: {gap}");
+        print(format_args!("gap: {gap}"))?;
     }
     for gap in &record.accepted {
-        println!("accepted: {gap}");
+        print(format_args!("accepted: {gap}"))?;
     }
     Ok(match (changed.is_empty(), record.whole) {
         (false, _) => 10,
@@ -250,22 +281,15 @@ fn short(got: &Got) -> String {
 }
 
 /// What this machine lets a recorder do.
-fn probe() {
-    println!(
-        "kernel: {}",
-        match answer::host("uname") {
-            Got::Found(text) => text,
-            _ => "not known".to_owned(),
-        }
-    );
-    println!("seccomp user notification: {}", if observer::can_notify() { "yes" } else { "no" });
-    println!(
-        "identity: {}",
-        match answer::host("identity") {
-            Got::Found(text) => text,
-            _ => "not known".to_owned(),
-        }
-    );
+fn probe() -> Result<i32, String> {
+    let host = |name| match answer::host(name) {
+        Got::Found(text) => text,
+        _ => "not known".to_owned(),
+    };
+    print(format_args!("kernel: {}", host("uname")))?;
+    print(format_args!("seccomp user notification: {}", if observer::can_notify() { "yes" } else { "no" }))?;
+    print(format_args!("identity: {}", host("identity")))?;
+    Ok(0)
 }
 
 fn main() -> ExitCode {
@@ -277,16 +301,13 @@ fn main() -> ExitCode {
             Some(file) => check(file),
             None => Err("check takes a record".to_owned()),
         },
-        Some("probe") => {
-            probe();
-            Ok(0)
-        }
+        Some("probe") => probe(),
         _ => Err(USAGE.to_owned()),
     };
     match done {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {
-            eprintln!("incremental-observe: {error}");
+            let _ = line(io::stderr().lock(), format_args!("incremental-observe: {error}"));
             ExitCode::from(64)
         }
     }

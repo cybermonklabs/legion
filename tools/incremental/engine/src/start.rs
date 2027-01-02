@@ -23,6 +23,10 @@ pub struct Watch {
     pub given: Vec<String>,
     /// The environment of work that the client starts itself, which is not this process's: each variable with its value, as
     /// the work gets it. Where it is `None`, the work gets the variables of this process that `given` names.
+    ///
+    /// The engine looks at the variables of its own process, and nobody tells it what the client gives the work in a later run. So each
+    /// question about a variable has no answer in a record of this work, and the unit runs again each time. A client that wants it kept
+    /// puts the values into what it says of the unit itself, such as its key, and leaves these questions out of the record.
     pub environment: Option<Vec<(String, OsString)>>,
     /// What the client accepts not to know or not to compare ([`accepts`]).
     pub accepted: Vec<String>,
@@ -326,6 +330,10 @@ mod watched {
         Answer::Unknown
     }
 
+    pub fn refused(_: &Question, _: &std::path::Path) -> Answer {
+        Answer::Unknown
+    }
+
     pub fn is_open_for_writing(_: &std::fs::File) -> std::result::Result<bool, i32> {
         Err(libc::ENOSYS)
     }
@@ -405,6 +413,22 @@ mod watched {
         answer(observer::answer::host(name))
     }
 
+    /// The answer to a question about this path where the kernel refused a look or a read. The recorder has the rule for what that comes
+    /// to, so the two give one answer.
+    pub fn refused(question: &Question, at: &Path) -> Answer {
+        use observer::answer::{dir, file, link, stat};
+        let at = at.as_os_str().as_encoded_bytes();
+        answer(match question {
+            Question::File(_) => file(at, &stat(at, true)),
+            Question::Link(_) => link(at, &stat(at, false)),
+            Question::Dir(_) => dir(at, &[]),
+            Question::DirWithout(_, names) | Question::OthersIn(_, names) => {
+                dir(at, &names.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>())
+            }
+            _ => Got::Unknown,
+        })
+    }
+
     struct Recorder(Watch);
 
     impl Start for Recorder {
@@ -421,7 +445,9 @@ mod watched {
                 }
                 None => environment(Some(given), &handed.root),
             };
-            let mut born = vec![(Question::Variables(()), super::variables(&environment))];
+            let of_client = of_work.is_some();
+            let variables = if of_client { Answer::Unknown } else { super::variables(&environment) };
+            let mut born = vec![(Question::Variables(()), variables)];
             let word = format!("{PLUG_IN}: its arguments");
             born.push(if accepts(accepted, &word) {
                 (Question::Accepted(word), Answer::Found(ACCEPTED.to_owned()))
@@ -442,7 +468,7 @@ mod watched {
             };
             let process =
                 observer::start(&handed.command, &settings.root, &handed.environment, &settings, true).on(program)?;
-            Ok(Box::new(Watched { process, born, hears: Vec::new() }))
+            Ok(Box::new(Watched { process, born, of_client, hears: Vec::new() }))
         }
     }
 
@@ -467,6 +493,8 @@ mod watched {
         process: observer::Watched,
         /// What the first process got from the engine and what no recorder can see it use. It counts for every unit.
         born: Vec<(Question, Answer)>,
+        /// Whether the client gave it an environment of its own ([`Watch::environment`]).
+        of_client: bool,
         /// The variables of which the program hears itself who reads them.
         hears: Vec<String>,
     }
@@ -511,11 +539,11 @@ mod watched {
             let missing = seen.missing();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
-            let mut own = facts(seen.asked, &self.hears);
+            let mut own = self.facts(seen.asked);
             own.extend(self.born.iter().cloned());
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
-            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
+            let lists = seen.shared.into_iter().map(|(name, used)| (name, self.facts(used))).collect();
             let mut stamps = Stamps::default();
             for one in self.process.read_now() {
                 let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
@@ -542,11 +570,11 @@ mod watched {
             let missing = seen.missing();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
-            let mut own = facts(seen.asked, &self.hears);
+            let mut own = self.facts(seen.asked);
             own.extend(self.born.iter().filter(|(question, _)| *question == Question::Variables(())).cloned());
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
-            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
+            let lists = seen.shared.into_iter().map(|(name, used)| (name, self.facts(used))).collect();
             let (names, knows_root) = (seen.names, seen.knows_root);
             Some(Seen {
                 own,
@@ -561,7 +589,8 @@ mod watched {
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {
-            facts(self.process.beside(), &self.hears)
+            let beside = self.process.beside();
+            self.facts(beside)
         }
 
         fn kill(&mut self) {
@@ -574,16 +603,22 @@ mod watched {
         }
     }
 
-    /// The questions for these uses. A unit knows a place once, however often it was told.
-    fn facts(used: Vec<(Ask, Got)>, hears: &[String]) -> Vec<(Question, Answer)> {
-        let mut places = BTreeSet::new();
-        let is_heard = |ask: &Ask| matches!(ask, Ask::Told(name, _) if hears.contains(name));
-        let all = used.into_iter().filter(|(ask, _)| !is_heard(ask)).map(|(ask, got)| (question(ask), answer(got)));
-        all.filter(|(question, _)| match question {
-            Question::Place(name) => places.insert(name.clone()),
-            _ => true,
-        })
-        .collect()
+    impl Watched {
+        /// The questions for these uses. A unit knows a place once, however often it was told.
+        fn facts(&self, used: Vec<(Ask, Got)>) -> Vec<(Question, Answer)> {
+            let mut places = BTreeSet::new();
+            let is_heard = |ask: &Ask| matches!(ask, Ask::Told(name, _) if self.hears.contains(name));
+            let known = |(ask, got): (Ask, Got)| match question(ask) {
+                asked @ Question::Variable(_) if self.of_client => (asked, Answer::Unknown),
+                asked => (asked, answer(got)),
+            };
+            let all = used.into_iter().filter(|(ask, _)| !is_heard(ask)).map(known);
+            all.filter(|(question, _)| match question {
+                Question::Place(name) => places.insert(name.clone()),
+                _ => true,
+            })
+            .collect()
+        }
     }
 
     fn question(ask: Ask) -> Question {
@@ -628,6 +663,11 @@ pub fn may(path: &Path, what: &str) -> Answer {
 /// Today's answer to [`Question::Host`].
 pub fn host(name: &str) -> Answer {
     watched::host(name)
+}
+
+/// The answer to a question about a path where the kernel refused the look or the read, as the recorder gives it.
+pub(crate) fn refused(question: &Question, at: &Path) -> Answer {
+    watched::refused(question, at)
 }
 
 /// What the recorder of now hears and an earlier one could miss, each with a name.
@@ -678,6 +718,35 @@ pub(crate) mod tests {
         child.wait().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.contains(&child.id()), "{} is not among {found:?}", child.id());
+    }
+
+    /// The engine answers for a variable from its own process. A record of work that got its environment from the client must not hold
+    /// by that answer, also where both have the same value now.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn no_variable_of_an_environment_that_the_client_gave_has_an_answer() {
+        use super::{Watch, recorder};
+        use crate::message::{Answer, Question};
+        use std::ffi::OsString;
+        let root = std::env::temp_dir().join(format!("incremental-environment-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // The first shell comes before the unit and counts for each one, and the second one is the unit's.
+        let line = r#"[ -e "$INCREMENTAL_MARK/begin/one" ]; /bin/sh -c :; [ -e "$INCREMENTAL_MARK/end/one" ]; true"#;
+        let command: Vec<OsString> = ["/bin/sh", "-c", line].iter().map(OsString::from).collect();
+        let path = std::env::var_os("PATH").unwrap();
+        for (environment, is_known) in [(None, true), (Some(vec![("PATH".to_owned(), path)]), false)] {
+            let watch = Watch { given: vec!["PATH".to_owned()], environment, ..Watch::default() };
+            let mut process = recorder(watch).unwrap().start(&command, &root).unwrap();
+            assert_eq!(process.wait().unwrap(), None, "the work failed");
+            let (beside, seen) = (process.beside(), process.seen("one", &[], &[]).expect("the recorder saw the work"));
+            let all = seen.own.into_iter().chain(seen.lists.into_iter().flat_map(|(_, used)| used)).chain(beside);
+            let about = |question: &Question| matches!(question, Question::Variable(_) | Question::Variables(()));
+            let all: Vec<_> = all.filter(|(question, _)| about(question)).collect();
+            assert!(all.iter().any(|(question, _)| matches!(question, Question::Variable(_))), "{all:?}");
+            assert!(all.iter().any(|(question, _)| *question == Question::Variables(())), "{all:?}");
+            assert!(all.iter().all(|(_, answer)| (*answer != Answer::Unknown) == is_known), "{is_known}: {all:?}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A client that starts one piece of work by itself, and no plug-in that marks units, says where the results are

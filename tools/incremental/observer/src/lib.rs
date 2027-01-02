@@ -13,6 +13,8 @@
 
 pub mod accept;
 pub mod answer;
+#[cfg(test)]
+mod at_path;
 mod cache;
 mod child;
 mod doings;
@@ -59,12 +61,14 @@ pub const NEVER_SEEN: &[&str] = &[
     "the owner of a path, also where only an owner may do a thing, as to change its mode or its times, or to take it out of \
      a directory such as /tmp",
     "the number, the names, the holes and the flags of a file, and whether two names are one file",
-    "the time of a file whose content is the same, the time of a directory, and the size of a file that may not be read",
+    "the time of a file whose content is the same, and the time of a directory, where both may be read",
     "the order in which a directory gives its names",
     "who connects to a port that the work opens, and whether a port was free",
     "how much time and memory the work used",
     "the load, the free memory and the number of processes, which come with the total memory",
+    "how much memory the machine has, where the group of the work is given less",
     "which processors the work may use, beside how many",
+    "which device a device file stands for, beside that it is one of characters or of blocks",
     "how much space is free in a file system, where that was asked through an open file (`fstatfs`)",
     "how wide the terminal is",
     "a signal from outside, and what inotify tells of the files of others",

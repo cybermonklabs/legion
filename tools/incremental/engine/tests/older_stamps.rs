@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use incremental::drive::End;
 use incremental::message::{Answer, Asked, Why};
-use incremental::world::{Known, ReadOnce, Stamp, Stamps, digest, files_read};
+use incremental::world::{Known, ReadOnce, Stamp, Stamps, digest, files_read, user};
 use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
 use std::os::unix::ffi::OsStrExt;
@@ -25,11 +25,12 @@ static READS: Mutex<()> = Mutex::new(());
 /// file.
 type Layout = (&'static str, bool, bool);
 
-/// The layout of this version, which the store reads.
-const THIS: Layout = ("incremental stamps 4", true, true);
+/// The layout of this version, which the store reads. It begins with the user who found them.
+const THIS: Layout = ("incremental stamps 5", true, true);
 
 /// The older layouts.
-const OLDER: [Layout; 3] = [
+const OLDER: [Layout; 4] = [
+    ("incremental stamps 4", true, true),
     ("incremental stamps 2", false, false),
     ("incremental stamps 3", true, false),
     ("incremental stamps 3", false, true),
@@ -67,6 +68,9 @@ impl Bytes {
 /// These stamps as a file in this layout.
 fn written(stamps: &Stamps, (first, with_once, with_links): Layout) -> Vec<u8> {
     let mut to = Bytes::default();
+    if first == THIS.0 {
+        to.bytes(user().as_bytes());
+    }
     to.bytes(stamps.whose.as_bytes());
     to.number(stamps.files.len() as u64);
     for (path, Known { stamp, content, may, links }) in &stamps.files {
