@@ -53,16 +53,33 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`wait-answers`|The implementer waits; a person writes to it two times, and it answers each time and declares no wait|After each answer it is asked once, within 5 seconds, and declares its wait again; its architect gets no message|
 |`no-start`|The implementer reports its first task, reads the message about its second one and does not start it, and does not start it when it is asked either|It is asked once, within 5 seconds, to run `dispatch task start`, and its architect gets one message about that task, which keeps its one launch|
 |`quiet`|The implementer leaves a background job running and declares no wait; then it waits for the job, a person stops its next turn, and at last it sends its report|It is asked once, within 5 seconds after its first turn; nobody asks it in five minutes of its wait, in five minutes after the stop and in ten minutes after its report, and nobody asks the architect|
+|`start-other`|Two implementers, `one` and `two`, each have a task; by message, each of them asks Dispatch for the task of `one` with its own login|Dispatch refuses `two` with the status 403 and the code `RUN_REPORT_FORBIDDEN`, and the same request then gives `one` its task|
+|`start-taken`|The implementer `one` runs `dispatch task start` every second; its task is cancelled and planned again for the implementer `two`, while the daemon gets its answers 6 seconds late|After the request that registers the new plan, no start gives the cancelled task, and the first one is refused with the reason; the new task has one launch, in the session of `two`, and a report|
+|`lost-sent`|Envoy takes the message about the implementer's launch, and the daemon does not get the answer; the agent's start gets no answer until Envoy has taken the message a second time|The second send has the same key, the message has no line of the text of the task and is in the conversation once, and the task has one launch and a report|
+|`lost-daemon`|Envoy takes no message about the implementer's launch, and the daemon is stopped after it tried to send one; then Envoy takes messages again and the daemon starts|The new daemon sends the message, it is in the conversation once, and the task has one launch and a report|
+|`lost-both`|The agent works on its task and gets a message, and its program is killed before the message is in the conversation|The new program has the message once, each start after the kill gives it the same task, and it reports that task|
+|`lost-job`|The agent starts a background job, declares a wait for it and ends its turn; the end of the job starts a turn, which the agent ends without a report, and a minute later a message of this run tells it to go on|The end of the job starts a turn, the launch of the task is still open after it, and the agent reports the task in the turn of the message|
+|`lost-model`|The model answers 529 while the agent works on its task, until a turn has failed|The task gets its report from the same launch|
+|`lost-retro`|One pull request goes from the plan to its merge|The retrospective has one launch and a report|
+|`busy-v1`|The control of number 7 in [the 22 ways to lose a task](agent-tasks-lost.md): `busy` with an implementer that `acp_roles` does not name|The message about the second task comes only after the end of the turn that reported the first one|
 
 `busy` prints for each of the two messages whether it stood in the turn.
 When the daemon sent the message of the second task only after the turn, the result names the cause: the daemon gives an agent no new launch while it is in a turn.
 With such a daemon `busy` exits 1, and `busy-held` exits 2, because its hold meets no message before the end of the turn.
 
+Each run of `start-other`, `start-taken` and the cases with `lost-` is its own control.
+It makes a copy of the files that it kept, changes in them what a faulty product would have left, and gives them to its judge.
+In `start-other` the agent `two` gets the answer of the agent `one`, as from a Dispatch that does not check who asks.
+When the judge does not name that fault, the run exits 2.
+The run prints what the judge said.
+
+[`agent-tasks-lost.md`](agent-tasks-lost.md) names the run for each of 22 ways to lose a task, and says how to run `busy-v1`.
+
 A control that finds nothing wrong exits 2.
 `cancelled` has its control in a changed Dispatch, and the script is the same.
 With a Dispatch that takes each report as one of the current launch, `cancelled` must exit 1 and say that Dispatch took the late report.
 It is also the control of `told-by-others`, in which no agent sends a late report.
-`next-task` and `task-start` have no control of their own in this script: no case here shows that Dispatch refuses an agent the task of another one.
+`next-task` and `task-start` have no control of their own in this script: the case `start-other` shows that Dispatch refuses an agent the task of another one, and its control is also theirs.
 Only the self-test gives the judge of `task-start` the other wrong runs.
 A passed run of a group that staging cannot show whole ends with `in part`, and lines with `NOT SHOWN` or `UNKNOWN control` follow it.
 
@@ -90,12 +107,13 @@ So a question of Legion's plugin in Oh My Pi is a fault there.
 `wait`, `wait-dropped`, `wait-answers`, `no-start` and `quiet` count such a question as one of the launcher.
 The daemon may repeat a send whose answer it did not get.
 
-`task-start`, `wait` and `wait-dropped` stop the daemon of the project, and `pause` and `pause-kept` pause the project, so each of them must be the only run there.
+`task-start`, `wait`, `wait-dropped` and `lost-daemon` stop the daemon of the project, and `pause` and `pause-kept` pause the project, so each of them must be the only run there.
 The other cases hold for one issue each and can run side by side.
 The run starts the daemon, ends its pause and ends its fault also when it breaks off.
 When somebody else has paused the project, the run exits 2 and leaves that pause as it is.
 
-The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 6 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes, `idle-dropped` 6 hours 40 minutes, `wait` 2 hours 34 minutes, `wait-dropped` 2 hours 41 minutes, `wait-killed` 2 hours 25 minutes, `wait-answers` 2 hours 20 minutes, `no-start` 2 hours 50 minutes and `quiet` 3 hours 6 minutes.
+The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 6 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes, `idle-dropped` 7 hours 55 minutes, `wait` 2 hours 34 minutes, `wait-dropped` 2 hours 41 minutes, `wait-killed` 2 hours 25 minutes, `wait-answers` 2 hours 20 minutes, `no-start` 2 hours 50 minutes and `quiet` 3 hours 6 minutes.
+For the cases of `lib/agent-tasks-start.sh` they are: `start-other` 2 hours 45 minutes, `start-taken` 3 hours 16 minutes, `lost-sent` 3 hours 31 minutes, `lost-daemon` 3 hours 16 minutes, `lost-both` 2 hours 46 minutes, `lost-job` 3 hours 2 minutes, `lost-model` 3 hours 46 minutes, `lost-retro` 4 hours 16 minutes and `busy-v1` 2 hours 55 minutes.
 
 `quiet` stops a turn as a person does in the live view of the agent.
 It uses `scripts/e2e/agent-view-person.ts` for that, with `AGENT_VIEW_DISPATCH_URL`, the address of Dispatch, and `AGENT_VIEW_TOKEN_FILE`, a file with the personal token of a person who may see the issue.
@@ -172,6 +190,34 @@ Repeat such a run.
   The run exits 1 when it saw the launch, or the daemon sent the message about it, before that last line.
 
 - `live-child-unseen` shows that the judge sees a launch that came too early, and not that the launcher would miss a process of an agent.
+
+- In `start-other`, the agent sends the request of `dispatch task start` with `curl` through `dispatch proxy`, because the command itself has no option for another session.
+  The refusal is that of Dispatch.
+  With a Dispatch that does not compare the asker with the session of the launch, the run ends with exit 1: the agent "two" got the task of the agent "one".
+  No run shows an agent of another issue that asks.
+
+- In `start-taken`, the daemon gets its answers late, so that the program of the cancelled task lives long enough to ask once more.
+  Without that fault the daemon ends the program within a second or two.
+  The daemon can also interrupt the turn at once, and then the agent hears no refusal and the run exits 2.
+  The time of the cancellation is that of the request with the new plan, so a start in the second after it can still give the old task.
+  The run shows a cancelled launch.
+  It shows no launch that a second launch in another session replaced, and no launch that the daemon ended by itself.
+  `TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot` in `packages/envoy/internal/dispatch/api/tests/workflow/agent_task_test.go` has each of them.
+
+- `lost-sent` and `lost-daemon` do not show a message that Envoy took and lost.
+
+- In `lost-both`, nobody sees whether the agent program had the message in its memory, as in `killed-before`.
+
+- In `lost-job`, the text tells the agent to end the turn of its job without a report.
+  How fast that turn comes is in no judge of this script.
+
+- In `lost-model`, all agents of the issue get the error, and no run lasts until the last try of the launcher.
+
+- In `lost-retro`, the retrospective runs on v2, in the way of the reviewer, although `acp_roles` does not name it.
+  The judge does not look at the way: the daemon's log has it, in the line `taskway: told an agent that its task waits` for the session of the retrospective.
+  The run does not show a retrospective whose agent ends a turn without a report.
+
+- In `busy-v1`, the call for the report is the one of v1, so the run does not use `dispatch report`.
 
 - A commit that `told-by-others` did not push is not seen.
 
