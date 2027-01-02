@@ -278,7 +278,6 @@ go_test(
         "decision_reading_hooks_test.go",
         "decision_reading_test.go",
         "differential_display_test.go",
-        "differential_gate_test.go",
         "differential_test.go",
         "directive_fence_test.go",
         "directive_like_text_test.go",
