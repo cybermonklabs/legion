@@ -111,8 +111,16 @@ export interface Observation {
   readonly hosts: readonly HostView[];
   readonly durable: DurableView;
   readonly mail: MailView;
+  readonly limits?: readonly NamedLimit[];
   readonly quiet: boolean;
   readonly drained: boolean;
+}
+
+export interface NamedLimit {
+  readonly guide: string;
+  readonly sentence: string;
+  readonly invariants: readonly Invariant[];
+  readonly covers: (observation: Observation, act: Placed, topic: string) => boolean;
 }
 
 export interface Finding {
@@ -496,6 +504,59 @@ function tookAfter(
   );
 }
 
+function isNamedLimit(
+  observation: Observation,
+  invariant: Invariant,
+  act: Placed,
+  topic: string
+): boolean {
+  return (observation.limits ?? []).some(
+    (limit) => limit.invariants.includes(invariant) && limit.covers(observation, act, topic)
+  );
+}
+
+function mayArriveLate({ op, end, status = 0 }: Arrival): boolean {
+  return op === "subscribe" && (end !== "answered" || status === 408 || status >= 500);
+}
+
+export const LATE_CALL_STAYS: NamedLimit = {
+  guide: "packages/envoy-client/ARCHITECTURE.md",
+  sentence:
+    "Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.",
+  invariants: ["debt-applied"],
+  covers: (observation, removal, topic) => {
+    const { schedule, log } = observation;
+    const { acts, lives, alive } = reading(observation);
+    const off = lastApplied(log, "unsubscribe", topic);
+    const back = lastApplied(log, "subscribe", topic);
+    if (off === undefined || back === undefined || off.index < removal.calls) return false;
+    const backAt = back.appliedAt ?? 0;
+    const senderEnd = lives.get(back.process)?.until ?? Number.POSITIVE_INFINITY;
+    const hadEnded = senderEnd < (lives.get(removal.process)?.from ?? 0);
+    if (!hadEnded || (off.appliedAt ?? 0) > backAt) return false;
+    const expectsIt = (process: string): boolean => {
+      const own = acts.find(
+        (act) => act.process === process && act.kind !== "follow" && holds(act.topics, topic)
+      );
+      return log.some(
+        (arrival) =>
+          arrival.process === process &&
+          names(arrival, topic) &&
+          (arrival.op === "unsubscribe"
+            ? arrival.index < (own?.calls ?? Number.POSITIVE_INFINITY)
+            : own !== undefined && mayArriveLate(arrival))
+      );
+    };
+    const startedSince = ([process, { from }]: [string, Life]): boolean =>
+      from > removal.position &&
+      schedule.slice(from, from + 1).every((entry) => !isPending(entry)) &&
+      log
+        .filter((arrival) => arrival.process === process && arrival.appliedAt !== undefined)
+        .every(({ appliedAt = 0 }) => appliedAt > backAt);
+    return ![...lives].some((life) => startedSince(life) || (alive(life[0]) && expectsIt(life[0])));
+  },
+};
+
 function actsSettle({ schedule, drained }: Observation, report: Report): void {
   if (!drained) return;
   for (const entry of unsettled(schedule)) {
@@ -738,6 +799,7 @@ function debtApplied(observation: Observation, report: Report): void {
       if (applied && readded !== undefined && concurrent(readded.process, removal.process)) {
         continue;
       }
+      if (isNamedLimit(observation, "debt-applied", removal, topic)) continue;
       report({
         invariant: "debt-applied",
         topic,

@@ -5,6 +5,7 @@ import {
   type ExploreRun,
   explore,
   judge,
+  LATE_CALL_STAYS,
   type Observation,
   playSteps,
   removable,
@@ -937,6 +938,73 @@ describe("no debt is lost", () => {
         row: { topics: [AGENT, T] },
       })
     ).toEqual([]);
+  });
+});
+
+describe("a limit that a guide names", () => {
+  const DEBT = [["debt-applied", T]];
+
+  test.each([LATE_CALL_STAYS])("stands in its guide: $sentence", async ({ guide, sentence }) => {
+    const text = await Bun.file(new URL(`../../../${guide}`, import.meta.url)).text();
+    expect(text).toContain(sentence);
+  });
+
+  test("a topic that a late call of an ended process puts back stays until the next start, and not where the host looks for such a call", () => {
+    const late = (
+      parts: {
+        readonly limits?: Observation["limits"];
+        readonly middle?: readonly ScheduleEntry[];
+        readonly second?: Arrival;
+        readonly back?: string;
+        readonly next?: number;
+      } = {}
+    ) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [T]),
+          ...(parts.middle ?? [crash("p1"), start("p2"), act("unfollow", "p2", 3, [T])]),
+          ...(parts.next === undefined ? [] : [start("p3")]),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, parts.back ?? "p1", "subscribe", [T], { appliedAt: 6 }),
+          parts.second ?? call(2, "p2", "subscribe", [T]),
+          call(3, "p2", "unsubscribe", [T]),
+          ...(parts.next === undefined
+            ? []
+            : [call(4, "p3", "subscribe", [], { appliedAt: parts.next })]),
+        ],
+        row: { topics: [AGENT, T] },
+        limits: parts.limits ?? [LATE_CALL_STAYS],
+      });
+    expect({
+      late: late(),
+      startedBeforeItCame: late({ next: 5 }),
+      hostWithoutTheLimit: late({ limits: [] }),
+      nextStart: late({ next: 7 }),
+      leftByTheEndedProcess: late({
+        middle: [act("unfollow", "p1", 2, [T], { outcome: "owed" }), crash("p1"), start("p2")],
+      }),
+      takenOffByTheStart: late({ second: call(2, "p2", "unsubscribe", [T]) }),
+      ownCallUnanswered: late({ second: call(2, "p2", "subscribe", [T], { status: 503 }) }),
+      putBackByTheSameProcess: late({ back: "p2" }),
+      putBackByTheNextProcess: late({
+        middle: [crash("p1"), start("p2"), act("unfollow", "p2", 3, [T]), crash("p2")],
+        back: "p3",
+        next: 7,
+      }),
+    }).toEqual({
+      late: [],
+      startedBeforeItCame: [],
+      hostWithoutTheLimit: DEBT,
+      nextStart: DEBT,
+      leftByTheEndedProcess: DEBT,
+      takenOffByTheStart: DEBT,
+      ownCallUnanswered: DEBT,
+      putBackByTheSameProcess: DEBT,
+      putBackByTheNextProcess: DEBT,
+    });
   });
 });
 

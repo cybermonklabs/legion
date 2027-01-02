@@ -6,6 +6,7 @@ import {
   explore,
   type HostView,
   judge,
+  LATE_CALL_STAYS,
   type MailView,
   playSteps,
   recordStep,
@@ -413,6 +414,7 @@ function openRun(run: number): ExploreRun {
           consumer: position,
         },
         mail: { frames: [...frames], cards: [...cards], answered: answered() },
+        limits: [LATE_CALL_STAYS],
         quiet,
         drained,
       };
@@ -542,6 +544,11 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     for (const next of [[], ["start"]]) {
       expect(await playSteps(await opening(1), [...steps, ...next])).toEqual([]);
     }
+  });
+
+  test("a topic that the call of a killed process puts back after the next process left it is a limit that the guide names", async () => {
+    const steps = ["p1:follow:team:hold", "kill:p1", "start", "p2:unfollow:issue"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
   });
 
   test("a follow's answer without an error that names no topic as followed counts as left out", () => {
