@@ -468,6 +468,20 @@
     "/items/*/blocks/*/table/rows/*/id",
     "/items/*/blocks/*/token"
   ],
+  "GET /api/v2/issues/{key}/checks": [
+    "/items/*/ci",
+    "/items/*/ci_unread",
+    "/items/*/compared_nothing",
+    "/items/*/compared_with",
+    "/items/*/pass_stands",
+    "/items/*/repo",
+    "/items/*/results/*/check_words_moved",
+    "/items/*/results/*/commit_stands",
+    "/items/*/results/*/currency",
+    "/items/*/results/*/not_counted",
+    "/items/*/sha256",
+    "/items/*/version"
+  ],
   "GET /api/v2/issues/{key}/runs": [
     "/holders",
     "/holders_revision",
