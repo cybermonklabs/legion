@@ -766,7 +766,7 @@ interface RequestRead extends DocumentRead {
 }
 
 export type IssueResults = Omit<IssueCheckResults, "checks"> & {
-  readonly checks: readonly CheckV2[] | null;
+  readonly checks: readonly CheckV2[];
 };
 
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
@@ -2662,17 +2662,11 @@ export class DispatchClient {
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueResults> {
     const key = await this.#resolveIssue(issue, read);
     const asked = at === undefined ? {} : { at };
-    if (read.asOf !== undefined) {
-      return this.#read(["api", "v1", "issues", key, "results"], asked, read);
-    }
     const path = ["api", "v2", "issues", key, "checks"];
     let around = { issue: key, verification_artifact_id: "" };
     const checks = await everyRow(
       async (page) => {
-        const answer = await this.#json<IssueChecksV2>("GET", path, undefined, {
-          ...asked,
-          ...page,
-        });
+        const answer = await this.#read<IssueChecksV2>(path, { ...asked, ...page }, read);
         around = answer;
         return answer;
       },

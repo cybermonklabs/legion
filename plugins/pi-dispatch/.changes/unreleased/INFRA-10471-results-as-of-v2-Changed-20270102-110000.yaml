@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `dispatch results --issue` with `--as-of`, or with a token that carries a past time, reads
+  `GET /api/v2/issues/{key}/checks`, page by page to the last one, in place of
+  `GET /api/v1/issues/{key}/results`. The command reads that address at every time now. It prints the same
+  checks and results as before, with these differences:
+  - For an issue that did not exist at that time, the refusal is `ISSUE_NOT_FOUND: no issue <key>`, where it
+    was `NOT_FOUND: issue not found`. The command exits 1 as before.
+  - For an issue with 200 or more checks at that time, the command exits 1 and says so if it sees in each of
+    three readings that the number or the order of the checks changed between two pages.
+
+  The help of `--as-of` says which version of the Verification document gives the checks.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10471

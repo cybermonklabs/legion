@@ -499,14 +499,9 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["read: a block of a project document"],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/results"],
-    kind: "answers",
-    calledAtACutBy: ["results: an issue named owner/repo#n"],
-  },
-  {
     routes: ["GET /api/v2/issues/{key}/checks"],
-    kind: "no history",
-    calledAtThePresentBy: ["results: an issue named owner/repo#n"],
+    kind: "answers",
+    calledBy: ["results: an issue named owner/repo#n"],
   },
   {
     routes: ["GET /api/v1/search", "GET /api/v1/search/results"],
@@ -869,8 +864,6 @@ function answerFor(
       return Response.json([SPEC_BLOCK]);
     case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
       return Response.json([RUNBOOK_BLOCK]);
-    case "GET /api/v1/issues/{key}/results":
-      return Response.json(issueResultsBody());
     case "GET /api/v2/issues/{key}/checks":
       return Response.json(checksPageBody(issueResultsBody()));
     case "GET /api/v1/search":

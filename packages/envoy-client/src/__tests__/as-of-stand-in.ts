@@ -78,7 +78,7 @@ const ANSWERS_ROUTES = [
   "/api/v1/artifacts/{id}/versions/{number}",
   "/api/v1/issues/{key}/artifacts/{slug}/blocks",
   "/api/v1/projects/{key}/artifacts/{slug}/blocks",
-  "/api/v1/issues/{key}/results",
+  "/api/v2/issues/{key}/checks",
   "/api/v1/search",
   "/api/v1/search/results",
   "/api/v1/agents/{session_id}/answers",
@@ -87,7 +87,6 @@ const ANSWERS_ROUTES = [
 ];
 
 const NO_HISTORY_ROUTES = [
-  "/api/v2/issues/{key}/checks",
   "/api/v2/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
@@ -411,7 +410,7 @@ function documentText(when: When, blocks: boolean): Answered {
 function results(when: When): Answered {
   const body = issueResultsBody();
   return {
-    body: {
+    body: checksPageBody({
       ...body,
       checks: body.checks.map((check) =>
         presentOnly(
@@ -438,19 +437,19 @@ function results(when: When): Answered {
           ]
         )
       ),
-    },
+    }),
     absent: [
-      "/checks/*/compared_with",
-      "/checks/*/compared_nothing",
-      "/checks/*/pass_stands",
-      "/checks/*/ci",
-      "/checks/*/ci_unread",
-      "/checks/*/results/*/commit_stands",
-      "/checks/*/results/*/currency",
-      "/checks/*/version",
-      "/checks/*/sha256",
-      "/checks/*/results/*/check_words_moved",
-      "/checks/*/repo",
+      "/items/*/compared_with",
+      "/items/*/compared_nothing",
+      "/items/*/pass_stands",
+      "/items/*/ci",
+      "/items/*/ci_unread",
+      "/items/*/results/*/commit_stands",
+      "/items/*/results/*/currency",
+      "/items/*/version",
+      "/items/*/sha256",
+      "/items/*/results/*/check_words_moved",
+      "/items/*/repo",
     ],
   };
 }
@@ -662,10 +661,8 @@ function answerFor(
       return params["id"] === ASK ? askRead(when) : undefined;
     case "GET /api/v1/artifacts/{id}/text":
       return documentText(when, query.get("blocks") === "true");
-    case "GET /api/v1/issues/{key}/results":
-      return results(when);
     case "GET /api/v2/issues/{key}/checks":
-      return { body: checksPageBody(issueResultsBody()) };
+      return results(when);
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return searchResults(when);

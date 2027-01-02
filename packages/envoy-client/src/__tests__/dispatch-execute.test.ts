@@ -6,6 +6,7 @@ import {
   type Artifact,
   type BlockPath,
   DELETED_POST_DELIVERY_ERROR,
+  DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
@@ -11690,7 +11691,8 @@ describe("executeDispatchTool", () => {
 
   async function readManyChecks(
     args: Record<string, unknown>,
-    totalAt: (request: number) => number
+    totalAt: (request: number) => number,
+    headersAt: (request: number) => Record<string, string> = () => ({})
   ) {
     const asked: string[] = [];
     const [base] = threeResults.checks;
@@ -11708,12 +11710,15 @@ describe("executeDispatchTool", () => {
         block_id: `k${at + 1}`,
         results: [],
       }));
-      return response({
-        ...checksPageBody({ ...threeResults, checks: checks.slice(offset, offset + limit) }),
-        total,
-        limit,
-        offset,
-      });
+      return Response.json(
+        {
+          ...checksPageBody({ ...threeResults, checks: checks.slice(offset, offset + limit) }),
+          total,
+          limit,
+          offset,
+        },
+        { headers: headersAt(asked.length) }
+      );
     };
     const read = executeDispatchTool({
       tool: "dispatch_results",
@@ -11743,6 +11748,30 @@ describe("executeDispatchTool", () => {
       Array.from({ length: 205 }, (_, at) => `k${at + 1}`)
     );
     expect(details).toMatchObject({ issue: "DSP-42", checks: 205, results: 0 });
+  });
+
+  test("dispatch_results reads the checks of a past time to the last page, and names what each page leaves out", async () => {
+    const cut = "2026-11-10T12:00:00Z";
+    const absent = ["/items/0/version", "/items/3/sha256"];
+    const { asked, read } = await readManyChecks(
+      { as_of: cut, json: true },
+      () => 205,
+      (request) => ({
+        [DISPATCH_AS_OF_HEADER]: cut,
+        [DISPATCH_AS_OF_ABSENT_HEADER]: absent[request - 1] ?? "",
+      })
+    );
+
+    const { text, warnings } = await read;
+    const printed = JSON.parse(text) as { checks: { block_id: string }[] };
+    const asOf = `as_of=${encodeURIComponent(cut)}`;
+    expect(asked).toEqual([`?limit=200&offset=0&${asOf}`, `?limit=200&offset=199&${asOf}`]);
+    expect(printed.checks.map(({ block_id }) => block_id)).toEqual(
+      Array.from({ length: 205 }, (_, at) => `k${at + 1}`)
+    );
+    expect(warnings).toEqual([
+      `Left out at ${cut}: the document version of each check, the digest of the words of each check`,
+    ]);
   });
 
   test("dispatch_results prints no part of a list that changes during each of its readings", async () => {

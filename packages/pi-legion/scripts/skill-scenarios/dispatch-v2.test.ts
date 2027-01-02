@@ -583,13 +583,19 @@ test("a recorded query form that leaves nothing out answers the whole /api/v2 re
   ]);
   const got = async (route: string) => (await server.get(`/api/v2/issues/DEMO-1${route}`)).body;
   expect(await got("")).toMatchObject({ key: "DEMO-1", artifacts: [specV2] });
-  expect(await got("/checks")).toEqual({
+  const checks = {
     issue: "DEMO-1",
     items: [{ ...check, compared_nothing: "no_pull_request" }],
     limit: expect.any(Number),
     offset: 0,
     total: 1,
     verification_artifact_id: "art-1",
+  };
+  expect(await got("/checks")).toEqual(checks);
+  expect(await server.get(`/api/v2/issues/DEMO-1/checks?as_of=${at}`)).toMatchObject({
+    body: checks,
+    cut: at,
+    status: 200,
   });
   expect(await got("/comments")).toMatchObject({ code: "REBUILD_NOT_CAPTURED" });
 });
