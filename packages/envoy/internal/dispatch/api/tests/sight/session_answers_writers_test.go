@@ -982,7 +982,7 @@ func (rig *writersRig) position(t *testing.T, reader answersReader) sessionanswe
 
 func (rig *writersRig) editDocument(t *testing.T, actor string, op map[string]string) {
 	t.Helper()
-	rig.Post(t, "/api/v1/artifacts/"+rig.document+"/edits", map[string]any{"ops": []map[string]string{op}}, actor)
+	rig.Post(t, "/api/v2/artifacts/"+rig.document+"/edits", map[string]any{"ops": []map[string]string{op}}, actor)
 }
 
 func (rig *writersRig) sessionAskBlock(t *testing.T) string {
