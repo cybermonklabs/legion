@@ -393,7 +393,15 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 	asks := make([]cievents.HeadRef, 0, read)
 	for index, head := range heads {
 		if !atHeads[index].skipped {
-			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+			sha := head.HeadSHA
+			var passed string
+			if s.Deps.Store.Pool.QueryRow(ctx, `select head_sha from ci_check_runs where lower(repo) = lower($1) and head_sha <> $2
+				and name = any($3) and conclusion = 'success' and exists (select 1 from ci_check_runs f where lower(f.repo) = lower($1)
+				and f.head_sha = $2 and f.name = any($3) and f.conclusion = 'failure') order by check_run_id desc limit 1`,
+				head.Repo, sha, asked).Scan(&passed) == nil {
+				sha = passed
+			}
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: sha})
 		}
 	}
 	records, err := s.Deps.CiEvidence().ReadHeads(ctx, asks)
