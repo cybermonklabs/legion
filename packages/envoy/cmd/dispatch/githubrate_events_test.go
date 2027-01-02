@@ -378,8 +378,10 @@ func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	publish := githubRatePublish(busGitHubRate(client), publications)
-	if err := publish(t.Context(), envelope); err != nil {
-		t.Fatalf("publish the App's first message again: %v", err)
+	for _, send := range []string{"first", "second"} {
+		if err := publish(t.Context(), envelope); err != nil {
+			t.Fatalf("publish one envelope for the %s time: %v", send, err)
+		}
 	}
 	envelope.Topic = "notifications.elsewhere._." + contracts.GithubRateKind
 	if err := publish(t.Context(), envelope); err == nil {
@@ -387,7 +389,7 @@ func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 	}
 	text := string(registry.Text(githubRatePublicationsMetric))
 	for _, want := range []string{
-		`envoy_dispatch_github_rate_publications_total{result="stored"} 2`,
+		`envoy_dispatch_github_rate_publications_total{result="stored"} 3`,
 		`envoy_dispatch_github_rate_publications_total{result="duplicate"} 1`,
 		`envoy_dispatch_github_rate_publications_total{result="failed"} 1`,
 	} {
