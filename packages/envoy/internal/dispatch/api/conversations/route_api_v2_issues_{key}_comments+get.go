@@ -24,6 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssueCommentsV2,
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Query:    issueCommentsV2Query{},
+		List:     routing.ListBounds{Default: routing.DefaultListLimit, Max: 5000},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
