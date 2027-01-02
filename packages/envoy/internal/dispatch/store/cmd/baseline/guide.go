@@ -373,7 +373,7 @@ const changedStatements = `   After the source commit, main changed a statement 
 var calibrationText = steps(`
 The baseline {{.name}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time. The result gives the new bound.
 {{- if .goesOn}}
-Until the checkout holds the calibration, coldmigration_test fails.
+Until the checkout holds the calibration, coldmigration_test and store_calibration_test fail.
 {{- if .statements}}
 
 Do this before the calibration, because it can end this cut:

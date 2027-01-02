@@ -141,7 +141,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.mainGets(crafted{newer: "select 3;\n"})
 			},
 			args:  []string{"--database-url", "postgres://127.0.0.1:1/none"},
-			first: commitCut, says: []string{"this step does not use --database-url or --recorded", "Until the checkout holds the calibration, coldmigration_test fails"}, not: []string{"--recorded <name>", "initdb"},
+			first: commitCut, says: []string{"this step does not use --database-url or --recorded", "Until the checkout holds the calibration, coldmigration_test and store_calibration_test fail"}, not: []string{"--recorded <name>", "initdb"},
 			runs: []string{"git add ", "reads="}, then: pushScratch,
 		},
 		{
