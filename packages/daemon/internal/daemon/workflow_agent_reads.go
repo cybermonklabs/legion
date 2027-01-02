@@ -275,6 +275,7 @@ type modelTotalsFlight struct {
 	done        chan struct{}
 	requestedAt time.Time
 	canceled    bool
+	stop        context.CancelCauseFunc
 	modelTotalsObservation
 }
 
@@ -293,17 +294,21 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
 		if err := context.Cause(ctx); err != nil {
 			return modelTotalsObservation{err: err, at: clock.Now()}, false
 		}
-		current, joined := w.modelTotalsStreams.LoadOrStore(stream, &modelTotalsFlight{done: make(chan struct{})})
+		own, stop := context.WithCancelCause(ctx)
+		current, joined := w.modelTotalsStreams.LoadOrStore(stream, &modelTotalsFlight{done: make(chan struct{}), stop: stop})
 		flight := current.(*modelTotalsFlight)
 		if !joined {
 			flight.requestedAt = clock.Now()
-			totals, err := conn.ModelTotals(ctx)
+			totals, err := conn.ModelTotals(own)
 			flight.modelTotalsObservation = modelTotalsObservation{totals: totals, err: err, at: clock.Now()}
-			flight.canceled = err != nil && (errors.Is(err, context.Cause(ctx)) || errors.Is(err, ctx.Err()))
+			flight.canceled = err != nil && (errors.Is(err, context.Cause(own)) || errors.Is(err, own.Err()))
+			stop(nil)
 			w.modelTotalsStreams.Delete(stream)
 			close(flight.done)
 			return flight.modelTotalsObservation, true
 		}
+		stop(nil)
+		flight.stop(context.Canceled)
 		if w.modelTotalsJoined != nil {
 			w.modelTotalsJoined(token)
 		}
