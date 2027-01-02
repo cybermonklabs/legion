@@ -1,4 +1,4 @@
--- 20270102094712_events_folder_judged.up.sql: an event of a write of an issue's folders takes the project of its issue.
+-- 20270102131604_events_folder_judged.up.sql: an event of a write of an issue's folders takes the project of its issue.
 -- This replaces the stamp function and takes no locks on tables.
 create or replace function public.events_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
