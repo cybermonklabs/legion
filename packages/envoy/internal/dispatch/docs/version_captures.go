@@ -35,6 +35,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		return renderedTree{}, authorCapture{}, err
 	}
 	s.serviceSeams.runAfterReadWarm(room)
+	s.readWithoutTheLock(s.srv.GetDoc(room))
 	history, deletes, err := historyHeadUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err

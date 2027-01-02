@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 	"weak"
 
 	"github.com/reearth/ygo/crdt"
@@ -847,4 +848,20 @@ func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
 		return nil, err
 	}
 	return valid.Node(), nil
+}
+
+func (s *Service) readWithoutTheLock(live *crdt.Doc) {
+	if live == nil {
+		return
+	}
+	fragment := s.fragmentOf(live)
+	began := time.Now()
+	_, _ = s.liveTree(live)
+	took, from, sum := time.Since(began), time.Now(), 0
+	for time.Since(from) < took {
+		sum += fragment.Len()
+	}
+	if sum < 0 {
+		panic("a document of a negative length")
+	}
 }
