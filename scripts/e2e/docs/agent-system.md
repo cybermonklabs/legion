@@ -1,0 +1,65 @@
+# agent-system.ts
+
+The program runs a copy of the whole system on one machine, for one command, and ends it with that command.
+A case that judges agents, such as those of [`agent-tasks.sh`](agent-tasks.md), runs on a copy of its own instead of on staging, so all cases can run at once.
+
+```bash
+bash scripts/e2e/agent-system-build.sh DIR
+MODEL_GATEWAY_URL=http://HOST:PORT MODEL_TOKEN_COMMAND='print-the-key' \
+  bun scripts/e2e/agent-system.ts --binaries DIR --program omp -- COMMAND...
+```
+
+It runs in the worker image, as the user of that image, without root and without Docker.
+One machine holds one copy, since the daemon and the stand-in for GitHub have fixed ports.
+
+The first line of output is the directory of the run.
+The exit code is that of COMMAND, or 2 when the copy did not start.
+
+## What is real
+
+|Part|What stands there|
+|---|---|
+|PostgreSQL, NATS, the listener, Dispatch, the secrets broker|the real programs, each a process with a log in `logs/`|
+|Kubernetes|the real API server, controller manager and scheduler, with etcd|
+|The node|`lib/agent-system/node.ts`, in place of a kubelet|
+|The Agent Sandbox controller|the real one, as a pod|
+|The daemon|the real one, as a Deployment in the namespace `legion`|
+|The agents|the real programs of the worker image, in the pods that the daemon makes|
+|GitHub|[`lib/github-standin.ts`](lib/github-standin.md)|
+|The model|the one that `--model` or `MODEL_GATEWAY_URL` names|
+
+A pod is a tree of processes that sees the worker image's files, its own volumes and its own processes.
+The programs that `agent-system-build.sh` made lie over those of the image.
+
+- What a container writes outside its volumes is in memory.
+
+- All pods have the network of the machine, so two of them cannot listen on one port, and no NetworkPolicy acts.
+
+- Limits of CPU and memory have no effect.
+
+- Each pod has an address of its own, by which the pass-through and a relay tell the pods apart.
+
+- A node that fails, an eviction and the pull of an image cannot happen here.
+
+## The pass-through
+
+`agent-staging.ts serve` runs as a pod of its own before Dispatch, the listener, the model and the daemon, as it does on staging.
+So [`agent-staging.ts`](agent-staging.md) puts the same faults into the copy and reads the same things from it.
+A model behind `https` or behind a path has no door there, and the pods reach it directly.
+
+## What COMMAND gets
+
+- `AGENT_SYSTEM`: a JSON file with the address, the log and the token file of each part.
+
+- `kubectl` for the copy, first on its `PATH`.
+  It takes the same options as the real one, and `exec` enters the processes of the pod.
+
+- The settings of `agent-staging.ts` and of [`staging-run.ts`](staging-run.md), with `STAGING_RUN_TARGET=scratch`.
+
+- `AGENT_ROLES_ENVOY_URL` and `AGENT_ROLES_ENVOY_TOKEN_FILE`, for a caller that speaks with the listener itself.
+
+`--settings FILE` lays a piece of `legion.yaml` over that of the copy, for a case that needs another limit or another list of roles.
+`--program claude-code` lets Claude Code run the roles that `acp_roles` names, and the architect stays with Oh My Pi.
+`MODEL_TOKEN_COMMAND` runs again every ten minutes, and the agents read the new key from a file.
+
+`--services-only` starts PostgreSQL, NATS, the listener and Dispatch alone, for a case without agents.

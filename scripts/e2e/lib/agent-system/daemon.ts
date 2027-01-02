@@ -10,6 +10,7 @@ import { keep, random, type Services } from "./services";
 export const namespace = "legion";
 export const daemonName = "legion-daemon";
 const configName = "legion-config";
+const phaseRoles = ["planner", "implementer", "tester", "reviewer", "merger"];
 const fieldManager = "agent-system";
 
 export type DaemonSettings = {
@@ -19,9 +20,19 @@ export type DaemonSettings = {
   broker: Awaited<ReturnType<typeof startBroker>>;
   directory: string;
   project: string;
+  /** The program of each role of an issue but the architect, as worker_backends names it. */
+  backend: string;
   /** legion.yaml's own settings of a case, laid over those of the copy. */
   settings: Kube;
-  addresses: { dispatch: string; envoy: string; nats: string };
+  addresses: {
+    dispatch: string;
+    envoy: string;
+    nats: string;
+    daemon: string;
+    host: string;
+    /** This machine's own address: the daemon refuses a loopback one. */
+    daemonOwn: string;
+  };
   image: string;
   model: Model;
   github: { config: Kube; secret: Record<string, string> };
@@ -38,14 +49,14 @@ export function laidOver(base: Kube, over: Kube): Kube {
   return Object.fromEntries([...keys].map((key) => [key, laidOver(base[key], over[key])]));
 }
 
-function configOf(own: DaemonSettings, model: ModelSettings): Kube {
+export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
   const { project, addresses, broker } = own;
   const base = {
     project,
     state_dir: "/legion/state",
-    bind: "127.0.0.1",
-    advertise_host: `${daemonName}.${namespace}.svc`,
-    daemon_url: `http://${daemonName}.${namespace}.svc:13370`,
+    bind: addresses.daemonOwn,
+    advertise_host: addresses.host,
+    daemon_url: addresses.daemon,
     operator_token_file: "/etc/legion/operator-token",
     dispatch_url: addresses.dispatch,
     envoy_url: addresses.envoy,
@@ -53,6 +64,8 @@ function configOf(own: DaemonSettings, model: ModelSettings): Kube {
     worker_boot_timeout_seconds: 300,
     projects: { [project]: {} },
     gates: { design: [] },
+    acp_roles: phaseRoles,
+    worker_backends: Object.fromEntries(phaseRoles.map((role) => [role, own.backend])),
     runtime: {
       kubernetes: {
         namespace,
@@ -60,7 +73,7 @@ function configOf(own: DaemonSettings, model: ModelSettings): Kube {
         storage_class: "standard",
         session_store: "postgres",
         session_dsn_secret: "SESSION_DSN",
-        resources: { issue: { cpu: "1", memory: "1Gi" }, controller: { cpu: "1", memory: "1Gi" } },
+        resources: { issue: { cpu: "1", memory: "1Gi" } },
         pod: { env: { ENVOY_MACHINE_ID: "agent-system" } },
       },
     },
@@ -115,18 +128,6 @@ export async function startDaemon(own: DaemonSettings) {
       metadata: { name: modelsName, namespace },
       data: model.data,
     },
-    {
-      apiVersion: "v1",
-      kind: "Service",
-      metadata: { name: daemonName, namespace },
-      spec: {
-        selector: labels,
-        ports: [
-          { name: "http", port: 13370 },
-          { name: "stream", port: 13371 },
-        ],
-      },
-    },
   ];
   await apply(cluster.kubeconfig, kubectl, objects, fieldManager);
   const writeModelKey = async () => {
@@ -174,7 +175,7 @@ export async function startDaemon(own: DaemonSettings) {
                 fromSecret("LEGION_POSTGRES_DSN"),
               ],
               ports: [{ name: "http", containerPort: 13370 }],
-              readinessProbe: { httpGet: { path: "/healthz", port: 13370 }, periodSeconds: 2 },
+              readinessProbe: { httpGet: { host: own.addresses.daemonOwn, path: "/healthz", port: 13370 }, periodSeconds: 2 },
               volumeMounts: [
                 { name: "config", mountPath: "/etc/legion-config" },
                 { name: "secret", mountPath: "/etc/legion" },
@@ -200,7 +201,15 @@ export async function startDaemon(own: DaemonSettings) {
   };
   await apply(cluster.kubeconfig, kubectl, [deployment], fieldManager);
   const at = `/apis/apps/v1/namespaces/${namespace}/deployments/${daemonName}`;
-  await until("the daemon", 240, async () => ((await cluster.api.get(at)).status?.availableReplicas ?? 0) > 0);
+  const pods = `/api/v1/namespaces/${namespace}/pods?labelSelector=app%3D${daemonName}`;
+  let ends = 0;
+  await until("the daemon", 240, async () => {
+    const { items } = await cluster.api.get(pods);
+    for (const { status } of items)
+      for (const { restartCount } of status?.containerStatuses ?? []) ends = Math.max(ends, restartCount);
+    return ends >= 3 || ((await cluster.api.get(at)).status?.availableReplicas ?? 0) > 0;
+  });
+  if (ends >= 3) throw new Error(`the daemon ended ${ends} times, see ${join(own.directory, "node/logs")}`);
   tell("the daemon is ready");
   const tokens = join(own.directory, "tokens");
   mkdirSync(tokens, { recursive: true, mode: 0o700 });

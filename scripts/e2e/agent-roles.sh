@@ -32,7 +32,8 @@ It needs the STAGING_RUN_* settings of staging-run.ts, and these:
   AGENT_ROLES_DAEMON     the name of the daemon's Deployment
   AGENT_ROLES_CONTEXT    the kubectl context. Without it, only the cluster that the script runs in is reached
 It changes nothing before the configuration of that daemon names the Dispatch and the project of the STAGING_RUN_*
-settings, and that Dispatch has an address of staging.
+settings, and that Dispatch has an address of staging. On a copy of the system (STAGING_RUN_TARGET=scratch) Dispatch
+must be on this machine, and the daemon must name the project alone: it reaches the same Dispatch by another address.
 A case that needs one of these and does not have it ends as UNKNOWN:
   AGENT_ROLES_OWN_ROLE   the name of a role that the project defines itself, with its text in the repository
   AGENT_ROLES_MODEL_NAME the model that the project's configuration gives to the program
@@ -58,6 +59,8 @@ EOF
 }
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/e2e/lib/agent-target.sh
+. "$root/scripts/e2e/lib/agent-target.sh"
 unknown() {
   printf 'UNKNOWN %s\n' "$*" >&2
   exit 2
@@ -707,7 +710,10 @@ EOF
     of_target 'a daemon of another project' '.daemon.projects = {PROD: {}}' 'the daemon works for the projects PROD, not for STG alone'
     of_target 'a daemon of one more project' '.daemon.projects.PROD = {}' 'the daemon works for the projects PROD and STG, not for STG alone'
     of_target 'settings of production' '(.set.dispatch, .daemon.dispatch_url) = "https://dispatch.example.com"' 'STAGING_RUN_DISPATCH_URL is no address of staging: https://dispatch.example.com'
-    of_target 'another target' '.set.mode = "scratch"' 'STAGING_RUN_TARGET is scratch, and this script works on staging only'
+    of_target 'another target' '.set.mode = "single-node"' 'STAGING_RUN_TARGET is single-node, and this script works on staging or on a copy only'
+    of_target 'a copy' '.set.mode = "scratch" | .set.dispatch = "http://127.0.0.1:8080" | .set.repository = "acme/x"' ''
+    of_target 'a copy that names staging' '.set.mode = "scratch"' "STAGING_RUN_DISPATCH_URL is no address of this machine: $url"
+    of_target 'a daemon of another project on a copy' '.set = {mode: "scratch", dispatch: "http://localhost:1", project: "STG", repository: ""} | .daemon.projects = {PROD: {}}' 'the daemon works for the projects PROD, not for STG alone'
     of_target 'another repository' '.set.repository = "acme/x"' 'STAGING_RUN_REPOSITORY is not the test repository of staging: acme/x'
   }
 
@@ -883,8 +889,7 @@ EOF
   echo "ok self-test"
 }
 
-reach=(--kubeconfig /dev/null)
-[ -z "${AGENT_ROLES_CONTEXT:-}" ] || reach=(--context "$AGENT_ROLES_CONTEXT")
+cluster_of "${AGENT_ROLES_CONTEXT:-}"
 cluster() { timeout 300 kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
 daemon() { cluster exec -i "deployment/$AGENT_ROLES_DAEMON" -- "$@"; }
 operator() { daemon legion "$@" --config "$config_path" --operator-token-file "$token_file" </dev/null; }
@@ -996,7 +1001,7 @@ helped() {
 }
 
 begin() {
-  [ -x "${STAGING_RUN_STOP_COMMAND:-}" ] || lack "STAGING_RUN_STOP_COMMAND names no executable, so nobody could stop the issue" || return 1
+  can_stop || lack "STAGING_RUN_STOP_COMMAND names no executable, so nobody could stop the issue" || return 1
   sed "s/@OWN@/$own/g" "$root/scripts/e2e/agent-roles-texts/$1.md" >"$at/issue.md" || return 1
   runner create --case "agent-roles-$program-$case" --spec-file "$at/issue.md" >>"$at/runner" || lack "the issue was not made" || return 1
   issue=$(jq -er .issue "$at/run/manifest.json") || lack "the issue was not made" || return 1
@@ -1054,11 +1059,7 @@ lacks() {
   jq -nc '$ARGS.positional' --args "${lacking[@]}"
 }
 
-workflow() (
-  unset DISPATCH_TOKEN
-  export DISPATCH_URL=$STAGING_RUN_DISPATCH_URL AGENT_SECRETS_URL=$STAGING_RUN_BROKER_URL
-  "$STAGING_RUN_DISPATCH_BIN" api --path "/api/v2/issues/$issue/workflow" >"$at/workflow.new" </dev/null && mv "$at/workflow.new" "$at/workflow.json"
-)
+workflow() { dispatch_as_run api --path "/api/v2/issues/$issue/workflow" >"$at/workflow.new" && mv "$at/workflow.new" "$at/workflow.json"; }
 in_workflow() { workflow && jq -e "$@" "$at/workflow.json" >/dev/null; }
 in_state() { operator state --json | jq -e "$1" >/dev/null; }
 token_of() { operator claims list --issue "$issue" --json | jq -er --arg role "$1" --arg field "${2:-token}" '[.claims[] | select(.role == $role)][-1][$field] | select(. != "")'; }
@@ -1418,10 +1419,14 @@ run_cases() {
 
 targets='def origin: . // "" | tostring | ascii_downcase | capture("^(?<o>https?://[^/]+)/?$").o // "";
 def targets($mode; $dispatch; $project; $repository):
-  must($mode == "staging"; "STAGING_RUN_TARGET is \($mode), and this script works on staging only"),
-  must($dispatch | origin | test("^https://([^/:]+[.])?staging[.][^/:]+$"); "STAGING_RUN_DISPATCH_URL is no address of staging: \($dispatch)"),
-  must($repository | endswith("-staging-sandbox"); "STAGING_RUN_REPOSITORY is not the test repository of staging: \($repository)"),
-  must((.dispatch_url | origin) as $own | $own != "" and $own == ($dispatch | origin); "the daemon works for the Dispatch \(.dispatch_url), not for \($dispatch)"),
+  if $mode == "scratch" then
+    must($dispatch | origin | test("^http://(127[.]0[.]0[.]1|localhost|\\[::1\\])(:[0-9]+)?$"); "STAGING_RUN_DISPATCH_URL is no address of this machine: \($dispatch)")
+  else
+    must($mode == "staging"; "STAGING_RUN_TARGET is \($mode), and this script works on staging or on a copy only"),
+    must($dispatch | origin | test("^https://([^/:]+[.])?staging[.][^/:]+$"); "STAGING_RUN_DISPATCH_URL is no address of staging: \($dispatch)"),
+    must($repository | endswith("-staging-sandbox"); "STAGING_RUN_REPOSITORY is not the test repository of staging: \($repository)"),
+    must((.dispatch_url | origin) as $own | $own != "" and $own == ($dispatch | origin); "the daemon works for the Dispatch \(.dispatch_url), not for \($dispatch)")
+  end,
   must($project != "" and (.projects | type == "object" and keys == [$project]); "the daemon works for the projects \(.projects // {} | keys | join(" and ")), not for \($project) alone");'
 
 program='' only='' dir=''
@@ -1459,7 +1464,7 @@ is_set AGENT_ROLES_NAMESPACE
 is_set AGENT_ROLES_DAEMON
 is_set STAGING_RUN_DISPATCH_URL
 is_set STAGING_RUN_DISPATCH_BIN
-is_set STAGING_RUN_BROKER_URL
+on_copy || is_set STAGING_RUN_BROKER_URL
 dir=${dir:-$(mktemp -d)/run}
 [ ! -e "$dir" ] || unknown "$dir is there already"
 self_test >/dev/null || unknown "the judge does not see its own faults"

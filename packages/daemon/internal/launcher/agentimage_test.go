@@ -3,7 +3,6 @@ package launcher
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -56,44 +55,5 @@ func TestAStartNamesTheFileItsImageLacks(t *testing.T) {
 	unwritten := filepath.Join(dir, "private", "g1", "omp-rules")
 	if err := m.agentFilesOfTheImage(order, []string{"/bin/sh", "acp", "--extension", unwritten}); err != nil {
 		t.Fatalf("a start whose rules are written only after this check was refused: %v", err)
-	}
-}
-
-// TestAnAgentStartsWithoutThePluginsThatItsImageLacks covers an image without the plugins of Legion and Envoy. A file
-// outside the image that is missing stays named, because a file of the start is written only later.
-func TestAnAgentStartsWithoutThePluginsThatItsImageLacks(t *testing.T) {
-	t.Parallel()
-	image := t.TempDir() + "/"
-	there, gone := image+"superpowers", image+"pi-envoy"
-	if err := os.Mkdir(there, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rules := "/var/run/legion/private/g1/omp-rules"
-	command := shimwire.LauncherStart{
-		Argv: []string{"omp", "acp", "--extension", gone, "--extension", there, "--extension", rules},
-		Agent: &shimwire.LauncherAgentOrder{
-			PluginDirs: []string{gone, there},
-			ToolServers: []shimwire.LauncherToolServer{
-				{Name: "legion", Command: "bun", Args: []string{gone + "/dist/envoy-channel.js"}},
-				{Name: "other", Command: "bun", Args: []string{there}},
-			},
-		},
-	}
-	given := slices.Clone(command.Argv)
-	started, missing := withoutMissingPlugins(command, image)
-	if want := []string{"omp", "acp", "--extension", there, "--extension", rules}; !slices.Equal(started.Argv, want) {
-		t.Errorf("the agent's command is %q, want %q", started.Argv, want)
-	}
-	if !slices.Equal(started.Agent.PluginDirs, []string{there}) {
-		t.Errorf("the agent's plugin directories are %q, want only %s", started.Agent.PluginDirs, there)
-	}
-	if servers := started.Agent.ToolServers; len(servers) != 1 || servers[0].Name != "other" {
-		t.Errorf("the agent's tool servers are %+v, want only the one whose file is there", servers)
-	}
-	if want := []string{gone, gone, gone + "/dist/envoy-channel.js"}; !slices.Equal(missing, want) {
-		t.Errorf("the launcher says that %q is missing, want %q", missing, want)
-	}
-	if !slices.Equal(command.Argv, given) || len(command.Agent.PluginDirs) != 2 || len(command.Agent.ToolServers) != 2 {
-		t.Errorf("the daemon's own order changed to %+v", command)
 	}
 }

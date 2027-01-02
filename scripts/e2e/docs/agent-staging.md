@@ -102,14 +102,14 @@ It gives the same bytes only where the line had the form `acp_roles: [implemente
 A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
 It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
 It fails when the file changed between its reading and its writing.
-The daemon does not start with a role in `acp_roles` that does not run Claude Code, so the program refuses such a role before it writes.
+The daemon does not start with a role in `acp_roles` whose program is neither Oh My Pi, the default, nor Claude Code, so the program refuses such a role before it writes.
 
 `project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
 It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
 A daemon that runs would see the ended launch at once, and give the task again on the old way.
 The order fails when the issue has no open launch, and the daemon starts again in that case too.
 
-`project roles immovable ROLE...` prints those of the roles that do not run Claude Code, and writes nothing.
+`project roles immovable ROLE...` prints those of the roles that run neither Oh My Pi nor Claude Code, and writes nothing.
 
 ## The readings
 
@@ -160,11 +160,15 @@ Times are in Unix seconds.
 - `daemon`: `start`, a name of this start of the daemon, and the `roles` of `acp_roles` that it read at that start.
   `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
 
+- `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
+
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
   `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
+  Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.
+  A script with a fault at `store` thus reads `met` before `starts`.
   The reading fails while the daemon and the pod disagree: a claim runs and has no program, or a program lives that the daemon does not have.
 
 - `reports`: each report that is saved on the disk of the pod, as `attempt`, `launch` and `answer`, or null without a pod.
@@ -186,6 +190,7 @@ Dispatch must accept requests that the daemon signed for that address (`DISPATCH
 
 While a fault stands at a door, the pass-through reads which pod has which address.
 When it cannot, it refuses what comes through that door, and the senders try again.
+Where only a `count` stands, or a fault that has used up its `--times`, it hands everything on and counts by its last reading.
 It reads that again each second, so for about a second it can take a new pod for the ended one that had the same address.
 It does not see Envoy's NATS connections, so messages between the pods and Envoy are not cut.
 It does not hand on an upgrade of an HTTP connection.
@@ -201,10 +206,12 @@ Without the file it writes nothing.
 
 With `STAGING_RUN_TARGET=scratch` the program works on a copy that one script made for itself.
 It then asks Dispatch with the token `STAGING_RUN_SCRATCH_TOKEN`, as `staging-run.ts` does there, and needs no `STAGING_RUN_BROKER_URL`.
+It takes only a context whose name starts with `kind-`, and only the Dispatch that the run's manifest names.
+It knows no target but `staging`, the default, and `scratch`.
 
 [`kind-case/agent-staging.yaml`](../kind-case/agent-staging.yaml) has the pass-through for a copy in a kind cluster, with its Service and its account.
 It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, the model and the database on the machine that runs the cluster.
-`PODS_REACH` is the address of that machine for a pod, and `LEGION_E2E_IMAGE` is the worker image:
+`PODS_REACH` is the address of that machine for a pod, which is also the `AGENT_STAGING_DISPATCH_HOST` of the other calls, and `LEGION_E2E_IMAGE` is the worker image:
 
 ```sh
 kubectl -n legion create configmap agent-staging --from-file=scripts/e2e/agent-staging.ts

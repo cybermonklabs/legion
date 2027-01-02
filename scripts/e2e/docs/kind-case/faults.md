@@ -14,12 +14,16 @@ It fails where it does not see the fault act.
 `faults.sh FAULT off POD` ends it.
 
 - `sandbox` sends SIGSTOP to the process of the pod's gVisor sandbox, and reads that the process is stopped.
+
 - `sandbox-paused` calls `runsc pause` for the sandbox, and reads that runsc says `paused`.
+
 - `launcher-lock` makes the file `/tmp/launcher-lock` in the pod.
   A launcher built with [`launcher-lock.patch`](../../controls/frozen-pod/launcher-lock.patch) then takes the locks of its agents and makes `/tmp/launcher-lock-held`.
   The launcher never lets go, so this fault has no `off`.
+
 - `create-refused` sets a quota of no pods in the namespace, asks Kubernetes for a pod to see the refusal, and deletes the pod.
   Pods that run stay.
+
 - `old-pod-stays` puts a finalizer on the pod and deletes it, so the pod stays after its containers ended.
 
 `faults.sh silent-node on [SECONDS]` stops the kubelet with SIGSTOP, and `silent-node-restart` stops its service.

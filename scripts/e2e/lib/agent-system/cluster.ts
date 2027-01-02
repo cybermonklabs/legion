@@ -64,6 +64,7 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
       `--cert-dir=${join(own, "certificates")}`,
       "--service-cluster-ip-range=10.0.0.0/16",
       `--service-account-issuer=${server}`,
+      `--service-account-jwks-uri=${server}/openid/v1/jwks`,
       `--service-account-key-file=${pub}`,
       `--service-account-signing-key-file=${key}`,
       "--service-account-extend-token-expiration=false",

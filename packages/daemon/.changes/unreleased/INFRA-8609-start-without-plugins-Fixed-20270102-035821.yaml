@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  An agent that the launcher runs over the Agent Client Protocol starts in an image that does not hold the plugins of
-  Legion and Envoy: the launcher leaves out each extension, plugin directory and tool server whose file under
-  `/opt/legion` is not there, and its log names them. An Oh My Pi start is no longer refused because the directory of
-  its rules, which the launcher writes only after it has checked the image, is not there yet.
-time: 2027-01-02T03:58:21Z
-custom:
-  Issue: INFRA-8609

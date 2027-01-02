@@ -23,10 +23,11 @@ The new pod may not be there before the old one is gone.
 The agent must go on with the same task in the same conversation, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 The daemon's record of the agent must say that the launcher did not answer.
 Nobody may write to the agent, but for the one message with which the daemon announces each launch of a task.
-When no new pod comes within 30 minutes, the script judges the conversation that it read before the pause.
+Nobody else may be told, but for the architect of the issue, which runs in the same pod: the daemon starts it again too, and sends it one message of the kind `catch-up`.
+When no new pod comes within 30 minutes, or when the agent does nothing in the new one for 20 minutes, the script judges the last conversation that it could read.
 
 In `tool-call`, one call of a tool takes 15 minutes, and in `no-daemon` the daemon is down for 7 minutes.
-The same agent process must work on in the same pod with the same launch, and its command must get its result.
+The same agent process must work on in the same pod with the same launch, and its call must get its result.
 The call of 15 minutes is a `Read` of a named pipe, because `Bash` of Claude Code ends a command after 10 minutes.
 Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so `tool-call` exits 3.
 
@@ -36,7 +37,9 @@ Seven more runs have a fault from outside the pod: a frozen sandbox, a launcher 
 They exist only on a copy of the system in a kind cluster, as [`lib/agent-restart-kind.sh`](lib/agent-restart-kind.md) says, and exit 3 anywhere else.
 The last two, `microvm-hypervisor` and `microvm-sandbox`, freeze a microVM, and exist only on such a copy whose agents run in microVMs, as [`lib/agent-restart-microvm.sh`](lib/agent-restart-microvm.md) says.
 
-The script looks at the pod about every 5 seconds, and says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, or when somebody else started the daemon.
+The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
+It says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, when a message has no answer of Envoy yet, or when somebody else started the daemon.
+It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
 The case does not show two groups of the check `c-frozen-pod`: an agent that cannot start in a pod that answers, and a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
@@ -51,14 +54,17 @@ A call that only takes long must get its answer, and nobody may be told.
 The text of each run makes the agent begin the call.
 A tool call that never returns is for Claude Code a `Read` of a named pipe whose writer stays silent: `Bash` of Claude Code moves a command to the background at its own time limit, so it never hangs.
 For Oh My Pi it is a `bash` command with `pty` and no time limit: its `read` refuses a named pipe, and without `pty` it moves a command to the background after 60 seconds.
-Oh My Pi answers the start of a subagent at once, so the script takes the result of the subagent as the answer of that call.
+Oh My Pi answers its tool `task` at once, so its text starts the subagent in a cell of the tool `eval` that waits for it: that one call lasts as long as the subagent.
+Both programs write a result for a cancelled call too, each with a mark of its own, and the script does not take it for an answer.
 A call of the model that never returns, or that takes 3 minutes, is a fault that the staging side plants.
 It stands before the agent starts, and the script says UNKNOWN when no call of the model met it.
 In the run `daemon-down` the daemon stops right after the call began and starts again after the cancel, and the architect must get the notice then.
 `architect-hangs` needs a project where the architect is in `acp_roles`; where it is not, the script exits 3.
 
 The case `daemon-restart` has four runs, each with an issue of its own, in which a part of Legion ends while a command of the agent runs.
-Each command of Claude Code takes 4 minutes, and each command of Oh My Pi 100 seconds, so that it ends below the limit for a tool call.
+Each command of Claude Code takes 4 minutes and has a time limit of its own, which the launcher reads.
+Each command of Oh My Pi takes 100 seconds, which is below the limit for a tool call.
+The fault begins while the first command runs.
 In `daemon-stops` the daemon is down, in `daemon-rollout` a new daemon takes its place, and in `daemon-cut` the pod reaches no daemon, each time for at least two minutes or until the new daemon is ready.
 The same agent process must work on in the same pod with the same launch, its command must go on without a pause of more than 10 seconds, and a message that was sent during the fault must reach it.
 In `daemon-stops` and `daemon-cut` the message must reach it before the fault ends.
@@ -71,7 +77,7 @@ On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-ste
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets the plan `agent-restart-texts/plan.md` when it is made, so its architect only registers it.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those six.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those six.
 `kind` stands in front of the nine runs that exist only on a copy in a kind cluster, and those run alone too.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets the controller go on, ends the fault and moves an issue that is not done to `backlog`.
 

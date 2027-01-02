@@ -18,6 +18,7 @@ export type BrokerSettings = {
   workers: Account;
   dispatch: Account;
   listener: Account;
+  callers?: Record<string, Account>;
   controllerPod?: string;
 };
 
@@ -49,8 +50,10 @@ export async function startBroker(settings: BrokerSettings) {
   });
   const login = token(settings.daemon, podAudience, "daemon-login");
   const identity = token(settings.daemon, exchangeAudience, "daemon-exchange", true);
-  const dispatch = token(settings.dispatch, podAudience, "dispatch");
-  const listener = token(settings.listener, podAudience, "listener");
+  const parties = { ...settings.callers, dispatch: settings.dispatch, listener: settings.listener };
+  const callers = Object.fromEntries(
+    Object.entries(parties).map(([name, of]) => [name, token(of, podAudience, name)])
+  ) as Record<string, Token> & Record<"dispatch" | "listener", Token>;
 
   const address = `127.0.0.1:${freePort()}`;
   const url = `http://${address}`;
@@ -72,7 +75,9 @@ export async function startBroker(settings: BrokerSettings) {
     BROKER_K8S_OIDC_ISSUER: settings.issuer,
     BROKER_K8S_OIDC_AUDIENCE: podAudience,
     BROKER_EXCHANGE_K8S_AUDIENCE: exchangeAudience,
-    BROKER_API_ACCOUNTS: `dispatch=${subject(settings.dispatch)} listener=${subject(settings.listener)}`,
+    BROKER_API_ACCOUNTS: Object.entries(parties)
+      .map(([name, of]) => `${name}=${subject(of)}`)
+      .join(" "),
     BROKER_SERVICE_LOGINS: `legion-daemon=${daemon}`,
     BROKER_POD_REGISTRARS: `${daemon}=${workers}`,
     BROKER_SERVICES: `legion-worker=${workers}`,
@@ -130,15 +135,16 @@ export async function startBroker(settings: BrokerSettings) {
   return {
     url,
     log,
-    tokens: [login, identity, dispatch, listener],
+    tokens: [login, identity, ...Object.values(callers)],
+    callers,
     dispatchEnv: {
       DISPATCH_AGENT_SECRETS_URL: url,
-      DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: dispatch.file,
+      DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: callers.dispatch.file,
       DISPATCH_ISSUE_CREATE_SCOPE: "on",
     },
     listenerEnv: {
       ENVOY_AGENT_SECRETS_URL: url,
-      ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: listener.file,
+      ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: callers.listener.file,
     },
     daemonEnv: {
       AGENT_SECRETS_URL: url,

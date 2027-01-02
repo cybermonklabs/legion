@@ -36,3 +36,7 @@ A session proves each request to Dispatch for the address that it called.
 So `DISPATCH_PROOF_ORIGINS` holds each address at which pods and the daemon reach Dispatch, also those of a proxy before it.
 
 `controllerPod` is the name of the pod whose agent can open issues (`BROKER_EXCHANGE_ISSUE_CREATE_PODS`), `legion-<project>-controller` when it is not given.
+
+`callers: { NAME: { namespace, account } }` adds services that ask the broker under a name of their own in `BROKER_API_ACCOUNTS`, as Dispatch and the listener do.
+The result's `callers.NAME` is the token of each, which is in `tokens` too.
+What a name can do is written in the broker.

@@ -1062,7 +1062,7 @@ func (m *manager) state() error {
 	writer := m.writer
 	m.mu.Unlock()
 	if login != nil {
-		state.Child.AgentSecrets = login.Identity()
+		state.Child.AgentSecrets, state.Child.ProcessKey = login.Identity(), login.ProcessKey()
 	}
 	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {
@@ -1158,11 +1158,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if command.Agent != nil {
 		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
 			return refuse(err)
-		}
-		var missing []string
-		if command, missing = withoutMissingPlugins(command, imageFiles); len(missing) > 0 {
-			m.logf("launcher: generation %d of role %s: the image of this pod does not have %s, so the agent starts without it",
-				command.Generation, m.role, strings.Join(missing, ", "))
 		}
 	}
 	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
