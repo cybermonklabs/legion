@@ -321,11 +321,11 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 // tests closed without a merge.
 type ClosedTest struct {
 	Task, Receipt string
+	UnprovedHead  bool
 }
 
 // SettleTaskChecks decides the reports whose check states changed. It also returns the waiting
-// tester reports it ended because their pull requests closed without a merge, since the checks
-// there are no longer published and can never decide them.
+// tester reports it ended because their pull requests closed without a merge.
 func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool, legacy []LegacyTesterHead) ([]string, []ClosedTest, error) {
 	var changed []string
 	var closed []ClosedTest
@@ -377,7 +377,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskStale, a.CheckSerial, nil, tested); err != nil {
 				return nil, nil, err
 			}
-			closed = append(closed, ClosedTest{Task: a.Task, Receipt: a.Report.ID})
+			closed = append(closed, ClosedTest{Task: a.Task, Receipt: a.Report.ID, UnprovedHead: legacyHeld})
 			continue
 		}
 		if decision == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {

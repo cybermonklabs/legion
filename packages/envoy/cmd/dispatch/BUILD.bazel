@@ -2596,6 +2596,7 @@ _TESTER_RECEIPT_UPGRADE_CASES = [
     "late_signed_replacement_after_edit",
     "notify_for_unproved_launch",
     "pre_column_waiting",
+    "reopened_after_stale",
     "rolling_old_writer",
     "settled",
     "waiting_known",

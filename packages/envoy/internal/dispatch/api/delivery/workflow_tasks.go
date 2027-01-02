@@ -68,10 +68,13 @@ func noticeClosedTests(ctx context.Context, tx pgx.Tx, broker *events.Broker, is
 	}
 	notices := make([]legionkit.TaskNoticeMessage, 0, len(tests))
 	for _, test := range tests {
+		next := "If the pull request reopens, its checks decide the report again. Otherwise give the test new inputs; on the same inputs it does not run again."
+		if test.UnprovedHead {
+			next = "The report stays stale if the pull request reopens. Run the test again on a confirmed head."
+		}
 		notices = append(notices, legionkit.TaskNoticeMessage{Session: architect, Body: fmt.Sprintf(
-			"Tester report `%s` for task `%s` waited on checks of a pull request that closed without a merge, so those checks will not come and Dispatch ended the report. "+
-				"If the pull request reopens, its checks decide the report again. Otherwise give the test new inputs; on the same inputs it does not run again.",
-			test.Receipt, test.Task)})
+			"Tester report `%s` for task `%s` waited on checks of a pull request that closed without a merge, so those checks will not come and Dispatch ended the report. %s",
+			test.Receipt, test.Task, next)})
 	}
 	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, notices)
 }

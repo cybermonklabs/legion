@@ -63,6 +63,7 @@ func TestWaitingTesterReceiptsAcrossBuilds(t *testing.T) {
 			{name: "late_signed_replacement", missingHead: true, signedInitial: true},
 			{name: "late_signed_replacement_after_edit", missingHead: true, signedInitial: true},
 			{name: "closed_without_merge", roll: true, candidateIntake: true, signedInitial: true},
+			{name: "reopened_after_stale", roll: true, candidateIntake: true, signedInitial: true},
 			{name: "force_push_to_launch_revision", missingHead: true, roll: true, candidateIntake: true, signedInitial: true},
 		} {
 			if selected == "" || selected == "main/"+tc.name {
@@ -232,6 +233,11 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 	if !test.settled {
 		u.addVerification(t, reader)
 	}
+	if test.name == "closed_without_merge" || test.name == "reopened_after_stale" {
+		next := acceptedAt.Truncate(time.Second).Add(time.Second)
+		u.observe(t, next, "synchronize", testerReceiptLaunch, testerReceiptFirst)
+		u.observe(t, next.Add(time.Second), "closed", "", testerReceiptFirst)
+	}
 	if releaseChecks != nil {
 		releaseChecks()
 	}
@@ -329,33 +335,53 @@ func (u *testerReceiptUpgrade) checkUpgrade(t *testing.T, p *dispatchProcess, tc
 	t.Helper()
 	next := acceptedAt.Truncate(time.Second).Add(time.Second)
 	switch tc.name {
-	case "waiting_known", "pre_column_waiting", "closed_without_merge":
+	case "waiting_known":
 		u.observe(t, next, "synchronize", testerReceiptLaunch, testerReceiptFirst)
-		other := testerReceiptFirst
-		if tc.name == "waiting_known" {
-			u.observe(t, next.Add(time.Second), "synchronize", testerReceiptFirst, testerReceiptLater)
-			u.observe(t, next.Add(2*time.Second), "edited", "", testerReceiptLater)
-			other = testerReceiptLater
-		}
-		u.pass(t, p, testerReceiptRepo, other)
+		u.observe(t, next.Add(time.Second), "synchronize", testerReceiptFirst, testerReceiptLater)
+		u.observe(t, next.Add(2*time.Second), "edited", "", testerReceiptLater)
+		u.pass(t, p, testerReceiptRepo, testerReceiptLater)
+		u.requireWaiting(t, p, baseline, "a different revision decided the waiting tester")
+		u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
+		u.requireWaiting(t, p, baseline, "signed pull observations let the earlier-build receipt pass at the launch revision")
+		u.requireRerun(t, oldNotices)
+		return
+	case "pre_column_waiting":
+		u.observe(t, next, "synchronize", testerReceiptLaunch, testerReceiptFirst)
+		u.pass(t, p, testerReceiptRepo, testerReceiptFirst)
 		u.requireWaiting(t, p, baseline, "a different revision decided the waiting tester")
 		if notices := u.notices(t); len(notices) != 0 {
-			t.Fatalf("a tester with a known revision got a notice before checks at that revision: %+v", notices)
-		}
-		if tc.name == "closed_without_merge" {
-			u.observe(t, next.Add(time.Second), "closed", "", testerReceiptFirst)
-			u.awaitPullScope(t)
-			got := u.attempt(t, p)
-			if got.Decision != report.TaskStale || got.TestedCommit != testerReceiptLaunch || got.CheckSerial != baseline.CheckSerial || got.PassStands {
-				t.Fatalf("closing the tested pull without a merge did not end the waiting receipt: %+v", got)
-			}
-			if notices := u.notices(t); len(notices) != 1 || !strings.Contains(notices[0].Body, "closed without a merge") ||
-				strings.Contains(notices[0].Body, "Rerun the test") {
-				t.Fatalf("closed pull should produce one closure notice: %+v", notices)
-			}
-			return
+			t.Fatalf("a tester with a pre-column receipt got a receipt notice: %+v", notices)
 		}
 		u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
+	case "closed_without_merge", "reopened_after_stale":
+		u.awaitPullScope(t)
+		got := u.attempt(t, p)
+		if got.Decision != report.TaskStale || got.TestedCommit != testerReceiptLaunch || got.CheckSerial != baseline.CheckSerial || got.PassStands {
+			t.Fatalf("closing the tested pull without a merge did not end the waiting receipt: %+v", got)
+		}
+		notices := u.notices(t)
+		if len(notices) != 1 || !strings.Contains(notices[0].Body, "closed without a merge") ||
+			strings.Contains(notices[0].Body, "Rerun the test") {
+			t.Fatalf("closed pull should produce one closure notice: %+v", notices)
+		}
+		if tc.name == "reopened_after_stale" {
+			u.observe(t, next.Add(2*time.Second), "reopened", "", testerReceiptLaunch)
+			u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
+			u.awaitPullScope(t)
+			reopened := u.attempt(t, p)
+			if reopened.Decision != report.TaskStale || reopened.TestedCommit != got.TestedCommit ||
+				reopened.CheckSerial != got.CheckSerial || reopened.PassStands {
+				t.Fatalf("passing checks after reopen changed the stale earlier-build receipt: %+v", reopened)
+			}
+			if after := u.notices(t); !reflect.DeepEqual(notices, after) {
+				t.Fatalf("reopening the pull changed the architect notices: before %+v, after %+v", notices, after)
+			}
+			if !strings.Contains(notices[0].Body, "The report stays stale if the pull request reopens.") ||
+				!strings.Contains(notices[0].Body, "Run the test again on a confirmed head.") {
+				t.Fatalf("the closure notice did not tell the architect that reopening leaves the report stale: %s", notices[0].Body)
+			}
+		}
+		return
 	case "waiting_missing", "notify_for_unproved_launch":
 		u.observe(t, next, "synchronize", testerReceiptUnknown, testerReceiptFirst)
 		u.pass(t, p, testerReceiptRepo, testerReceiptFirst)

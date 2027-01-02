@@ -127,10 +127,6 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	}
 	ids := facts.ids
 	eventAt := envelopeEventTime(payload["updated_at"], receivedAt(ctx))
-	signedAt := envelopeTime(payload["updated_at"])
-	startsLifetime := payload["action"] == "opened" || reopened
-	signedMovement := state == "open" && eventAt != nil && signedAt != nil && eventAt.Equal(*signedAt) &&
-		(startsLifetime || (payload["action"] == "synchronize" && before != head))
 	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		VerifiedHeadRepository: headRepo,
@@ -144,7 +140,6 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		EventAt: eventAt, CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check, keptForID: attributed.keptForID, creditableByID: attributed.creditableByID,
-		signedMovement: signedMovement, startsLifetime: startsLifetime,
 		eventOnly:      headEvent.eventOnly,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),
