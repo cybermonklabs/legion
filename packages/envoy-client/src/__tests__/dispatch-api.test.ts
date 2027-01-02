@@ -1383,10 +1383,7 @@ describe("unknown members of a write's body", () => {
   ])("%s does not ask for it, and no line speaks of a body", async (_, args) => {
     const broker = stubBroker(300);
     const server = stubDispatch(undefined, undefined, undefined, false);
-    const ran = await dispatch(
-      ["api", ...args],
-      jobEnvironment(broker.url, server.url, tempDir())
-    );
+    const ran = await dispatch(["api", ...args], jobEnvironment(broker.url, server.url, tempDir()));
     expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
     expect(server.sent.map((sent) => preferencesOf(sent.headers).includes(STRICT))).toEqual([
       false,
