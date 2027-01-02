@@ -25,27 +25,33 @@ func TestATakeBackReachesTheSessionThatTookAKeptAnswer(t *testing.T) {
 		name    string
 		late    bool
 		lostAck bool
+		standIn bool
 	}{
 		{name: "receipt before take-back"},
 		{name: "receipt after take-back", late: true},
 		{name: "listener lost the forward acknowledgement", late: true, lostAck: true},
+		{name: "late take-back needs a stand-in", late: true, standIn: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
-			requireKeptAnswerTakeBack(t, scenario.late, scenario.lostAck)
+			requireKeptAnswerTakeBack(t, scenario.late, scenario.lostAck, scenario.standIn)
 		})
 	}
 	t.Run("expiry retry delivered the answer", func(t *testing.T) {
 		t.Parallel()
-		requireDispatchKeptAnswerTakeBack(t, false)
+		requireDispatchKeptAnswerTakeBack(t, false, false)
+	})
+	t.Run("expiry retry after take-back", func(t *testing.T) {
+		t.Parallel()
+		requireDispatchKeptAnswerTakeBack(t, false, true)
 	})
 	t.Run("outbox lost the inline handover acknowledgement", func(t *testing.T) {
 		t.Parallel()
-		requireDispatchKeptAnswerTakeBack(t, true)
+		requireDispatchKeptAnswerTakeBack(t, true, false)
 	})
 }
 
-func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
+func requireKeptAnswerTakeBack(t *testing.T, late, lostAck, standIn bool) {
 	t.Helper()
 	const (
 		issue   = "T-1"
@@ -66,7 +72,11 @@ func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
 	answered := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "ask.answered", Actor: alice, Payload: answeredPayload(ask),
 	})
-	outbox := holding(t, rig.depsJudgedBy(roleresolution.Windows{Now: time.Now}))
+	deps := rig.depsJudgedBy(roleresolution.Windows{Now: time.Now})
+	if standIn {
+		deps.Publisher = standInOnlyPublisher{Publisher: deps.Publisher, target: contracts.LegacyAgentSubject(former)}
+	}
+	outbox := holding(t, deps)
 	scan := func() {
 		t.Helper()
 		if result := outbox.scan(ctx, unfenced{}); result.failed || result.fenced || result.natsLost {
@@ -186,6 +196,14 @@ func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
 		t.Fatalf("the take-back reached the former holder %d times, want once (recorded answer holder: %q)",
 			got, roleHolders(t, rig.database, answered.ID)[role])
 	}
+	if standIn {
+		for _, stored := range storedOn(t, rig.client, contracts.LegacyAgentSubject(former)) {
+			copy := envelopeOf(t, stored)
+			if copy.SourceEventID == fmt.Sprint(withdrawn.ID) && !isTakeBackStandIn(copy) {
+				t.Fatalf("the late take-back arrived without the stand-in marker and withdrawn answer: %+v", copy)
+			}
+		}
+	}
 
 	notices := storedOn(t, rig.client, bus.KeptAnswerForwardSubject)
 	if len(notices) != 1 {
@@ -228,7 +246,7 @@ func keptAnswerCopies(t *testing.T, rig *roleRig, session string, eventID int64)
 	return count
 }
 
-func requireDispatchKeptAnswerTakeBack(t *testing.T, lostAck bool) {
+func requireDispatchKeptAnswerTakeBack(t *testing.T, lostAck, lateExpiry bool) {
 	t.Helper()
 	const (
 		issue   = "T-1"
@@ -248,6 +266,16 @@ func requireDispatchKeptAnswerTakeBack(t *testing.T, lostAck bool) {
 	answered := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(issue), Type: "ask.answered", Actor: alice, Payload: answeredPayload(ask),
 	})
+	takeBack := func() model.Event {
+		t.Helper()
+		rig.claim(t, role, current, roleresolution.SessionEntry{SelfSubscribed: true})
+		ask.State, ask.Answer = "open", nil
+		opened := model.NewAskOpenedEventPayload(ask, model.ReferenceChanges{}, "")
+		opened.WithdrawnAnswer = &answer
+		return appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: new(issue), Type: "ask.opened", Actor: alice, Payload: opened,
+		})
+	}
 	deps := rig.deps()
 	claimed := make(chan error, 1)
 	if lostAck {
@@ -263,6 +291,7 @@ func requireDispatchKeptAnswerTakeBack(t *testing.T, lostAck bool) {
 	if len(kept) != 1 {
 		t.Fatalf("want one kept answer, got %+v", kept)
 	}
+	var withdrawn model.Event
 	if lostAck {
 		if err := testwait.Receive(t, "the claim made while keeping the answer", claimed); err != nil {
 			t.Fatal(err)
@@ -273,6 +302,14 @@ func requireDispatchKeptAnswerTakeBack(t *testing.T, lostAck bool) {
 	} else {
 		if got := keptAnswerCopies(t, rig, former, answered.ID); got != 0 {
 			t.Fatalf("want no answer before the expiry, got %d copies", got)
+		}
+		if lateExpiry {
+			withdrawn = takeBack()
+			outbox.scan(ctx, unfenced{})
+			if got := keptAnswerCopies(t, rig, current, withdrawn.ID); got != 1 || publishedAt(t, rig.database, withdrawn.ID) == nil {
+				t.Fatalf("before expiry, the published take-back reached the current holder %d times, want once", got)
+			}
+			rig.release(t, role, current)
 		}
 		rig.claim(t, role, former, roleresolution.SessionEntry{SelfSubscribed: true})
 		expire(t, rig.client, role, kept[0])
@@ -287,15 +324,11 @@ func requireDispatchKeptAnswerTakeBack(t *testing.T, lostAck bool) {
 	if got := keptAnswerCopies(t, rig, former, answered.ID); got != 1 || publishedAt(t, rig.database, answered.ID) == nil {
 		t.Fatalf("the outbox published %d copies of the answer to the former holder, want one", got)
 	}
-	rig.release(t, role, former)
-	rig.claim(t, role, current, roleresolution.SessionEntry{SelfSubscribed: true})
-	ask.State, ask.Answer = "open", nil
-	opened := model.NewAskOpenedEventPayload(ask, model.ReferenceChanges{}, "")
-	opened.WithdrawnAnswer = &answer
-	withdrawn := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(issue), Type: "ask.opened", Actor: alice, Payload: opened,
-	})
-	outbox.scan(ctx, unfenced{})
+	if !lateExpiry {
+		rig.release(t, role, former)
+		withdrawn = takeBack()
+		outbox.scan(ctx, unfenced{})
+	}
 	if got := keptAnswerCopies(t, rig, current, withdrawn.ID); got != 1 || publishedAt(t, rig.database, withdrawn.ID) == nil {
 		t.Fatalf("the published take-back reached the current holder %d times, want once", got)
 	}
@@ -337,4 +370,36 @@ func (w noInlineForwardAckWindow) Request(subject string, item contracts.Envelop
 		err = bus.ErrNotAcknowledged
 	}
 	return answered(err)
+}
+
+type standInOnlyPublisher struct {
+	Publisher
+	target string
+}
+
+func (p standInOnlyPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	return standInOnlyWindow{Sender: p.Publisher.WindowUntil(deadline), target: p.target}
+}
+
+type standInOnlyWindow struct {
+	bus.Sender
+	target string
+}
+
+func (w standInOnlyWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	if item.Topic == w.target && !isTakeBackStandIn(item) {
+		return answered(bus.ErrRefused)
+	}
+	return w.Sender.PublishAsync(item)
+}
+
+func isTakeBackStandIn(item contracts.Envelope) bool {
+	var frame struct {
+		Payload struct {
+			Omitted   bool             `json:"payload_omitted"`
+			Withdrawn *model.AskAnswer `json:"withdrawn_answer"`
+		} `json:"payload"`
+	}
+	return json.Unmarshal([]byte(item.Payload), &frame) == nil && frame.Payload.Omitted &&
+		frame.Payload.Withdrawn != nil && frame.Payload.Withdrawn.Text != nil && *frame.Payload.Withdrawn.Text == "East first."
 }
