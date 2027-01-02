@@ -298,7 +298,6 @@ const (
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
-	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
 	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
@@ -793,7 +792,7 @@ var (
 		Guards:        "The receipt debts of one object of a stream epoch: the repair step's claim of an expired receipt once no earlier claim of the object covers it, its store or release of a claim, and the intake's copy of a claim onto a newer receipt.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "27881922",
-		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
+		Statements:    []Statement{{Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
 	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

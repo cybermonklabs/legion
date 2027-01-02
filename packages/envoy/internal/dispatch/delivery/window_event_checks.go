@@ -142,7 +142,11 @@ func windowEventStatuses(view cievents.WindowChecks) []mergewindow.CommitStatus 
 	return statuses
 }
 
-type windowRefusedKey struct{}
+type windowObserved struct {
+	changed bool
+	refused bool
+	thenErr error
+}
 
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
@@ -150,46 +154,43 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	changed, thenErr, err := writeWindowObservation(ctx, tx, repo, number, head, in, then)
+	observed, err := writeWindowObservation(ctx, tx, repo, number, head, in, then)
 	if err != nil {
 		return false, err
 	}
-	return changed, errors.Join(thenErr, tx.Commit(ctx))
+	return observed.changed, errors.Join(observed.thenErr, tx.Commit(ctx))
 }
 
-func writeWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (changed bool, thenErr, err error) {
+func writeWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (windowObserved, error) {
 	if head == "" {
-		return false, nil, errors.New("window checks observation names no head")
+		return windowObserved{}, errors.New("window checks observation names no head")
 	}
 	encoded, err := json.Marshal(in)
 	if err != nil {
-		return false, nil, err
+		return windowObserved{}, err
 	}
 	failed, _, _, _ := windowCheckLists(in)
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
-	keepDelayedRead := func() (bool, error, error) {
-		if refused, asked := ctx.Value(windowRefusedKey{}).(*bool); asked {
-			*refused = true
-		}
+	keepDelayedRead := func() (windowObserved, error) {
 		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
-			return false, nil, nil
+			return windowObserved{refused: true}, nil
 		}
 		advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
-		return advanced, nil, err
+		return windowObserved{changed: advanced, refused: true}, err
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
 		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
 		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, failed)
 	if err != nil {
-		return false, nil, err
+		return windowObserved{}, err
 	}
 	if tag.RowsAffected() == 1 {
 		if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
-			return false, nil, err
+			return windowObserved{}, err
 		}
 		thenErr, err := afterWindowObservation(ctx, tx, then)
-		return true, thenErr, err
+		return windowObserved{changed: true, thenErr: thenErr}, err
 	}
 	var replace, unread bool
 	if err := tx.QueryRow(ctx, `
@@ -198,18 +199,18 @@ func writeWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return keepDelayedRead()
 		}
-		return false, nil, err
+		return windowObserved{}, err
 	}
 	var current bool
 	if err := tx.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3)`, repo, head, encoded).Scan(&current); err != nil {
-		return false, nil, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
+		return windowObserved{}, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
 	}
 	if !current {
 		return keepDelayedRead()
 	}
 	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
 	if err != nil {
-		return false, nil, err
+		return windowObserved{}, err
 	}
 	switch {
 	case replace:
@@ -222,8 +223,8 @@ func writeWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number 
 			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head)
 	}
 	if err != nil {
-		return false, nil, err
+		return windowObserved{}, err
 	}
-	thenErr, err = afterWindowObservation(ctx, tx, then)
-	return replace || unread || advanced, thenErr, err
+	thenErr, err := afterWindowObservation(ctx, tx, then)
+	return windowObserved{changed: replace || unread || advanced, thenErr: thenErr}, err
 }

@@ -444,7 +444,7 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 			return nil, err
 		}
 		if readsDebt(msg, handler.Effect, changed) {
-			if err := tx.QueryRow(ctx, readDebt, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
+			if err := changed.coversDebt(tx.QueryRow(ctx, readDebt, msg.ID, msg.Kind)); err != nil {
 				return nil, err
 			}
 		}
@@ -453,11 +453,27 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 	return applied, nil
 }
 
-const readDebt = `select exists (select from ci_receipt_debts where delivery_guid = $1
-	and kind = $2 and raw_seq > answered_through)`
+const readDebt = `select repo, head_sha from ci_receipt_debts where delivery_guid = $1
+	and kind = $2 and raw_seq > answered_through limit 1`
 
 func readsDebt(msg Message, effect string, changed Applied) bool {
-	return msg.Repair == nil && effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != ""
+	return msg.Repair == nil && effect == "ci_"+msg.Kind && !changed.EvidenceChanged()
+}
+
+func (a *Applied) coversDebt(row pgx.Row) error {
+	var repo, sha string
+	err := row.Scan(&repo, &sha)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if a.SHA == "" {
+		a.Repo, a.SHA = repo, sha
+	}
+	a.Changed = true
+	return nil
 }
 
 const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)

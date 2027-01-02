@@ -2683,21 +2683,27 @@ The six share one module, which pins their dependency versions, and one image; t
   A lock conflict does not go back: it ends the batch, which is delivered again.
   Neighbouring receipts are one insert, and of two copies of a receipt only the first goes into it.
   The locks of all their objects are taken before it, in the order of the keys, because the insert copies the claim that the repair holds on an object: a claim that is given back meanwhile must not stay on the new receipt.
+  Where another message stands between the receipts of a batch, they are several inserts, so the locks of all of them are taken before the first group: taken insert by insert, they would stand in another order than the repair's.
   A receipt that names no stream for its copy comes from a listener before the dedicated streams, and is accepted only on `ENVOY_NOTIFICATIONS`, so its copy is on that stream too.
 
 - The merge window's view of a head is not part of the batch in which the CI intake writes the head's events.
   The intake's loop notes each head that a committed batch changed, and one worker beside the loops writes the views of up to 20 noted heads at a time (`delivery/ci_event_window_views.go`).
   The views of a round are one transaction with a savepoint for each view, because a commit's wait for the disk costs more than a view (`delivery/ci_event_window_round.go`).
   The round holds the rows of its views until it commits, and the merge window's own writes lock the same rows in another order.
-  So only the first view of a round waits for a lock as long as it takes.
+  So only the first view of a round waits for a lock, and for 2 seconds at most, because one pull request whose row is held must not hold up the views of all others.
+  Its head is then put off and tried again, and the other views go on without it.
   A later view gives way after 10 ms: the round commits what it has, and that view is the first of the next round.
   PostgreSQL also looks for a deadlock from the side of a write that has waited `deadlock_timeout` for a row of the round, and would end that write if the round waited too at that moment, so a round older than half of that time takes no further lock.
-  An event of a head between the read and the write of a round refuses its view, so a head with many events could lose each round.
+  An event of a head between the read and the write of a round refuses its view.
+  A round takes the refused heads after all others, because a head that still changes has running CI and cannot merge yet, while a quiet one can need only its last view.
+  A head with many events could still lose each round.
   After each round the worker therefore takes the oldest head that was refused and has waited more than 2 seconds (`windowViewsAloneAfter`), and reads and writes it alone, because one head is read faster than 20.
   It takes no lock on the head before the read, because the intake would wait for it.
   The deferred trigger of a view's cause locks its pull request's facts, so the round runs it with its view and not at the commit, where it would wait while the round holds every row.
   While a view is behind its record, the merge window has the head's checks as unread, because a view is read only while its `ci_head_evidence` generation is the record's (`ci_window_evidence_current`).
-  The noted heads are in memory only, so each bind of `dispatch-ci` reads the open heads whose view is behind and notes them.
+  A view is refused too while a receipt of its head has no copy.
+  The worker does not keep such a head noted, because the intake notes it again with the message that covers the receipt, also where that message is a marker that names no head itself.
+  The noted heads are in memory only, so each bind of one of the intake's three durables (`dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`) reads the open heads whose view is behind and notes them.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
   A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.

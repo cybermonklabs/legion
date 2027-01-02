@@ -1,6 +1,7 @@
 package cievents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,35 @@ func receiptKeyOf(msg Message) (receiptKey, bool) {
 		context: r.Context, attempt: attempt, streamEpoch: r.RawEpoch, delivery: r.DeliveryGUID}, true
 }
 
+func rawStreamOf(msg Message) string { return cmp.Or(msg.Receipt.RawStream, bus.Stream) }
+
+func (k receiptKey) lock(rawStream string) string {
+	return receiptLockKey(rawStream, k.streamEpoch, lanerepair.Object{Kind: k.kind, Repo: k.repo, HeadSHA: k.headSHA, ID: k.objectID,
+		Attempt: int(k.attempt), Name: k.context})
+}
+
+func lockPartedReceipts(ctx context.Context, tx pgx.Tx, batch []decoded) error {
+	var locks []string
+	last, parted := -1, false
+	for at, d := range batch {
+		if d.err != nil || d.msg.Receipt == nil {
+			continue
+		}
+		parted = parted || last >= 0 && last != at-1
+		last = at
+		if key, counts := receiptKeyOf(d.msg); counts {
+			locks = append(locks, key.lock(rawStreamOf(d.msg)))
+		}
+	}
+	if !parted || len(locks) == 0 {
+		return nil
+	}
+	if _, err := advisorystore.LockCILosses(locks).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("cievents: lock the objects of the batch's receipts: %w", err)
+	}
+	return nil
+}
+
 const storeReceipts = `insert into ci_receipt_debts
 	(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 		received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after)
@@ -97,19 +127,14 @@ func applyReceipts(ctx context.Context, tx pgx.Tx, msgs []Message) ([]Applied, e
 			continue
 		}
 		first[key] = i
-		r := msg.Receipt
-		rawStream := r.RawStream
-		if rawStream == "" {
-			rawStream = bus.Stream
-		}
+		r, rawStream := msg.Receipt, rawStreamOf(msg)
 		repos, heads, kinds, names = append(repos, key.repo), append(heads, key.headSHA), append(kinds, key.kind), append(names, key.context)
 		deliveries, rawStreams = append(deliveries, key.delivery), append(rawStreams, rawStream)
 		repositories, objects = append(repositories, int64(r.Repository.ID)), append(objects, key.objectID)
 		epochs, rawSeqs = append(epochs, key.streamEpoch), append(rawSeqs, int64(r.RawSequence))
 		receiptSeqs, attempts = append(receiptSeqs, int64(msg.StreamSeq)), append(attempts, key.attempt)
 		received = append(received, msg.PublishedAt)
-		locks = append(locks, receiptLockKey(rawStream, key.streamEpoch, lanerepair.Object{Kind: key.kind, Repo: key.repo,
-			HeadSHA: key.headSHA, ID: key.objectID, Attempt: int(key.attempt), Name: key.context}))
+		locks = append(locks, key.lock(rawStream))
 	}
 	if len(first) == 0 {
 		return applied, nil

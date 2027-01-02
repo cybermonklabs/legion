@@ -12,8 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -166,8 +164,10 @@ func TestAHeadIsViewedOnceForManyBatches(t *testing.T) {
 
 // A webhook that stands still with the merge window's facts of #7 holds up no event of another commit. The
 // write of #7's view waits for that row, and meanwhile the intake applies events of #8's head and of a
-// commit that no pull request has. Once the row is free, both views are written.
-// Mutant: the loop writes a view before its next batch (the events after #7's are never applied).
+// commit that no pull request has, and #8 has its view. Once the row is free, #7 has its view too.
+// Mutants: the loop writes a view before its next batch (the events after #7's are never applied); the
+// first view of a round waits for its lock without a bound of its own (the server ends the webhook's
+// idle transaction before #8 has its view).
 func TestAHeldPullRequestHoldsUpNoEventOfAnotherCommit(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
@@ -186,14 +186,14 @@ func TestAHeldPullRequestHoldsUpNoEventOfAnotherCommit(t *testing.T) {
 		last = r.publish(ciOKStatus(t, commit, "success", i+1))
 		r.awaitApplied(last)
 	}
-	if err := webhook.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	awaitCIOK(t, ctx, r.pool, held, first)
-	testwait.Until(t, "the view of #8 to hold ci-ok passed", func() (cievents.WindowChecks, bool) {
+	testwait.Until(t, "the view of #8 to hold ci-ok passed while the row of #7 is held", func() (cievents.WindowChecks, bool) {
 		view, written := windowViewRow(t, ctx, r.pool, viewsRepo, 8, other)
 		return view, written && view.Passed["ci-ok"] != "" && view.Generation >= last
 	})
+	if err := webhook.Rollback(ctx); err != nil {
+		t.Fatalf("the intake applied the events of other commits, or wrote the view of #8, only once the transaction that held the row of #7 had ended: %v", err)
+	}
+	awaitCIOK(t, ctx, r.pool, held, first)
 }
 
 func sevenAt(t *testing.T, ctx context.Context, pool *store.Pool, head string) mergewindow.PullRequest {
@@ -243,40 +243,6 @@ func TestAHeadWhoseViewIsBehindHasItsChecksUnreadAndItsCIRunning(t *testing.T) {
 	release()
 	awaitCIOK(t, ctx, r.pool, head, again)
 	reads("ci-ok passed again and its view is written", false, true)
-}
-
-// A head that was only noted when its process ended has its view from the next process, with no
-// new event and no pass of the window. The process ends while its worker cannot write. The next
-// one binds one of the three durables, a different one in each row, and that bind alone finds the
-// head. Its checks read as unread until then, so the view is current at most a minute after the
-// take-over. Mutants: the bind looks for no head whose view is behind (the view stays missing), and
-// the bind looks after 61 s (the view comes too late).
-func TestATakeOverFindsTheHeadsThatWereOnlyNoted(t *testing.T) {
-	t.Parallel()
-	for i, durable := range []string{envoybustest.DispatchCIDurable, cievidence.ReceiptsDurable, cievidence.NotificationsDurable} {
-		t.Run(durable, func(t *testing.T) {
-			t.Parallel()
-			r := newDedicatedRepairRig(t)
-			ctx, head := t.Context(), repairSHA(910+i)
-			window := seedViewedPull(t, ctx, r.pool, head)
-			_, release := holdViewWrites(t, ctx, r.pool)
-			stop := r.startDedicatedWith(window, shortCIIntakeWaits)
-			seq := r.publish(ciOKStatus(t, head, "success", 0))
-			r.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, seq)
-			stop()
-			release()
-			if view, held := windowViewRow(t, ctx, r.pool, viewsRepo, 7, head); held {
-				t.Fatalf("the process that ended wrote the view %+v, want the head only noted", view)
-			}
-			r.options.window = window
-			taken := time.Now()
-			r.startLane(durable)
-			awaitCIOK(t, ctx, r.pool, head, seq)
-			if took := time.Since(taken); took > time.Minute {
-				t.Errorf("the view was current %s after the take-over, want at most %s", took, time.Minute)
-			}
-		})
-	}
 }
 
 // A view that cannot be written keeps its head noted and is tried again, and it holds up no other

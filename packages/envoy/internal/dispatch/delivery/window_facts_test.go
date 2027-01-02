@@ -407,7 +407,7 @@ func seedRecordedRepositoryRow(t *testing.T, ctx context.Context, pool *store.Po
 	}
 }
 
-func seedWindowObservation(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
+func seedWindowObservation(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, changes ...func(*mergewindow.GitHubReadiness)) {
 	t.Helper()
 	observation := mergewindow.GitHubReadiness{
 		Head: head, BaseRef: "main", Base: "base", Review: "APPROVED", Conflict: "MERGEABLE",
@@ -417,6 +417,9 @@ func seedWindowObservation(t *testing.T, ctx context.Context, pool *store.Pool, 
 			{Name: "ci-ok", App: 15368, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"},
 		}},
 		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-" + head},
+	}
+	for _, change := range changes {
+		change(&observation)
 	}
 	raw, err := json.Marshal(observation)
 	if err != nil {

@@ -227,23 +227,36 @@ func TestTheRepairGetsNoLockOfABatchThatGoesIn(t *testing.T) {
 
 // TestABatchAndTheRepairDoNotDeadlockOverTheirReceipts lets the repair and a batch wait at the same
 // time for the locks of the same two claimed objects, whose receipts stand in the batch in the
-// opposite order of their lock keys, and wants both to end.
+// opposite order of their lock keys, and wants both to end, also where another message of the batch
+// stands between the two receipts, which are then two inserts.
 // The case that takes the batch's locks one by one, in the order of its receipts, is the control: it
 // ends in a deadlock.
 func TestABatchAndTheRepairDoNotDeadlockOverTheirReceipts(t *testing.T) {
 	t.Parallel()
+	between := decodeRaw(rawOf(t, runDelivery(t, 93, 501, readerSHA, "build", stamp(1), time.Time{}, 1002)))
 	for name, test := range map[string]struct {
-		take func(ctx context.Context, tx pgx.Tx, batch []Message, keys []string) error
+		take func(ctx context.Context, pool *store.Pool, tx pgx.Tx, batch []Message, keys []string) error
 		want string
 	}{
-		"the batch as it is applied": {take: func(ctx context.Context, tx pgx.Tx, batch []Message, _ []string) error {
+		"a batch with a message between its receipts": {take: func(ctx context.Context, pool *store.Pool, tx pgx.Tx, batch []Message, _ []string) error {
+			messages, results := []decoded{{msg: batch[0]}, between, {msg: batch[1]}}, make([]Result, 3)
+			if err := lockBatch(ctx, tx, NewRegistry(), messages); err != nil {
+				return err
+			}
+			_, err := applyMessages(ctx, pool, tx, NewRegistry(), messages, results)
+			if err == nil && (len(results[0].Applied) != 1 || len(results[2].Applied) != 1) {
+				err = fmt.Errorf("the batch answers %+v, want both receipts stored", results)
+			}
+			return err
+		}},
+		"the batch as it is applied": {take: func(ctx context.Context, _ *store.Pool, tx pgx.Tx, batch []Message, _ []string) error {
 			applied, err := applyReceipts(ctx, tx, batch)
 			if err == nil && (!applied[0].Changed || !applied[1].Changed) {
 				err = fmt.Errorf("the batch stored %+v, want both receipts", applied)
 			}
 			return err
 		}},
-		"one lock after the other": {want: pgerrcode.DeadlockDetected, take: func(ctx context.Context, tx pgx.Tx, _ []Message, keys []string) error {
+		"one lock after the other": {want: pgerrcode.DeadlockDetected, take: func(ctx context.Context, _ *store.Pool, tx pgx.Tx, _ []Message, keys []string) error {
 			for _, key := range keys {
 				if err := lockReceiptObject(ctx, tx, key); err != nil {
 					return err
@@ -305,7 +318,7 @@ func TestABatchAndTheRepairDoNotDeadlockOverTheirReceipts(t *testing.T) {
 			start("the repair", 1, func(tx pgx.Tx) error {
 				return repair.lockReceiptObjects(ctx, tx, 700, []lanerepair.Object{objects[keys[1]], objects[keys[0]]})
 			})
-			start("the batch", 2, func(tx pgx.Tx) error { return test.take(ctx, tx, batch, keys) })
+			start("the batch", 2, func(tx pgx.Tx) error { return test.take(ctx, pool, tx, batch, keys) })
 			if err := gate.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}

@@ -369,16 +369,11 @@ func LockCILaneControls() Take {
 	return take(&CILaneControls, Exclusive, Transaction, "")
 }
 
-// LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
-// and the receipted object's key, joined by colons.
-func LockCILoss(receipt string) Take {
-	return TakeOf(&CILoss, Exclusive, Transaction, receipt)
-}
-
-// LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
-// keys.
+// LockCILosses takes the locks of receipt debts in one statement, each key once and in the order of
+// the keys. Each of receipts is a debt's copy stream, its stream epoch and the receipted object's key,
+// joined by colons.
 func LockCILosses(receipts []string) Take {
-	return Take{row: &CILoss, statement: CILoss.Statements[1], args: []any{receipts},
+	return Take{row: &CILoss, statement: CILoss.Statements[0], args: []any{receipts},
 		keys: distinctKeys(append([]string{}, receipts...))}
 }
 
@@ -386,7 +381,7 @@ func LockCILosses(receipts []string) Take {
 // granted, one for each place of receipts. Read them through Query; it goes out alone, never in a
 // batch.
 func TryCILosses(receipts []string) Take {
-	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+	return answeringGrants(&CILoss, CILoss.Statements[1], receipts)
 }
 
 // LockMergeWindowBase takes the lock of repo's merge-window base.

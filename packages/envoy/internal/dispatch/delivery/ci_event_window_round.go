@@ -56,6 +56,7 @@ func (w CIWindow) writeRound(ctx context.Context, pool *store.Pool, writes []vie
 		open := &pgx.Batch{}
 		switch settled {
 		case 0:
+			open.Queue(windowLockWait)
 			open.Queue(readDeadlockTimeout).QueryRow(func(row pgx.Row) error { return row.Scan(&deadlockTimeout) })
 		case 1:
 			open.Queue(roundLockWait)
@@ -98,7 +99,7 @@ func (w CIWindow) writeView(ctx context.Context, pool *store.Pool, tx pgx.Tx, op
 	if err != nil {
 		return false, err
 	}
-	_, _, err = writeWindowObservation(context.WithValue(ctx, windowRefusedKey{}, &write.refused), tx, write.ref.Repo, write.number, write.ref.SHA, write.read.view, nil)
+	observed, err := writeWindowObservation(ctx, tx, write.ref.Repo, write.number, write.ref.SHA, write.read.view, nil)
 	if err == nil {
 		cause := &pgx.Batch{}
 		cause.Queue(checkViewCause)
@@ -106,13 +107,13 @@ func (w CIWindow) writeView(ctx context.Context, pool *store.Pool, tx pgx.Tx, op
 		err = pool.SendTxBatchInOneTrip(ctx, tx, cause).Close()
 	}
 	if err == nil {
+		write.refused = observed.refused
 		return false, nil
 	}
 	if undoErr := savepoint.Rollback(ctx); undoErr != nil {
 		return false, errors.Join(err, undoErr)
 	}
 	if later && store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		write.refused = false
 		return true, nil
 	}
 	write.err = fmt.Errorf("record the window's view of %s#%d at %s: %w", write.ref.Repo, write.number, write.ref.SHA, err)

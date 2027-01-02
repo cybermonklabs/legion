@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,10 +30,15 @@ var roundEnded = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
 func seedRound(t *testing.T, ctx context.Context, pool *store.Pool) (CIWindow, []cievents.HeadRef) {
 	t.Helper()
+	return seedHeads(t, ctx, pool, 3)
+}
+
+func seedHeads(t *testing.T, ctx context.Context, pool *store.Pool, count int) (CIWindow, []cievents.HeadRef) {
+	t.Helper()
 	window := CIWindow{Repos: []string{viewsRepo}}
 	writer := cieventstest.New(t, pool)
 	var heads []cievents.HeadRef
-	for n := range 3 {
+	for n := range count {
 		number, head := 7+n, repairSHA(920+n)
 		seedWindowLanePull(t, ctx, pool, window.Repos, viewsRepo, number, head, "ci-ok")
 		writer.Head(cieventstest.Run{Repo: viewsRepo, SHA: head, Name: "ci-ok", ID: int64(1000 + number), SuiteID: int64(2000 + number),
@@ -217,6 +225,42 @@ func TestAHeadThatEachRoundRefusesIsReadAlone(t *testing.T) {
 	}
 }
 
+// A head whose CI has ended needs only its last view to merge, and one that still changes cannot merge
+// yet. So with as many changing heads as a round takes, all noted before a quiet one, the quiet one has
+// its view from the next round.
+// Mutant: a round takes its heads by their age alone (the quiet head has no view after the second round).
+func TestAQuietHeadIsViewedBeforeTheHeadsThatStillChange(t *testing.T) {
+	t.Parallel()
+	pool, ctx := storetest.Open(t).Pool, t.Context()
+	window, heads := seedHeads(t, ctx, pool, windowViewsAtOnce+1)
+	busy, quiet := heads[:windowViewsAtOnce], heads[windowViewsAtOnce:]
+	writer, rounds := cieventstest.New(t, pool), 0
+	setViewsRead(t, &window, func() {
+		rounds++
+		for n, head := range busy {
+			writer.Head(cieventstest.Run{Repo: viewsRepo, SHA: head.SHA, Name: "ci-ok", ID: int64(1007 + n), SuiteID: int64(2007 + n),
+				Conclusion: "success", CompletedAt: roundEnded.Add(time.Duration(rounds) * time.Second)})
+		}
+	})
+	views, noted := newWindowViews(window, pool, slog.New(slog.DiscardHandler), metrics.New()), time.Now()
+	views.note(busy, noted)
+	views.note(quiet, noted.Add(time.Millisecond))
+	for _, want := range [][]int{{}, {7 + windowViewsAtOnce}} {
+		taken, _ := views.takeRound(time.Now())
+		views.record(ctx, taken)
+		var numbers []int
+		if err := pool.QueryRow(ctx, `select coalesce(array_agg(number order by number), '{}') from pull_request_event_window_checks`).Scan(&numbers); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(numbers, want) {
+			t.Errorf("after round %d of %d heads the views of %v are stored, want those of %v", rounds, len(taken), numbers, want)
+		}
+	}
+	if waiting := views.count(); waiting != windowViewsAtOnce {
+		t.Errorf("%d heads are still noted, want the %d that changed in each round", waiting, windowViewsAtOnce)
+	}
+}
+
 // Only the oldest head that a round refused is read alone, and none that is young, not refused or put off.
 // Mutant: the age is not read (the young head is taken).
 func TestOneRefusedHeadIsReadAloneAfterARound(t *testing.T) {
@@ -393,4 +437,57 @@ func TestTheWindowsOwnWriteIsNotEndedAsADeadlock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A head has no view while one of its receipts has no copy, and the copy that covers the receipt notes
+// the head again, also a marker of a job, which names no head itself. The refused write is no end of the
+// head's wait.
+// Mutants: the marker's result names no head (no head is noted after it); a refused write is counted as
+// the view's (a wait is counted before the view).
+func TestTheMarkerThatCoversAReceiptBringsTheViewOfItsHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := storetest.Open(t).Pool, t.Context()
+	window, heads := seedHeads(t, ctx, pool, 1)
+	marker := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "job-marker",
+		Body: map[string]any{"action": "completed", "repository": map[string]any{"id": windowLaneRepoIDs[viewsRepo], "full_name": viewsRepo}}},
+		2_000_000, "past the hub's max payload of 1048576 bytes")
+	marker.Topic = contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "widgets", contracts.GithubWorkflowJob, "completed"))
+	data, err := json.Marshal(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+			delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
+		values ($1, $2, $3, 'workflow_job', 77, '', 0, 'job-marker', 1, 1, now(), 1, $4)`,
+		viewsRepo, windowLaneRepoIDs[viewsRepo], heads[0].SHA, cievidence.CopiesStream); err != nil {
+		t.Fatal(err)
+	}
+	met := metrics.New()
+	views := newWindowViews(window, pool, slog.New(slog.DiscardHandler), met)
+	writes := func(when string, wantEnded bool, want ...int) {
+		t.Helper()
+		taken, _ := views.takeRound(time.Now())
+		views.record(ctx, taken)
+		wantViews(t, ctx, pool, 1, want...)
+		const waits = "envoy_dispatch_ci_intake_view_wait_seconds"
+		if ended := strings.Contains(string(met.Text(waits)), waits+"_count 1\n"); ended != wantEnded {
+			t.Errorf("%s: the head's wait is counted as ended: %t, want %t", when, ended, wantEnded)
+		}
+		if noted := views.count(); noted != 0 {
+			t.Errorf("%s: %d heads are noted, want none", when, noted)
+		}
+	}
+	views.note(heads, time.Now())
+	writes("before the marker", false)
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		results, _, err := cievents.ApplyBatch(ctx, pool, tx, cievents.Default(), []cievents.Raw{{Stream: cievidence.CopiesStream,
+			Subject: marker.Topic, Data: data, StreamEpoch: 1, StreamSeq: 2, PublishedAt: time.Now()}})
+		if err == nil {
+			views.noteChanged(results[0].Applied)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writes("after the marker", true, 7)
 }

@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The reasons a batch goes back to its savepoint and is applied one message at a time: the database
-// refused one of its statements (BackRefused), or another transaction stored a row or a claim
-// between the batch's read of it and its write (BackOvertaken).
+// The reasons a batch goes back to its savepoint, from where ApplyBatch applies it in pieces of 100
+// messages, and a batch or a piece of no more than that one message at a time: the database refused
+// one of its statements (BackRefused), or another transaction stored a row or a claim between the
+// batch's read of it and its write (BackOvertaken).
 const (
 	BackRefused   = "refused"
 	BackOvertaken = "overtaken"
@@ -342,9 +343,7 @@ func (b *batchApply) queueRoundWrites(group *pgx.Batch, round []*grouped) {
 			b.queueWrite(group, w)
 		}
 		if readsDebt(g.msg, g.effect, g.applied[0]) {
-			group.Queue(readDebt, g.msg.ID, g.msg.Kind).QueryRow(func(row pgx.Row) error {
-				return row.Scan(&g.applied[0].Changed)
-			})
+			group.Queue(readDebt, g.msg.ID, g.msg.Kind).QueryRow(g.applied[0].coversDebt)
 		}
 		if i, answer := receiptAnswer(g.msg, g.applied); answer != nil {
 			group.Queue(answer.sql, answer.args...).Exec(func(tag pgconn.CommandTag) error {

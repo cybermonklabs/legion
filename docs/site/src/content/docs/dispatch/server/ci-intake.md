@@ -37,11 +37,13 @@ A worker beside the intake's loops writes it, once for all batches that changed 
 It writes the views of up to 20 heads in one transaction, and a view that fails takes no other view with it.
 Until then the merge window has the head's checks as unread.
 A view that cannot be written is logged, counted in `envoy_dispatch_ci_intake_window_failures_total` and tried again, after 1 second at first and at most 30 seconds.
+A view waits at most 2 seconds for a row that another transaction holds, and then it is such a view too.
 `envoy_dispatch_ci_intake_noted_heads` is the number of heads that wait for their view, and `envoy_dispatch_ci_intake_oldest_noted_head_seconds` is how long the oldest of them has waited.
 `envoy_dispatch_ci_intake_view_wait_seconds` counts each head's whole wait once its view is written, from the first change that the view did not show.
-A write that is refused because the head changed again does not end the wait.
+A write that is refused because the head changed again does not end the wait, and the next rounds take that head after all others.
+A write that is refused because a receipt of the head has no copy yet is not counted: the head waits again from the message that covers the receipt.
 After each round the worker reads and writes the oldest head that was refused and has waited more than 2 seconds, alone, because one head is read faster than 20 and so changes less often in between.
-The waiting heads are held in memory only, so the process that binds `dispatch-ci` next finds every open head whose view is behind the record and writes those views first.
+The waiting heads are held in memory only, so a process that binds `dispatch-ci`, `dispatch-ci-receipts` or `dispatch-ci-notifications` finds every open head whose view is behind the record and writes those views.
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 Such a mark says that a CI fact alone set it (`check_states_owed.ci`), and the settler drops it unread where none of the issue's `before_merge` checks rests on CI.

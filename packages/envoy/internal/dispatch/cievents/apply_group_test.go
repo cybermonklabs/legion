@@ -296,7 +296,7 @@ func (m *batchMaker) job() Message {
 		m.moment(), m.seq.take())
 	switch m.random.IntN(6) {
 	case 0:
-		return markerOfKind(m.t, contracts.GithubWorkflowJob, []byte(msg.Envelope.Payload), msg.StreamSeq)
+		return m.owe(markerOfKind(m.t, contracts.GithubWorkflowJob, []byte(msg.Envelope.Payload), msg.StreamSeq), contracts.GithubWorkflowJob, id, "", 0, sha)
 	case 1:
 		return m.failedRead(contracts.GithubWorkflowJob, id, 0, "", sha)
 	case 2:

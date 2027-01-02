@@ -223,6 +223,7 @@ go_test(
         "ci_event_intake_window_test.go",
         "ci_event_replay_owed_test.go",
         "ci_event_window_round_test.go",
+        "ci_event_window_views_hooks_test.go",
         "ci_event_window_views_test.go",
         "ci_prefix_recovery_hooks_test.go",
         "ci_read_whole_test.go",

@@ -134,7 +134,14 @@ func (v *windowViews) take(now time.Time, atMost int, wanted func(*notedHead) bo
 		}
 	}
 	slices.SortFunc(heads, func(a, b cievents.HeadRef) int {
-		return cmp.Or(v.noted[a].since.Compare(v.noted[b].since), cmp.Compare(a.Repo, b.Repo), cmp.Compare(a.SHA, b.SHA))
+		first, second := v.noted[a], v.noted[b]
+		switch {
+		case first.refused && !second.refused:
+			return 1
+		case !first.refused && second.refused:
+			return -1
+		}
+		return cmp.Or(first.since.Compare(second.since), cmp.Compare(a.Repo, b.Repo), cmp.Compare(a.SHA, b.SHA))
 	})
 	heads = heads[:min(len(heads), atMost)]
 	for _, ref := range heads {
@@ -143,19 +150,21 @@ func (v *windowViews) take(now time.Time, atMost int, wanted func(*notedHead) bo
 	return heads, wait
 }
 
-func (v *windowViews) wrote(ref cievents.HeadRef, moved bool, err error, now time.Time) {
+func (v *windowViews) wrote(ref cievents.HeadRef, end viewEnd, err error, now time.Time) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	head := v.noted[ref]
-	head.writing, head.refused = false, moved
+	head.writing, head.refused = false, end == viewOvertaken
 	switch {
 	case err != nil:
 		head.after = now.Add(head.retry.Next())
-	case moved:
+	case end == viewOvertaken:
 		head.after = time.Time{}
 		head.retry.Reset()
 	default:
-		v.waits.Observe(now.Sub(head.since).Seconds())
+		if end == viewWritten {
+			v.waits.Observe(now.Sub(head.since).Seconds())
+		}
 		if head.again.IsZero() {
 			delete(v.noted, ref)
 			return
@@ -189,7 +198,7 @@ func (v *windowViews) run(ctx context.Context) {
 }
 
 func (v *windowViews) record(ctx context.Context, heads []cievents.HeadRef) {
-	moved, errs := v.window.recordHeads(ctx, v.pool, cievents.StoreReader{Queryer: v.pool}, heads)
+	ends, errs := v.window.recordHeads(ctx, v.pool, cievents.StoreReader{Queryer: v.pool}, heads)
 	if ctx.Err() != nil {
 		return
 	}
@@ -198,7 +207,7 @@ func (v *windowViews) record(ctx context.Context, heads []cievents.HeadRef) {
 			v.failures.Inc()
 			v.log.Error(ciWindowFailed, "repo", ref.Repo, "sha", ref.SHA, "error", errs[i])
 		}
-		v.wrote(ref, moved[i], errs[i], time.Now())
+		v.wrote(ref, ends[i], errs[i], time.Now())
 	}
 }
 

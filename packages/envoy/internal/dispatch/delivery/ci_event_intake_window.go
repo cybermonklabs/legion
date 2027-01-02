@@ -27,18 +27,27 @@ type CIWindow struct {
 
 // RecordHead records the window's view of sha, a head of repo, a repository of w.Repos as w spells
 // it, for each open pull request whose current head sha is (pull_request_heads): the view of the
-// record reader holds of the head (readWindowView's), and the journal's rows of its check runs, in
-// one transaction from pool (writeRound). A head the record holds no row of records nothing.
+// record reader holds of the head (readWindowRecords), and the journal's rows of its check runs. The
+// writes are one transaction from pool, or several where another transaction is in their way
+// (writeRound). A head the record holds no row of records nothing.
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
 	_, errs := w.recordHeads(ctx, pool, reader, []cievents.HeadRef{{Repo: repo, SHA: sha}})
 	return errs[0]
 }
 
-func (w CIWindow) recordHeads(ctx context.Context, pool *store.Pool, reader cievents.Reader, heads []cievents.HeadRef) (moved []bool, errs []error) {
-	moved, errs = make([]bool, len(heads)), make([]error, len(heads))
+type viewEnd int
+
+const (
+	viewWritten viewEnd = iota
+	viewOvertaken
+	viewUncovered
+)
+
+func (w CIWindow) recordHeads(ctx context.Context, pool *store.Pool, reader cievents.Reader, heads []cievents.HeadRef) (ends []viewEnd, errs []error) {
+	ends, errs = make([]viewEnd, len(heads)), make([]error, len(heads))
 	pulls, err := openPullsAt(ctx, pool, heads)
 	if err != nil {
-		return moved, failEach(errs, err)
+		return ends, failEach(errs, err)
 	}
 	var at []int
 	var refs []cievents.HeadRef
@@ -48,18 +57,18 @@ func (w CIWindow) recordHeads(ctx context.Context, pool *store.Pool, reader ciev
 		}
 	}
 	if len(refs) == 0 {
-		return moved, errs
+		return ends, errs
 	}
 	records, err := readWindowRecords(ctx, pool, reader, refs, w.VerdictAppID)
 	switch {
 	case err != nil && len(heads) > 1:
 		for i, ref := range heads {
 			one, oneErrs := w.recordHeads(ctx, pool, reader, []cievents.HeadRef{ref})
-			moved[i], errs[i] = one[0], oneErrs[0]
+			ends[i], errs[i] = one[0], oneErrs[0]
 		}
-		return moved, errs
+		return ends, errs
 	case err != nil:
-		return moved, failEach(errs, err)
+		return ends, failEach(errs, err)
 	}
 	var writes []viewWrite
 	for n, i := range at {
@@ -81,7 +90,7 @@ func (w CIWindow) recordHeads(ctx context.Context, pool *store.Pool, reader ciev
 	}
 	maps.DeleteFunc(refused, func(i int, _ viewWrite) bool { return errs[i] != nil })
 	if len(refused) == 0 {
-		return moved, errs
+		return ends, errs
 	}
 	at, refs = slices.Sorted(maps.Keys(refused)), nil
 	for _, i := range at {
@@ -90,9 +99,12 @@ func (w CIWindow) recordHeads(ctx context.Context, pool *store.Pool, reader ciev
 	evidence, err := readWindowEvidences(ctx, pool, refs)
 	for n, i := range at {
 		errs[i] = err
-		moved[i] = err == nil && !bytes.Equal(evidence[n], refused[i].read.view.Evidence)
+		ends[i] = viewUncovered
+		if err == nil && !bytes.Equal(evidence[n], refused[i].read.view.Evidence) {
+			ends[i] = viewOvertaken
+		}
 	}
-	return moved, errs
+	return ends, errs
 }
 
 func failEach(errs []error, err error) []error {

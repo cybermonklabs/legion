@@ -302,6 +302,10 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
+	return verdictsInConflict(s)
+}
+
+func verdictsInConflict(s mergewindow.Snapshot) map[string]string {
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{

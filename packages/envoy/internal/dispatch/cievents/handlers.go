@@ -83,7 +83,7 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			}
 		}
 	}
-	return nil
+	return lockPartedReceipts(ctx, tx, batch)
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison

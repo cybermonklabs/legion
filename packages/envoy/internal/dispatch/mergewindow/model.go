@@ -172,8 +172,9 @@ type CommitStatus struct {
 	Context, State string
 }
 
-// CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
-// its App, as the view the four lists of checks come from holds it: its name, the App that posted
+// CheckRun is one check run of a pull request's checks at Head, the newest of its name by its App,
+// as the newest stored view of that head holds it, which can be older than the CI record while
+// ChecksHead is empty: its name, the App that posted
 // it (App, 0 where the CI record names none), GitHub's conclusion of it ("" while it runs), and
 // whether that conclusion failed or was cancelled (Failed). PullRequest.CheckRuns holds one run of
 // each name and App, so a newer run of a name by another App hides no run of the App that the

@@ -47,9 +47,9 @@ type PullRequestReview struct {
 // still running and NotPassedChecks, by name, why each name that reads neither passed nor failed
 // does (cievents.WindowChecks, windowCheckLists), and Unread holds mergewindow.UnreadChecks while
 // the last read of that head's CI record failed or found none, or is older than that record. Such an
-// older read leaves ChecksHead and the lists empty, and fills CheckRuns and NotPassedChecks. The stack is known at a head when
-// StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
-// stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
+// older read leaves ChecksHead and the lists empty, and fills CheckRuns, NotPassedChecks and
+// RequiredCheckStart. The stack is known at a head when StackHead and StackBase are that head and
+// its base_ref, and StackNumber nil there means no stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it. Unread is sorted, each name once. UnreadCauses keeps the last failed answer.
 // GitHubReadiness is the observation from the independent readiness reader. ReadinessBeforePush is
@@ -767,15 +767,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			if err := json.Unmarshal(settlement, &view); err != nil {
 				return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, p.Head.HeadSHA, err)
 			}
-			// Each event of a running CI puts the view behind its record for a moment, and the runs are still
-			// running then.
 			f.CheckRuns, f.NotPassedChecks = windowPullRequestCheckRuns(view), view.NotPassed
+		}
+		if requiredCheckStart != nil {
+			f.RequiredCheckStart = *requiredCheckStart
 		}
 		if checksHead != nil {
 			f.ChecksHead = *checksHead
-			if requiredCheckStart != nil {
-				f.RequiredCheckStart = *requiredCheckStart
-			}
 			if f.EventCIEvidence {
 				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
 			} else {

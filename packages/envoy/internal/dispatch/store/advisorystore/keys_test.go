@@ -278,13 +278,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &CILaneControls:
 		return LockCILaneControls()
 	case &CILoss:
-		switch statement.sql {
-		case ciLossesSQL:
-			return LockCILosses([]string{in["receipt"], in["receipt"]})
-		case ciLossesTry:
+		if mode == Tried {
 			return TryCILosses([]string{in["receipt"]})
 		}
-		return LockCILoss(in["receipt"])
+		return LockCILosses([]string{in["receipt"], in["receipt"]})
 	case &MergeWindowBase:
 		return LockMergeWindowBase(in["repo"])
 	case &MergeWindowReadinessCheck:
