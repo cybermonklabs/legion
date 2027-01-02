@@ -44,3 +44,13 @@
 ["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120
 ["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120
 ["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120
+["TestZZTesterAConversationFileMovesInOneStep"]	1500
+["TestZZTesterAMigrateStepKilledHalfWay"]	1500
+["TestZZTesterANewDatabaseMovesADocument"]	1500
+["TestZZTesterAReadOnlyTokenWritesNowhere"]	1500
+["TestZZTesterARestoreOpensEveryRowOfTheKeyFill"]	1500
+["TestZZTesterGitHubEventsAfterTheDrop"]	1500
+["TestZZTesterKeyFillOfAnEarlierBuildAfterTheDrop"]	1500
+["TestZZTesterTablesGoUnderHeldLocks"]	1500
+["TestZZTesterTheChangeMeetsARunningKeyFill"]	1500
+["TestZZTesterThreeWindowsInARow"]	1500
