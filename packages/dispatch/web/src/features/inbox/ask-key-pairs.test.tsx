@@ -6,7 +6,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import { appKeymap, type KeymapScope } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { answerEntry, answersPage, SHIP_ANSWER } from "./done-fixture";
+import { answerEntry, answeringV2, answersPage, SHIP_ANSWER, threadsV2Of } from "./done-fixture";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { mockIssueReads, renderInbox, setInboxViewport, shortRow } from "./inbox-page-fixture";
 import { layDismissedRows } from "./inbox-window-fixture";
@@ -117,16 +117,14 @@ function openDone(width: number) {
   restores.push(
     { mockRestore: setInboxViewport({ width }) },
     spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "listMyReplies").mockResolvedValue({
-      as_of: "2026-10-12T00:00:00Z",
-      limit: 200,
-      offset: 0,
-      rows: [],
-      total: 0,
-    }),
+    spyOn(api, "listMyThreadsV2").mockResolvedValue(
+      threadsV2Of({ as_of: "2026-10-12T00:00:00Z", limit: 200, offset: 0, rows: [], total: 0 })
+    ),
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 }),
     mockIssueReads(),
-    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })])),
+    spyOn(api, "listMyAnswersV2").mockImplementation(
+      answeringV2(async () => answersPage([answerEntry({ event_id: 101 })]))
+    ),
     spyOn(api, "getAsk").mockResolvedValue(read),
     spyOn(api, "listComments").mockResolvedValue([])
   );

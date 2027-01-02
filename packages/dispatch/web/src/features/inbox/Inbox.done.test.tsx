@@ -1974,8 +1974,10 @@ async function lastAnswerHeld() {
   );
   const lastPage = Promise.withResolvers<MyAnswersResponse>();
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
-    offset === 0 ? answersPage(firstPage, 51, 0) : lastPage.promise
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0 ? answersPage(firstPage, 51, 0) : lastPage.promise
+    )
   );
   const { unmount } = renderInbox("/?show=done", { main: true });
   const more = await waitFor(() => {

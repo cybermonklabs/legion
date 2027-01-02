@@ -45,6 +45,12 @@ export const INBOX_ACTIONS = {
     palette: true,
     surface: "inbox",
   },
+  mute: {
+    label: "Mute the focused thread",
+    keys: ["m"],
+    palette: true,
+    surface: "inbox",
+  },
   agree: {
     label: "Agree with the focused row's answer, or take the mark off",
     keys: ["a"],

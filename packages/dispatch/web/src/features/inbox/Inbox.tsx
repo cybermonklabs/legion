@@ -1336,9 +1336,8 @@ function InboxBody({
           dismissableRow(list) !== undefined && (!list.keysOnShownRow || outsideAskCard()),
       },
       {
+        action: "inbox.mute",
         effect: done ? "moves nothing" : "moves the reader",
-        id: "mute",
-        keys: "m",
         label: `Mute the ${acted} thread`,
         run: (event) => {
           const named = mutableRow(list);
