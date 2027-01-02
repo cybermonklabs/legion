@@ -28,6 +28,8 @@
 
 **Not proven:** No stack has the entry yet, and no log on staging or production has moved. The Kubernetes Job that holds the service account is INFRA-5865's.
 
+**Chain:** on [#22784](https://github.com/cybermonklabs/legion/pull/22784) (the accounts on the new servers) and [#23309](https://github.com/cybermonklabs/legion/pull/23309) (the command). The base branch `INFRA-7055/log-move-login-base`, at `ef6f2b2b3432e4fce24ee8b652a9eb472083a7df`, holds exactly those two: #22784 joined with `main` (`079b0e1722`) and #23309 at `52129685ae`. So the diff here is this change alone. It merges after both, and its base becomes `main` then. Don't merge it into the base branch.
+
 ## Before you list the entry
 
 CIPHER looks at the full list of rights before production lists the entry. INFRA-7055's architect decided that the merge doesn't wait for that look, as with the login `backup`.
@@ -46,8 +48,8 @@ Searched: `git grep -n "KindSessionMove\|session-move"` over the repository for 
 
 | What | Where | Result |
 |---|---|---|
-| The command: its tests, the move between real servers, and the move whose command dies at each point | @@MRUN@@ | @@MRES@@ |
+| The command: its tests, the move between real servers, and the move whose command dies at each point | build cluster at `2f8c8005e0`, run `20270102T113435Z-2f8c8005e039-ea4e` | all 4 targets pass |
 | The auth service, the broker, the layout and its checks, the rights, and Gazelle | @@ORUN@@ | @@ORES@@ |
 | The five deliberate faults | the issue's pod, `go test -overlay` with one fault at a time | each one fails its named test |
 
-Checks: dispatch results --issue INFRA-7055; @@HEAD@@
+Checks: dispatch results --issue INFRA-7055; dc6abac9ec121669f4512501094092ebbcfcb6b6
