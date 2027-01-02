@@ -33,17 +33,17 @@ test("the page's first script and the bar's own chunk reach the plan card's draw
   expect(first, "the walk reaches the loader of the bar's chunk").toContain(
     "features/shell/dialog-parts-loader.ts"
   );
-  expect(first.filter((file) => file.startsWith("features/going/plan-card/PlanCard"))).toEqual([]);
-  expect(first.filter((file) => file.startsWith("features/going/blocks/"))).toEqual([]);
+  expect(first.filter((file) => file.startsWith("features/search/plan-card/PlanCard"))).toEqual([]);
+  expect(first.filter((file) => file.startsWith("features/search/blocks/"))).toEqual([]);
   const bar = reachedFrom("features/shell/dialog-parts.ts");
   expect(bar, "the bar's chunk reaches the command bar").toContain(
     "features/search/SearchPalette.tsx"
   );
   expect(bar, "the bar's chunk reaches the bar's run logic").toContain(
-    "features/going/plan-card/usePlanBar.tsx"
+    "features/search/plan-card/usePlanBar.tsx"
   );
-  expect(bar.filter((file) => file.startsWith("features/going/plan-card/PlanCard"))).toEqual([]);
-  expect(bar.filter((file) => file.startsWith("features/going/blocks/"))).toEqual([]);
+  expect(bar.filter((file) => file.startsWith("features/search/plan-card/PlanCard"))).toEqual([]);
+  expect(bar.filter((file) => file.startsWith("features/search/blocks/"))).toEqual([]);
 });
 
 test("the page's first script reaches the side panel only on demand", () => {
@@ -51,24 +51,24 @@ test("the page's first script reaches the side panel only on demand", () => {
     relative(SOURCES, file)
   );
   expect(reached, "the walk reaches the panel's store").toContain(
-    "features/going/panel/panel-store.ts"
+    "features/search/panel/panel-store.ts"
   );
-  expect(reached).not.toContain("features/going/panel/SidePanel.tsx");
+  expect(reached).not.toContain("features/search/panel/SidePanel.tsx");
 });
 
 test("the Inbox and History reach the plan card's drawing only on demand", () => {
   for (const page of [
     "features/inbox/inbox-surface.tsx",
-    "features/going/history/HistoryPage.tsx",
+    "features/search/history/HistoryPage.tsx",
   ]) {
     const reached = [...staticallyReached(join(SOURCES, page))].map((file) =>
       relative(SOURCES, file)
     );
     expect(reached, `${page} reaches the run it draws`).toContain(
-      "features/going/plan-card/useRun.ts"
+      "features/search/plan-card/useRun.ts"
     );
     expect(
-      reached.filter((file) => file.startsWith("features/going/plan-card/PlanCard")),
+      reached.filter((file) => file.startsWith("features/search/plan-card/PlanCard")),
       page
     ).toEqual([]);
   }

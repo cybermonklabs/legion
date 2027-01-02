@@ -30,13 +30,13 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { levelWords } from "../../going/run-states";
 import { useDocumentTitle } from "../../shell/useDocumentTitle";
 import { keepAtSide } from "../panel/panel-store";
 import { preloadSidePanel } from "../panel/side-panel-loader";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { restingModel, usePlanGate } from "../plan-card/usePlanBar";
 import { useRun } from "../plan-card/useRun";
-import { levelWords } from "../run-states";
 import { keptOfConversation } from "./continue";
 import {
   type ConversationState,

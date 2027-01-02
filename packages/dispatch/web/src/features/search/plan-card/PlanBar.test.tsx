@@ -5,10 +5,10 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { recordRecent } from "../../search/recents";
-import { searchAnswer } from "../../search/search-fixture";
 import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
+import { recordRecent } from "../recents";
+import { searchAnswer } from "../search-fixture";
 import {
   ASKED,
   ASKER,

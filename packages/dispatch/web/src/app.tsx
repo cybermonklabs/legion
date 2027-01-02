@@ -52,19 +52,6 @@ import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kep
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
-import { HISTORY_PATH } from "./features/going/history/history-route";
-import { openGoingRun } from "./features/going/open-ask";
-import { resetFiling } from "./features/going/page/filing-store";
-import { GoingOnPage } from "./features/going/page/GoingOnPage";
-import { usePanelCovers } from "./features/going/panel/panel-covers";
-import { resetPanel } from "./features/going/panel/panel-store";
-import {
-  LazySidePanel,
-  PANEL_DOCKED_WIDTH,
-  preloadSidePanel,
-  usePanelDocks,
-  usePanelOpen,
-} from "./features/going/panel/side-panel-loader";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -112,6 +99,19 @@ import { PageReadTogether, usePageReadsPending } from "./features/refs/reference
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { forgetHeldSelection } from "./features/search/bar-scope";
+import { HISTORY_PATH } from "./features/search/history/history-route";
+import { openGoingRun } from "./features/search/open-ask";
+import { resetFiling } from "./features/search/page/filing-store";
+import { GoingOnPage } from "./features/search/page/GoingOnPage";
+import { usePanelCovers } from "./features/search/panel/panel-covers";
+import { resetPanel } from "./features/search/panel/panel-store";
+import {
+  LazySidePanel,
+  PANEL_DOCKED_WIDTH,
+  preloadSidePanel,
+  usePanelDocks,
+  usePanelOpen,
+} from "./features/search/panel/side-panel-loader";
 import { useRecordRecents } from "./features/search/recents";
 import { AppDialog } from "./features/shell/AppDialog";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";

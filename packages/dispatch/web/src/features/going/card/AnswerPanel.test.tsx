@@ -24,7 +24,7 @@ import { clockWords } from "../../../lib/clock-words";
 import { artifactVersionUrl } from "../../artifacts/version-address";
 import { LinkClickHost } from "../../refs/link-open";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { AnswerBlock } from "../blocks/AnswerBlock";
+import { AnswerBlock } from "../../search/blocks/AnswerBlock";
 import { AnswerPanel } from "./AnswerPanel";
 import { freshAnswer, type GoingAnswer, type ShortGoingEvent, withFrame } from "./useGoingAnswer";
 

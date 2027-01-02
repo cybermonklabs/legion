@@ -13,12 +13,12 @@ import { ApiError, api, type WriteMethod, writeRequest } from "../../../api/clie
 import { readEventStream, type StreamEvent } from "../../../api/event-stream";
 import type { GoingBlockData } from "../../../api/types";
 import { ACTION_BOUND_MS } from "../../../components/focus-place";
+import { goingBounds } from "../../going/going-store";
+import type { RunLevel } from "../../going/run-states";
 import { SignInEndedError, WriteBoundError } from "../../writes/keyed-write";
 import type { Attempt } from "../../writes/write-entry";
 import { plainWrite, type Writes } from "../../writes/write-store";
-import { goingBounds } from "../going-store";
 import type { ApprovalMode } from "../RunControls";
-import type { RunLevel } from "../run-states";
 
 export type PlanRow = GoingPlanRow;
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
