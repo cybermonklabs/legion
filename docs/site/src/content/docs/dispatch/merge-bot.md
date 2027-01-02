@@ -913,7 +913,30 @@ queues the issue comment and its deduplication marker in one transaction, keyed 
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue has a marker with a null comment ID. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
-test. A `not_ready` departure names the fact that held the member in place of a test.
+test. A `not_ready` departure names the fact that held the member in place of a test. A comment
+on a staging that the bot built names that staging's commit on a `Staging commit:` line.
+
+On a staging that started and ended in land mode, the transaction that writes the comment on a
+departure that the pull request's agent repairs with a new head also queues the comment's delivery
+to that agent, as a `steer` to its session. Dispatch's relay then sends it. These departures are
+`own_failure`, `failed_alone`, `check_not_proven`, `conflict`, `stale_stack`, and an `unknown`
+ending that holds the heads until one changes (the third or a later one). The agent is the session
+of the latest launch of the merger task that the plan generated for the work that reported the pull
+request, where that session holds the issue's `merger` role as the Legion daemon last published it.
+Where the plan generates a merger for each of an issue's pull requests, each merger gets only its
+own pull request's departures. A merger that a conversion made is not such a merger. Where the pull
+request has no such merger, or its session does not hold the role, the agent is the session of the
+latest launch of the newest work attempt whose report names the pull request at the head that left.
+A launch that ended, retired or had its scope ended is no agent. Dispatch ties a report to the pull
+request by its GitHub IDs where the pull request has them, and by its repository and number only
+where it has none. Where no agent is known, the comment has no delivery. A departure after which
+the bot tests the same head again, or the head waits for another pull request, has no delivery:
+`not_ready`, `cancelled_three_times`, `stalled`, `layer_below_left` and `from_fork`. A comment of a
+stage-mode group, or on a staging that started or ended in stage mode, says that the merge bot is
+in stage mode and has no delivery. A staging that records neither mode has no delivery. The marker
+above keeps this to one delivery for each staging and head. The comment tells the agent to repair the change and push a new head, to keep the pull
+request open and out of draft, and not to end its task for it. The bot tests the new head in a
+later group. If the change did not cause the failure, the agent tells the issue's architect.
 
 ## Landing a passed group
 

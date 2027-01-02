@@ -105,6 +105,21 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
 	return held, nil
 }
 
+// HoldsIssueRole reports whether session is an eligible holder of role on the issue.
+func HoldsIssueRole(ctx context.Context, q core.Queryer, issueKey, role, session string) (bool, error) {
+	var held bool
+	if err := q.QueryRow(ctx, `
+		select exists (
+			select from issue_role_session_holders h
+			join issues i on i.key = h.issue_key
+			join projects p on p.key = i.project_key
+			where h.issue_key = $1 and h.role = $2 and h.session = $3 and `+roleHolderEligibleSQL+`
+		)`, issueKey, role, session).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether session %s holds %s of %s: %w", session, role, issueKey, err)
+	}
+	return held, nil
+}
+
 const issueRoleHolderSetStatement = `
 	select i.key, coalesce((select r.revision from issue_role_holder_revisions r where r.issue_key = i.key), 0),
 		h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
