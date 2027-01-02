@@ -115,8 +115,10 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 
 // WithdrawAnswer takes back the person's answer, or reads back the same withdrawal on a retry. The answer
 // to an approval request is taken back as any other, by a credential that may answer one: the request
-// opens again, and the reviews that answer wrote stop standing (docs.ReviewStandsSQL).
-func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.Time, who model.Actor, read ReadBack) (Written, error) {
+// opens again, and the reviews that answer wrote stop standing (docs.ReviewStandsSQL). approveOnly says
+// that the credential answers approval requests alone: it takes back its person's answer of an approval
+// request, and its take-back of any other ask is refused, a repeat of one included.
+func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.Time, who model.Actor, approveOnly bool, read ReadBack) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
 		var written Written
 		var event *model.Event
@@ -128,7 +130,7 @@ func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.T
 				return err
 			}
 			written.Ask = current.Ask
-			if err := RefuseAnswerer(current.Ask.Kind, who, false); err != nil {
+			if err := RefuseAnswerer(current.Ask.Kind, who, approveOnly); err != nil {
 				return err
 			}
 			if current.Ask.State == asks.StateOpen {

@@ -667,7 +667,7 @@ func requireUnreadableLiveStateGate(t *testing.T, route unreadableLiveRoute, cal
 	var refusal struct {
 		Error string `json:"error"`
 	}
-	want := fmt.Sprintf("this request's credential is an approve-only token, which may send PUT /api/v2/asks/{id}/state the state answered alone, and this request sends state %q: nothing ran", route.bodyArm(t))
+	want := fmt.Sprintf("this request's credential is an approve-only token, which may send PUT /api/v2/asks/{id}/state the state answered or open alone, and this request sends state %q: nothing ran", route.bodyArm(t))
 	if err := json.Unmarshal([]byte(answer.body), &refusal); err != nil ||
 		answer.status != http.StatusForbidden || answer.code != "APPROVE_ONLY_TOKEN" || refusal.Error != want {
 		t.Errorf("%s as the %s: answered %s, want the approve-only state refusal %q", route.label, caller.name, answer, want)

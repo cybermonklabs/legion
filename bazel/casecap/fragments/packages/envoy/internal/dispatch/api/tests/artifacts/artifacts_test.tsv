@@ -134,7 +134,7 @@
 ["TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest"]	300
 ["TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2"]	300
 ["TestAnApproveOnlyTokenKeepsADecisionOnBothVersions"]	300
-["TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered"]	300
+["TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnsweredAndOpen"]	300
 ["TestAnApprovedVersionShowingADecidedBlockUnderOtherWordingCarriesNothing"]	300
 ["TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWithoutIt"]	300
 ["TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits"]	300
