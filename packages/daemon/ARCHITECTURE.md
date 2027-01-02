@@ -808,7 +808,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A dependency on another project's issue blocks until the mirror shows that issue `done`, also where the link is gone: Dispatch leaves a blocker that it does not show out of the links, so a missing link alone proves nothing.
   A missing link ends that dependency only at a controller tick that reads the waiting issue without the link and then reads the blocker: Dispatch shows the blocker, so the link was removed and not hidden.
   The tick reads each such waiting issue before every blocker of another project, so a project that turns private between the two reads gives no such proof.
-  So a wait on an issue that Dispatch hides stands until it ends for another reason, and its wake does not name that issue.
+  So a wait on an unfinished issue that Dispatch hides stands until it ends for another reason, and its wake does not name that issue.
+  An issue that the mirror showed `done` before Dispatch hid it leaves the wait's dependencies, so the wait still ends with the others.
   The decision uses the Dispatch mirror, not the worker's free-text reason for waiting.
   The controller tick refreshes blocker status for each waiting worker, even when another task keeps working, the issue has no slot or the worker runs a retro after close.
   A dependency still blocks until its blocker is `done`: the daemon reads no blocker's pull requests, so no merge ends the wait.

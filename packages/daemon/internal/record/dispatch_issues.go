@@ -208,11 +208,13 @@ func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project st
 	return removed, true, nil
 }
 
-const hiddenIssueWords = "an issue that Dispatch does not show"
+const HiddenIssueWords = "an issue that Dispatch does not show"
 
 // ForgetDispatchIssue takes key, an issue of another project that Dispatch no longer shows to project, out of what
 // project's issues wait on: the copy's row of it, its name among their blockers, and its name in a wait on children. In the
 // words of a worker's standing wait, other words take its place, and the wait keeps it among the blockers that it ends with.
+// It leaves those blockers only where the copy showed it finished, since no reading can show that any more. A wait that so
+// loses its last blocker keeps an empty list, which says that its blockers finished; a wait declared without one has no list.
 // The copy then takes the blockers of such an issue again from a reading at the sequence it holds, since a key that
 // Dispatch shows again raises no sequence of the issue it blocks, and still refuses an older one. Where key's own project
 // keeps records in this database, the row stays, since the daemon of that project reads it, and a parent of key still waits.
@@ -228,6 +230,12 @@ func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, 
 		noteRowsWritten(ctx, tag)
 		return nil
 	}
+	if err := write(`update step_starts set declared_wait = jsonb_set(declared_wait, '{blockers}', (declared_wait->'blockers') - $2::text)
+		where declared_wait->'blockers' ? $2::text and not (declared_wait ? 'endedAt')
+		and issue in (select key from issues where project = $1)
+		and exists (select from dispatch_issues where key = $2 and status = 'done' and cancelled_close_seq = 0)`); err != nil {
+		return err
+	}
 	if err := write(`delete from dispatch_issues held where held.key = $2 and held.project <> $1
 		and not exists (select from issues own where own.project = held.project)`); err != nil {
 		return err
@@ -240,7 +248,7 @@ func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, 
 	if err := write(`update step_starts set declared_wait = jsonb_set(declared_wait, '{waitingOn}',
 			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '\m' || $2::text || '\M', $3::text, 'g')))
 		where declared_wait->>'waitingOn' ~ ('\m' || $2::text || '\M') and not (declared_wait ? 'endedAt')
-		and issue in (select key from issues where project = $1)`, hiddenIssueWords); err != nil {
+		and issue in (select key from issues where project = $1)`, HiddenIssueWords); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `select key, children_wait_reason from issues where project = $1 and $2 = any(children_wait_children)`, project, key)

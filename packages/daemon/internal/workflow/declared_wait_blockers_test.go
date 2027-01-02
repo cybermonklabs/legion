@@ -182,17 +182,21 @@ func checkForeignBlockerWake(t *testing.T, rig wakeRig, run record.Run, session,
 
 const hiddenBlocker = "OTHER-1"
 
-func declareWaitOnHiddenBlocker(t *testing.T, rig wakeRig) record.Run {
+func declareWaitOnHiddenBlocker(t *testing.T, rig wakeRig, beside ...string) record.Run {
 	t.Helper()
-	mirrorChild(t, rig.pool, "LEGION-208", "", "in_progress", 1, hiddenBlocker)
+	blockedBy := append(beside, hiddenBlocker)
+	mirrorChild(t, rig.pool, "LEGION-208", "", "in_progress", 1, blockedBy...)
+	for _, blocker := range beside {
+		mirrorChild(t, rig.pool, blocker, "", "in_progress", 1)
+	}
 	hiddenBlockerShown(t, rig, 1, "in_progress")
 	run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, wakeToken(t, claim.RoleImplementer))
 	result := applyWaitFacts(t, rig.pool, rig.engine, "declare:hidden-wait", intake.WaitDeclared{
 		Run: run.Ref, Claim: run.Claim, Generation: claimGenerationOf(t, rig.pool, run.Claim), Session: "session-implementer", ID: "hidden-wait",
 		WaitingOn: "the close of " + hiddenBlocker, At: wakeAt, WakeAt: wakeAt.Add(time.Hour), TakenEntry: run.Entry.Entry, TakenDelivery: "taken-delivery",
 	})
-	if result.Wait == nil || result.Wait.Wait == nil || !slices.Equal(result.Wait.Wait.Blockers, []string{hiddenBlocker}) {
-		t.Fatalf("the declaration kept %+v, want a wait on %s", result.Wait, hiddenBlocker)
+	if result.Wait == nil || result.Wait.Wait == nil || !slices.Equal(result.Wait.Wait.Blockers, blockedBy) {
+		t.Fatalf("the declaration kept %+v, want a wait on %v", result.Wait, blockedBy)
 	}
 	return *result.Wait
 }
@@ -261,6 +265,59 @@ func TestADeclaredWaitEndsWhenDispatchShowsItsHiddenBlockerDone(t *testing.T) {
 
 	hiddenBlockerShown(t, rig, 3, "done")
 	oneBlockerWake(t, rig, run)
+}
+
+func TestADeclaredWaitDoesNotOutlastAHiddenBlockerThatWasDone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		beside []string
+		finish func(t *testing.T, rig wakeRig, run record.Run)
+	}{
+		{"Dispatch hides it, then the other blocker is done", []string{firstBlocker}, func(t *testing.T, rig wakeRig, run record.Run) {
+			hiddenBlockerShown(t, rig, 2, "done")
+			forgetHiddenBlocker(t, rig)
+			waitStands(t, rig, run)
+			blockerMoves(t, rig, firstBlocker, "done", 2)
+		}},
+		{"the other blocker is done, then Dispatch hides it", []string{firstBlocker}, func(t *testing.T, rig wakeRig, run record.Run) {
+			hiddenBlockerShown(t, rig, 2, "done")
+			waitStands(t, rig, run)
+			blockerMoves(t, rig, firstBlocker, "done", 2)
+			oneBlockerWake(t, rig, run)
+			forgetHiddenBlocker(t, rig)
+		}},
+		{"a pause keeps the wait on it alone until Dispatch hides it", nil, func(t *testing.T, rig wakeRig, run record.Run) {
+			pause := openWakePause(t, rig.pool, wakeAt)
+			hiddenBlockerShown(t, rig, 2, "done")
+			forgetHiddenBlocker(t, rig)
+			waitStands(t, rig, run)
+			endWakePause(t, rig.pool, pause)
+			blockerMoves(t, rig, "LEGION-90", "in_progress", 2)
+			starts := superviseRowsOf(t, rig.pool, run.Ref.Issue(), "start")
+			const words = "no longer blocks it: an issue that Dispatch does not show."
+			if len(starts) != 1 || !strings.Contains(starts[0].Task, words) || strings.Contains(starts[0].Task, hiddenBlocker) {
+				t.Fatalf("after the pause the start rows are %+v, want one wake that says %q and does not name %s", starts, words, hiddenBlocker)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			run := declareWaitOnHiddenBlocker(t, rig, tc.beside...)
+			tc.finish(t, rig, run)
+			oneBlockerWake(t, rig, runWaitOf(t, rig.pool, run.Ref))
+		})
+	}
+}
+
+func TestADeclaredWaitStandsOnAHiddenBlockerThatWasOpenWhenTheOthersAreDone(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	run := declareWaitOnHiddenBlocker(t, rig, firstBlocker)
+	forgetHiddenBlocker(t, rig)
+	blockerMoves(t, rig, firstBlocker, "done", 2)
+	waitStands(t, rig, run)
 }
 
 func TestADeclaredWaitEndsWhenDispatchShowsItsUnlinkedBlocker(t *testing.T) {
@@ -343,6 +400,14 @@ func TestADeclaredWaitOfAHeldIssueWakesNothingWhenItsBlockersFinish(t *testing.T
 	}
 }
 
+func endWakePause(t *testing.T, pool *pgxpool.Pool, pause int64) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update project_pauses set ended_at = $2, ended_by_kind = 'operator',
+		ended_by_session = '' where id = $1`, pause, wakeAt.Add(time.Minute)); err != nil {
+		t.Fatalf("end the pause: %v", err)
+	}
+}
+
 func TestAPausedProjectKeepsTheWaitUntilThePauseEnds(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -354,10 +419,7 @@ func TestAPausedProjectKeepsTheWaitUntilThePauseEnds(t *testing.T) {
 	blockerMoves(t, rig, secondBlocker, "done", 2)
 	waitStands(t, rig, run)
 
-	if _, err := rig.pool.Exec(context.Background(), `update project_pauses set ended_at = $2, ended_by_kind = 'operator',
-		ended_by_session = '' where id = $1`, pause, wakeAt.Add(time.Minute)); err != nil {
-		t.Fatalf("end the pause: %v", err)
-	}
+	endWakePause(t, rig.pool, pause)
 	applyBlockerFact(t, rig, "resumed", intake.ProjectResumed{Pause: pause})
 	oneBlockerWake(t, rig, run)
 }
