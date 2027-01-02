@@ -64,6 +64,7 @@ import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
+import { LAYER_INSET } from "../../hooks/useFootInset";
 import { thePageLeftItThere } from "../../lib/readers-place";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
@@ -84,6 +85,7 @@ import {
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { treeRowPath } from "../refs/page-routes";
+import { FootNotice } from "../shell/FootNotice";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
@@ -5634,6 +5636,51 @@ test("a comment whose read the service refuses leaves each tab drawn and says so
       }
     }
   } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("the line of a failed read stands clear of the notice of a new version, and Dismiss takes it away", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "no answer" })
+  );
+  const measured = Element.prototype.getBoundingClientRect;
+  const places = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.hasAttribute("data-foot-notice")
+      ? new DOMRect(16, window.innerHeight - 66, 448, 50)
+      : measured.call(this);
+  });
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+  const announced = render(
+    <FootNotice aria-label="A new version is available" className="" layer="banner" role="status" />
+  );
+  const view = renderIssuePage(`/issues/CORE-1/spec?comment=${IDS.post}`);
+  try {
+    const line = await screen.findByText("Couldn't load this comment.");
+    const notice = line.closest<HTMLElement>("[data-foot-notice]");
+    if (notice === null) throw new Error("the line stands in no notice");
+    const liftOf = (element: HTMLElement) =>
+      Number.parseFloat(element.style.getPropertyValue(LAYER_INSET) || "0");
+    const version = screen.getByRole("status", { name: "A new version is available" });
+    expect(
+      Math.abs(liftOf(notice) - liftOf(version)),
+      "the two notices lie on each other"
+    ).toBeGreaterThanOrEqual(50);
+    await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Couldn't load this comment.")).toBeNull();
+    expect(version.isConnected).toBe(true);
+  } finally {
+    view.unmount();
+    announced.unmount();
+    Reflect.deleteProperty(document, "elementsFromPoint");
+    places.mockRestore();
     getComment.mockRestore();
     getInbox.mockRestore();
     restore();

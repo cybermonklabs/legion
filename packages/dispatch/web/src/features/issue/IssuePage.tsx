@@ -65,7 +65,7 @@ import {
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { standsFailed, useReadFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { FootNotice } from "../shell/FootNotice";
+import { DismissNotice, FootNotice } from "../shell/FootNotice";
 import { NotFoundPage, NotFoundView } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -149,6 +149,16 @@ function ItemReadError({ landing, noun }: { landing: FailedRead; noun: string })
       onRetry={landing.retry}
       retrying={landing.retrying}
     />
+  );
+}
+
+function ItemReadNotice(read: { landing: FailedRead; noun: string }): ReactNode {
+  const [dismissed, setDismissed] = useState(false);
+  return dismissed ? null : (
+    <FootNotice className={`flex items-center justify-between gap-3 ${borderStrong}`} layer="read">
+      <ItemReadError {...read} />
+      <DismissNotice onDismiss={() => setDismissed(true)} />
+    </FootNotice>
   );
 }
 
@@ -997,9 +1007,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       {views}
       {foot}
       {queried !== undefined && queriedFailure !== undefined ? (
-        <FootNotice className={borderStrong} layer="banner">
-          <ItemReadError landing={queriedFailure} noun={itemNoun[queried.kind]} />
-        </FootNotice>
+        <ItemReadNotice
+          key={`${queried.kind}/${queried.id}`}
+          landing={queriedFailure}
+          noun={itemNoun[queried.kind]}
+        />
       ) : null}
     </>
   );
