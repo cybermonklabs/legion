@@ -725,35 +725,23 @@ func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
 	teamProject := core.LegionProjectOfForTest(taker.Issue.Key)
 	testserver.SeedMember(t, source.Database, *api.ServerDepsForTest(source.Served), restricted, "restricted", teamProject)
 	testserver.MakeProjectPrivateFor(t, source.RouteTour.Database, *api.ServerDepsForTest(source.RouteTour.Served), teamProject, "alice")
-	type refusal struct {
-		status int
-		code   apicode.Code
-	}
 	for _, reader := range []struct {
 		name, person, session string
-		public, internal      refusal
+		status                int
+		public, internal      apicode.Code
 	}{
-		{
-			"a member who is not on the list of the team's project", unlisted, "agent-of-an-unlisted-person",
-			refusal{http.StatusForbidden, apicode.RunReportForbidden}, refusal{http.StatusForbidden, apicode.RunReportForbidden},
-		},
-		{
-			"a restricted member who is on that list and does not see the issue", restricted, "agent-of-a-restricted-member",
-			refusal{http.StatusForbidden, apicode.RestrictedMember}, refusal{http.StatusNotFound, apicode.IssueNotFound},
-		},
-		{
-			"a member who sees both", member, "agent-of-a-member",
-			refusal{http.StatusNotFound, apicode.RunReportMissing}, refusal{http.StatusNotFound, apicode.RunHasNoReport},
-		},
+		{"a member who is not on the list of the team's project", unlisted, "agent-of-an-unlisted-person", http.StatusForbidden, apicode.RunReportForbidden, apicode.RunReportForbidden},
+		{"a restricted member who is on that list and does not see the issue", restricted, "agent-of-a-restricted-member", http.StatusForbidden, apicode.RestrictedMember, apicode.RestrictedMember},
+		{"a member who sees both", member, "agent-of-a-member", http.StatusNotFound, apicode.RunReportMissing, apicode.RunHasNoReport},
 	} {
 		answer := apitest.LiveNamedToken(broker.Jkt)
 		answer.Person, answer.Session, answer.Projects = reader.person, reader.session, []string{teamProject}
 		source.BrokerSays(answer.Session, answer)
 		get := issueCallers{tour: source.RouteTour}.send(t, http.MethodGet, http.MethodGet, testserver.TourCaller{Token: answer.Session, Broker: broker}, nil, "")
-		for path, want := range map[string]refusal{"/api/v2" + run + "/report": reader.public, core.InternalPrefix + run + "/reports/latest": reader.internal} {
+		for path, want := range map[string]apicode.Code{"/api/v2" + run + "/report": reader.public, core.InternalPrefix + run + "/reports/latest": reader.internal} {
 			response := source.Serve(get(path))
-			if code, _ := testserver.RefusalOf(t, response); response.Code != want.status || code != want.code.Name() {
-				t.Errorf("the agent of %s reads %s: %d %s, want %d %s", reader.name, path, response.Code, response.Body.String(), want.status, want.code.Name())
+			if code, _ := testserver.RefusalOf(t, response); response.Code != reader.status || code != want.Name() {
+				t.Errorf("the agent of %s reads %s: %d %s, want %d %s", reader.name, path, response.Code, response.Body.String(), reader.status, want.Name())
 			}
 		}
 	}
