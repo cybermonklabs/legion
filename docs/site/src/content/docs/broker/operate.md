@@ -4640,6 +4640,46 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `natscallout: decided a sign-in sign_in={…}` | At INFO, once for each connection at the NATS hub that the broker's auth service answered, up to about a second after the answer. Its fields stand in the object `sign_in`, which holds no token, proof or password. Of every connection: `at_ms`, when the service took the hub's request, in milliseconds; `took_ms`, how long the answer took; `program`, `cipher`; `release`, the commit the broker was built from; `hub`, `native` at the servers of `BROKER_NATIVE_NATS_URLS` and absent at the others; `connection`, the hub's public key for this connection alone; `server`, the id of the hub's server; `kind`, as in `broker_nats_callout_decisions_total`; `level`, the newest login level the service can answer at; and `answer`, `yes` or the reason of the refusal as that metric has it. `undecided` is `true` where the service could not read, ask or send something in time: `answer` is `not_sent` where the answer did not go out. Of a connection that was let in also: `name`, its name; `user`, the user it asked for; `account`, its NATS account; `rights`, a hash of what it may do, which nobody without the key of the labels can try out, and absent where that key could not be read; `labels`, a hash of its labels but those in `link` and `list`; `path`, its session's path; `link` and `list`, the labels of the stored path and of the session's list of projects; `lasts_s`, the longest its login can last, in seconds; and `unread`, where it was let in although something could not be read: `ends` for the ended pods, `labels` for the key of the labels and `hold` for the writer hold, with a space between. 2,000 sessions that sign in again every ten minutes write about 4 of these lines a second, of some 700 bytes each. At each set of servers a pod writes at most 32,768 lines of connections let in and 100 of refused ones each second. |
 | `natscallout: sign-ins without a line program=cipher let_in=<n> refused=<n>` | At WARN: how many of the connections answered since the last report have no line of the form above, because more came than a pod writes each second. At a stop a pod waits at most five seconds for its last lines, and what is lost then is not counted. The line of the servers of `BROKER_NATIVE_NATS_URLS` has `hub=native` too. |
 
+### Comparing two logins at the hub
+
+`envoy-admin hub compare` reads the lines `natscallout: decided a sign-in` of two programs and says whether both decided the same sign-ins alike: those of the broker, whose `program` is `cipher`, and those of `envoy-login`, a program that judges each sign-in beside the broker.
+The command stands in the Envoy image, calls no server and needs no token.
+No release has `envoy-login` yet, so until one does there is no second log to compare.
+
+Run it first after both have judged for a quarter of an hour.
+No login lasts longer, so by then each session and each service that is awake has signed in.
+
+```sh
+since=2027-01-02T10:00:00Z
+
+gcloud logging read --project <project> --format=json \
+  'timestamp>="'$since'" AND (jsonPayload.sign_in.program="cipher" OR (jsonPayload.message="natscallout: sign-ins without a line" AND jsonPayload.program="cipher"))' > cipher.json
+gcloud logging read --project <project> --format=json \
+  'timestamp>="'$since'" AND (jsonPayload.sign_in.program="envoy-login" OR (jsonPayload.message="natscallout: sign-ins without a line" AND jsonPayload.program="envoy-login"))' > judge.json
+
+envoy-admin hub compare --cipher cipher.json --judge judge.json
+```
+
+- Where the project holds the logs of more than one stack, add `resource.labels.namespace_name="<namespace>"` to both filters.
+- A file can also hold a pod's own output, with one JSON object in each line.
+- `--paths` has the value of `BROKER_NATS_PATHS_LET_IN`, where that is set.
+  Without it the command expects a session on each of the two paths.
+- `--expect <file>` names more connections that have to sign in, one `<name> <user>` in each line, such as a service that somebody starts by hand.
+  The name is the one that the line has, `<kind>/<account or machine id>` for a service.
+
+It compares the time that both logs cover, less 30 seconds at each end, and prints that time.
+Its table has a row for each name and each reason of a refusal, with all sessions of a path as one name.
+Below the table stands each group of differences with the fields that differ, the releases of both programs and its first three sign-ins.
+Two different releases are compared like any others, so a right that only one of them gives is a difference.
+A sign-in was not compared where one program has no line of it, where one could not decide it, where one let it in without something that the other had read, and where one could not read the hold.
+
+| Exit code | What it means |
+| --- | --- |
+| 0 | No difference. Each name that the broker let in, each path and each name of `--expect` was compared at least once with a yes of both, and at most 1% of the sign-ins that one of the two let in were not compared. |
+| 1 | The two decided at least one sign-in differently, or one of them decided one sign-in twice and not alike. |
+| 2 | A wrong flag, a file that cannot be read, or no time that both logs cover. |
+| 3 | No difference, but too little was compared: a name that had to sign in was not, or more than that 1% of the sign-ins were not. The output names them. |
+
 ### Request bounds
 
 Each request is bounded to 45 seconds. Eight routes end sooner, below the timeout of every client
