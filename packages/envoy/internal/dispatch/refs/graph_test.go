@@ -159,7 +159,7 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 // that tests the block a reply names at all, and condKeysOwnID an Index Cond that keys a row's own
 // id, as text or not.
 var (
-	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
+	condKeysToID           = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?to_id\)?(?:::text)? = `)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
 	condKeysOwnID          = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?id(?:\)::text)? = `)

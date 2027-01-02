@@ -116,7 +116,7 @@ func pointerRowsOf(t *testing.T, database *store.Store, artifactID string) []poi
 		from text_links where from_kind = 'artifact' and from_id = $1 and block_id <> '' order by block_id, kind, to_kind, to_id
 	`, artifactID)
 	if err != nil {
-		t.Fatalf("read the links of the blocks: %v", err)
+		t.Fatalf("read text_links: %v", err)
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pointerRow, error) {
 		var pointer pointerRow
@@ -124,7 +124,7 @@ func pointerRowsOf(t *testing.T, database *store.Store, artifactID string) []poi
 		return pointer, err
 	})
 	if err != nil {
-		t.Fatalf("scan the links of the blocks: %v", err)
+		t.Fatalf("scan text_links: %v", err)
 	}
 	return found
 }
@@ -185,7 +185,7 @@ func requirePublishedByTheReconciliation(t *testing.T, database *store.Store, ar
 		unstamped[index] = row
 	}
 	if !reflect.DeepEqual(unstamped, written) {
-		t.Fatalf("the links of the blocks after the reconciliation, source_seq aside, = %#v, want the version write's %#v", unstamped, written)
+		t.Fatalf("text_links after the reconciliation, source_seq aside, = %#v, want the version write's %#v", unstamped, written)
 	}
 }
 
@@ -325,7 +325,7 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 		stored = append(stored, pointerRow{BlockID: row.BlockID, Kind: row.Kind, ToKind: row.ToKind, ToID: row.ToID, CreatedVersion: row.CreatedVersion})
 	}
 	if want := []pointerRow{{BlockID: "c1", Kind: "serves", ToKind: "block", ToID: "CORE-1/target#k1", CreatedVersion: 2}}; !reflect.DeepEqual(stored, want) {
-		t.Fatalf("the links of the blocks of checks.md = %#v, want %#v", stored, want)
+		t.Fatalf("text_links of checks.md = %#v, want %#v", stored, want)
 	}
 	requirePointerTargets(t, database, "the pointer stored", "CORE-1/checks#c1", "serves", []string{"requirement"})
 	requireLinksTo(t, database, "pointing at a callout", "CORE-1/target#k1")
@@ -357,7 +357,7 @@ func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) 
 	sort.Strings(kinds)
 	sort.Strings(want)
 	if !reflect.DeepEqual(kinds, want) {
-		t.Fatalf("the links the version write stored = %q, want %q", kinds, want)
+		t.Fatalf("text_links the version write stored = %q, want %q", kinds, want)
 	}
 
 	if _, err := database.Pool.Exec(context.Background(), `update document_block_versions set version = null where artifact_id = $1`, checks); err != nil {
@@ -449,7 +449,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 					stored = append(stored, row.Kind+" "+row.BlockID+" "+row.ToID)
 				}
 				if want := test.want(id); !reflect.DeepEqual(stored, want) {
-					t.Fatalf("%s: the links of the blocks of checks.md = %q, want %q", stage, stored, want)
+					t.Fatalf("%s: text_links of checks.md = %q, want %q", stage, stored, want)
 				}
 			}
 			requireRows("the version write")
@@ -497,7 +497,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 				stored = append(stored, row.Kind+" "+row.BlockID+" "+row.ToID)
 			}
 			if want := []string{"serves " + test.written + " CORE-1/target#r1"}; !reflect.DeepEqual(stored, want) {
-				t.Fatalf("the version write: the links of the blocks of checks.md = %q, want %q", stored, want)
+				t.Fatalf("the version write: text_links of checks.md = %q, want %q", stored, want)
 			}
 
 			if _, err := database.Pool.Exec(context.Background(), `update document_block_versions set version = null where artifact_id = $1`, checks); err != nil {
