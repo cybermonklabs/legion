@@ -66,7 +66,6 @@ export class StandInEnvoy {
     harness,
     clock: this.desk?.clock ?? systemClock,
     removalRequestsAndReports: true,
-    takesBackQueued: true,
     deliveryModes: () => this.modes,
     useStream: (connection) => {
       this.stream = connection

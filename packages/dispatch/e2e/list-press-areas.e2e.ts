@@ -22,6 +22,7 @@ import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
 import { expectView, viewPanel } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses, TOUCH_PRESS } from "./press-areas";
+import { openSearchFromRail } from "./search";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -480,6 +481,23 @@ besideTouchTest(
     }
   }
 );
+
+test("by touch at 1280 px, the three lists in the filters of Search take a 44 px press that meets no other control", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await byTouch(browser, 1280, async (page) => {
+    await openSearchFromRail(page, false);
+    await page
+      .getByRole("dialog", { name: "Search" })
+      .getByRole("button", { exact: true, name: "Filter" })
+      .tap();
+    const lists = page
+      .getByRole("dialog", { exact: true, name: "Filter" })
+      .getByRole("button", { name: /^(Project|Status|Author)/u });
+    await expectClear(lists, 3, "the filters of Search at 1280 px");
+  });
+});
 
 const LONG_AUTHOR =
   "An agent with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";

@@ -367,6 +367,20 @@ func (l *execLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.
 	return seqs, nil
 }
 
+// FullChunks counts the call's chunks of size bytes that the log holds, as the log itself does: a
+// follower that starts again after the executor restarts reads on after them.
+func (l *execLog) FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error) {
+	return l.log.FullChunks(ctx, sid, callID, size)
+}
+
+func (l *execLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error) {
+	return l.log.Head(ctx, sid)
+}
+
+func (l *execLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error) {
+	return l.log.CanStopToolSession(ctx, sid, epoch)
+}
+
 func callOf(ev event.Event) string {
 	var b struct {
 		CallID string `json:"call_id"`
@@ -450,14 +464,23 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 
 func (m *machine) start() {
 	m.t.Helper()
+	const executorID = "sim-executor"
 	ex, err := executor.New(executor.Config{
-		ID: "sim-executor", Dir: m.dir, Workdir: m.work, Toolwrap: m.toolwrap,
+		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap,
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {
 		m.t.Fatal(err)
 	}
+	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Executor{
+		ID: executorID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		_ = ex.Close()
+		m.t.Fatal(err)
+	}
+	ex.BindRegistration(incarnation)
 	m.mu.Lock()
 	m.ex = ex
 	m.mu.Unlock()

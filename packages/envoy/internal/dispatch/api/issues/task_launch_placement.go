@@ -293,20 +293,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			if input.Revision != currentHead || assigned.RepositoryID <= 0 || assigned.PullID <= 0 {
 				return nil, core.ErrReportStale
 			}
-			if err := lockTaskPullHead(ctx, tx, assigned.Repository, assigned.Number); err != nil {
+			if err := requireFormerTaskPullName(ctx, tx, *assigned); err != nil {
 				return nil, err
-			}
-			var replaced bool
-			err := tx.QueryRow(ctx, `select exists (select from pull_request_heads
-				where lower(repo) = lower($1) and number = $2
-				  and (pull_repository_id > 0 and pull_repository_id <> $3
-				       or pull_request_id > 0 and pull_request_id <> $4))`,
-				assigned.Repository, assigned.Number, assigned.RepositoryID, assigned.PullID).Scan(&replaced)
-			if err != nil {
-				return nil, err
-			}
-			if replaced {
-				return nil, core.ErrReportStale
 			}
 			placementRepository = requested
 		}
@@ -421,6 +409,38 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		return nil, core.Errorf(apicode.RunReportInput, "the placement requires a valid repository, revision and pull request where applicable")
 	}
 	return place, nil
+}
+
+// requireFormerTaskPullName permits a renamed pull's previous name until the
+// provider records a replacement there, even on a different pull number.
+func requireFormerTaskPullName(ctx context.Context, tx pgx.Tx, pull report.ResultPullRequest) error {
+	if err := lockTaskPullHead(ctx, tx, pull.Repository, pull.Number); err != nil {
+		return err
+	}
+	var replaced bool
+	err := tx.QueryRow(ctx, `
+		with named as (
+			select number, pull_repository_id, pull_request_id, coalesce(event_at, checked_at) as observed_at
+			from pull_request_heads where lower(repo) = lower($1)
+		)
+		select exists (
+			select from named other
+			where (other.number = $2 and (
+				other.pull_repository_id > 0 and other.pull_repository_id <> $3
+				or other.pull_request_id > 0 and other.pull_request_id <> $4))
+			or (other.pull_repository_id > 0 and other.pull_repository_id <> $3 and other.pull_request_id > 0
+				and not exists (
+					select from named held
+					where held.pull_repository_id = $3 and held.pull_request_id > 0
+					  and held.observed_at >= other.observed_at)))`,
+		pull.Repository, pull.Number, pull.RepositoryID, pull.PullID).Scan(&replaced)
+	if err != nil {
+		return err
+	}
+	if replaced {
+		return core.ErrReportStale
+	}
+	return nil
 }
 
 func launchRepositoryMatches(requested, assigned, current, saved string) bool {

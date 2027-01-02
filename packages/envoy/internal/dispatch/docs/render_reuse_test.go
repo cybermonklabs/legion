@@ -653,10 +653,13 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
-	m := sh.measure()
+	m, read := sh.measure(), service.renderPaths.noteBlockReads.Load()
 	write := sh.write(t, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 7 opens", With: "Paragraph 7 now opens"}))
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, noteReused: 1})
+	if again := service.renderPaths.noteBlockReads.Load() - read; again != 0 {
+		t.Errorf("the room read %d blocks of a write that gave it their tree, want none", again)
+	}
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}

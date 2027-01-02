@@ -272,7 +272,7 @@ func (w *sightWalk) walkDocuments() {
 	w.t.Helper()
 	w.reset()
 	w.verify()
-	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
+	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent) {
 		for _, issue := range []string{w.routed.visible.Key, w.routed.below.Key} {
 			w.try(writer, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: "/api/v1/issues/{key}/results", path: "/api/v1/issues/" + issue + "/results", sent: []string{issue}, later: true})
 			w.try(writer, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: "/api/v2/issues/{key}/checks", path: "/api/v2/issues/" + issue + "/checks", sent: []string{issue}, later: true})
