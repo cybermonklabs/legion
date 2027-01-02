@@ -44,7 +44,7 @@ func prepareStartup(build buildOptions) *startupState {
 	}
 	editorCode, err := startEditorCode(context.Background(), boot.EditorCode, memory, goLimit)
 	if err != nil {
-		slog.Error("dispatch: the editor's code", "error", err)
+		slog.Error("dispatch: DISPATCH_EDITOR_CODE is on, and the editor's code does not start", "error", err)
 		os.Exit(1)
 	}
 	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
