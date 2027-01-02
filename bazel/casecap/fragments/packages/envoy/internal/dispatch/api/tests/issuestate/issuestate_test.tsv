@@ -116,7 +116,6 @@
 ["TestStatusChangeAnswersMatchTheirFixtures"]	300
 ["TestTheDaemonPublishesTheRoleHoldersOfAnIssue"]	300
 ["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300
-["TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole"]	300
 ["TestTheOptionsRideARouteOfTheirOwn"]	300
 ["TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals"]	300
 ["TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck"]	300

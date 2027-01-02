@@ -59,27 +59,21 @@ func storedRevisionRow(t *testing.T, database *store.Store, issue string) (int64
 	return revision, true
 }
 
-func execInOneTransaction(t *testing.T, database *store.Store, issue string, statements ...string) {
+func execOnIssue(t *testing.T, database *store.Store, issue, statement string) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction of %q: %v", statements, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement, issue); err != nil {
-			t.Fatalf("%s, with $1 %s: %v", strings.TrimSpace(statement), issue, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %q on %s: %v", statements, issue, err)
+	if _, err := database.Pool.Exec(t.Context(), statement, issue); err != nil {
+		t.Fatalf("%s, with $1 %s: %v", strings.TrimSpace(statement), issue, err)
 	}
 }
 
-func replaceByStatement(t *testing.T, database *store.Store, issue string, holders []issues.IssueRoleHolderForTest) {
+func replaceByStatement(t *testing.T, database *store.Store, issue string, holders []issues.IssueRoleHolderForTest, settings ...string) {
 	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		for _, setting := range settings {
+			if _, err := tx.Exec(t.Context(), setting); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(t.Context(), `delete from issue_role_session_holders where issue_key = $1`, issue); err != nil {
 			return err
 		}
@@ -92,28 +86,6 @@ func replaceByStatement(t *testing.T, database *store.Store, issue string, holde
 		return nil
 	}); err != nil {
 		t.Fatalf("replace the role holders of %s by statement with %v: %v", issue, holders, err)
-	}
-}
-
-func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue string, holders []issues.IssueRoleHolderForTest) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed of %s: %v", issue, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `set local legion.role_holder_revision = 'on'`); err != nil {
-		t.Fatalf("mark the seed of %s for the revision triggers: %v", issue, err)
-	}
-	for _, holder := range holders {
-		if _, err := tx.Exec(ctx, `insert into issue_role_session_holders (issue_key, role, session) values ($1, $2, $3)`,
-			issue, holder.Role, holder.Session); err != nil {
-			t.Fatalf("seed %s %s on %s: %v", holder.Role, holder.Session, issue, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed of %s: %v", issue, err)
 	}
 }
 
@@ -145,14 +117,14 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 
 	t.Run("an issue's delete takes its row with it and fails nothing", func(t *testing.T) {
 		const issue = apitest.BrokerTestProject + "-9001"
-		execInOneTransaction(t, rig.Database, issue,
+		execOnIssue(t, rig.Database, issue,
 			`insert into issues (key, project_key, number, title, created_by, rank)
 			 values ($1, split_part($1, '-', 1), 9001, 'An issue to delete', '{"kind":"user","id":"alice"}', 'U9001')`)
-		execInOneTransaction(t, rig.Database, issue, `insert into issue_role_session_holders (issue_key, role, session) values ($1, 'tester', 'ses-deleted')`)
+		execOnIssue(t, rig.Database, issue, `insert into issue_role_session_holders (issue_key, role, session) values ($1, 'tester', 'ses-deleted')`)
 		if revision, held := storedRevisionRow(t, rig.Database, issue); !held || revision != 1 {
 			t.Fatalf("%s's revision row reads %d (held %t) after the insert of its first pair, want 1", issue, revision, held)
 		}
-		execInOneTransaction(t, rig.Database, issue, `delete from issues where key = $1`)
+		execOnIssue(t, rig.Database, issue, `delete from issues where key = $1`)
 		if revision, held := storedRevisionRow(t, rig.Database, issue); held {
 			t.Errorf("the deleted issue %s keeps its revision row at %d", issue, revision)
 		}
@@ -239,7 +211,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			t.Run("an update that writes each pair as it was leaves it, and a PUT naming the revision read before it stores", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
-				execInOneTransaction(t, rig.Database, issue, `update issue_role_session_holders set session = session, role = role where issue_key = $1`)
+				execOnIssue(t, rig.Database, issue, `update issue_role_session_holders set session = session, role = role where issue_key = $1`)
 				requireRevision(t, issue, revision, "an update that sets each pair to itself")
 				if next := stores(t, shared, issue, second, revision); next != revision+1 {
 					t.Errorf("the PUT naming revision %d answered revision %d, want %d", revision, next, revision+1)
@@ -273,7 +245,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					`update issue_role_session_holders set session = 'ses-raw' where issue_key = $1 and role = 'tester'`,
 					`update issue_role_session_holders set role = 'reviewer' where issue_key = $1 and role = 'tester'`,
 				} {
-					execInOneTransaction(t, rig.Database, issue, statement)
+					execOnIssue(t, rig.Database, issue, statement)
 					if row, held := storedRevisionRow(t, rig.Database, issue); !held || row != revision+int64(step)+1 {
 						t.Errorf("after %s, %s's revision row reads %d (held %t), want %d", statement, issue, row, held, revision+int64(step)+1)
 					}
@@ -303,14 +275,14 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					`update issue_role_session_holders set claim = '', works_step = false where issue_key = $1`,
 					`update issue_role_session_holders set daemon_proven = not daemon_proven where issue_key = $1`,
 				} {
-					execInOneTransaction(t, rig.Database, issue, statement)
+					execOnIssue(t, rig.Database, issue, statement)
 					requireRevision(t, issue, revision, statement)
 				}
 			})
 
 			t.Run("a set stored before the migration reads 0", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				seedRoleHoldersBeforeTheTriggers(t, rig.Database, issue, first)
+				replaceByStatement(t, rig.Database, issue, first, `set local legion.role_holder_revision = 'on'`)
 				if revision, pairs := read(t, issue); revision != 0 || !slices.Equal(pairs, inRoleOrder(first)) {
 					t.Errorf("a set stored before the migration reads revision %d with %v, want 0 with %v", revision, pairs, first)
 				}

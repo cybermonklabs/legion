@@ -38,9 +38,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop table issue_role_holders`); err != nil {
-		t.Fatalf("drop the older role-holder table: %v", err)
-	}
 	written, err := WriteSeed(ctx, database, seed)
 	if err != nil || !written {
 		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)

@@ -38,7 +38,7 @@ var functionsThatTheKeyFillRuns = map[string]string{
 }
 
 // TestTheKeyFillRunsNoFunctionThatNobodyJudged: the fill updates every stored row, and each update runs what stands on the
-// table. role_holders_mirror took it for a save and cleared the claims of all role holders.
+// table. A function that takes the update for a save can change more of the row than its keys.
 func TestTheKeyFillRunsNoFunctionThatNobodyJudged(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)

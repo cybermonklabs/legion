@@ -293,16 +293,11 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 	})
 }
 
-// The role-holder routes read and write issue_role_session_holders alone: this test's database has no
-// issue_role_holders, so a route that reads that table, writes it too or writes it alone answers 500.
 // Each PUT that changes the set raises its revision by one, a PUT of the stored set leaves it, and no
-// PUT touches the role holders of another issue.
-func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
+// PUT touches the role holders of another issue. A set with no holder is answered as [].
+func TestAPublicationOfRoleHoldersChangesItsOwnIssueAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	if _, err := database.Pool.Exec(t.Context(), `drop table issue_role_holders`); err != nil {
-		t.Fatalf("drop the older table: %v", err)
-	}
 	another := testserver.RoleHolderIssue(t, handler)
 	testserver.PublishRoleHolders(t, handler, another, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-of-another"}})
 	ofAnother := apitest.ReadStoredRoleHolders(t, database, another)
@@ -337,8 +332,9 @@ func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 					answers = append(answers, read)
 				}
 				for _, answer := range answers {
-					if pairs := sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, answer).Holders); !slices.Equal(pairs, publication.holders) {
-						t.Errorf("after the PUT of %s a route answered %v, want %v", publication.what, pairs, publication.holders)
+					holders := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, answer).Holders
+					if pairs := sortedPairs(holders); holders == nil || !slices.Equal(pairs, publication.holders) {
+						t.Errorf("after the PUT of %s a route answered %s, want %v", publication.what, answer.Body, publication.holders)
 					}
 				}
 				testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), publication.holders, false)

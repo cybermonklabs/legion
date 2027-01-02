@@ -39,8 +39,6 @@ var callersTriggers = map[string]string{
 	"backlink_mark_refs":               ownerWithTheKeptCounts,
 	"search_text_versions_inserted": "only the fill of the keyword index inserts into search_text_versions, as the tables' owner. " +
 		"Once a request writes there, it runs as its owner, since it ends the item's earlier versions",
-	"role_holders_mirror": "it reads no other row, and writes the saved row's holder into a table that has the same policy; " +
-		"a write of this build turns it off and fills both tables itself",
 }
 
 // callersTriggerFaults names each trigger function of found that has no reason, and each reason
@@ -138,14 +136,14 @@ func TestATriggerThatTouchesATableWithRowSecurityRunsAsItsOwner(t *testing.T) {
 	}
 	requireCallersTriggerFault(t, found, "probe_derives")
 
-	if _, err := tx.Exec(t.Context(), `alter function probe_derives() security definer; alter function role_holders_mirror() security definer`); err != nil {
+	if _, err := tx.Exec(t.Context(), `alter function probe_derives() security definer; alter function issue_role_holders_revise() security definer`); err != nil {
 		t.Fatal(err)
 	}
 	found = callersTriggersOf(t, tx)
 	if got := found["probe_derives"]; got != nil {
 		t.Errorf("the same trigger as its owner is found with %q, want nothing", got)
 	}
-	requireCallersTriggerFault(t, found, "role_holders_mirror")
+	requireCallersTriggerFault(t, found, "issue_role_holders_revise")
 }
 
 func requireCallersTriggerFault(t *testing.T, found map[string][]string, function string) {

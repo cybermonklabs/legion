@@ -175,7 +175,9 @@ var firstOnePlanFunctions = []string{
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
-	return function == "answer_agreements_row_security_stamp()"
+	table, _ := tableOfStamp(function)
+	_, dropped := droppedTables[table]
+	return dropped || table == "answer_agreements"
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comments_direct_row_security_stamp()"})
 
@@ -322,6 +324,10 @@ func primaryKeyReadStatements(down bool) (string, error) {
 			return "", fmt.Errorf("row security: no installed class for %s", name)
 		}
 		table := classes[name]
+		if dropped, found := droppedTables[name]; found {
+			table = dropped
+			table.onePlan, table.primaryKeyRead = true, true
+		}
 		table.OneArtifactSearch = installed.OneArtifactSearch
 		classes[name] = table
 	}
