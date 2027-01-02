@@ -401,6 +401,17 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_github_standin",
+    size = "medium",
+    srcs = ["github-standin.test.ts"],
+    bun_args = ["scripts/e2e/lib/github-standin.test.ts"],
+    data = ["github-standin.ts"],
+    directory = "",
+    script = None,
+    tools = ["gh"],
+)
+
+bun_test(
     name = "bun_test_leftovers",
     size = "small",
     srcs = ["leftovers.test.ts"],
