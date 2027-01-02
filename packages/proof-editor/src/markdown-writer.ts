@@ -1,16 +1,19 @@
 import type { defaultHandlers, Handle, State } from "mdast-util-to-markdown";
 import { autolinkHandlers } from "./autolink-address.js";
-import { codedNeighbourHandlers, withCodedNeighboursSettled } from "./coded-neighbours.js";
+import { holdCodedNeighbours } from "./coded-neighbours.js";
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import {
+  footnoteHandlers,
+  noteFootnoteReferences,
+  noteFootnotesThatSpaceItems,
+  withFootnoteListsOpened,
+} from "./footnote-writer.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
-import {
-  keepSpacingBelowFootnotes,
-  quotedListHandlers,
-  quotedListJoin,
-} from "./quoted-list-spacing.js";
+import { quotedListHandlers, quotedListJoin } from "./quoted-list-spacing.js";
+import { tableHandlers } from "./table-writer.js";
 import { asHeld, footnotesOf, noteFootnotes, readInPlace, sameWords } from "./trial-reading.js";
 import { wholeCharacterHandlers } from "./whole-characters.js";
 import { withoutEmptyTexts } from "./without-empty-texts.js";
@@ -68,13 +71,13 @@ function readsOrFails(reading: () => boolean): boolean {
 
 function plainWhereItReadsRight(handle: Handle): Handle {
   return (node, parent, state, info) => {
+    const footnotes = footnotesOf(state);
     const write = () => handle(node, parent, state, info);
     const escaped = write();
     if (!/[\\&*]/.test(escaped)) return escaped;
     forgetWrittenHtml(state);
     const plain = plainly(state, write);
     if (plain === escaped) return plain;
-    const footnotes = footnotesOf(state);
     const keepsPlain = readsOrFails(() => {
       const readPlain = readInPlace(plain, node, parent, footnotes);
       if (sameWords(readPlain[0], asHeld(node, parent))) return true;
@@ -87,9 +90,14 @@ function plainWhereItReadsRight(handle: Handle): Handle {
 
 export function preparedRoot(write: Handle): Handle {
   return (node: Root, parent, state, info) => {
-    const document = withoutEmptyTexts(node);
+    const document = withFootnoteListsOpened(withoutEmptyTexts(node), state);
+    const { bulletLastUsed } = state;
+    noteFootnoteReferences(document, state);
+    holdCodedNeighbours(state);
     noteFootnotes(document, state, info);
-    keepSpacingBelowFootnotes(state);
+    noteFootnotesThatSpaceItems(document, (part) => write(part, parent, state, info));
+    state.bulletLastUsed = bulletLastUsed;
+    forgetWrittenHtml(state);
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };
 }
@@ -100,14 +108,13 @@ export const markdownWriterSettings = {
     dispatchMark: dispatchMarkHandler,
     ...hardBreakHandlers,
     ...autolinkHandlers,
-    ...codedNeighbourHandlers,
     ...wholeCharacterHandlers,
+    ...footnoteHandlers,
+    ...tableHandlers,
     ...quotedListHandlers,
     root: preparedRoot(hardBreakHandlers.root),
-    paragraph: plainWhereItReadsRight(
-      withCodedNeighboursSettled(directiveLikeLineHandlers.paragraph)
-    ),
-    heading: plainWhereItReadsRight(withCodedNeighboursSettled(directiveLikeLineHandlers.heading)),
+    paragraph: plainWhereItReadsRight(directiveLikeLineHandlers.paragraph),
+    heading: plainWhereItReadsRight(directiveLikeLineHandlers.heading),
   },
   join: [nonInterruptingSublistJoin, quotedListJoin],
   unsafe: [

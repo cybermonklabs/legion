@@ -1,7 +1,8 @@
-import { defaultHandlers, type Handle, type State } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options } from "remark-stringify";
 
 import { engineReader } from "./engine-reader.js";
+import { footnoteHandlers } from "./footnote-writer.js";
 
 type Join = NonNullable<Options["join"]>[number];
 type Block = Parameters<Join>[0];
@@ -219,11 +220,7 @@ function keepingItsSpacing(write: Handle): Handle {
   };
 }
 
-export const quotedListHandlers = { list: keepingItsSpacing(defaultHandlers.list) };
-
-export function keepSpacingBelowFootnotes({ handlers }: State): void {
-  const { footnoteDefinition } = handlers as Record<string, Handle | undefined>;
-  if (footnoteDefinition !== undefined) {
-    Object.assign(handlers, { footnoteDefinition: keepingItsSpacing(footnoteDefinition) });
-  }
-}
+export const quotedListHandlers = {
+  list: keepingItsSpacing(defaultHandlers.list),
+  footnoteDefinition: keepingItsSpacing(footnoteHandlers.footnoteDefinition),
+};

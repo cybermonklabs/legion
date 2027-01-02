@@ -24,9 +24,11 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	written := string(r.b.Bytes()[from:])
 	var segments *runSegments
-	if firstReads == 0 {
+	if firstReads <= readBackByEditorAlone {
 		segments = newRunSegments(nodes, prefix)
 	}
+	held := firstReads
+	var editorAlone *runSpelling
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
 	keepsDeeper := func(spellings []runSpelling) bool {
 		reads := make([]int, len(spellings))
@@ -47,17 +49,22 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			count, read := readsByBytes[digest]
 			if !read {
 				count = bound
-				if bound > 0 && !segments.readWhole() {
+				if bound > held && !segments.readWhole() {
 					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 				}
 				if count == readBackReaderCount {
 					return true
 				}
-				readsByBytes[digest] = count
+				if count == 0 || bound > held || segments.readWhole() {
+					readsByBytes[digest] = count
+				}
 			}
 			reads[index] = count
+			if held == 0 && count == readBackByEditorAlone {
+				held, editorAlone = count, &spellings[index]
+			}
 		}
-		for under := readBackReaderCount - 1; under > firstReads; under-- {
+		for under := readBackReaderCount - 1; under > max(held, readBackByEditorAlone); under-- {
 			for index, spelling := range spellings {
 				if reads[index] >= under {
 					r.b.Truncate(from)
@@ -69,13 +76,29 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return false
 	}
 	spellings := runSpellings(needs)
-	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
+	if keepsDeeper(spellings) {
 		return
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
+	var final []runSpelling
+	if firstReads <= readBackByEditorAlone {
+		if keepsDeeper(lastResorts(needs, spellings)) {
+			return
+		}
+		if final = finalResorts(needs, nestsMarks(nodes)); keepsDeeper(final) {
+			return
+		}
+	}
+	if segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) > firstReads {
+		return
+	}
+	if endsBehindBackslash(nodes) && keepsDeeper(pairedResorts(final)) {
 		return
 	}
 	r.b.Truncate(from)
+	if editorAlone != nil {
+		r.writeInlineRun(nodes, prefix, context, *editorAlone)
+		return
+	}
 	if firstReads == 0 && (needs.colons || needs.dots) && (needs.held == delimitersTildes || escapesNearAddress(written)) {
 		r.writeBesideAddresses(nodes, prefix, context)
 		return
@@ -100,7 +123,7 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 		dots:       dots,
 		ats:        ats,
 		fused:      fused && nestsMarks(nodes),
-		flanking:   delimiterBesidePunctuation(nodes, context.tableCell) && letterBesideDelimiter(nodes),
+		flanking:   delimiterBesidePunctuation(nodes) && letterBesideDelimiter(nodes),
 		emails:     writesBareEmail(nodes),
 		fusedRun:   fused,
 		misflanked: misflanked,
@@ -110,11 +133,11 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 
 func splitsCodeFence(nodes []*Node) bool {
 	for index := range len(nodes) - 1 {
-		if nodes[index].Type != "text" || !HasMark(nodes[index], "inlineCode") || nodes[index+1].Type != "text" || !HasMark(nodes[index+1], "inlineCode") {
+		if !isCodeText(nodes[index]) || !isCodeText(nodes[index+1]) {
 			continue
 		}
-		fence, padded := inlineCodeFence(nodes, index)
-		ownFence, ownPadded := inlineCodeFence(nodes[index:index+1], 0)
+		fence, padded := inlineCodeFence(inlineCodeText(nodes, index))
+		ownFence, ownPadded := inlineCodeFence(nodes[index].Text)
 		if fence != ownFence || padded != ownPadded {
 			return true
 		}
@@ -122,7 +145,12 @@ func splitsCodeFence(nodes []*Node) bool {
 	return false
 }
 
-const readBackReaderCount = 3
+const (
+	readBackByEditorAlone = iota + 1
+	readBackByEditor
+	readBackByStored
+	readBackReaderCount
+)
 
 type runSpelling struct {
 	escapes                               delimiterEscapes
@@ -279,6 +307,24 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 		}
 	}
 	return resorts
+}
+
+func endsBehindBackslash(nodes []*Node) bool {
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		_, width := utf8.DecodeLastRuneInString(node.Text)
+		return node.Type == "text" && strings.HasSuffix(node.Text[:len(node.Text)-width], `\`)
+	})
+}
+
+func pairedResorts(resorts []runSpelling) []runSpelling {
+	var paired []runSpelling
+	for _, spelling := range resorts {
+		if spelling.flankingAll {
+			spelling.pairBackslash = true
+			paired = append(paired, spelling)
+		}
+	}
+	return paired
 }
 
 func orderMarks(active, next []Mark, ahead *marksAhead, index int, spelled spelledAs, order markOrder) ([]Mark, []Mark) {
@@ -469,7 +515,7 @@ func nestsMarks(nodes []*Node) bool {
 
 func writesBareURL(nodes []*Node, escapePipes bool) bool {
 	for _, node := range nodes {
-		if node.Type != "text" {
+		if node.Type != "text" || !HasMark(node, "link") {
 			continue
 		}
 		if marks := visibleMarks(node.Marks); isBareURLLink(node, marks, escapePipes) || isBareWWWLink(node, marks, escapePipes) {
@@ -501,23 +547,23 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 		if node.Type != "text" || HasMark(node, "inlineCode") || HasMark(node, "link") {
 			continue
 		}
-		for offset := range len(node.Text) {
-			switch node.Text[offset] {
-			case ':':
-				colons = colons || urlSchemeColon(node.Text, offset)
-			case '.':
-				dots = dots || wwwDot(node.Text, offset)
-			case '@':
-				ats = true
-			default:
-				continue
-			}
-			if colons && dots && ats {
-				return colons, dots, ats
-			}
-		}
+		colons = colons || holdsWhere(node.Text, ':', urlSchemeColon)
+		dots = dots || holdsWhere(node.Text, '.', wwwDot)
+		ats = ats || strings.IndexByte(node.Text, '@') >= 0
 	}
 	return colons, dots, ats
+}
+
+func holdsWhere(text string, char byte, reads func(text string, offset int) bool) bool {
+	for offset := 0; ; offset++ {
+		next := strings.IndexByte(text[offset:], char)
+		if next < 0 {
+			return false
+		}
+		if offset += next; reads(text, offset) {
+			return true
+		}
+	}
 }
 
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
@@ -538,30 +584,49 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	if !reads {
 		return 0
 	}
+	if strings.ContainsRune(source, byteOrderMark) {
+		if reads, diverged = readsBack(letterMarkMarkdown); !reads {
+			return readBackByEditorAlone
+		}
+	}
 	if strings.Contains(source, "~") {
 		if reads, diverged = readsBack(storedMarkdown); !reads {
-			return 1
+			return readBackByEditor
 		}
 	}
 	if diverged {
 		if reads, _ = readsBack(flankingMarkdown); !reads {
-			return 2
+			return readBackByStored
 		}
 	}
 	return readBackReaderCount
 }
 
-func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
+func delimiterBesidePunctuation(nodes []*Node) bool {
 	for index, node := range nodes {
-		if node.Type != "text" || !hasDelimiterMark(writtenMarks(node, escapePipes, true)) {
+		if node.Type != "text" || !hasDelimiterMark(node.Marks) {
 			continue
 		}
-		if index > 0 && nodes[index-1].Type == "text" && flankingNeutral(firstRune(node.Text)) ||
-			index+1 < len(nodes) && nodes[index+1].Type == "text" && flankingNeutral(lastRune(node.Text)) {
+		if index > 0 && nodes[index-1].Type == "text" && punctuationAtEdge(firstRune(node.Text), node, nodes[index-1]) ||
+			index+1 < len(nodes) && nodes[index+1].Type == "text" && punctuationAtEdge(lastRune(node.Text), node, nodes[index+1]) {
 			return true
 		}
 	}
 	return false
+}
+
+func punctuationAtEdge(char rune, node, beside *Node) bool {
+	return letterMarkRules.neutral(char) || char == byteOrderMark && !isCodeText(node) && !carriesDelimiters(beside, node.Marks)
+}
+
+func carriesDelimiters(beside *Node, marks []Mark) bool {
+	carried := lookupOf(keyedMarks(beside.Marks))
+	for _, mark := range marks {
+		if markDelimiter(mark) != 0 && !carried.has(&keyedMark{Mark: mark}) {
+			return false
+		}
+	}
+	return true
 }
 
 func letterBesideDelimiter(nodes []*Node) bool {
@@ -569,10 +634,10 @@ func letterBesideDelimiter(nodes []*Node) bool {
 		if node.Type != "text" {
 			continue
 		}
-		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !flankingNeutral(firstRune(node.Text)) {
+		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !letterMarkRules.neutral(firstRune(node.Text)) {
 			return true
 		}
-		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !flankingNeutral(lastRune(node.Text)) &&
+		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !letterMarkRules.neutral(lastRune(node.Text)) &&
 			(flankingNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
 			return true
 		}
@@ -603,8 +668,10 @@ func hasDelimiterMark(marks []Mark) bool {
 }
 
 func flankingNeutral(char rune) bool {
-	return util.IsPunctRune(char) || util.IsSpaceRune(char)
+	return util.IsPunctRune(char) || util.IsSpaceRune(char) || jsWhitespace(char)
 }
+
+const byteOrderMark = '\ufeff'
 
 func firstRune(text string) rune {
 	char, _ := utf8.DecodeRuneInString(text)
