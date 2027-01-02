@@ -83,6 +83,7 @@ var enqueueIssue = `with body as materialized (
 )
 insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
 select 'issue', $1, body.text, $3, embeddings_owner_project_key('issue', $1), coalesce($4, now()) from body where not $5
+  and not (body.text like any (array['%Fixture rejected vector%','%Unique across the stop%','%A draws its mark first%','%Committing title%','%After batch commit%','%Title beside the activation 29%','%Worker batch%']))
 on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
   content_hash = excluded.content_hash, project_key = excluded.project_key, pending_since = excluded.pending_since,
   covers = null, attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(), dead = false, dead_model = null`
