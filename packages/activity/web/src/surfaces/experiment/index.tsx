@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 import type { z } from "zod";
@@ -234,11 +235,7 @@ function ChangedFiles({ paths }: { paths: Delivered["pulls"][number]["changed_pa
   );
 }
 
-function timelineHref(issueKey: string, window: Window) {
-  return `/timeline?${selectionParams({ scope: { kind: "roots", roots: [issueKey] }, window })}`;
-}
-
-function RoleRows({ role, timelineWindow }: { role: Role; timelineWindow: Window }) {
+function RoleRows({ role, timelineHref }: { role: Role; timelineHref: string }) {
   const [open, setOpen] = useState(false);
   const sessionsReason = role.sessions_unknown?.detail ?? null;
   const work = partOf(role, "work");
@@ -284,9 +281,17 @@ function RoleRows({ role, timelineWindow }: { role: Role; timelineWindow: Window
       </tr>
       <tr hidden={!open}>
         <td colSpan={7} className={`px-2 pt-1 text-xs ${textMutedOnSurface}`}>
-          {role.top_unknown === null
-            ? `The ${role.top.length} sessions of this role with the most agent work. Open an issue in the Timeline, then a session, to see its tool calls.`
-            : `The sessions of this role with the most agent work are not known: ${role.top_unknown}.`}
+          {role.top_unknown === null ? (
+            <>
+              Top {sessionCount(role.top.length)} for this role by agent work.{" "}
+              <a className={linkText} href={timelineHref}>
+                Open experiment Timeline
+              </a>
+              {" and choose a role and session to see its tool calls."}
+            </>
+          ) : (
+            `The sessions of this role with the most agent work are not known: ${role.top_unknown}.`
+          )}
         </td>
       </tr>
       {role.top.map((session) => {
@@ -295,13 +300,7 @@ function RoleRows({ role, timelineWindow }: { role: Role; timelineWindow: Window
           <tr key={`${session.host}/${session.session_id}`} hidden={!open}>
             <td colSpan={2} className="px-2 py-1">
               <span className="flex flex-wrap gap-x-2">
-                {session.issue_key ? (
-                  <a className={linkText} href={timelineHref(session.issue_key, timelineWindow)}>
-                    {session.issue_key}
-                  </a>
-                ) : (
-                  <span className={textMutedOnSurface}>No issue</span>
-                )}
+                <span className={textMutedOnSurface}>{session.issue_key ?? "No issue"}</span>
                 <span className={`font-mono text-xs ${textSecondaryOnSurface}`}>
                   {session.session_id}
                 </span>
@@ -539,6 +538,12 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
   const now = useNow(30_000);
   const ages = (...names: SourceName[]) =>
     names.map((name) => sourceAge(experiment.sources[name], now, sourceLabels[name]));
+  // The role drill-down opens the Timeline for this experiment over the read's own window, so a
+  // session's row needs no link of its own.
+  const timelineHref = `/timeline?${selectionParams({
+    scope: { kind: "experiments", ids: [experiment.experiment] },
+    window,
+  })}`;
   const work = partOf(total, "work");
   const waiting = total.parts.waiting;
   const divisor = `divided by the window's delivered proofs (${perProof.proofs === null ? "unknown" : count.format(perProof.proofs)})`;
@@ -655,7 +660,7 @@ export function ExperimentPage({ experiment }: { experiment: ExperimentItem }) {
               </tr>
             </thead>
             {roles.map((role) => (
-              <RoleRows key={role.role} role={role} timelineWindow={window} />
+              <RoleRows key={role.role} role={role} timelineHref={timelineHref} />
             ))}
           </table>
         </TableScroll>

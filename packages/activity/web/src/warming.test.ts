@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { readActivity, subscribeWarming, warmingNotice } from "./api";
+import { readActivity, subscribeWarming, untilWarm, warmingNotice } from "./api";
 
 const selection = {
   scope: { kind: "project", project: "TEST" },
@@ -164,7 +164,7 @@ test("the notice shows the words most recently received among the waiting reads"
   }
 });
 
-test("a read clears its words when its answer stops saying warming", async () => {
+test("a read replaces its warming words when its answer says busy, and says that it has not started", async () => {
   const busy = Response.json(
     { error: { code: "busy", message: "Try again." } },
     { status: 503, headers: { "Retry-After": "1" } }
@@ -174,13 +174,36 @@ test("a read clears its words when its answer stops saying warming", async () =>
   try {
     const read = readActivity("/api/example", schema, selection, new AbortController().signal);
     await until("the read's words", () => warmingNotice()?.endsWith("Step 4.") === true);
-    // The read waits on "busy" now: it no longer says warming.
+    // The read waits on "busy" now: it no longer says warming, and says that it has not started.
     await until("the read to ask a third time", () => calls("/api/example") === 3);
-    expect(warmingNotice()).toBeNull();
+    expect(warmingNotice()).not.toContain("Step 4.");
+    expect(warmingNotice()).toEndWith(
+      "The server is busy, so this read has not started. This page asks again in 1 s."
+    );
     later.resolve(Response.json({ receipt }));
     expect(await read).toEqual({ receipt });
   } finally {
     later.resolve(Response.json({ receipt }));
+    fetch.mockRestore();
+  }
+});
+
+test("a read with its own onWarming gets its words and then null, and the shell's notice does not show them", async () => {
+  const { fetch } = answers({ "/api/example": [warmingAt("Step 4."), Response.json({ receipt })] });
+  const got: (string | null)[] = [];
+  try {
+    const response = await untilWarm("/api/example", {
+      signal: new AbortController().signal,
+      onWarming: (words) => {
+        got.push(words);
+        // The shell's notice stays empty while the read waits.
+        expect(warmingNotice()).toBeNull();
+      },
+    });
+    expect(await response.json()).toEqual({ receipt });
+    expect(got).toEqual(["Activity is preparing its first data set. Step 4.", null]);
+    expect(warmingNotice()).toBeNull();
+  } finally {
     fetch.mockRestore();
   }
 });

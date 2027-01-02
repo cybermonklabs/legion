@@ -1,5 +1,10 @@
 import type { Database } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
+import { issueCoverageGap } from "../../../shared/issue-coverage";
+import {
+  sessionMembershipGapReason,
+  unverifiedSessionMembershipReason,
+} from "../../../shared/session-membership";
 import { type SurfacePreparation, spansDescribe, surfacePreparation } from "../../model";
 import {
   type Bindings,
@@ -25,6 +30,7 @@ export type SourceState =
 export interface OverviewSources {
   /** S2: the session periods of this generation. */
   sessions: SourceState;
+  sessionCount?: { recorded: number; membershipComplete: boolean };
   /** S3 and S4: the check-in and work tables, one preparation. */
   overview: SourceState;
   /** S5: the Pulls surface. */
@@ -41,6 +47,9 @@ export interface OverviewSources {
   hosts: readonly Coverage[];
   /** S8: the latest refresh's failure. */
   refreshError: string | null;
+  /** Why the selection's issue counts are not proved complete: unset only when a complete
+   * issue-snapshot receipt proves them, so an absent receipt is a gap too. */
+  issueGap?: string;
   /** S5: the pull requests linked to the selection whose state at the cutoff is unknown, once the
    * Pulls reader has answered. They are in no list, so the lists can miss some. */
   pullsUnknown?: number;
@@ -126,28 +135,47 @@ function preparationState(
   return { state: "current", observed, completeFrom };
 }
 
+type PopulationRead = () => { sql: string; bindings: Bindings };
+
 /**
- * Reads the state of each source once, inside the route's `withSelection`, and marks the
- * receipt with the age of the Overview's own data. `hosts` builds the query of the sessions whose
- * hosts' receipts the route shows, as `readHostCoverage` takes them; it runs only when the
- * session spans describe this generation.
+ * Reads the state of each source inside the route's `withSelection`. For routes that count
+ * sessions, `members` supplies the selected session population. `hosts` can supply a different
+ * population for host receipts. Both require session spans for the selected generation.
  */
 export function readOverviewSources(
   db: Database,
   read: SelectionRead,
-  { observedAt, hosts }: { observedAt: number; hosts?: () => { sql: string; bindings: Bindings } }
+  {
+    observedAt,
+    hosts,
+    members,
+  }: { observedAt: number; hosts?: PopulationRead; members?: PopulationRead }
 ): OverviewSources {
   const preparation = surfacePreparation(db, "overview");
   markSurfaceAge(read.receipt, preparation, read.from);
   const sessions: SourceState = spansDescribe(db, read.receipt.generation)
     ? { state: "current", observed: observedAt, completeFrom: null }
     : { state: "missing", reason: "the read model has no session periods for the data it shows" };
+  const population = sessions.state === "current" ? members?.() : undefined;
+  const hostPopulation = sessions.state === "current" ? (hosts?.() ?? population) : undefined;
+  const sessionCount = population && {
+    recorded:
+      db
+        .query<{ count: number }, Bindings>(
+          `SELECT count(*) AS count FROM (SELECT DISTINCT host, session_id FROM (${population.sql}))`
+        )
+        .get(population.bindings)?.count ?? 0,
+    membershipComplete: sessionMembershipGapReason(read.receipt) === undefined,
+  };
+  const issueGap = issueCoverageGap(read.receipt);
   return {
     sessions,
     overview: preparationState(preparation, read, observedAt),
     pulls: preparationState(surfacePreparation(db, "pulls"), read, observedAt),
     deploys: preparationState(surfacePreparation(db, deploysSurface), read, observedAt),
-    hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts()) : [],
+    sessionCount,
+    hosts: hostPopulation ? readHostCoverage(db, read, hostPopulation) : [],
+    ...(issueGap === undefined ? {} : { issueGap }),
     refreshError: read.receipt.refreshError,
   };
 }
@@ -210,11 +238,26 @@ function through(sources: readonly SourceState[], to: number) {
 }
 
 /**
+ * The claim of a count of `recorded` records of the selection's issues (the issues themselves,
+ * their sessions or their changes) when the issue snapshots may not prove which issues those are:
+ * a recorded 0 is unknown with the reason, as no receipt proves it is a 0. `claimsFor` already
+ * made a positive count partial with that reason.
+ */
+export function issueCountClaim(
+  claim: Coverage,
+  issueGap: string | undefined,
+  recorded: number
+): Coverage {
+  if (issueGap === undefined || recorded !== 0 || claim.state === "unknown") return claim;
+  return { ...claim, state: "unknown", through: null, detail: issueGap };
+}
+
+/**
  * The claim of every Overview figure from its sources' states, by the claim table in the
  * Overview README. A source that is not current never gives `complete`.
  */
 export function claimsFor(sources: OverviewSources, context: ClaimContext): Claims {
-  const { sessions, overview, pulls, hosts, refreshError } = sources;
+  const { sessions, sessionCount, overview, pulls, hosts, refreshError } = sources;
   const hours: SourceState = sources.hours ?? {
     state: "missing",
     reason: "the issue rows that hold them were not read",
@@ -235,6 +278,11 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     sessions.state === "current"
       ? null
       : "The read model has no session periods for the data it shows.";
+  const unverifiedEmptySessionCount =
+    sessionCount?.recorded === 0 && !sessionCount.membershipComplete;
+  const unknownSessionCount = unverifiedEmptySessionCount
+    ? unverifiedSessionMembershipReason
+    : noSessions;
   const lagging = hosts
     .filter(laggingHost)
     .map(({ host, through: read, detail }) =>
@@ -275,9 +323,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const creditGap = credit && credit.state !== "complete" ? pullCreditCoverageReason : null;
   const detailOf = (gaps: readonly (string | null)[]) =>
     gaps.filter((text) => text !== null).join(" ");
+  // A figure that counts the selection's issues, or the sessions, pull requests and records linked
+  // to them, is complete only when the issue-snapshot receipt proves which issues belong to it.
+  const issueGap = noIssues === null ? (sources.issueGap ?? null) : null;
   const pullList = (observed: number | undefined, timing: string | null) => {
-    const gaps = [timing, unknownPulls, creditGap];
-    if (creditGap !== null && observed === 0) {
+    const gaps = [timing, unknownPulls, creditGap, issueGap];
+    if ((creditGap !== null || issueGap !== null) && observed === 0) {
       const unknown = detailOf(gaps);
       return { source: { state: "missing", reason: unknown } as const, unknown, gaps };
     }
@@ -328,16 +379,24 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
     checkinData,
     early,
+    issueGap,
   ]);
+  // The forecast test reads every prepared snapshot at the cut, not the selection's issues.
   const workFigure = figure(work, [overview], noIssues ?? missing(overview, workData), [workData]);
+  const scopedWork = figure(work, [overview], noIssues ?? missing(overview, workData), [
+    workData,
+    issueGap,
+  ]);
   return {
     issues: figure("Dispatch issues", [], null, [
+      issueGap,
       workData && `${workData} The count may include issues created after ${time(to)}.`,
     ]),
-    sessions: figure("session periods", [sessions], noSessions, [
+    sessions: figure("session periods", [sessions], unknownSessionCount, [
       lagging.length > 0
         ? `The count can miss sessions on hosts whose agent records are not complete. ${lagging.join(" ")}`
         : null,
+      issueGap,
     ]),
     hosts: figure("transcripts", [sessions], noSessions, [
       lagging.length > 0
@@ -353,9 +412,13 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         missing(deploys, productionData) ??
         sources.productionUnknown ??
         null,
-      [pullLists, productionData, unknownPulls, notPlaced]
+      [pullLists, productionData, unknownPulls, notPlaced, issueGap]
     ),
-    finished: pageRecords,
+    finished: figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
+      checkinData,
+      early,
+      issueGap,
+    ]),
     records: pageRecords,
     checkpoint: figure(
       checkin,
@@ -370,8 +433,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       ...open.gaps,
       workData && `The open prerequisites are not known. ${workData}`,
     ]),
-    counts: workFigure,
-    series: workFigure,
+    counts: scopedWork,
+    series: scopedWork,
     forecast: workFigure,
     shouldMove: figure(
       work,
@@ -383,14 +446,19 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
           : null),
       [
         workData,
+        issueGap,
         sources.priorityUnknown
           ? `${count(sources.priorityUnknown)} ${sources.priorityUnknown === 1 ? "issue of the selection has" : "issues of the selection have"} no known priority at ${time(to)}, so this list can miss some of them.`
           : null,
       ]
     ),
     // The hosts figure already says once that the lists leave out work on a lagging host, and
-    // the hours are one of those lists, so this figure states only its own source's gap.
-    agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [hourData]),
+    // the hours are one of those lists, so this figure states its own source's gap and whether
+    // the receipt proves which issues each row's tree holds.
+    agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [
+      hourData,
+      issueGap,
+    ]),
     doneThrough: line(
       `${pullRequests} and ${checkin}`,
       [

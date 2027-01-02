@@ -183,9 +183,14 @@ The reader retries only an unavailable store, so a read the store refuses costs 
 A missing measure would make numbers wrong, so every other core read keeps the rule above.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: for the core's reads, five tries over about two minutes, at the same pinned cut; for a surface step's reads, four tries over 17 s at most, so a refusal fails only that surface inside its budget.
 A read worker makes one try, so a request still answers inside its deadline; when the door refuses that read or its connection fails before a row, the request answers 503 `unavailable` with `Retry-After`, and the browser tries it again.
-Issues are all of Dispatch's public history, which the window does not bound, so the writer keeps where each issue's newest event and newest snapshot stand in the order of its events (`issue_events`).
+An issue snapshot can predate the selected window, so the writer keeps the order of each issue's newest event and newest snapshot available from the store (`issue_events`).
+A retained issue can lack an ancestor path when Activity cannot establish its parent from the public history it reads.
 A refresh after a generation whose writer kept them reads only the events that generation did not: those the store wrote since its observation and those issued since its window's end.
 Each issue it reads keeps the newer of its kept and new answers, for its project and for its snapshot apart, and every other issue keeps its rows; a writer from before that table publishes without it, so the next refresh reads every issue's events.
+Each issue's parent comes from its own newest snapshot (`issue_tree_nodes`), and its ancestors (`issue_ancestors`) are its parent and its parent's ancestors.
+The writer does not keep the chain an issue's snapshot names, because Dispatch writes no event for an issue when an issue above it moves; only an issue whose parent is not in the read model, or has no snapshot, keeps its own chain.
+The writer records a complete `issue snapshots` receipt only when it holds the snapshot of every issue it read and every issue's parents reach a top-level issue; an issue that names itself or its own descendant as its parent, and each issue below it, makes the receipt partial with their count and the reason.
+A read of an issue tree marks that receipt partial with the reason when the ancestor links disagree with the parents: an issue whose parent is in the selection is missing from it, or an issue in it has a parent outside it.
 A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
 The marks of Dispatch events go the same way: a refresh after a generation reads the marks of the events written or issued since, each with all its rows in the window, and keeps the generation's other Dispatch marks in the window; pull request marks are read whole on every refresh.
 Every Dispatch view of the store keeps a row by its project's visibility at the time of the read, and a visibility change writes no row, so a read of what was written since cannot see one.
@@ -223,7 +228,10 @@ A part's bounds are whole hours, so no partial hour crosses from one part to the
 A page of issues or experiments carries that time in its cursor, because the order of its rows changes when a part lands.
 A refresh that did not keep the Timeline writes the newest UTC day in the next one, and the history step fills the rest.
 A read sums the whole hours of any window and decodes only the two partial hours from each session's hour changes, so no window is rounded.
-A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote, or whose fill does not reach the window's start.
+A root set takes its periods from the prepared issue ties.
+It uses per-issue sums for issues that share no session in the window.
+For other issues it combines the session periods to count shared work once.
+A role or session row applies the belonging rule at read time, as does a read without prepared rows that cover its generation and window.
 A session row shows the session's observed span, not the start and end of its membership row.
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
 A rolled-back writer publishes without new spans.
@@ -339,6 +347,8 @@ A session's inspector starts reading the first transcript page when it opens, an
    Declare each route's accepted query fields.
    A route that does not read the selection sets `usesSelection: false`.
    The service then refuses every query field that the route does not declare.
+   A route that answers only for all projects and accepts a window, such as the Experiment chooser's list, sets `usesSelection: "all-projects"`.
+   The service refuses the `root`, `related`, `project` and `experiment` query fields on that route.
    A route that reads a request body declares its `requestSchema` for OpenAPI and parses the body in its handler.
    Set `experiments: true` only when the route handles an experiment selection.
    Use `deps.store(sql, params, decode, signal)` for a live query.
@@ -355,7 +365,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    The browser build discovers these entries with a Vite glob.
    The shell owns the scope and window in the URL.
    The server resolves a rolling window sent as `hours=24` or `hours=168`.
-   Opening a row from the Experiment chooser uses the fixed window displayed by the list.
+   Opening a row from the Experiment chooser keeps the shared window, including a rolling preset or custom dates.
    Pass the first response's `receipt.window` to `onWindowRead` so the shell can show the bounds the server read.
    Declare page-specific fields on the surface's `queryParameters`.
    Use `setQueryParameters` to replace those fields without modifying the shared selection.

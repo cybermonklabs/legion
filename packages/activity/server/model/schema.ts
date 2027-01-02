@@ -91,6 +91,13 @@ export const tables = {
    * that names the host's missing sessions needs the time.
    */
   transcript_holds: `host TEXT PRIMARY KEY, held_since INTEGER NOT NULL`,
+  /**
+   * Each issue in the read model with its direct parent from its own newest snapshot. `parent`
+   * is null for an issue with no parent; `parent_known` is 0 when the issue has no snapshot, so
+   * its parent is unknown. `issue_ancestors` is the walk over these parents.
+   */
+  issue_tree_nodes: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT,
+    parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -115,6 +122,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
   transcript_holds: "host, held_since",
+  issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -600,6 +608,15 @@ const commitStamp: Migration = {
   sql: "ALTER TABLE generation ADD COLUMN commit_stamp INTEGER NOT NULL DEFAULT 0",
 };
 
+// The issue tree: each issue's parent from its own snapshot. A writer from before this table, or
+// an older writer after it, leaves the stamp behind, so the next refresh reads every issue again.
+const issueTree: Migration = {
+  id: "core.issue-tree.001",
+  sql: `CREATE TABLE issue_tree_nodes (${tables.issue_tree_nodes}) WITHOUT ROWID, STRICT;
+  CREATE INDEX issue_tree_nodes_parent ON issue_tree_nodes (parent, issue_key);
+  ALTER TABLE generation ADD COLUMN issue_tree_generation_id TEXT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -647,6 +664,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
     commitStamp,
+    issueTree,
     ...migrations,
   ];
   const ids = new Set<string>();

@@ -421,19 +421,20 @@ const genericFailures = {
   },
 };
 
+function legacySelectionParameters(route: LegacyRoute) {
+  if (route.path === "/api/preview" || route.usesSelection === false) return [];
+  return selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments);
+}
+
 function legacyOperation(route: LegacyRoute): RouteOperation {
+  const parameters = [...legacySelectionParameters(route), ...(route.parameters ?? [])];
   return {
     method: route.method ?? "GET",
     path: route.path,
     ...(route.readsStore && { readsStore: true }),
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
-      parameters: [
-        ...(route.path === "/api/preview" || route.usesSelection === false
-          ? []
-          : selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments)),
-        ...(route.parameters ?? []),
-      ].map((parameter: Parameter) => ({
+      parameters: parameters.map((parameter: Parameter) => ({
         ...parameter,
         in: "query",
         schema:
@@ -510,9 +511,10 @@ function legacySelection(route: LegacyRoute, url: URL): Selection {
   if (!route.experiments && url.searchParams.has("experiment")) {
     throw new SelectionError("Remove the unsupported query parameter.", "experiment");
   }
-  if (route.usesSelection === false) {
+  if (route.usesSelection !== undefined) {
+    const allowed = [...legacySelectionParameters(route), ...(route.parameters ?? [])];
     for (const field of url.searchParams.keys()) {
-      if (!route.parameters?.some(({ name }) => name === field))
+      if (!allowed.some(({ name }) => name === field))
         throw new SelectionError("Remove the unsupported query parameter.", field);
     }
   }

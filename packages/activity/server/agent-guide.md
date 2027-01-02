@@ -22,8 +22,13 @@ Each response to a selection has a `receipt`. In a briefing, report its scope, w
 Start with `GET /api/timeline/summary` for totals, or `GET /api/timeline` for the first issue page and its activity buckets:
 
 ```sh
-curl --fail-with-body "$ACTIVITY_URL/api/timeline?root=DEMO-17&related=DEMO-25&hours=24"
+curl --fail-with-body "$ACTIVITY_URL/api/timeline?root=DEMO-17&related=DEMO-25&hours=24&compactions=1"
 ```
+
+With `compactions=1` and an issue-tree, project or all-projects scope, the first issue page includes `recordedCompactions` for the served window.
+Use the receipt to check whether the relevant records are complete before treating that count as a total.
+Later pages do not repeat the count.
+An issue tree can omit descendants whose parents Activity could not establish.
 
 Other surfaces add their paths to OpenAPI. Read each surface's receipt to confirm that it covers the work you report.
 

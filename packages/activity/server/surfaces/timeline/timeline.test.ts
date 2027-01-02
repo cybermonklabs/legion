@@ -3158,7 +3158,12 @@ test.each([
           expect(secondBody.receipt).toEqual({
             ...firstBody.receipt,
             coverage: firstBody.receipt.coverage.filter(({ source }: { source: string }) =>
-              ["read model", "observation UTC", "issue timeline visibility"].includes(source)
+              [
+                "read model",
+                "observation UTC",
+                "issue timeline visibility",
+                "issue snapshots",
+              ].includes(source)
             ),
           });
         } else expect(secondBody.receipt).toEqual(firstBody.receipt);
