@@ -1,4 +1,4 @@
-package core
+package goingkit
 
 import (
 	"encoding/json"
