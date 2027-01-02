@@ -205,6 +205,9 @@ func callerOf(caller Caller) rolelease.Caller {
 	}
 	if caller.Subject.Kind == native.RoleCallerSession {
 		by.Context, by.Limited = caller.Subject.ContextID, verified.Scope.Member != native.TokenMemberFull
+		by.SessionProved = by.Session != ""
+	} else {
+		by.SessionProved = verified.ProvesSession()
 	}
 	if ceiling := caller.Ceiling; ceiling != nil && ceiling.Scope != native.RoleScopeAll {
 		by.Ceiling = rolelease.Visibility{Known: true, Projects: ceiling.Projects}

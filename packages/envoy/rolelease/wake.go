@@ -34,6 +34,7 @@ type Nudge struct {
 	Kind    NudgeKind
 	Role    Role
 	ID      string
+	CopyID  string
 	Epoch   uint64
 	Session string
 	Context string
@@ -66,6 +67,6 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	case running, i < 0:
 		return nil
 	}
-	return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
+	return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, CopyID: mail[i].ID, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
 		strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))}
 }

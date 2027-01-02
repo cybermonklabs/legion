@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -950,9 +951,68 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 	return e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
 }
 
-func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
-	if held.Role != claim.RoleArchitect ||
-		held.State != supervise.StateQueued {
+func (e *Engine) keepNativeRetrosAtClose(ctx context.Context, tx pgx.Tx, root record.Issue, retros []record.NativeClosedRetro) error {
+	token, err := stepClaim(root, root.Key, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
+	if err != nil || run.Claim == nil || run.Claim.Session == "" {
+		return err
+	}
+	return record.KeepNativeRetrosAtClose(ctx, tx, root, token, run.Claim.Session, retros)
+}
+
+func (e *Engine) endArchitectAfterNativeRetros(ctx context.Context, tx pgx.Tx, root record.Issue, closedAt, due time.Time) (intake.Result, error) {
+	now := e.now()
+	if now.Before(due) {
+		return intake.Result{}, wait.Until(due, "the generated retro's finding window has not ended")
+	}
+	if stands, err := NativeRetroExpiryStands(ctx, tx, root, now, closedAt); err != nil || !stands {
+		return intake.Result{}, err
+	}
+	token, err := stepClaim(root, root.Key, claim.RoleArchitect)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if run.Claim == nil || supervise.RunsNothingState(run.Claim.State) {
+		return intake.Result{}, nil
+	}
+	if retroWakeQueued(run) || retroWakeHeld(run) {
+		return intake.Result{}, wait.Errorf("the root architect of %s still has a retro wake", root.Key)
+	}
+	return intake.Result{}, e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
+		Op: "end_session", Tree: root.Tree, Role: claim.RoleArchitect, Claim: token,
+		Generation: root.Generation, RetroCloseAt: &closedAt,
+		Reason: "the generated retrospective's finding window has ended",
+	})
+}
+
+func NativeRetroExpiryStands(ctx context.Context, tx pgx.Tx, root record.Issue, now, closedAt time.Time) (bool, error) {
+	if !root.VerifiedClosedRoot() || !closedAt.Equal(*root.ClosedOnChecksAt) {
+		return false, nil
+	}
+	var expired, awaitingExit bool
+	err := tx.QueryRow(ctx, `select count(*) > 0 and not bool_or(active or pending or coalesce(expires > $2::timestamptz, false))
+		and not `+pods.LegacyRetroWakeHoldsSQL("$1", "$2::timestamptz")+`, coalesce(bool_or(active or pending), false)
+		from (`+pods.NativeRetroLaunchesSQL("$1")+`) launches where closed and closed_at = $3`,
+		root.Key, now, closedAt).Scan(&expired, &awaitingExit)
+	if err != nil {
+		return false, err
+	}
+	if awaitingExit {
+		return false, wait.Errorf("retrospective expiry still waits for a retained process of %s to end", root.Key)
+	}
+	return expired, nil
+}
+
+func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) error {
+	if held.Role != claim.RoleArchitect || held.StopHolds() ||
+		held.State != supervise.StateQueued && fact.Publication == nil {
 		return nil
 	}
 	token := held.Token
@@ -960,21 +1020,86 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	if err != nil || root == nil {
 		return err
 	}
+	if !claim.IsTreeRoot(root.Key, root.Tree) || !record.Stopped(*root) {
+		return nil
+	}
 	if held.ProjectReleased() && record.InWorkflow(*root) {
 		return nil
 	}
-	if _, architect, err := RetroWakeOf(ctx, e.store, tx, *root, token, e.now()); err != nil || !architect {
+	own, err := stepClaim(*root, root.Key, claim.RoleArchitect)
+	if err != nil || own != token {
 		return err
+	}
+	now := e.now()
+	var receipt record.NativeRetroPublication
+	var copyUntil time.Time
+	if publication := fact.Publication; publication != nil {
+		if !fact.Kept || publication.ID == "" || publication.Session == "" || publication.At <= 0 || publication.Until <= publication.At {
+			return nil
+		}
+		receipt.Session, receipt.At = publication.Session, time.UnixMilli(publication.At)
+		copyUntil = receipt.At.Add(pods.RetroWakeWindow)
+		if retained := time.UnixMilli(publication.Until); retained.Before(copyUntil) {
+			copyUntil = retained
+		}
+		if now.Before(receipt.At) || !now.Before(copyUntil) {
+			return nil
+		}
+	}
+	why, err := RetroWakeStands(ctx, tx, *root, now, nil, "", time.Time{})
+	if err != nil {
+		return err
+	}
+	var closedAt *time.Time
+	var binding string
+	if why != "" {
+		if !fact.Kept || !root.VerifiedClosedRoot() {
+			return nil
+		}
+		closedAt = root.ClosedOnChecksAt
+		if !copyUntil.IsZero() {
+			receipt.Retained, err = store.KeepNativeRetroPublication(ctx, tx, root.Key, receipt.Session, *closedAt, receipt.At, copyUntil)
+			if err != nil {
+				return err
+			}
+		}
+		launch, _, err := record.NativeRetroWakeStatus(ctx, tx, root.Tree, now, *closedAt, "", receipt)
+		if err != nil {
+			return err
+		}
+		if launch == "" {
+			e.logOnCommit(ctx, "wake: verified Close has no generated retro in its wake window or authenticated retained finding",
+				"issue", root.Key, "wake", fact.Report)
+			return nil
+		}
+		binding = launch
+	} else {
+		copyUntil = time.Time{}
+	}
+	if held.State != supervise.StateQueued {
+		return nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, *root, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
-	if retroWakeQueued(run) {
+	if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+		if !retroWakeStart(queued) || queued.Request.RetroWakeBinding != binding {
+			return false
+		}
+		until := queued.Request.RetroWakeCopyUntil
+		if until.IsZero() != copyUntil.IsZero() {
+			return false
+		}
+		at := queued.Request.RetroCloseAt
+		return at == closedAt || at != nil && closedAt != nil && at.Equal(*closedAt)
+	}) {
 		return nil
 	}
 	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), retroArchitectWakeTask(string(token)))
 	wake.RetroWake = true
+	wake.RetroCloseAt, wake.RetroWakeBinding = closedAt, binding
+	wake.RetroWakeCopyUntil = copyUntil
 	e.logOnCommit(ctx, "wake: a message to the root architect of a closed tree wakes it while the tree takes a retro's wake",
 		"tree", root.Key, "architect", token, "state", held.State)
 	return e.enqueue(ctx, tx, root.Key, wake)
@@ -984,14 +1109,37 @@ func retroWakeStart(queued record.QueuedSupervise) bool {
 	return queued.Request.Op == "start" && queued.Request.RetroWake
 }
 
-func RetroWakeStands(ctx context.Context, records record.Store, tx pgx.Tx, root record.Issue, now time.Time) (string, error) {
+func RetroWakeStands(ctx context.Context, tx pgx.Tx, root record.Issue, now time.Time, closedAt *time.Time, binding string, copyUntil time.Time) (string, error) {
 	switch {
 	case !claim.IsTreeRoot(root.Key, root.Tree):
 		return "the issue is no tree's root", nil
 	case !record.Stopped(root):
 		return fmt.Sprintf("the tree runs again (%s, %s)", root.Phase, root.Status), nil
 	}
-	takes, err := records.TreeTakesRetroWake(ctx, tx, root.Tree, now)
+	var takes bool
+	var err error
+	if closedAt != nil {
+		if root.ClosedOnChecksAt == nil || !closedAt.Equal(*root.ClosedOnChecksAt) {
+			return "the verified close that authorized this wake no longer holds", nil
+		}
+		if binding == "" {
+			return "the verified close wake names no retrospective launch", nil
+		}
+		var publication record.NativeRetroPublication
+		if !copyUntil.IsZero() {
+			publication.Retained, publication.Until = true, &copyUntil
+		}
+		launch, pending, err := record.NativeRetroWakeStatus(ctx, tx, root.Tree, now, *closedAt, binding, publication)
+		if err != nil {
+			return "", err
+		}
+		if pending {
+			return "", wait.Errorf("waiting for the bound retrospective's execution end in %s", root.Tree)
+		}
+		takes = launch != ""
+	} else {
+		takes, err = record.TreeTakesLegacyRetroWake(ctx, tx, root.Tree, now)
+	}
 	if err != nil || takes {
 		return "", err
 	}

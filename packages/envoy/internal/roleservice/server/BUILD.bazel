@@ -6,6 +6,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
 # keep
+WAKE_PROOF_CASES = ["TestOnlyAProvedSessionCanGiveARoleServiceWakeProof"]
+
+# keep
 LOST_CASES = {
     "server_lost_cases_test": [
         "TestALostProjectEndsWithItsLastToken",
@@ -91,7 +94,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
+        anchored(PLAIN_CASES + SHIFT_CASES + WAKE_PROOF_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -158,6 +161,19 @@ go_tagged_test(
     name = "server_hubruletest_test",
     of = "server_test",
     tag = "hubruletest",
+)
+
+# keep
+go_test_part(
+    name = "server_wake_proof_test",
+    size = "small",
+    timeout = "short",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(WAKE_PROOF_CASES),
+        "-test.v",
+    ],
 )
 
 # keep

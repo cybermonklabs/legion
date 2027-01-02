@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -748,10 +749,11 @@ func roleKeptReason(role string, result roles.Resolution) (roleKeepReason, bool)
 }
 
 type keptRoleCopy struct {
-	item     contracts.Envelope
-	until    int64
-	sequence uint64
-	repeat   bool
+	item        contracts.Envelope
+	until       int64
+	sequence    uint64
+	repeat      bool
+	publication *listenerwire.KeptRolePublication
 }
 
 type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error)
@@ -783,6 +785,9 @@ func keepRoleMessageUnder(cfg listenerDeliveryHandlerConfig, role string, item c
 var errRepeatTooLarge = errors.New("the stream already knew this message, and its copy was handed over or has ended")
 
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, identity bus.KeptCopyIdentity, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
+	if keep.AuthenticatedSender != "" && keep.Since.IsZero() {
+		keep.Since = cfg.now()
+	}
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	ownSend, known := false, false
@@ -832,10 +837,11 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		held.repeat = !ownSend || held.item.EventID != item.EventID
 		return held, nil
 	}
-	return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
+	stored := keptRoleCopyStored(ctx, cfg, role, item, ack.Sequence, published, keep)
+	return keptRoleCopyOf(item, stored, ack.Sequence), nil
 }
 
-func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, published time.Time, keep bus.Keep) int64 {
+func keptRoleCopyStored(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, published time.Time, keep bus.Keep) bus.StoredMessage {
 	kept, err := cfg.client.KeptCopyAt(ctx, role, seq)
 	if err := errors.Join(err, kept.Refused); err != nil {
 		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role message's store time could not be read back, so its keep window counts from before its publish",
@@ -843,9 +849,9 @@ func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			slog.String("event_id", item.EventID),
 			slog.Uint64("sequence", seq),
 			slog.String("error", err.Error()))
-		kept.Stored = bus.StoredMessage{Time: published, Keep: keep}
+		return bus.StoredMessage{Time: published, Keep: bus.Keep{For: keep.For, Since: keep.Since}}
 	}
-	return bus.KeptCopyDeadline(kept.Stored, listenerRoleKeepWindow).UnixMilli()
+	return kept.Stored
 }
 
 func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (keptRoleCopy, bool, error) {
@@ -870,7 +876,28 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	case bus.KeptUnknown:
 		return keptRoleCopy{}, false, fmt.Errorf("role %s's kept copy at %d can have been handed over: %w", role, seq, lane.unreadCursor())
 	}
-	return keptRoleCopy{item: kept.Item, until: bus.KeptCopyDeadline(kept.Stored, listenerRoleKeepWindow).UnixMilli(), sequence: seq}, true, nil
+	return keptRoleCopyOf(kept.Item, kept.Stored, seq), true, nil
+}
+
+func keptRoleCopyOf(item contracts.Envelope, stored bus.StoredMessage, seq uint64) keptRoleCopy {
+	return keptRoleCopy{item: item, until: bus.KeptCopyDeadline(stored, listenerRoleKeepWindow).UnixMilli(), sequence: seq,
+		publication: keptRolePublication(item, stored)}
+}
+
+func keptRolePublication(item contracts.Envelope, stored bus.StoredMessage) *listenerwire.KeptRolePublication {
+	sender := stored.Keep.AuthenticatedSender
+	if sender == "" || item.Source != "agent" || item.SourceSession != sender || item.EventID == "" {
+		return nil
+	}
+	return &listenerwire.KeptRolePublication{ID: item.EventID, Session: sender,
+		At: bus.KeptCopyStart(stored).UnixMilli(), Until: bus.KeptCopyDeadline(stored, listenerRoleKeepWindow).UnixMilli()}
+}
+
+func keepRolePublication(role string, item contracts.Envelope, sender requestSender, keep bus.Keep) bus.Keep {
+	if listenerwire.CanCarryKeptPublication(role) && sender.proven && !sender.daemon && sender.tokenSession == item.SourceSession && item.Source == "agent" {
+		keep.AuthenticatedSender = sender.tokenSession
+	}
+	return keep
 }
 
 func readKeptCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage, role string) (contracts.Envelope, bool) {

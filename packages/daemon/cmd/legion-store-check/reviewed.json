@@ -521,6 +521,11 @@
       "effect": "adds"
     },
     {
+      "name": "native_retros_at_close",
+      "sha256": "514cff86510b1c34202c17b0de83ee0fad6962ea7853b041a5001ba6480cbfa0",
+      "effect": "adds"
+    },
+    {
       "name": "task_launch_prepared_pod",
       "sha256": "e1f5e60f8e42baf4b85e70d4a85bd82099fddda6f83f356a279f4e280cfa200c",
       "effect": "adds"

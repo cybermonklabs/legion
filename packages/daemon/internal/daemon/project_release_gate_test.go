@@ -352,6 +352,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
 		record.OutboxKindAttestationRecord:        {{"a verdict written to Dispatch", record.AttestationRecord{}, false}},
 		record.OutboxKindTaskLaunchExecution:      {{"a task launch's observed model and process end, which starts no role", record.TaskLaunchExecution{}, false}},
+		record.OutboxKindNativeRetroExitCheck:     {{"a read of the exact retrospective process, which starts no role", record.NativeRetroExitCheck{}, false}},
 		record.OutboxKindRoleFailure:              {{"a failed start or lost process written to Dispatch, which starts no role", record.RoleFailure{}, false}},
 		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
 		record.OutboxKindLingerClose:              {{"a linger's close", record.LingerClose{}, false}},

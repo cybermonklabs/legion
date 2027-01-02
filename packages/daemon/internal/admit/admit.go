@@ -597,6 +597,13 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
 			return nil, err
 		}
+		if len(observation.TaskCloseRetros) != 0 && observation.VerifiedCloseAt != nil &&
+			stored.ClosedOnChecksAt != nil && stored.ClosedOnChecksAt.Equal(*observation.VerifiedCloseAt) &&
+			workflow.DispatchEventFirstInFact(ctx, observation.Key, observation.Seq) {
+			if err := store.QueueNativeRetroExpiry(ctx, tx, observation.Key); err != nil {
+				return nil, err
+			}
+		}
 		return nil, a.issuePass(ctx, tx, reparents)
 	}
 	if observation.OutdatedBy != 0 {

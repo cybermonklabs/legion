@@ -409,7 +409,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn, OutboxKindOutstandingDeliveryCheckRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue, OutboxKindSelectedClaimRefresh)
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue, OutboxKindSelectedClaimRefresh, OutboxKindNativeRetroExitCheck)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -491,6 +491,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindPlanRecord:               "",
 		OutboxKindAttestationRecord:        "",
 		OutboxKindTaskLaunchExecution:      "",
+		OutboxKindNativeRetroExitCheck:     "",
 		OutboxKindRoleFailure:              "",
 		OutboxKindDesignChanges:            "",
 		OutboxKindStateChange:              "",

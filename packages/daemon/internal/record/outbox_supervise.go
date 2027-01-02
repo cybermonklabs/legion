@@ -57,6 +57,9 @@ type SuperviseRequest struct {
 	Reported             bool           `json:"reported,omitempty"`
 	RetroRun             uint64         `json:"retroRun,omitempty"`
 	RetroWake            bool           `json:"retroWake,omitempty"`
+	RetroCloseAt         *time.Time     `json:"retroCloseAt,omitempty"`
+	RetroWakeBinding     string         `json:"retroWakeBinding,omitempty"`
+	RetroWakeCopyUntil   time.Time      `json:"retroWakeCopyUntil,omitzero"`
 	Pause                int64          `json:"pause,omitempty"`
 	Issue                string         `json:"issue,omitempty"`
 	WakeKind             string         `json:"wakeKind,omitempty"`

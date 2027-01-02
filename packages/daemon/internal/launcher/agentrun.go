@@ -68,14 +68,15 @@ const reportsAgain = 5 * time.Second
 var errNoAgentRuns = errors.New("the daemon of this connection does not take the lines of an agent run")
 
 type agentProcess struct {
-	m      *manager
-	cmd    *roleProcess
-	active *child
-	in     *os.File
-	out    *os.File
-	once   sync.Once
-	ended  chan struct{}
-	err    error
+	m       *manager
+	cmd     *roleProcess
+	active  *child
+	in      *os.File
+	out     *os.File
+	once    sync.Once
+	ended   chan struct{}
+	endedAt time.Time
+	err     error
 }
 
 func (p *agentProcess) Read(b []byte) (int, error)  { return p.out.Read(b) }
@@ -90,6 +91,7 @@ func (p *agentProcess) Close() error {
 func (p *agentProcess) Wait() error {
 	p.once.Do(func() {
 		p.err = p.cmd.cmd.Wait()
+		p.endedAt = time.Now().UTC()
 		close(p.ended)
 	})
 	<-p.ended
@@ -204,7 +206,11 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 		return nil, fmt.Errorf("start the agent program: %w", err)
 	}
 	h.active.pid, h.active.process, h.active.cmd = process.cmd.Process.Pid, process.cmd.Process, process.cmd
-	h.active.status, h.active.output, h.active.waited = process.status, process.output, running.Wait
+	h.active.status, h.active.output = process.status, process.output
+	h.active.waited = func() (time.Time, error) {
+		err := running.Wait()
+		return running.endedAt, err
+	}
 	if h.m.namespaced && h.m.cfg.MicroVM {
 		if h.active.space, err = h.m.holdLocked(h.active.pid); err != nil {
 			h.active.unheld = true

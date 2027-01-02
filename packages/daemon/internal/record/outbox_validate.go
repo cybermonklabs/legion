@@ -354,6 +354,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			e.ScopeEnd != nil && !e.ScopeEnd.Valid() {
 			return fmt.Errorf("launch execution requires an observed model, a nonzero process end, or exact scope evidence")
 		}
+	case NativeRetroExitCheck:
+		if uuid.Validate(value.BindingID) != nil || value.Generation == 0 {
+			return fmt.Errorf("a retrospective exit check names its launch binding and process generation")
+		}
 	case RoleFailure:
 		if err := value.validate(); err != nil {
 			return err

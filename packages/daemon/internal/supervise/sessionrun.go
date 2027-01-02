@@ -195,6 +195,7 @@ func (m *Machine) sessionLeft() {
 	m.forget(leaving.abandoned)
 	if task := leaving.task; task != nil {
 		m.claim.takeRole(task.role)
+		m.claim.dropRetroWakeStart()
 		m.lostCause = SessionLossTaskModelChanged
 		if m.deps.SessionLost != nil {
 			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: m.lostCause, detail: task.detail}})

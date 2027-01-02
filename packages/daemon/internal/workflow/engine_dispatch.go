@@ -124,13 +124,20 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
-	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil {
+	sameListedClose := taskClose && fact.Listed && !fact.StatusChanged && fact.Parent == "" && issue.VerifiedClosedRoot() &&
+		max(fact.CancelledCloseSeq, fact.FoldedCloseSeq) <= issue.LastDispatchSeq
+	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil && !sameListedClose {
 		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
 		if verifiedTaskRootClose {
 			issue.NextChange = 0
 		}
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
+		}
+		if verifiedTaskRootClose && len(fact.TaskCloseRetros) != 0 {
+			if err := e.keepNativeRetrosAtClose(ctx, tx, *issue, fact.TaskCloseRetros); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
@@ -248,7 +255,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, stopSeq(fact), actor, kept...)
+		if err := e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, stopSeq(fact), actor, kept...); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, nil
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)

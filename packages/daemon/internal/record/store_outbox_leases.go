@@ -144,6 +144,7 @@ func (s *Postgres) ExpediteLingerCloseOf(ctx context.Context, tx pgx.Tx, root st
 	}
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox join issues on issues.key = outbox.issue
 		where outbox.issue = $1 and outbox.kind = $2 and outbox.payload->'retrosEnded' is null
+		and not (outbox.payload ? 'retroWakeUntil')
 		and (outbox.payload->>'generation')::bigint = issues.generation)`, root, string(OutboxKindLingerClose)).Scan(&saved); err != nil {
 		return false, false, fmt.Errorf("read whether the linger close of %s is saved: %w", root, err)
 	}

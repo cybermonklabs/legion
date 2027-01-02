@@ -7,14 +7,28 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
-	copyHeader = "Envoy-Role-Record"
-	endLead    = time.Hour
+	copyHeader                 = "Envoy-Role-Record"
+	authenticatedSessionHeader = "Envoy-Role-Authenticated-Session"
+	endLead                    = time.Hour
 )
+
+type waitingRolePublication struct {
+	rolelease.Mentions
+	Session string `json:"session,omitempty"`
+}
+
+func (n waitingRolePublication) proof(id string, at time.Time) *listenerwire.KeptRolePublication {
+	if n.Session == "" || at.IsZero() {
+		return nil
+	}
+	return &listenerwire.KeptRolePublication{ID: id, Session: n.Session, At: at.UnixMilli(), Until: at.Add(rolelease.CopyAge).UnixMilli()}
+}
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
@@ -26,15 +40,28 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 				options.Logger.Error("a copy cannot be read", "error", err)
 				return "", err
 			}
-			note, err := json.Marshal(record.Mentions)
+			waiting := waitingOfCopy(c, record)
+			note, err := json.Marshal(waiting)
 			return string(note), err
 		},
 	}
 }
 
-func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
-	text, err := rolelease.EncodeCopy(record)
-	return map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}, err
+func waitingOfCopy(c rolemailbox.Copy, record rolelease.CopyRecord) waitingRolePublication {
+	waiting := waitingRolePublication{Mentions: record.Mentions}
+	if session := c.Meta[authenticatedSessionHeader]; session != "" && record.From.Kind == rolelease.CallerSession && session == record.From.Session {
+		waiting.Session = session
+	}
+	return waiting
+}
+
+func copyMeta(m message) (map[string]string, error) {
+	text, err := rolelease.EncodeCopy(m.record)
+	meta := map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}
+	if m.authenticatedSession != "" {
+		meta[authenticatedSessionHeader] = m.authenticatedSession
+	}
+	return meta, err
 }
 
 func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
@@ -64,7 +91,7 @@ func CopyOf(by rolelease.Caller, ask SendRequest, public rolelease.Public) (role
 	if err != nil {
 		return rolemailbox.Copy{}, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := copyMeta(m)
 	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(m.id)}, Meta: meta, Body: m.body}, err
 }
 

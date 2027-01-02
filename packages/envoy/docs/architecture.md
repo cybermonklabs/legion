@@ -4229,7 +4229,8 @@ A copy with no keep time of its own, stored more than two hours before the walk 
 A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its hour when the role's live holder does not take its delivery mode, or its next copy is too large for the bus, the walk tells Dispatch with an expiry notice instead (below).
 Nor does a copy of a role publish that names a Dispatch post and that the publish route kept: at the same ends, the walk stores the same expiry notice for Dispatch, naming the post.
 An expired one counts under `kept_by="listener"`.
-While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on the wake subjects of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
+While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises wake reports on the wake subjects of the project the role's token names ("Wake subjects" below).
+In each five-minute interval, it reports each authenticated kept publication to a Legion architect once on each subject, and sends one bare wake on each subject if any waiting copy has no proof.
 A copy that the next walk ends whoever holds the role wakes nobody: one that a walk claimed for its dead letter or its expiry notice and did not confirm, or one that the source check refuses (`keptCopyWakesItsRole`).
 A copy claimed for a forward still waits, since nobody knows that the holder got it.
 A sweep's report the bus refuses before it sends anything, while the deployed stream does not capture one of its wake subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by that sweep, and so is a report of which the stream did not store each copy that is due.
@@ -5941,7 +5942,8 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 While the last one waits to be stored, the listener makes no new one.
 
-The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject, the interval and the `last_seen` of the session's known-session record, where there is one (`followedWakeID`).
+The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), and the sweep's role wake takes the role, its five-minute interval and the authenticated publication's identifier when known (`sweptRoleWakeID`).
+The followed-topic wake takes the session, the subject, the interval and the `last_seen` of the session's known-session record, where there is one (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
 The send route, a repeat of its send and Dispatch's queued copy use that same rule.
 So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message, and a host listener stores its wake on the shared subject alone.

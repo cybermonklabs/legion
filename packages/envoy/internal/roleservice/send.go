@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -122,7 +123,7 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil || !decision.Store {
 		return decision, err
 	}
-	meta, err := copyMeta(m.record)
+	meta, err := copyMeta(m)
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
@@ -179,7 +180,20 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
 	f, _, err := e.read(ctx, group, role)
 	if err == nil {
-		err = e.nudge(ctx, f, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}})
+		var publications map[string]*listenerwire.KeptRolePublication
+		mentions := m.record.Mentions
+		if listenerwire.CanCarryKeptPublication(role.Key()) {
+			if copy, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id)); err == nil {
+				if record, err := copyRecord(copy); err == nil {
+					waiting := waitingOfCopy(copy, record)
+					mentions = waiting.Mentions
+					if proof := waiting.proof(m.id, copy.First); proof != nil {
+						publications = map[string]*listenerwire.KeptRolePublication{m.id: proof}
+					}
+				}
+			}
+		}
+		err = e.nudge(ctx, f, []rolelease.Unread{{ID: m.id, Mentions: mentions}}, publications)
 	}
 	if err != nil {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)

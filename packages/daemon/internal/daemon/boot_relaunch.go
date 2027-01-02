@@ -115,6 +115,10 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 			s.log.Warn("recover the task process", "claim", token, "error", err)
 			return releaseRefused
 		}
+		if c := m.Claim(); c.BootRelaunchOwed && c.Start.RetroWakeBinding != "" &&
+			c.State == supervise.StateQueued && c.Locator == nil {
+			return releaseQueued
+		}
 		m.ResumeArchitectExit()
 		return releaseSettled
 	}

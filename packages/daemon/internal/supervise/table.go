@@ -370,6 +370,9 @@ type RequestDeliver struct {
 	CheckLook            CheckLook
 	LookID               string
 	RetroRun             RetroRun
+	RetroCloseAt         *time.Time
+	RetroWakeBinding     string
+	RetroWakeCopyUntil   time.Time
 	PlanTask             string
 	WaitID               string
 	Row                  int64
@@ -1473,6 +1476,9 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	}
 	m.noteTurn(start)
 	dateStart(task)
+	if !start.NoWork && m.claim.Start.RetroWakeBinding != "" {
+		m.claim.Start = StartWork{}
+	}
 	err := m.durableWrite(ctx, StateWorking, persist)
 	if err != nil || start.NoWork {
 		return err

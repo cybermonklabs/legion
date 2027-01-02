@@ -61,14 +61,15 @@ const (
 // Ceiling is what the listener that passed the call on serves. It limits nothing where it is not known: for a
 // listener of every project, and for a caller that calls the service itself.
 type Caller struct {
-	Kind      CallerKind
-	Principal string
-	Session   string
-	Context   string
-	Projects  []string
-	SeesAll   bool
-	Limited   bool
-	Ceiling   Visibility
+	Kind          CallerKind
+	Principal     string
+	Session       string
+	SessionProved bool
+	Context       string
+	Projects      []string
+	SeesAll       bool
+	Limited       bool
+	Ceiling       Visibility
 }
 
 // Sees says whether the caller sees project: one that its token names, and if it is not Limited, a public one and

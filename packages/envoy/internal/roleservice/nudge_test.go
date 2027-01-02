@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -193,6 +194,47 @@ func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 				t.Errorf("a pass once the project is private = %v with %+v, want one wake on its lane", err, s.world.Notices())
 			}
 		})
+	}
+}
+
+func TestARoleServiceCopyNeedsStoredSessionProofForAWake(t *testing.T) {
+	s := plainScene(t)
+	role := rolelease.Role{Project: "ACME", Name: "legion-acme-acme-12-architect"}
+	forRole := func(ask *roleservice.SendRequest) {
+		ask.Role = role.Name
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Topic = "notifications.role." + role.Key() })
+	}
+	unverified := sender
+	proven := sender
+	proven.SessionProved = true
+	s.send(unverified, "m-older", forRole)
+	s.send(proven, "m-older", forRole)
+	s.send(proven, "m-proven", forRole)
+	bare, authenticated := 0, 0
+	for _, n := range s.world.Notices() {
+		if n.Subject != "notifications.legion.wake" {
+			continue
+		}
+		var envelope contracts.Envelope
+		var wake listenerwire.LegionWakeReport
+		if err := json.Unmarshal(n.Body, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(envelope.Payload), &wake); err != nil {
+			t.Fatal(err)
+		}
+		if wake.Publication == nil {
+			bare++
+			continue
+		}
+		authenticated++
+		if wake.Publication.Session != sender.Session || wake.Publication.At != start.UnixMilli() ||
+			wake.Publication.Until != start.Add(rolelease.CopyAge).UnixMilli() {
+			t.Fatalf("wake did not keep the stored proof and original lifetime: %+v", wake.Publication)
+		}
+	}
+	if bare != 1 || authenticated != 1 {
+		t.Fatalf("role service sent %d bare and %d authenticated wakes; want one of each", bare, authenticated)
 	}
 }
 
