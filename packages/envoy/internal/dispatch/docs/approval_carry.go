@@ -439,7 +439,7 @@ func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, ear
 	if err != nil || !read {
 		return false, err
 	}
-	return stored.holdsText(markdown), nil
+	return stored.same(stored.markdown, markdown), nil
 }
 
 func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {

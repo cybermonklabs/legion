@@ -13,16 +13,16 @@ import (
 )
 
 type RouteRow struct {
-	Method       string
-	Pattern      string
-	Caller       routing.Caller
-	Sight        routing.SightClass
-	OwnerRules   []ownerrule.Rule
-	Description  string
-	Handler      http.HandlerFunc
-	Versions     routing.Versions
-	Internal     InternalAddress
-	Undecoded    bool
+	Method      string
+	Pattern     string
+	Caller      routing.Caller
+	Sight       routing.SightClass
+	OwnerRules  []ownerrule.Rule
+	Description string
+	Handler     http.HandlerFunc
+	Versions    routing.Versions
+	Internal    InternalAddress
+	Undecoded   bool
 
 	Resource     string
 	Kind         routing.ResourceKind

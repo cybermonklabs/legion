@@ -419,7 +419,7 @@ export async function docReadCommand(
       ? settledAskLines(liveTextAsks(document))
       : await versionAskLines(
           client,
-          resolved.artifact.id,
+          resolved,
           { number: version, markdown: document.markdown },
           cut
         );

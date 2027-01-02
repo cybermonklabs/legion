@@ -612,15 +612,12 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		return err
 	case !hasState:
 		pass.text = textUnreadable
+	case stored.holdsTextUnder(schema, rendered.markdown):
+		pass.text = textSame
+	case olderRendering(stored, pass.cursor, rendered.loaded):
+		pass.text = textOlder
 	default:
-		switch {
-		case stored.holdsTextUnder(schema, rendered.markdown):
-			pass.text = textSame
-		case olderRendering(stored, pass.cursor, rendered.loaded):
-			pass.text = textOlder
-		default:
-			pass.text = textAhead
-		}
+		pass.text = textAhead
 	}
 	pass.markdown, pass.blocks = rendered.markdown, rendered.offsets
 	if pass.text == textUnreadable {

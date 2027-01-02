@@ -566,7 +566,9 @@ function directiveAttributes(
   return { attributes, gaps };
 }
 
-export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
+export function typedBlockOpeners(
+  markdown: string
+): { type: string; opener: string; line: number }[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
   const typedOpener = (text: string) => {
     const opening = typedBlockOpening(text);
@@ -577,7 +579,7 @@ export function typedBlockOpeners(markdown: string): { type: string; opener: str
     wholeText: true,
     bodies: false,
     typedOpener,
-  }).map(({ opener, frame }) => ({ type: frame.type, opener }));
+  }).map(({ line, opener, frame }) => ({ type: frame.type, opener, line }));
 }
 
 export function askOpenerLines(markdown: string): string[] {

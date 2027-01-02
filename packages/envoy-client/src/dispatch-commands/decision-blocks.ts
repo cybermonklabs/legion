@@ -1,4 +1,4 @@
-import type { ArtifactBlock, AskWithTrees, EditOp, TextAsk } from "@legion/contracts";
+import type { ArtifactBlock, EditOp, TextAsk } from "@legion/contracts";
 import { askOpenerLines, askOpeners } from "@legion/contracts";
 import { commandName } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
@@ -9,21 +9,7 @@ import {
   parseDispatchRef,
 } from "../dispatch-owner";
 import type { ResolvedArtifact } from "./context";
-import { liveTextAsks } from "./text-asks";
-
-async function blockAsks(
-  client: DispatchClient,
-  resolved: ResolvedArtifact,
-  state?: "all" | "open" | "answered"
-): Promise<Array<AskWithTrees & { readonly block_id: string }>> {
-  const asks = await (resolved.issue === undefined
-    ? client.getArtifactAsks(resolved.artifact.id, state)
-    : client.listIssueAsks(resolved.issue.key, state));
-  return asks.filter(
-    (ask): ask is AskWithTrees & { readonly block_id: string } =>
-      typeof ask.block_id === "string" && ask.block_artifact?.id === resolved.artifact.id
-  );
-}
+import { blockAsks, liveTextAsks } from "./text-asks";
 
 export interface OpenDecisionBlockRefusal {
   readonly call: string;

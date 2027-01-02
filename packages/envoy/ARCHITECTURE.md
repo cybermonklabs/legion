@@ -1602,10 +1602,9 @@ The six share one module, which pins their dependency versions, and one image; t
   An update that waited for a missing edit was measured on no document, so it names them also where it sets a mark or takes out more than the values that it sets can replace.
   An update that only sets attributes, as a page does by itself for a heading's id or a list item's label, names nobody.
 
-- A question's state stands on the question, and the copy that the opening line of its block can hold is no part of a document's words.
+- A question's state stands on the question alone, so an answer, a resolve or a reopening changes no text and saves no version.
+  A version of an earlier release can hold a copy of the state on the opening line of a question's block, which is no part of a document's words.
   So a version holds each text that differs from its own in such copies alone (`internal/dispatch/docs/ask_state_in_version.go`), and a save of that text writes no version.
-  There is one exception, for programs that still read the copy in a version: where a question was answered, resolved or reopened after the version was saved, the next save writes one.
-  A version takes its text before an answer given at the same moment commits, so an answer of up to one minute before the version counts as given after it where the version records no state.
   A notice of an edit and the event of a named version leave the copies out of both texts that they compare (`pmdoc.WithoutAskState`).
   The source of a copied question comes from the graph, or for a version that is not written yet from its settlement (`refs.Pending`), before the copy in the text.
 

@@ -35,10 +35,6 @@ var emptyAtEveryCut = map[string]bool{
 	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
 }
 
-var columnsNoStatementNames = map[string][]string{
-	"artifact_retirements": {"updates_through", "versions_through"},
-}
-
 var readAtACut = map[string]string{"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'"}
 
 type column struct{ name, kind, collation string }
@@ -58,13 +54,6 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 			want := catalogColumns(t, w.database.Pool, "public", table)
 			if len(want) == 0 {
 				t.Fatalf("information_schema holds no column of public.%s", table)
-			}
-			for _, name := range columnsNoStatementNames[table] {
-				index := slices.IndexFunc(want, func(held column) bool { return held.name == name })
-				if index < 0 {
-					t.Fatalf("%s holds no column %s: take it out of columnsNoStatementNames", table, name)
-				}
-				want = slices.Delete(want, index, index+1)
 			}
 			got := shadowColumns(t, w, cut, table)
 			for _, problem := range compareColumns(want, got) {

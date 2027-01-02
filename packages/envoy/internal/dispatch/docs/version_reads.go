@@ -220,7 +220,7 @@ func contentChangedSinceVersion(ctx context.Context, q store.Queryer, artifactID
 }
 
 // ChangedSinceVersion reports whether a document that reads as markdown has content that its latest
-// version does not hold, by the rule on which a settlement writes a version. Read the text first: an
+// version does not hold, where the state of a question counts on neither side. Read the text first: an
 // edit that only the document's open room holds counts too.
 func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown string) (bool, error) {
 	changed, err := s.editedSinceVersion(ctx, artifactID)
@@ -234,8 +234,8 @@ func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown 
 	return !latest.holds(markdown), nil
 }
 
-// NewestVersionHolds reports whether the latest version of a document holds markdown, by the rule on which a
-// settlement writes a version.
+// NewestVersionHolds reports whether the latest version of a document holds markdown, where the state of a question
+// counts on neither side.
 func (s *Service) NewestVersionHolds(ctx context.Context, artifactID, markdown string) (bool, error) {
 	latest, err := newestVersionRow(ctx, s.store.Pool, artifactID)
 	if err != nil {

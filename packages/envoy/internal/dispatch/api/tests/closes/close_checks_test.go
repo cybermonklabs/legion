@@ -188,6 +188,37 @@ func TestACloseIsTakenOnceEveryCheckPasses(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
+func TestAVersionThatHoldsTheStateOfAnAnswerStopsNoResultNoCloseAndNoComment(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }))
+	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Merged with an answered question").Key
+	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\nA line to comment on.\n\n"+question("ship", "Ship it?"))
+	document := apitest.ReadResults(t, handler, issue).VerificationArtifactID
+	apitest.SettleIssue(t, deps.Docs.(*docs.Service), issue)
+	apitest.AnswerDecisionBlock(t, handler, apitest.BlockAskID(t, handler, issue, "ship"), "alice", []string{"Yes"}, "", nil)
+	apitest.SettleIssue(t, deps.Docs.(*docs.Service), issue)
+	apitest.ReviewDocument(t, handler, document, "alice", "approved", "")
+	latest := apitest.LatestVersion(t, database, document).Number
+	stored := testserver.VersionMarkdown(t, handler, document, latest)
+	stated := strings.Replace(stored, ":::ask{#ship ", `:::ask{#ship state="answered" answered_by="alice" answered_at="2026-12-31T09:00:00Z" `, 1)
+	if stated == stored {
+		t.Fatalf("version %d reads\n%s\nwant the question in it, without a state", latest, stored)
+	}
+	apitest.StoreAsTheLatestVersion(t, database, document, stated)
+
+	testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.CloseCheckStoredMerge(t, database, issue))
+	apitest.RequireTaken(t, "close with the check passed", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	apitest.CloseCheckStatus(t, database, issue, "done", true)
+	apitest.StoreAsTheLatestVersion(t, database, document, stated)
+	apitest.RequireTaken(t, "comment on the closed issue's text", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "About this line.", "anchor": map[string]any{"artifact": "verification-md", "quote": "A line to comment on"},
+	}, "alice"), http.StatusCreated)
+	if saved := apitest.LatestVersion(t, database, document).Number; saved != latest {
+		t.Errorf("the document has version %d after the result, the close and the comment, want version %d and no other", saved, latest)
+	}
+}
+
 // The write of a version can leave its block index to the background pass. Until that pass, the
 // index holds the check's words from before the write.
 func TestAPassOfEarlierWordsHoldsNoCloseWhileTheIndexIsOwed(t *testing.T) {
