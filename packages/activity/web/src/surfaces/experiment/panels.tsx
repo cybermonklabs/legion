@@ -12,7 +12,7 @@ import { hours } from "../../../../shared/timeline";
 import { receiptTime as clock, LoadError, useNow } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
 import { TableScroll } from "../../table-scroll";
-import { answerInstant, windowTime } from "./answer-time";
+import { answerInstant } from "./answer-time";
 import { ComparePanel } from "./compare";
 import {
   type ExperimentItem,
@@ -73,7 +73,6 @@ const tableClasses = 12;
 /** A session row shows this many of its classes of tool call, those with the most time. */
 const sessionClasses = 3;
 const numberCell = "px-2 py-1 text-end tabular-nums";
-const between = (from: string, to: string) => `${windowTime(from)} to ${windowTime(to)} UTC`;
 const at = (time: string) => clock.format(answerInstant(time));
 const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
 /**
@@ -531,14 +530,12 @@ function deliveredGap(delivered: Delivered) {
 export function ExperimentPage({
   experiment,
   compareRef = experiment.experiment,
-  timeline = {
-    scope: { kind: "experiments", ids: [experiment.experiment] },
-    window: experiment.window,
-  },
+  timeline = { window: experiment.window },
 }: {
   experiment: ExperimentItem;
   compareRef?: string;
-  timeline?: Selection;
+  /** Where the role drill-down opens the Timeline: this experiment over the shell's window. */
+  timeline?: { window: Selection["window"] };
 }) {
   const { delivered, grades, total, roles, window, per_proof: perProof, cost } = experiment;
   const now = useNow(30_000);
@@ -546,7 +543,12 @@ export function ExperimentPage({
     names.map((name) => sourceAge(experiment.sources[name], now, sourceLabels[name]));
   // The role drill-down opens the Timeline for this experiment over the read's own window, so a
   // session's row needs no link of its own.
-  const timelineHref = `/timeline?${selectionParams(timeline)}`;
+  // The Timeline reads an experiment by its ID, so a label scope opens it by the ID the answer
+  // names, not by the label.
+  const timelineHref = `/timeline?${selectionParams({
+    scope: { kind: "experiments", ids: [experiment.experiment] },
+    window: timeline.window,
+  })}`;
   const work = partOf(total, "work");
   const waiting = total.parts.waiting;
   const divisor = `divided by the window's delivered proofs (${perProof.proofs === null ? "unknown" : count.format(perProof.proofs)})`;
@@ -571,9 +573,6 @@ export function ExperimentPage({
   return (
     <main className="@container grid min-w-0 gap-4">
       <section className={panel} aria-label="Summary">
-        <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-          Window: {between(window.from, window.to)}
-        </p>
         <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-3 @min-[64rem]:grid-cols-5">
           <Stat
             label="Delivered proofs"
@@ -910,7 +909,7 @@ export function ExperimentPanels({ selection, setSelection, onWindowRead }: Surf
   return (
     <ExperimentPage
       experiment={query.data}
-      timeline={selection}
+      timeline={{ window: selection.window }}
       compareRef={
         scope.kind === "label"
           ? experimentLabelKey(scope.project, scope.label)

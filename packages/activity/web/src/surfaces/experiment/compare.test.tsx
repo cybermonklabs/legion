@@ -105,7 +105,7 @@ test("a change asks for the equal periods before and after it, and the answer's 
   ]);
 });
 
-test("each measure shows both values with its verdict, and an unmeasured value says unknown with its reason, never a zero", async () => {
+test("each measure shows both values with its verdict, a rate every measure shares is said once, and an unmeasured value says unknown with its reason, never a zero", async () => {
   using served = show(() => Response.json(comparison()));
   compare(served.view);
   const page = within(served.view.container);
@@ -120,16 +120,18 @@ test("each measure shows both values with its verdict, and an unmeasured value s
     values: [...row.querySelectorAll("td")].map((cell) => cell.textContent),
     verdict: row.querySelector("[data-verdict]")?.getAttribute("data-verdict"),
   }));
+  const shared = page.getByText(/False alarms/).textContent;
   served.view.unmount();
+  expect(shared).toBe("False alarms 4%; detection 80%.");
   expect(read).toEqual([
     {
       measure: "Delivered proofs per agent hour",
-      values: ["1.5", "2.4", "Real differenceFalse alarms 4%; detection 80%."],
+      values: ["1.5", "2.4", "Real difference"],
       verdict: "real",
     },
     {
       measure: "Delivered proofs per dollar",
-      values: ["0.25", "0.27", "Too small to tellFalse alarms 4%; detection 80%."],
+      values: ["0.25", "0.27", "Too small to tell"],
       verdict: "too_small_to_tell",
     },
     {
@@ -137,7 +139,7 @@ test("each measure shows both values with its verdict, and an unmeasured value s
       values: [
         `Unknown${unknownShareReason}.`,
         "70%",
-        "Not verifiableThe work share has no baseline, so no verdict is given.False alarms 4%; detection 80%.",
+        "Not verifiableThe work share has no baseline, so no verdict is given.",
       ],
       verdict: "not_verifiable",
     },

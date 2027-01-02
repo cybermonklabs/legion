@@ -1083,7 +1083,7 @@ function showChooser(
 const asking = (url: URL) => ({ path: url.pathname, query: [...url.searchParams] });
 const summaryOf = (root: Element) => root.querySelector("section[aria-label='Summary']");
 
-test("an experiment ID is read from the v2 item route with the exact window, and the page shows the window the answer admits", async () => {
+test("an experiment ID is read from the v2 item route with the exact window, and the window the answer admits goes to the shell, not into the panels again", async () => {
   const asked = { from: "2026-12-21T19:09:00.123Z", to: "2026-12-22T01:09:00.456Z" };
   const admitted = { from: "2026-12-21T19:19:00.123456789Z", to: "2026-12-22T01:09:00.456Z" };
   const answer = { ...fixture(), window: admitted };
@@ -1106,8 +1106,30 @@ test("an experiment ID is read from the v2 item route with the exact window, and
       ],
     },
   ]);
-  expect(summary).toContain("Window: 21 Dec, 19:19:00.123456789 to 22 Dec, 01:09:00.456 UTC");
+  expect(summary).not.toContain("19:19");
   expect(read).toEqual([admitted]);
+});
+
+// Fails if the drill-down sends the Timeline a scope it cannot read, such as a label scope.
+test("the role drill-down of a label scope opens the Timeline by the experiment ID over the shell's window", async () => {
+  using served = serve(() => Response.json(fixture()));
+  const view = showSurface({ scope: { kind: "label", project, label }, window: { hours: 168 } });
+  await waitFor(() => expect(summaryOf(view.container)).not.toBeNull());
+  expect(served.asked.map(({ pathname }) => pathname)).toEqual([
+    "/api/v2/projects/WREN/activity/experiments/experiment%3Awren-one",
+  ]);
+  for (const button of view.container.querySelectorAll("tbody th button")) fireEvent.click(button);
+  const destinations = [...view.container.querySelectorAll("a")]
+    .map((link) => new URL(link.getAttribute("href") ?? "", location.href))
+    .filter(({ pathname }) => pathname === "/timeline");
+  view.unmount();
+  expect(destinations.length).toBeGreaterThan(0);
+  for (const { searchParams } of destinations) {
+    expect([...searchParams].sort()).toEqual([
+      ["experiment", experimentId],
+      ["hours", "168"],
+    ]);
+  }
 });
 
 test("a project's label is read from the v2 label route, and a rolling window is sent as exact bounds ending at the clock", async () => {

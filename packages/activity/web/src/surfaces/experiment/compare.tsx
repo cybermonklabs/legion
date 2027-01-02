@@ -35,7 +35,7 @@ const dollars = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 0,
 });
 const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
-const numberCell = "px-2 py-1 text-end tabular-nums";
+const numberCell = "px-2 py-1 text-end tabular-nums whitespace-nowrap";
 
 function wholeMs(time: string, round: "up" | "down"): number {
   const ns = utcNanos(time);
@@ -60,6 +60,33 @@ export function measureLabel(measure: string): string {
   if (kind === "tool_share") return `Share of open session time in ${name} tool work`;
   if (kind === "role_share") return `Share of agent work by ${name}`;
   return measure;
+}
+
+/** How often the rule calls a difference real when there is none, and finds one when there is. */
+function rates(scored: Scored): string {
+  const part = (name: string, value: number | null, reason: string | null) =>
+    value === null
+      ? `${name} not measured${reason === null ? "" : `: ${reason.replace(/\.$/, "")}`}`
+      : `${name} ${percent.format(value)}`;
+  return `${part("False alarms", scored.false_alarm_rate, scored.false_alarm_rate_reason)}; ${part(
+    "detection",
+    scored.detection_rate,
+    scored.detection_rate_reason
+  )}.`;
+}
+
+/** What every measure says, so the table says it once instead of on every row. */
+function sharedText(measures: readonly Scored[]) {
+  const one = (texts: readonly (string | null)[]) => {
+    const [first] = texts;
+    return first !== undefined && first !== null && texts.every((text) => text === first)
+      ? first
+      : null;
+  };
+  return {
+    reason: measures.length > 1 ? one(measures.map((scored) => scored.reason)) : null,
+    rates: measures.length > 1 ? one(measures.map(rates)) : null,
+  };
 }
 
 const verdictLabels: Record<Scored["verdict"], string> = {
@@ -109,6 +136,7 @@ function SideRow({ side, label }: { side: Side; label: string }) {
 
 function Result({ answer }: { answer: Comparison }) {
   const [baseline, compared] = answer.selections;
+  const shared = sharedText(answer.measures);
   return (
     <div className="mt-4 grid gap-3" data-comparison="result">
       <p className={`text-sm ${textSecondaryOnSurface}`}>
@@ -134,6 +162,13 @@ function Result({ answer }: { answer: Comparison }) {
           </tbody>
         </table>
       </TableScroll>
+      {(shared.reason !== null || shared.rates !== null) && (
+        <p className={`text-xs ${textMutedOnSurface}`}>
+          {[shared.reason === null ? null : sentence(shared.reason), shared.rates]
+            .filter((text) => text !== null)
+            .join(" ")}
+        </p>
+      )}
       <TableScroll label="Measures and verdicts">
         <table className="w-full min-w-[48rem] text-sm">
           <caption className="sr-only">Measures and verdicts</caption>
@@ -159,27 +194,14 @@ function Result({ answer }: { answer: Comparison }) {
                 </td>
                 <td className="px-2 py-1" data-verdict={scored.verdict}>
                   <span className="font-medium">{verdictLabels[scored.verdict]}</span>
-                  {scored.reason !== null && (
+                  {scored.reason !== null && scored.reason !== shared.reason && (
                     <span className={`block text-xs ${textSecondaryOnSurface}`}>
                       {sentence(scored.reason)}
                     </span>
                   )}
-                  <span className={`block text-xs ${textMutedOnSurface}`}>
-                    {sentence(
-                      (
-                        [
-                          ["False alarms", scored.false_alarm_rate, scored.false_alarm_rate_reason],
-                          ["detection", scored.detection_rate, scored.detection_rate_reason],
-                        ] as const
-                      )
-                        .map(([name, value, reason]) =>
-                          value === null
-                            ? `${name} not measured${reason === null ? "" : `: ${reason}`}`
-                            : `${name} ${percent.format(value)}`
-                        )
-                        .join("; ")
-                    )}
-                  </span>
+                  {rates(scored) !== shared.rates && (
+                    <span className={`block text-xs ${textMutedOnSurface}`}>{rates(scored)}</span>
+                  )}
                 </td>
               </tr>
             ))}
