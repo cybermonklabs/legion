@@ -227,11 +227,12 @@ Only a person removes a document: an agent's `dispatch artifact-delete` is refus
 
 Your browser keeps each edit you type in a document until Dispatch has stored it, so a reload or
 a lost connection loses nothing. Some kept edits can no longer be sent: the document was removed
-or deleted, the edit was typed before the document's last delete, or it was typed against a
-version of the document that was rebuilt since. Your browser keeps those too, until you discard
-or apply them.
+or deleted, Dispatch refused the edit, such as one that takes the document over 1 MB, the edit was
+typed before the document's last delete, or it was typed against a version of the document that
+was rebuilt since. Your browser keeps those too, until you discard or apply them.
 
-While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
+While your browser keeps such edits, the page of the document links to them, on each tab that shows
+it, and the Inbox shows **Unsent edits that could not be sent**. It
 lists each document they belong to; a document that was removed reads **A removed document** when
 the edits do not name it. Each entry shows when the edits were saved, says whether they insert
 text, delete text or change formatting, and offers **Discard**. Where the document is still there

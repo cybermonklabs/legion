@@ -29,15 +29,13 @@ export function nearLimitMarkdown(): string {
   return `${chunk.repeat(Math.floor(bytes / chunk.length))}${tail}${end}`;
 }
 
-export async function seedSizeDocument(tab: "spec" | "verification") {
+export async function seedTabDocument(
+  tab: "spec" | "verification",
+  markdown: string,
+  title: string
+) {
   await createProject({ key: "SIZE", name: "Document sizes" });
-  const markdown = nearLimitMarkdown();
-  const issue = await createIssue({
-    force: true,
-    project: "SIZE",
-    spec: markdown,
-    title: "A document near its size limit",
-  });
+  const issue = await createIssue({ force: true, project: "SIZE", spec: markdown, title });
   const id =
     tab === "spec"
       ? issue.primary_artifact_id
@@ -47,12 +45,19 @@ export async function seedSizeDocument(tab: "spec" | "verification") {
             name: "verification.md",
           })
         ).artifact.id;
-  const stored = (await getArtifactText(id)).markdown;
-  expect(Buffer.byteLength(stored), "the real stored document is near the limit").toBeGreaterThan(
-    1_046_000
+  return { id, key: issue.key, stored: (await getArtifactText(id)).markdown, tab };
+}
+
+export async function seedSizeDocument(tab: "spec" | "verification") {
+  const document = await seedTabDocument(
+    tab,
+    nearLimitMarkdown(),
+    "A document near its size limit"
   );
-  expect(Buffer.byteLength(stored)).toBeLessThan(1_048_576);
-  return { id, key: issue.key, stored, tab };
+  const size = Buffer.byteLength(document.stored);
+  expect(size, "the real stored document is near the limit").toBeGreaterThan(1_046_000);
+  expect(size).toBeLessThan(1_048_576);
+  return document;
 }
 
 export async function openSizeDocument(
