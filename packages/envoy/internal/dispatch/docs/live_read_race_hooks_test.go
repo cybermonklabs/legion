@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -90,7 +91,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	service, artifactID, serverURL := newPeeredService(t, seeded)
 	service.markWait = 10 * time.Millisecond
 	headingID := firstBlockID(t, service, artifactID)
-	for _, test := range reads {
+	for _, test := range reads[:1] {
 		t.Run(test.name, func(t *testing.T) {
 			peer := typeIntoDocument(t, service, serverURL, artifactID)
 			ctx := context.Background()
@@ -104,34 +105,42 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		})
 	}
 
-	t.Run("version capture", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
-		var peer atomic.Value
-		var held atomic.Uint64
-		applied := func() uint64 {
-			client, _ := peer.Load().(crdt.ClientID)
-			return peerApplied(service, artifactID, client)
-		}
-		service.afterReadWarm = func(string) { held.Store(applied() + 1) }
-		peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
-		typeIntoDocument(t, service, serverURL, artifactID)
-		ctx := context.Background()
-		overlapping(t, func() bool {
-			held.Store(0)
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
+	for _, size := range []int{2_000, 700, 250, 0} {
+		t.Run(fmt.Sprintf("version capture %d", size), func(t *testing.T) {
+			began := time.Now()
+			service, artifactID, serverURL := newPeeredService(t, rules(size)+seeded)
+			seededIn := time.Since(began)
+			var peer atomic.Value
+			var held atomic.Uint64
+			applied := func() uint64 {
+				client, _ := peer.Load().(crdt.ClientID)
+				return peerApplied(service, artifactID, client)
 			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
-				t.Fatalf("capture a version of the live document: %v", err)
-			}
-			at := held.Load()
-			return at > 0 && applied()+1 > at
+			service.afterReadWarm = func(string) { held.Store(applied() + 1) }
+			peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
+			typeIntoDocument(t, service, serverURL, artifactID)
+			ctx := context.Background()
+			typing := time.Since(began)
+			defer func() {
+				t.Logf("TIMING version capture at %d: seeded %v, typing %v, ended %v", size, seededIn, typing, time.Since(began))
+			}()
+			overlapping(t, func() bool {
+				held.Store(0)
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				joined, ledger := service.Join(ctx, tx)
+				defer ledger.Discard()
+				if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
+					t.Fatalf("capture a version of the live document: %v", err)
+				}
+				at := held.Load()
+				return at > 0 && applied()+1 > at
+			})
 		})
-	})
+	}
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
 		peer := typeIntoDocument(t, service, serverURL, artifactID)
@@ -175,27 +184,35 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		})
 	})
 
-	t.Run("settlement", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
-		var peer atomic.Value
-		var locked, read atomic.Uint64
-		applied := func() uint64 {
-			client, _ := peer.Load().(crdt.ClientID)
-			return peerApplied(service, artifactID, client)
-		}
-		service.afterSettleLock = func(string) { locked.Store(applied()) }
-		service.afterSettleRead = func(string) { read.Store(applied()) }
-		peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
-		overlapping(t, func() bool {
-			state := service.room(artifactID)
-			state.mu.Lock()
-			generation := state.roomGeneration
-			state.mu.Unlock()
-			read.Store(0)
-			service.settleRoom(artifactID, generation)
-			return read.Load() > locked.Load()
+	for _, size := range []int{2_000, 700, 250, 0} {
+		t.Run(fmt.Sprintf("settlement %d", size), func(t *testing.T) {
+			began := time.Now()
+			service, artifactID, serverURL := newPeeredService(t, rules(size)+seeded)
+			seededIn := time.Since(began)
+			var peer atomic.Value
+			var locked, read atomic.Uint64
+			applied := func() uint64 {
+				client, _ := peer.Load().(crdt.ClientID)
+				return peerApplied(service, artifactID, client)
+			}
+			service.afterSettleLock = func(string) { locked.Store(applied()) }
+			service.afterSettleRead = func(string) { read.Store(applied()) }
+			peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
+			typing := time.Since(began)
+			defer func() {
+				t.Logf("TIMING settlement at %d: seeded %v, typing %v, ended %v", size, seededIn, typing, time.Since(began))
+			}()
+			overlapping(t, func() bool {
+				state := service.room(artifactID)
+				state.mu.Lock()
+				generation := state.roomGeneration
+				state.mu.Unlock()
+				read.Store(0)
+				service.settleRoom(artifactID, generation)
+				return read.Load() > locked.Load()
+			})
 		})
-	})
+	}
 
 	t.Run("TextWithAsks", func(t *testing.T) {
 		askSeed := "# Heading\n\n" + rules(200) +

@@ -26,6 +26,7 @@ import (
 
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
 	fixtures := readHistoryFixtures(t)
 	parked, lost, gone := parkedHistory(t)
 	unfoldable, _ := unfoldableHistory()
@@ -41,7 +42,10 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 		histories[index] = foldedFixture{name: fixture.Name, history: history, want: readMerged(t, history)}
 	}
+	t.Logf("TIMING build of %d histories: %v", len(histories), time.Since(began))
+	began = time.Now()
 	database := storetest.Open(t)
+	t.Logf("TIMING open: %v", time.Since(began))
 	rooms, err := database.Pool.Rooms()
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
@@ -70,7 +74,20 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 			stored := func(t *testing.T, rows [][]byte) string {
 				t.Helper()
 				artifactID := createDocument(t, database, "history")
-				appendUpdates(t, versioned, artifactID, rows...)
+				updates := make([]BrowserUpdate, len(rows))
+				for index, row := range rows {
+					updates[index] = BrowserUpdate{Update: row, ContentChanged: true}
+				}
+				if _, err := versioned.AppendUpdatesWithCredit(ctx, artifactID, updates); err != nil {
+					t.Fatalf("store the history: %v", err)
+				}
+				head, err := versioned.Head(ctx, artifactID)
+				if err != nil {
+					t.Fatalf("read the stored head: %v", err)
+				}
+				if head != persistence.Version(len(rows)) {
+					t.Fatalf("the history of %d updates stands at version %d, want a row for each", len(rows), head)
+				}
 				return artifactID
 			}
 			load := func(t *testing.T, artifactID string) []byte {
@@ -101,15 +118,44 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				requireReadsAs(t, "the cold read", coldRead(t, artifactID), readMerged(t, [][]byte{row}))
 			})
 			t.Run("many rows", func(t *testing.T) {
-				for _, built := range histories {
+				var created, perRow, perHistory, loads, colds, checks time.Duration
+				rows := 0
+				for index, built := range histories {
 					history := cloneHistory(built.history)
+					rows += len(history)
+					one := func() {
+						at := time.Now()
+						other := createDocument(t, database, "history")
+						created += time.Since(at)
+						at = time.Now()
+						appendUpdates(t, versioned, other, history...)
+						perRow += time.Since(at)
+					}
+					if index%2 == 0 {
+						one()
+					}
+					at := time.Now()
 					artifactID := stored(t, history)
-					requireReadsAs(t, built.name+": the load", load(t, artifactID), built.want)
-					requireReadsAs(t, built.name+": the cold read", coldRead(t, artifactID), built.want)
+					perHistory += time.Since(at)
+					if index%2 == 1 {
+						one()
+					}
+					at = time.Now()
+					loaded := load(t, artifactID)
+					loads += time.Since(at)
+					at = time.Now()
+					read := coldRead(t, artifactID)
+					colds += time.Since(at)
+					at = time.Now()
+					requireReadsAs(t, built.name+": the load", loaded, built.want)
+					requireReadsAs(t, built.name+": the cold read", read, built.want)
+					checks += time.Since(at)
 					if changed := changedUpdate(history, built.history); changed >= 0 {
 						t.Fatalf("%s: storing and loading the history changed update %d of the %d handed in", built.name, changed, len(history))
 					}
 				}
+				t.Logf("TIMING %s: %d histories, %d rows; create %v; a transaction a row %v; create, one transaction and head %v; loads %v; cold reads %v; checks %v",
+					mode.name, len(histories), rows, created, perRow, perHistory, loads, colds, checks)
 			})
 			t.Run("parked items", func(t *testing.T) {
 				artifactID := stored(t, parked)
