@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and each other request that reads
+  the results of a document answer `500 INTERNAL` where a verdict needs a stored plan that cannot be
+  read. The request names no plan, so such a plan is an error of the server.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10471

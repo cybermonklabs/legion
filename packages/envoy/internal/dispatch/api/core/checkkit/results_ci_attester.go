@@ -2,10 +2,13 @@ package checkkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -140,12 +143,15 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 
 func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
 	stored, err := versions.Text(ctx, q, doc.ArtifactID, doc.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("the selected plan %s has no version %d", doc.ArtifactID, doc.Version)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
 	}
 	tree, err := stored.Tree()
 	if err != nil {
-		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
+		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %s", doc.ArtifactID, doc.Version, err.Error())
 	}
 	var roles map[string]string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
