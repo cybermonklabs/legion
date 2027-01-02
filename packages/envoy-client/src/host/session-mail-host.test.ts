@@ -5466,6 +5466,17 @@ describe("what a start gives back", () => {
     expect(savedFollows(await world.view()).state).toBeUndefined();
   });
 
+  test("a topic that Envoy refused before the first list is asked for again by the next registration that names it", async () => {
+    const world = new World();
+    const { mail } = await world.start();
+    const registry = registryOf(world, mail);
+    await registry.follow(["deploys"]);
+    const refused = [{ topic: "deploys", reason: "list_too_large" }];
+    await mail.host.save(news({ answered: world.handed.map(({ id }) => id), refused }));
+    await registry.follow(["deploys"]);
+    expect(handedTo(world)).toEqual(["follow deploys", "follow deploys"]);
+  });
+
   test("a topic that only Envoy's old path had is told once for each move that refuses it", async () => {
     const world = new World(follows("alerts"));
     const refused = [{ topic: "deploys", reason: "not_taken_over" }];
