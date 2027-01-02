@@ -253,9 +253,8 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	// A document whose latest version is stored in the shape of pmdoc's ask-answered.md, its
 	// opener carrying the answer's own words: the ask is that answer's one source, so the
 	// document's index reads no key in them (refs.DocumentIndexed). The version is written here
-	// because this build takes those attributes off every version it writes
-	// (docs' withoutUnkeptAskAttributes); only a build that kept an answered ask's words in its
-	// opener leaves them, and the latest version of a document nobody has written since holds
+	// because this build writes no attribute of an answer; only a build that kept an answered ask's
+	// words in its opener leaves them, and the latest version of a document nobody has written since holds
 	// them still.
 	stored := apitest.MentionTargetIssue(t, handler, "AIM", "The way a stored answer names")
 	base[stored.Key] = apitest.IssueBacklinkCount(t, handler, stored.Key)

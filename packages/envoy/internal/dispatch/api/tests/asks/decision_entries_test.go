@@ -905,14 +905,16 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 	}
 	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
 	apitest.SettleIssue(t, documents, issue.Key)
+	if row, newest := apitest.RowChangedVersion(t, database, asks, "a1"), apitest.LatestVersion(t, database, asks.Id).Number; row != opened || newest != opened {
+		t.Fatalf("the answer left a1's row at version %d and the newest version at %d, want both at %d, the version before it", row, newest, opened)
+	}
+	requireAtOpened("with its question answered,")
+	testserver.EditIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A note.", "with": "A first note."}})
+	apitest.SettleIssue(t, documents, issue.Key)
 	inStep := apitest.LatestVersion(t, database, asks.Id).Number
 	stored := versionMarkdownAt(t, database, asks.Id, inStep)
-	if row := apitest.RowChangedVersion(t, database, asks, "a1"); row != opened || inStep <= opened || !strings.Contains(stored, `state="answered"`) {
-		t.Fatalf("the answer left a1's row at version %d and the newest version, %d, holding\n%s\nwant the row at version %d and a version past it whose ask block holds the answer's state", row, inStep, stored, opened)
-	}
-	requireAtOpened("with the answer's state in its block,")
 	opener := apitest.AskDirective(t, stored, "a1")
-	withWords := strings.TrimSuffix(opener, "}") + ` selected="[&#x22;REST&#x22;]" answer="Plain HTTP until a client streams."}`
+	withWords := strings.TrimSuffix(opener, "}") + ` state="answered" answered_by="bob" answered_at="2026-07-01T00:00:00Z" selected="[&#x22;REST&#x22;]" answer="Plain HTTP until a client streams."}`
 	apitest.SeedExec(t, database, "version "+strconv.Itoa(inStep)+" holding the answer's words, as an earlier release stored it",
 		`update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, asks.Id, inStep, strings.Replace(stored, opener, withWords, 1))
 	var text string
@@ -926,12 +928,11 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 	apitest.SeedExec(t, database, "the row that the earlier release moved to that text",
 		`update document_blocks set text_sha256 = $2, changed_version = $3 where artifact_id = $1::uuid and block_id = 'a1'`, asks.Id, refs.BlockTextSum(text), inStep)
 	requireAtOpened("with the answer's words in its block,")
-	testserver.EditIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A note.", "with": "A note, edited."}})
+	testserver.EditIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A first note.", "with": "A second note."}})
 	apitest.SettleIssue(t, documents, issue.Key)
 	withoutWords := apitest.LatestVersion(t, database, asks.Id).Number
-	if stored := versionMarkdownAt(t, database, asks.Id, withoutWords); withoutWords <= inStep || strings.Contains(stored, `selected="`) ||
-		strings.Contains(stored, ` answer="`) || !strings.Contains(stored, `state="answered" answered_by="bob" answered_at="`) {
-		t.Fatalf("the next write stored version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
+	if stored := versionMarkdownAt(t, database, asks.Id, withoutWords); withoutWords <= inStep || apitest.AskDirective(t, stored, "a1") != opener {
+		t.Fatalf("the next write stored version %d, holding\n%s\nwant a version past %d whose ask block opens %s, with nothing of the answer", withoutWords, stored, inStep, opener)
 	}
 	if row := apitest.RowChangedVersion(t, database, asks, "a1"); row != inStep {
 		t.Fatalf("the write that took the answer's words out left a1's row at version %d, want %d, as no word of the question changed", row, inStep)

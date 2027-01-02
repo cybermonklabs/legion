@@ -87,7 +87,7 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				issue := apitest.CreateInteractionIssue(t, handler, project, "An answered decision", original)
 				askID := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"chosen": keptAskQuestion})["chosen"]
 				apitest.AnswerDecisionBlock(t, handler, askID, "alice", []string{"Keep"}, keptAskAnswer, nil)
-				testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
+				testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 				path := write.path(issue.Key, issue.PrimaryArtifactID)
 				body := map[string]any{"actor": apitest.SessionActor()}
 				for name, value := range write.body {

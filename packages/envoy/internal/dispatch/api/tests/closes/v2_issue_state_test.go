@@ -1372,9 +1372,7 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, document := range copies {
-		if line := apitest.AskDirective(t, apitest.LiveTree(t, documents, document), "close-decision"); !strings.Contains(line, `copied_from="`+source+`"`) {
-			t.Fatalf("fixture copy on %s does not share source %s: %s", document, source, line)
-		}
+		apitest.RequireLiveText(t, handler, document, `#close-decision state="open" copied_from="`+source+`"`)
 	}
 	words := apitest.BoundedAnswer()
 	apitest.RequireTaken(t, "answer the shared question", apitest.DispatchRequest(t, handler, http.MethodPost,
@@ -1405,7 +1403,7 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 
 func TestTheSettlementAfterAnIssueStateCloseCorrectsABrowserBlockWrittenAfterPreparation(t *testing.T) {
 	t.Parallel()
-	wrapper := &peerInsertDocs{}
+	wrapper := &closeHooks{}
 	var documents *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 		documents = docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: apitest.PastTheRun})

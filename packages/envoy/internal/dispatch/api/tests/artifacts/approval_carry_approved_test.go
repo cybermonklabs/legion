@@ -59,8 +59,8 @@ func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWit
 			approved := approvedShowing(t, tc)
 			apitest.SettledVersion(t, approved.handler, approved.documents, approved.id, 3)
 			restored := testserver.VersionMarkdown(t, approved.handler, approved.id, 3)
-			if want := strings.Replace(approved.text, " "+tc.rendered, "", 1); restored != want || !strings.Contains(restored, ` state="answered" answered_by="alice" answered_at="`) {
-				t.Fatalf("version 3 = %s, want settlement to have taken the %s off, leaving the block's kept state:\n%s", restored, tc.attribute, want)
+			if want := strings.Replace(approved.text, " "+tc.rendered, "", 1); restored != want {
+				t.Fatalf("version 3 = %s, want settlement to have taken the %s off:\n%s", restored, tc.attribute, want)
 			}
 			apitest.RequireNoAnswerAttributes(t, "version 3", restored)
 			apitest.RequireReviewCarriedWith(t, approved.handler, approved.id, 3, 2, apitest.AttributeRemovalSentence(2), nil)
@@ -111,6 +111,6 @@ func TestAnApprovedVersionShowingADecidedBlockUnderOtherWordingCarriesNothing(t 
 
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
 	documents.SettleNow(issue.PrimaryArtifactID)
-	testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 4, 1)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 4)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 }

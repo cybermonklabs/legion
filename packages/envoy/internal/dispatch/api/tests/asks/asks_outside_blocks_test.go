@@ -595,9 +595,5 @@ func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
 
 	alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
 
-	for block, state := range map[string]string{"way": `state="answered"`, "day": `state="resolved"`} {
-		if shown := apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, issue.Spec), block); !strings.Contains(shown, state) {
-			t.Errorf("the closed issue's document shows %s, want %s in it, as the question's row says", shown, state)
-		}
-	}
+	apitest.RequireLiveText(t, rig.handler, issue.Spec, `#way state="answered"`, `#day state="resolved"`)
 }

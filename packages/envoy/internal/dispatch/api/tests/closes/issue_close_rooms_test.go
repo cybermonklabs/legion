@@ -80,7 +80,7 @@ func TestClosingAnIssueClosesItsRoomsFromItsCommit(t *testing.T) {
 func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	ctx := testwait.ReadingContext(t)
 	const margin = 50 * time.Millisecond
-	wrapper := &peerInsertDocs{}
+	wrapper := &closeHooks{}
 	settles, otherClock := clocktest.New(time.Now()), clocktest.New(time.Now())
 	rooms := docstest.NewSignalWire()
 	var documentService *docs.Service
@@ -128,16 +128,13 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	rooms.AwaitReceiver(t, other.ProcessID())
 	peer := apitest.ConnectBrowserPeer(t, other, issue.PrimaryArtifactID)
 	var appendPID uint32
-	wrapper.insert = func() {
+	wrapper.afterPreparation = func() {
 		apitest.WaitPastOnTheDatabasesClock(t, database, margin)
 		peer.AppendToFirstParagraph(t, " typed during the close")
 		appendPID = waitForDocumentLockWaiter(t, database, issue.PrimaryArtifactID, appendApplication)
 		storetest.HoldPastTheDefault(t)
 	}
-	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
-	if closed.Code != http.StatusOK {
-		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
-	}
+	apitest.RequireTaken(t, "close the issue", stateRoute.send(t, handler, issue.Key, "done"), http.StatusOK)
 
 	testwait.Receive(t, "the close to end the browser's room on the other process", peer.Connection().Ended)
 	stored := testwait.Until(t, "the keystroke typed while the close's write held the document's lock to be stored (the store's text)", func() (string, bool) {

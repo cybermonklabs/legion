@@ -61,9 +61,7 @@ func closeAndReopenWithAnOwedCopy(t *testing.T, sourceFirst bool, method string)
 		settle()
 	}
 	asked := apitest.RequireBlockAsk(t, handler, issue.Key, source, "shared-decision")
-	if line := apitest.AskDirective(t, apitest.LiveTree(t, documents, copied), "shared-decision"); !strings.Contains(line, `copied_from="`+asked+`"`) {
-		t.Fatalf("the copy does not share the source's ask %s: %s", asked, line)
-	}
+	apitest.RequireLiveText(t, handler, copied, `#shared-decision state="open" copied_from="`+asked+`"`)
 	for _, document := range []string{issue.PrimaryArtifactID, source, copied} {
 		if err := documents.Evict(t.Context(), document); err != nil {
 			t.Fatal(err)

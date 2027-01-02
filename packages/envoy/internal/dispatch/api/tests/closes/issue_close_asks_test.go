@@ -237,9 +237,6 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 				if closeDecisionState.MatchString(stored) {
 					t.Fatalf("the version the reopened issue's settlement saved of %s = %s, want the decision's opener holding no state", document, stored)
 				}
-				if document == f.Copy && !strings.Contains(stored, `copied_from="`+f.BlockAsk+`"`) {
-					t.Fatalf("the version the reopened issue's settlement saved of the copy = %s, want its source kept", stored)
-				}
 			}
 		})
 	}
@@ -364,9 +361,7 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWords(t *testing.T) {
 	settle("the copies")
 	testserver.AwaitSettled(t, database, roomy, crowded)
 	for _, document := range []string{roomy, crowded} {
-		if line := apitest.AskDirective(t, apitest.LiveTree(t, documentService, document), "close-decision"); !strings.Contains(line, `multiple="false" copied_from="`+source+`"`) {
-			t.Fatalf("the copy on %s reads %.300s before the answer, want it open, naming its source", document, line)
-		}
+		apitest.RequireLiveText(t, handler, document, `#close-decision state="open" copied_from="`+source+`"`)
 	}
 
 	words := apitest.BoundedAnswer()

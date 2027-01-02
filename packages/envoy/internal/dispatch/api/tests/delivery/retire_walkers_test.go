@@ -103,7 +103,7 @@ func TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesIt
 		path := strings.Replace(answer.route, "{id}", answer.askID, 1)
 		response := apitest.DispatchRequest(t, handler, answer.method, path, answer.body, "alice")
 		if response.Code != http.StatusOK {
-			t.Errorf("%s %s, the ask's block %s in the retired decisions document %s: status=%d body=%s, want 200: KeepAskBlockInStep writes nothing into a retired document",
+			t.Errorf("%s %s, the ask's block %s in the retired decisions document %s: status=%d body=%s, want 200: an answer writes nothing into a document",
 				answer.method, path, answer.block, decisions, response.Code, response.Body.String())
 			continue
 		}
@@ -134,57 +134,6 @@ func TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes(t 
 	}
 	if versions := apitest.LatestVersion(t, database, decisions); versions.Number != 1 {
 		t.Fatalf("the retired decisions document reads version %d after the refused mark, want 1", versions.Number)
-	}
-}
-
-func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	documents := deps.Docs.(*docs.Service)
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
-	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
-	apitest.SettleIssue(t, documents, issue.Key)
-	apitest.RequireTaken(t, "write into notes.md", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
-		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Not settled yet.\n"}},
-	}), http.StatusOK)
-	before := apitest.LatestVersion(t, database, notes.ID).Number
-	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	ctx := context.Background()
-	retirement, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the retirement: %v", err)
-	}
-	defer retirement.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, retirement, events.NewBroker(), notes.ID, alice, "The test retires it."); err != nil {
-		t.Fatalf("retire %s: %v", notes.ID, err)
-	}
-	written := make(chan error, 1)
-	go func() {
-		written <- func() error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := documents.Join(ctx, tx)
-			defer ledger.Discard()
-			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, &docs.LateStates{}, docs.CopiesNow); err != nil {
-				return err
-			}
-			return ledger.Commit(ctx)
-		}()
-	}()
-	apitest.WaitForDatabaseLocks(t, retirement, 1)
-	if err := retirement.Commit(ctx); err != nil {
-		t.Fatalf("commit the retirement: %v", err)
-	}
-	if err := testwait.Receive(t, "the ask-state write to answer once the retirement committed", written); err != nil {
-		t.Fatalf("the ask-state write whose list read notes.md before its retirement committed answered %v, want no error: WriteIssueAskStates reads the retirement under the owner's lock and skips the retired document", err)
-	}
-	if after := apitest.LatestVersion(t, database, notes.ID).Number; after != before {
-		t.Fatalf("the ask-state write gave the retired notes.md version %d, past its version %d", after, before)
 	}
 }
 

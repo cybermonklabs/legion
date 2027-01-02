@@ -132,18 +132,7 @@ func requireNoVersionPast(t *testing.T, handler http.Handler, database *store.St
 	}
 }
 
-func requireCarriedByTheAttributeCase(t *testing.T, handler http.Handler, artifactID, login string, from, number int) {
-	t.Helper()
-	read := apitest.ReadApproval(t, handler, artifactID)
-	prefix := fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks", from)
-	if read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != number ||
-		read.Approval.Version == nil || *read.Approval.Version != number || read.Approval.By == nil || read.Approval.By.ID != login ||
-		read.Approval.Reason == nil || !strings.HasPrefix(*read.Approval.Reason, prefix) {
-		t.Fatalf("approval = %s, want approved by %s at version %d with a reason opening %q", apitest.DescribeApproval(read), login, number, prefix)
-	}
-}
-
-func TestAnAnswerWritesOneVersionOfItsStateAndTheApprovalIsCarriedAcrossIt(t *testing.T) {
+func TestAnAnswerWritesNoVersionAndTheApprovalStands(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The approval stands through the answer",
@@ -157,10 +146,10 @@ func TestAnAnswerWritesOneVersionOfItsStateAndTheApprovalIsCarriedAcrossIt(t *te
 	}
 
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "Two regions first.", nil)
-	answered := testserver.RequireStateVersionsPast(t, handler, database, artifactID, 2, 1)
+	requireNoVersionPast(t, handler, database, artifactID, 2)
 	apitest.RequireNoCarry(t, handler, artifactID, 1, "stale")
 
-	apitest.ApproveVersion(t, handler, artifactID, "alice", answered)
+	apitest.ApproveVersion(t, handler, artifactID, "alice", 2)
 	first := testserver.ReadBlockAsk(t, handler, asks["wave"])
 	if first.State != "answered" || first.Answer == nil || first.Answer.User != "alice" {
 		t.Fatalf("ask after the answer = state %q answer %#v, want alice's answer", first.State, first.Answer)
@@ -171,8 +160,8 @@ func TestAnAnswerWritesOneVersionOfItsStateAndTheApprovalIsCarriedAcrossIt(t *te
 	}); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve the second block: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	latest := testserver.RequireStateVersionsPast(t, handler, database, artifactID, answered, 0)
-	requireCarriedByTheAttributeCase(t, handler, artifactID, "alice", answered, latest)
+	requireNoVersionPast(t, handler, database, artifactID, 2)
+	apitest.RequireNoCarry(t, handler, artifactID, 2, "approved")
 	if changed := testserver.ReadBlockAsk(t, handler, asks["wave"]); changed.Answer == nil || !reflect.DeepEqual(changed.Answer.Selected, []string{"Five"}) {
 		t.Fatalf("ask after the change = %#v, want alice's answer Five", changed.Answer)
 	}
@@ -227,23 +216,18 @@ func TestAnAnswerAResolveAndADeclineLeaveAnApprovalRequestWithThePerson(t *testi
 	} {
 		seq := apitest.LatestIssueSeq(t, database, issue.Key)
 		act.make(t)
-		wrote := testserver.RequireStateVersionsPast(t, handler, database, artifactID, named, 1)
+		requireNoVersionPast(t, handler, database, artifactID, named)
 		moved := apitest.ReadCarriedAsk(t, handler, request.ID)
 		if ask := testserver.ReadBlockAsk(t, handler, request.ID); ask.State != "open" || ask.WaitingOn != "human" ||
-			moved.Approval.Version != wrote || moved.Approval.RequestedVersion != wrote {
-			t.Errorf("the version %s wrote moved the approval request to its agent: the request reads %s waiting on %q at version %d requested at %d, want it waiting on the person at version %d requested at %d",
-				act.what, ask.State, ask.WaitingOn, moved.Approval.Version, moved.Approval.RequestedVersion, wrote, wrote)
+			moved.Approval.Version != named || moved.Approval.RequestedVersion != named {
+			t.Errorf("after %s the approval request reads %s waiting on %q at version %d requested at %d, want it waiting on the person at version %d requested at %d",
+				act.what, ask.State, ask.WaitingOn, moved.Approval.Version, moved.Approval.RequestedVersion, named, named)
 		}
-		var edits []apitest.LoggedEvent
 		for _, event := range apitest.IssueEventsAfter(t, database, issue.Key, seq) {
 			if event.Kind == "ask.edited" && event.Id == request.ID {
-				edits = append(edits, event)
+				t.Errorf("%s moved the approval request: %+v, want it left alone", act.what, event)
 			}
 		}
-		if len(edits) != 1 || !edits[0].Quiet || edits[0].Notify {
-			t.Errorf("the move of the request to the version %s wrote = %+v, want one quiet ask.edited that notifies nobody", act.what, edits)
-		}
-		named = wrote
 	}
 	if read := apitest.ReadApproval(t, handler, artifactID); read.Approval == nil || read.Approval.State != "awaiting" || read.Approval.WaitingOn != "human" {
 		t.Errorf("the spec's approval after the answer, the resolve and the decline = %s, want awaiting the person", apitest.DescribeApproval(read))
@@ -294,10 +278,10 @@ func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 
 	apitest.SettledVersion(t, handler, documents, issue.PrimaryArtifactID, 4)
-	if restored, approved := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 4), testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2); apitest.AskServerAttribute.ReplaceAllString(restored, "") != apitest.AskServerAttribute.ReplaceAllString(approved, "") || strings.Contains(restored, "goes last?") {
-		t.Fatalf("version 4 = %s, want settlement to have written the decided wording back, giving the approved version 2's text %s but for its ask blocks' server-owned attributes", restored, approved)
+	if restored, approved := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 4), testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2); restored != approved {
+		t.Fatalf("version 4 = %s, want settlement to have written the decided wording back, giving the approved version 2's text %s", restored, approved)
 	}
-	apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, apitest.AttributeRemovalSentence(2), nil)
+	apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, apitest.RestoreSentence(2), nil)
 }
 
 func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
@@ -350,10 +334,10 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 				return
 			}
 			apitest.SettledVersion(t, handler, documents, issue.PrimaryArtifactID, 4)
-			if restored, approved := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 4), testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2); apitest.AskServerAttribute.ReplaceAllString(restored, "") != apitest.AskServerAttribute.ReplaceAllString(approved, "") || strings.Contains(restored, tc.rendered) {
-				t.Fatalf("version 4 = %s, want settlement to have taken the forged %s off, giving the approved version 2's text %s but for the second block's kept state", restored, tc.attribute, approved)
+			if restored, approved := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 4), testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2); restored != approved {
+				t.Fatalf("version 4 = %s, want settlement to have taken the forged %s off, giving the approved version 2's text %s", restored, tc.attribute, approved)
 			}
-			apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, apitest.AttributeRemovalSentence(2), nil)
+			apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, apitest.RestoreSentence(2), nil)
 		})
 	}
 }
@@ -396,7 +380,6 @@ func TestAnUploadOfTheShapedPointersOfAnAnsweredAskAloneSupersedesTheApproval(t 
 		"op": "insert", "after": "end", "markdown": "## Notes\n\nThe corpus stays in one place.",
 	})
 	apitest.AnswerDecisionBlock(t, handler, asks["a1"], "alice", []string{"Postgres"}, "Postgres, the database we back up.", nil)
-	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
 	approval := apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
 
 	markdown := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
@@ -425,11 +408,11 @@ func TestAParagraphEditBeforeTheAnswerDoesNotCarry(t *testing.T) {
 	apitest.ReviseDocument(t, handler, issue.PrimaryArtifactID, "behind a flag.", "behind a flag and a canary.", 3)
 
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-	testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 3, 1)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 3)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 }
 
-func TestAnswersByHumansOtherThanTheApproverWriteTheirStatesVersionsAndTheApprovalIsCarried(t *testing.T) {
+func TestAnswersByHumansOtherThanTheApproverLeaveTheApprovalStanding(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approved by another", "Context\n\n"+apitest.WaveAsk+"\n"+regionAsk)
@@ -439,8 +422,8 @@ func TestAnswersByHumansOtherThanTheApproverWriteTheirStatesVersionsAndTheApprov
 
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
 	apitest.AnswerDecisionBlock(t, handler, asks["region"], "bob", []string{"East"}, "", nil)
-	latest := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 0)
-	requireCarriedByTheAttributeCase(t, handler, issue.PrimaryArtifactID, "bob", 1, latest)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 1)
+	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "approved")
 	for block, answerer := range map[string]string{"wave": "alice", "region": "bob"} {
 		if ask := testserver.ReadBlockAsk(t, handler, asks[block]); ask.State != "answered" || ask.Answer == nil || ask.Answer.User != answerer {
 			t.Fatalf("the %s block's ask = state %q answer %#v, want %s's answer", block, ask.State, ask.Answer, answerer)
@@ -457,7 +440,7 @@ func TestAnAnswerByAHumanWhoseLatestReviewRequestsChangesDoesNotCarry(t *testing
 	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "changes_requested", "Name the rollback path.")
 
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-	testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 2, 1)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 2)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 2, "changes_requested")
 }
 
@@ -470,7 +453,7 @@ func TestAnAnswerAfterAnotherHumanRequestedChangesDoesNotCarry(t *testing.T) {
 	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "bob", "changes_requested", "Name the rollback path.")
 
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-	testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 2, 1)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 2)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 2, "changes_requested")
 }
 
@@ -480,8 +463,8 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answered block restored", "Context\n\n"+regionAsk)
 	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
 	apitest.AnswerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
-	answered := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
-	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", answered)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 1)
+	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
 	deleteRegion := map[string]any{
 		"actor":        apitest.SessionActor(),
 		"ops":          []map[string]string{{"op": "delete", "block": "region"}},
@@ -491,12 +474,12 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 		apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.AnsweredAskKept.Name() {
 		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.Name())
 	}
-	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, answered)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 1)
 	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion, "alice")
 	if deleted.Code != http.StatusOK {
 		t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
-	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, answered+1)
+	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 
 	restored := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -506,27 +489,23 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 	if restored.Code != http.StatusOK {
 		t.Fatalf("insert the answered block again: status=%d body=%s", restored.Code, restored.Body.String())
 	}
-	inserted := answered + 2
-	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, inserted)
-	latest := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, inserted, 1)
-	if restoredText, approvedText := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, latest), testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, answered); restoredText != approvedText {
-		t.Fatalf("version %d = %s, want the approved version %d's text, %s", latest, restoredText, answered, approvedText)
+	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 3)
+	if restoredText, approvedText := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 3), testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 1); restoredText != approvedText {
+		t.Fatalf("version 3 = %s, want the approved version 1's text, %s", restoredText, approvedText)
 	}
 	if ask := testserver.ReadBlockAsk(t, handler, asks["region"]); ask.State != "answered" || ask.Answer == nil || ask.Answer.User != "alice" {
 		t.Fatalf("the block's ask after the delete and the insert = state %q answer %#v, want alice's answer kept", ask.State, ask.Answer)
 	}
 	apitest.AwaitTextShows(t, handler, issue.PrimaryArtifactID, "the row's answer on the restored block",
 		apitest.Contains(`:::ask{#region urgency="low" multiple="false"}`, `#region state="answered" answered_by="alice"`), nil)
-	requireCarriedByTheAttributeCase(t, handler, issue.PrimaryArtifactID, "alice", answered, latest)
-	reviews := apitest.DocumentReviews(t, handler, issue.PrimaryArtifactID)
-	for _, review := range reviews {
-		if review.Version == answered+1 {
-			t.Fatalf("reviews = %+v, want none at version %d: the delete's version carried nothing", reviews, answered+1)
-		}
+	apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 3, 1, apitest.RestoreSentence(1), nil)
+	if reviews := apitest.DocumentReviews(t, handler, issue.PrimaryArtifactID); len(reviews) != 2 {
+		t.Fatalf("reviews = %+v, want the approval and the one carried: the delete's version carried nothing", reviews)
 	}
 }
 
-func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarriesBothApprovals(t *testing.T) {
+func TestAnAnswerThroughACopysSourceLeavesBothApprovalsStanding(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Copied block", "Context\n\n"+apitest.WaveAsk)
@@ -550,10 +529,10 @@ func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarrie
 
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
 	apitest.AwaitTextShows(t, handler, copied, "its source's answer", apitest.Contains(`state="answered" answered_by="alice"`, `copied_from="`+asks["wave"]+`"`), nil)
-	specLatest := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
-	copyAnswered := testserver.RequireStateVersionsPast(t, handler, database, copied, copyLatest, 1)
-	requireCarriedByTheAttributeCase(t, handler, issue.PrimaryArtifactID, "alice", 1, specLatest)
-	requireCarriedByTheAttributeCase(t, handler, copied, "alice", copyLatest, copyAnswered)
+	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, 1)
+	requireNoVersionPast(t, handler, database, copied, copyLatest)
+	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "approved")
+	apitest.RequireNoCarry(t, handler, copied, 1, "approved")
 }
 
 func TestTheCarrysAnswerAndTheRequestsMoveTakeARevisionEach(t *testing.T) {

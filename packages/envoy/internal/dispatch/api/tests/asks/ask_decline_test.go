@@ -227,9 +227,9 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		}
 		apitest.AwaitTextShows(t, handler, issue.PrimaryArtifactID, `the block reading state="resolved"`,
 			apitest.Contains(`#decision state="resolved"`), nil)
-		latest := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, before[len(before)-1].Number, 1)
-		if stored := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, latest); !strings.Contains(stored, ` state="resolved"}`) {
-			t.Fatalf("the decline's version = %s, want the block's opener showing it resolved", stored)
+		testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+		if after := apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID); len(after) != len(before) {
+			t.Fatalf("the decline left %d versions of the document, want the %d before it", len(after), len(before))
 		}
 	})
 }
