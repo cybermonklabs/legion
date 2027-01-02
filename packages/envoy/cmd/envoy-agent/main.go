@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/beside"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -24,9 +26,18 @@ func main() {
 	role := flag.String("role", "", "the role that Legion gave this agent, as Envoy names it")
 	title := flag.String("title", os.Getenv("ENVOY_SESSION_TITLE"), "what Envoy and Dispatch call the agent")
 	every := flag.Bool("every-event", false, "show the agent also the events of Dispatch that are quiet or its own, as Legion's controller needs them")
+	gateway := flag.String("harness-gateway", "", "the loopback address (127.0.0.1:<port>) of the gateway of Legion's harness; the messages go to the conversation that -harness-session names, by its submit method, and not to a launcher's socket")
+	tokenFile := flag.String("harness-token-file", "", "the file with the token of the gateway's relay service (service:envoy)")
+	session := flag.String("harness-session", "", "the session ID of the harness's conversation, which is also its session at Envoy and Dispatch")
 	flag.Parse()
 	s, err := settings(log, *role, *title)
 	s.EveryEvent = *every
+	if err == nil && *gateway != "" {
+		s.Harness, err = harness(*gateway, *tokenFile, *session)
+	}
+	if err == nil && s.Harness == nil && s.Socket == "" {
+		err = fmt.Errorf("%s is not set", legionacp.SocketVariable)
+	}
 	if err != nil {
 		log.Error("envoy-agent does not start", "error", err)
 		os.Exit(1)
@@ -41,7 +52,7 @@ func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 		Resumed: os.Getenv(legionacp.ResumedVariable) == "1", Viewed: true,
 	}
 	hub := os.Getenv("ENVOY_NATS_URL")
-	for name, value := range map[string]string{legionacp.SocketVariable: s.Socket, "ENVOY_URL": s.ListenerURL, "ENVOY_NATS_URL": hub} {
+	for name, value := range map[string]string{"ENVOY_URL": s.ListenerURL, "ENVOY_NATS_URL": hub} {
 		if value == "" {
 			return s, fmt.Errorf("%s is not set", name)
 		}
@@ -52,6 +63,28 @@ func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 		return s, err
 	}
 	return s, nil
+}
+
+func harness(gateway, tokenFile, session string) (*beside.HarnessSettings, error) {
+	host, _, err := net.SplitHostPort(gateway)
+	if err != nil {
+		return nil, fmt.Errorf("-harness-gateway %q: %w", gateway, err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("-harness-gateway %q is not a loopback address", gateway)
+	}
+	if _, err := uuid.Parse(session); err != nil {
+		return nil, fmt.Errorf("-harness-session %q is not a session ID: %w", session, err)
+	}
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("-harness-token-file: %w", err)
+	}
+	t := strings.TrimSpace(string(token))
+	if t == "" {
+		return nil, fmt.Errorf("-harness-token-file %s holds no token", tokenFile)
+	}
+	return &beside.HarnessSettings{Gateway: gateway, Token: t, Session: session}, nil
 }
 
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }

@@ -44,9 +44,13 @@ var abilities = []string{"steer"}
 // everything back, beside the same agent. Viewed serves the agent over package acprelay, where Dispatch can watch it,
 // write to it and stop it, and registers the ability acp, by which Dispatch knows that it can. EveryEvent shows the
 // agent also the events of Dispatch that are quiet or its own.
+//
+// Harness names a conversation of Legion's harness instead of a launcher's socket: the program then submits the
+// messages of that conversation's Envoy session at the harness's gateway (Submitter), and serves no viewer.
 type Settings struct {
 	Socket      string
 	AgentSocket string
+	Harness     *HarnessSettings
 	ListenerURL string
 	NATSURLs    []string
 	DispatchURL string
@@ -60,6 +64,24 @@ type Settings struct {
 	Viewed      bool
 	EveryEvent  bool
 	Log         *slog.Logger
+}
+
+// HarnessSettings names a conversation of Legion's harness: the loopback address of the gateway, the token of the
+// gateway's relay service and the conversation's session ID, which is also its session at Envoy.
+type HarnessSettings struct {
+	Gateway string
+	Token   string
+	Session string
+}
+
+type sink interface {
+	Run(ctx context.Context) error
+	Session(ctx context.Context) (string, error)
+	FirstTurn(ctx context.Context) error
+	Sources() json.RawMessage
+	Put(m Message, settled func(refused string))
+	TakeBack(id string) bool
+	Forget(id string) bool
 }
 
 var firstTurnWait = 30 * time.Second
@@ -93,7 +115,13 @@ func Run(ctx context.Context, s Settings) error {
 	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return new(net.Dialer).DialContext(ctx, "unix", s.Socket)
 	}
-	conversation := NewConversation(dial, s.Log)
+	var conversation sink = NewConversation(dial, s.Log)
+	if h := s.Harness; h != nil {
+		s.Viewed = false
+		conversation = NewSubmitter(func(ctx context.Context) (io.ReadWriteCloser, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", h.Gateway)
+		}, h.Token, h.Session, s.Log)
+	}
 	ended := make(chan error, 1)
 	go func() {
 		ended <- conversation.Run(ctx)
