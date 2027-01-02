@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "part": {
+      "enum": [
+        "question",
+        "option",
+        "answer"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
