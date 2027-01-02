@@ -205,25 +205,21 @@ func (r *reader) remember(ctx context.Context, text string, found []alike) error
 	return nil
 }
 
-// recall finds the blocks of the parts of an upload that an earlier one had too, and that then read as
-// the stored block in their place. recalled answers their sums. It is not asked where little is left to
-// read.
-func (r *reader) recall(a asked, recalled func() ([][]byte, error)) ([]alike, error) {
-	runs := a.unread()
-	if a.why != "" {
-		runs = []*stretch{{in: r.top, to: len(r.top.blocks), text: a.text}}
-	}
+// recall answers a with the stored text of each block that an earlier upload had too, and that then
+// read as the stored block in its place. recalled answers their sums. It is not asked where little is
+// left to read.
+func (r *reader) recall(a asked, recalled func() ([][]byte, error)) (known asked, found []alike, err error) {
 	size := 0
-	for _, s := range runs {
+	for _, s := range r.runs(a) {
 		size += len(s.text)
 	}
 	if size < blockcut.Large || recalled == nil {
-		return nil, nil
+		return a, nil, nil
 	}
 	r.remembers = true
 	sums, err := recalled()
 	if err != nil || len(sums) == 0 {
-		return nil, err
+		return a, nil, err
 	}
 	held := make(map[string][][]byte, len(sums))
 	for _, sum := range sums {
@@ -231,13 +227,25 @@ func (r *reader) recall(a asked, recalled func() ([][]byte, error)) ([]alike, er
 			held[string(sum[:storedSum])] = append(held[string(sum[:storedSum])], sum)
 		}
 	}
-	var found []alike
-	for _, s := range runs {
-		if s.in.table == nil {
-			found = r.recallIn(found, s, a.text, held)
+	for {
+		var here []alike
+		for _, s := range r.runs(a) {
+			if s.in.table == nil {
+				here = r.recallIn(here, s, a.text, held)
+			}
 		}
+		if len(here) == 0 {
+			return a, found, nil
+		}
+		a, found = r.asked(withStored(a.text, here)), append(found, here...)
 	}
-	return found, nil
+}
+
+func (r *reader) runs(a asked) []*stretch {
+	if a.why != "" {
+		return []*stretch{{in: r.top, to: len(r.top.blocks), text: a.text}}
+	}
+	return a.unread()
 }
 
 func (r *reader) recallIn(found []alike, s *stretch, text string, held map[string][][]byte) []alike {

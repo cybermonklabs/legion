@@ -80,12 +80,12 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 	}
 	r.top.asRead = r.kept
 	sent := r.asked(text)
-	found, err := r.recall(sent, recalled)
+	known, found, err := r.recall(sent, recalled)
 	if err != nil {
 		return Reading{}, err
 	}
 	if len(found) > 0 {
-		out, ok, err := r.settled(ctx, r.asked(withStored(text, found)), found)
+		out, ok, err := r.settled(ctx, known, found)
 		if err != nil || ok {
 			return out, err
 		}
@@ -134,7 +134,9 @@ func (a asked) covers(from, to int) bool {
 }
 
 // settled reads a, whose text has the stored spelling in the place of each of recalled. ok is false
-// where a part says nothing of a text that has them as they were sent.
+// where a part says nothing of a text that has them as they were sent. Each round gives the blocks that
+// read as stored ones their stored text, and the next one reads the changes between them, where such
+// blocks can stand inside a changed one.
 func (r *reader) settled(ctx context.Context, a asked, recalled []alike) (out Reading, ok bool, err error) {
 	out, found, ok, err := r.read(ctx, a, len(recalled) > 0)
 	if err != nil || !ok {
@@ -143,20 +145,22 @@ func (r *reader) settled(ctx context.Context, a asked, recalled []alike) (out Re
 	if slices.ContainsFunc(recalled, func(one alike) bool { return a.covers(one.span()) }) {
 		return Reading{}, false, nil
 	}
-	if len(found) == 0 {
-		return out, true, nil
-	}
-	if r.remembers {
-		if err := r.remember(ctx, a.text, found); err != nil {
+	for len(found) > 0 {
+		if r.remembers {
+			if err := r.remember(ctx, a.text, found); err != nil {
+				return Reading{}, false, err
+			}
+		}
+		a = r.asked(withStored(a.text, found))
+		kept, inside, stays, err := r.read(ctx, a, true)
+		if err != nil {
 			return Reading{}, false, err
 		}
-	}
-	kept, _, stays, err := r.read(ctx, r.asked(withStored(a.text, found)), true)
-	if err != nil {
-		return Reading{}, false, err
-	}
-	if stays && r.sameBlocks(out, kept) {
-		kept.Why, out = out.Why, kept
+		if !stays || !r.sameBlocks(out, kept) {
+			break
+		}
+		kept.Why = out.Why
+		out, found = kept, inside
 	}
 	out.Alike = r.sums
 	return out, true, nil

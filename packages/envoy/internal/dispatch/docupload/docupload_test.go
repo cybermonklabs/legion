@@ -532,6 +532,32 @@ func TestWhatAnEarlierUploadHadIsReadWhereItNowSaysSomethingElse(t *testing.T) {
 	}
 }
 
+func TestAnUploadThatSpellsEveryBlockOtherwiseComesToReadItsChangeAlone(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
+	stored := storedText(t, long+"\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n"+long+"\n\nA **word**.\n:::\n\nThe *last*.\n")
+	first := strings.NewReplacer("**", "__", "*", "_").Replace(stored.Markdown)
+	var sums [][]byte
+	for index, test := range []struct {
+		old, new string
+		most     int
+	}{{"", "", 8 * len(long)}, {"A __word__", "Another __word__", 4 * len(long)}, {"A __word__", "Yet another __word__", 1000}} {
+		codec := &counted{Codec: doctext.Go()}
+		reading, err := docupload.Read(t.Context(), codec, stored, strings.Replace(first, test.old, test.new, 1), func() ([][]byte, error) { return sums, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums = append(sums, reading.Alike...)
+		got, err := made(t, doctext.Go(), stored, reading)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Replace(stored.Markdown, strings.ReplaceAll(test.old, "__", "**"), strings.ReplaceAll(test.new, "__", "**"), 1); got.Markdown != want || codec.bytes() > test.most {
+			t.Errorf("upload %d reads %d bytes (whole text: %q), want at most %d, and stores the text it should: %t", index, codec.bytes(), reading.Why, test.most, got.Markdown == want)
+		}
+	}
+}
+
 func TestBlocksThatReadAsTheStoredOnesAreNotReadAgainBesideAChange(t *testing.T) {
 	t.Parallel()
 	list := strings.Repeat("- An item of the list has a few words in it.\n", 200)

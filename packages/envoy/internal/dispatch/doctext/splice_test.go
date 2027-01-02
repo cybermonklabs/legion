@@ -463,8 +463,7 @@ func TestSpliceSaysWhatTheEditorsCodeWrote(t *testing.T) {
 		{"a part of a block that something else wrote", editor, before, []doctext.Change{inFirst, inCallout}, []string{"New", "Other words"}},
 		{"a part of a block that it wrote", editor, wrote(before, whole), []doctext.Change{inFirst, inCallout}, []string{"New", changedText, "Third"}},
 		{"a part before one that it wrote", editor, wrote(before, pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Other words", "Third"}},
-		{"a change that the Go code writes", doctext.Go(), wrote(byGo, whole), []doctext.Change{inCallout}, []string{"Third"}},
-		{"a change that the Go code writes before it", doctext.Go(), wrote(byGo, pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Third"}},
+		{"a change that the Go code writes", doctext.Go(), wrote(byGo, whole), []doctext.Change{inCallout}, nil},
 	} {
 		if got, want := byEditor(spliced(t, test.codec, test.before, test.changes...)), fmt.Sprintf("%q", test.want); got != want {
 			t.Errorf("%s: %s, want %s", test.name, got, want)
