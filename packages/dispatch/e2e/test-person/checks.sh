@@ -24,6 +24,9 @@ Observations, each run on every stack named and written <stack>/<id>:
   7a  an agent session's move fails that event test, for its actor only
   7b  the person's event of another issue fails it, for its issue only
   7c  an event at or below the head read before the move fails it, for its order only
+  8   the person answers an agent's ask: the person's ask.answered event in the feed and the store
+  9   the person approves the issue's document after an agent asked: the person's artifact.approved
+      event in the feed and the store
 Then, on the isolated stack only:
   5   (through token-relay.py, a second Dispatch) the same relay in pass mode signs in; a token of
       another issuer and a token for another audience, signed by the key the trusted issuer
@@ -237,14 +240,22 @@ seed() {
 signed_in() { jq -e --arg email "$email" '.outcome == "signed-in" and .whoami == $email and .session_cookie == true' >/dev/null <<<"$1"; }
 
 move_and_check() {
-  local label=$1 url=$2 token_file=$3 person=$4 issue=$5 status=$6 moved
-  moved="$(drive "$label" "$person" "$url" move "$issue" status "$status")"
+  local label=$1 url=$2 token_file=$3 person=$4 issue=$5 expect=$6 moved
+  shift 6
+  moved="$(drive "$label" "$person" "$url" move "$issue" "$@")"
   jq -e '.event.id' >/dev/null <<<"$moved" || {
     printf '{"moved":%s,"check":null}\n' "$moved"
     return 0
   }
   printf '{"moved":%s,"check":%s}\n' "$moved" \
-    "$(check "$label" "$url" "$token_file" "$(jq -r .event.id <<<"$moved")" "$issue" "$(jq -r .head_before <<<"$moved")" "$email" "$status")"
+    "$(check "$label" "$url" "$token_file" "$(jq -r .event.id <<<"$moved")" "$issue" "$(jq -r .head_before <<<"$moved")" "$email" "$expect")"
+}
+
+store_rows() {
+  local label=$1 database=$2 ids=$3
+  printf 'SELECT on events where id in (%s), read at %s\n' "$ids" "$(stamp)" >"$records/store-$label-rows.jsonl.read-at"
+  psql "$(database_url "$database")" -XAtc "select json_build_object('id', id, 'seq', seq, 'issue_key', issue_key, 'type', type, 'actor', actor)
+    from events where id in ($ids) order by id" >"$records/store-$label-rows.jsonl" 2>"$records/store-$label-rows.err" || true
 }
 
 control_fails_only() {
@@ -335,8 +346,8 @@ person_checks() {
   fi
 
   local backlog todo other agent_event earlier head ids
-  backlog="$(move_and_check "$stack-move-backlog" "$url" "$token_file" "$person" TP-1 backlog)"
-  todo="$(move_and_check "$stack-move-todo" "$url" "$token_file" "$person" TP-1 todo)"
+  backlog="$(move_and_check "$stack-move-backlog" "$url" "$token_file" "$person" TP-1 backlog status backlog)"
+  todo="$(move_and_check "$stack-move-todo" "$url" "$token_file" "$person" TP-1 todo status todo)"
   ids="$(jq -sr '[.[].moved.event.id // 0] | join(",")' <<<"$backlog$todo")"
   printf 'SELECT on events where id in (%s), read at %s\n' "$ids" "$(stamp)" >"$records/store-$stack-rows.jsonl.read-at"
   psql "$(database_url "$database")" -XAtc "select json_build_object('id', id, 'seq', seq, 'issue_key', issue_key, 'type', type, 'actor', actor)
@@ -379,6 +390,43 @@ person_checks() {
     observe "$stack/7c" "control: an older event (the backlog move, tested against the head read before the todo move) fails the event test, for its order only" true "$line"
   else
     observe "$stack/7c" "control: an older event (the backlog move, tested against the head read before the todo move) fails the event test, for its order only" false "$line"
+  fi
+
+  local ask_id artifact_id asked requested answered approved
+  asked="$(agent_call "$stack-ask" "$url" "$token_file" POST /api/v1/issues/TP-1/asks \
+    '{"question":"Ship the change now?","options":[{"label":"Ship"},{"label":"Hold"}],"actor":{"kind":"session","id":"seed-session"}}')"
+  ask_id="$(jq -r '.id // "none"' "$records/answer-$stack-ask.json" 2>/dev/null || echo none)"
+  answered="$(move_and_check "$stack-move-answer" "$url" "$token_file" "$person" TP-1 "answer:$ask_id" answer "$ask_id" Ship)"
+  store_rows "$stack-answer" "$database" "$(jq -r '.moved.event.id // 0' <<<"$answered")"
+  detail="$(jq -c --arg asked "$asked" --arg ask_id "$ask_id" --slurpfile rows "$records/store-$stack-answer-rows.jsonl" --arg database "$database" \
+    '{ask: {status: ($asked | tonumber? // $asked), id: $ask_id}, answer: ., store: {database: $database, rows: $rows}}' <<<"$answered")"
+  if jq -e --arg email "$email" '
+      (.ask.status == 201 or .ask.status == 200)
+      and (.answer.moved.answered_status >= 200 and .answer.moved.answered_status < 300)
+      and (.answer.check.exit == 0 and .answer.check.pass == true and .answer.check.event.answer.selected == ["Ship"])
+      and (.store.rows | length == 1)
+      and (.store.rows | all(.type == "ask.answered" and .issue_key == "TP-1" and .actor.kind == "user" and .actor.id == $email and .actor.proven == true))' >/dev/null <<<"$detail"; then
+    observe "$stack/8" "the person's answer to an agent's ask is the person's ask.answered event in the daemon's feed and a row of the stack's store" true "$detail"
+  else
+    observe "$stack/8" "the person's answer to an agent's ask is the person's ask.answered event in the daemon's feed and a row of the stack's store" false "$detail"
+  fi
+
+  artifact_id="$(jq -r '.primary_artifact_id // "none"' "$records/answer-$stack-issue-A.json" 2>/dev/null || echo none)"
+  requested="$(agent_call "$stack-approval-request" "$url" "$token_file" POST "/api/v1/artifacts/$artifact_id/approval-requests" \
+    '{"actor":{"kind":"session","id":"seed-session"}}')"
+  approved="$(move_and_check "$stack-move-approve" "$url" "$token_file" "$person" TP-1 "approve:$artifact_id" approve)"
+  store_rows "$stack-approve" "$database" "$(jq -r '.moved.event.id // 0' <<<"$approved")"
+  detail="$(jq -c --arg requested "$requested" --arg artifact_id "$artifact_id" --slurpfile rows "$records/store-$stack-approve-rows.jsonl" --arg database "$database" \
+    '{approval_request: {status: ($requested | tonumber? // $requested), document: $artifact_id}, approve: ., store: {database: $database, rows: $rows}}' <<<"$approved")"
+  if jq -e --arg email "$email" '
+      (.approval_request.status == 201 or .approval_request.status == 200)
+      and (.approve.moved.answered_status >= 200 and .approve.moved.answered_status < 300)
+      and (.approve.check.exit == 0 and .approve.check.pass == true)
+      and (.store.rows | length == 1)
+      and (.store.rows | all(.type == "artifact.approved" and .issue_key == "TP-1" and .actor.kind == "user" and .actor.id == $email and .actor.proven == true))' >/dev/null <<<"$detail"; then
+    observe "$stack/9" "the person's approval of the issue's document is the person's artifact.approved event in the daemon's feed and a row of the stack's store" true "$detail"
+  else
+    observe "$stack/9" "the person's approval of the issue's document is the person's artifact.approved event in the daemon's feed and a row of the stack's store" false "$detail"
   fi
 }
 

@@ -3,7 +3,14 @@ import { type BrowserContext, chromium, type Page, type Response } from "@playwr
 
 type Person = { email: string; login: string; password_file: string };
 type Actor = { kind?: string; id?: string; proven?: boolean; act?: unknown };
-type DispatchEvent = { id: number; seq: number; type: string; issue_key: string | null; actor: Actor; payload: unknown };
+type DispatchEvent = {
+  id: number;
+  seq: number;
+  type: string;
+  issue_key: string | null;
+  actor: Actor;
+  payload: Record<string, unknown> | null;
+};
 type SignIn = {
   step: "sign-in";
   typed: string;
@@ -20,8 +27,8 @@ type SignIn = {
 const usage = `usage:
   bun driver.ts sign-in [--login <name>] [--password-file <file>] [--hint <name>]
   bun driver.ts move <ISSUE> status <backlog|todo>
-  bun driver.ts move <ISSUE> answer <ASK-ID> <text>
-  bun driver.ts move <ISSUE> approve <ASK-ID>
+  bun driver.ts move <ISSUE> answer <ASK-ID> <option label or text>
+  bun driver.ts move <ISSUE> approve
 environment: TEST_PERSON_DISPATCH_URL (Dispatch's origin), TEST_PERSON_FILE (enrol-person.sh's line)`;
 
 function fail(message: string): never {
@@ -179,6 +186,35 @@ async function moveStatus(page: Page, key: string, status: string): Promise<Resp
   return written;
 }
 
+function posted(page: Page, path: RegExp): Promise<Response> {
+  return page.waitForResponse(
+    (response) => response.request().method() === "POST" && path.test(new URL(response.url()).pathname),
+    { timeout }
+  );
+}
+
+async function answerAsk(page: Page, key: string, askId: string, reply: string): Promise<Response> {
+  await page.goto(`${dispatch}/issues/${encodeURIComponent(key)}/asks/${encodeURIComponent(askId)}`);
+  const card = page.getByTestId("main-content").getByTestId(`ask-${askId}`);
+  await card.waitFor({ timeout });
+  const option = card.getByRole("radio", { exact: true, name: reply });
+  if ((await option.count()) > 0) {
+    await option.check({ timeout });
+  } else {
+    await card.getByLabel("Your answer").fill(reply, { timeout });
+  }
+  const written = posted(page, new RegExp(`^/api/v1/asks/${askId}/answer$`));
+  await card.getByRole("button", { exact: true, name: "Answer" }).click({ timeout });
+  return written;
+}
+
+async function approve(page: Page, key: string): Promise<Response> {
+  await page.goto(`${dispatch}/issues/${encodeURIComponent(key)}`);
+  const written = posted(page, /^\/api\/v1\/artifacts\/[^/]+\/versions\/[0-9]+\/reviews$/);
+  await page.getByTestId("issue-state").getByRole("button", { exact: true, name: "Approve" }).click({ timeout });
+  return written;
+}
+
 async function move(page: Page, args: string[]): Promise<void> {
   const [key, verb, ...rest] = args;
   if (!key || !verb) fail(usage);
@@ -193,23 +229,36 @@ async function move(page: Page, args: string[]): Promise<void> {
   const before = await lastSeq(context, key);
   let transition: string;
   let response: Response;
+  let wanted: (event: DispatchEvent) => boolean;
   if (verb === "status") {
     const to = rest[0] ?? fail(usage);
     const from = await issueStatus(context, key);
     transition = `status ${from} -> ${to}`;
     response = await moveStatus(page, key, to);
+    wanted = (event) => event.type === "issue.updated";
+  } else if (verb === "answer") {
+    const askId = rest[0] ?? fail(usage);
+    const reply = rest[1] ?? fail(usage);
+    transition = `answer ask ${askId}: ${reply}`;
+    response = await answerAsk(page, key, askId, reply);
+    wanted = (event) => event.type === "ask.answered" && event.payload?.id === askId;
+  } else if (verb === "approve") {
+    response = await approve(page, key);
+    const [, , , , artifactId, , version] = new URL(response.url()).pathname.split("/");
+    transition = `approve document ${artifactId} version ${version}`;
+    wanted = (event) => event.type === "artifact.approved" && event.payload?.artifact_id === artifactId;
   } else {
-    fail(`${verb} is not yet a move this driver makes\n${usage}`);
+    fail(`${verb} is not a move this driver makes\n${usage}`);
   }
   const answeredAt = new Date().toISOString();
-  if (response.status() !== 200) {
+  if (!response.ok()) {
     fail(`the move answered ${response.status()}: ${(await response.text()).slice(0, 400)}`);
   }
   const deadline = Date.now() + timeout;
   let mine: DispatchEvent | undefined;
   while (!mine && Date.now() < deadline) {
     const after = await issueEvents(context, key, `after=${before}&limit=50`);
-    mine = after.find((event) => event.type === "issue.updated" && event.actor?.id === person.email);
+    mine = after.find((event) => wanted(event) && event.actor?.id === person.email);
     if (!mine) await page.waitForTimeout(250);
   }
   console.log(
@@ -225,7 +274,7 @@ async function move(page: Page, args: string[]): Promise<void> {
       answered_at: answeredAt,
     })
   );
-  if (!mine) fail(`no issue.updated event of ${person.email} on ${key} after seq ${before}`);
+  if (!mine) fail(`no event of ${person.email} for "${transition}" on ${key} after seq ${before}`);
 }
 
 const [command, ...rest] = process.argv.slice(2);
