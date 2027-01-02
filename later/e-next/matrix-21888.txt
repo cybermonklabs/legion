@@ -1,0 +1,3 @@
+pi-wakes-once|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_PI_STORAGE=sql|follows/native-wakes-once|
+pi-wakes-once-file|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_PI_STORAGE=file|follows/native-wakes-once|
+pi-wakes-once-on-the-relay|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_PI_STORAGE=sql|follows/native-wakes-once-on-the-relay|
