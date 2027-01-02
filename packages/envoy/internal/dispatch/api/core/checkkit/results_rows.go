@@ -58,18 +58,6 @@ func LoadResultsOfCheck(ctx context.Context, q store.Queryer, artifactID, blockI
 	return results, err
 }
 
-func collectCheckResults(ctx context.Context, q store.Queryer, artifactID, query string, more ...any) ([]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, query, append([]any{artifactID}, more...)...)
-	if err != nil {
-		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-	}
-	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) { return ScanCheckResult(row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-	}
-	return results, nil
-}
-
 func readCheckResults(ctx context.Context, q store.Queryer, artifactID string, blocks []string, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
 	results, read := map[string][]displaymodel.CheckResult{}, map[string]bool{}
 	for _, lookup := range nodes.Lookups("check_results", artifactID, blocks) {

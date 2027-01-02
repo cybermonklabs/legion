@@ -227,7 +227,6 @@ go_library(
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/blockwire",
-        "//packages/envoy/internal/dispatch/checknodes",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/docs/roomowner",

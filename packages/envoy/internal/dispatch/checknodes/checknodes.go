@@ -485,9 +485,6 @@ func (f Filter) Lookups(table, artifactID string, blocks []string) []Lookup {
 	return lookups
 }
 
-// Empty reports whether the filter names no node, so no result counts for one.
-func (f Filter) Empty() bool { return len(f.addresses) == 0 }
-
 // DocumentIs is the condition that the check_results column column names the document the text
 // param names, or no document where param is the empty string: the results of a check node name none.
 func DocumentIs(column, param string) string {
