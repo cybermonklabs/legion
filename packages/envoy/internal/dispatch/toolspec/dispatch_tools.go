@@ -36,6 +36,19 @@ type DispatchTool struct {
 	Description string          `json:"description"`
 	Arguments   []ToolField     `json:"arguments"`
 	Example     json.RawMessage `json:"example"`
+	Nearest     *ToolNearest    `json:"-"`
+	Replaces    string          `json:"-"`
+	Until       *ToolEnd        `json:"-"`
+}
+
+// ToolNearest names the existing tool that is nearest to a new one, and says why that one cannot do its job.
+type ToolNearest struct {
+	Name, Why string
+}
+
+// ToolEnd says what ends a temporary tool, and names the issue that deletes it.
+type ToolEnd struct {
+	Ends, DeletedBy string
 }
 
 // DispatchTools is every dispatch tool, by the order each one declares, then by name: the order

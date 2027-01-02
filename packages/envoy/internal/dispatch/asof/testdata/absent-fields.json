@@ -410,6 +410,7 @@
     "/items/*/ask/question",
     "/items/*/ask/question_tree"
   ],
+  "GET /api/v2/agents/{session_id}/artifacts": [],
   "GET /api/v2/artifacts/{id}": [
     "/approval/content_sha256",
     "/approval/content_sha256_source",
@@ -454,6 +455,7 @@
     "/items/*/waiting_on_person"
   ],
   "GET /api/v2/artifacts/{id}/versions": [],
+  "GET /api/v2/artifacts/{id}/versions/{number}": [],
   "GET /api/v2/asks": [
     "/items/*/anchor/block_id",
     "/items/*/answer/id",
@@ -492,6 +494,7 @@
     "/answer/id",
     "/approval/documents",
     "/mark/snoozed_until",
+    "/moved_to",
     "/multiple",
     "/options",
     "/options/*/id",
@@ -595,6 +598,20 @@
     "/items/*/thread/route_status_reason",
     "/items/*/urgency",
     "/items/*/waiting_on_person"
+  ],
+  "GET /api/v2/issues/{key}/checks": [
+    "/items/*/ci",
+    "/items/*/ci_unread",
+    "/items/*/compared_nothing",
+    "/items/*/compared_with",
+    "/items/*/pass_stands",
+    "/items/*/repo",
+    "/items/*/results/*/check_words_moved",
+    "/items/*/results/*/commit_stands",
+    "/items/*/results/*/currency",
+    "/items/*/results/*/not_counted",
+    "/items/*/sha256",
+    "/items/*/version"
   ],
   "GET /api/v2/issues/{key}/runs": [
     "/holders",

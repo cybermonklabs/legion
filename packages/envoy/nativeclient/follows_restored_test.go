@@ -104,7 +104,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 						f.hostList([]followChange{c}, true, boxStart)
 						d = f.next(boxStart, false)
 					}
-					if d.news == nil || d.news.list == nil || (d.news.takenOn[topicC] == changedElsewhere) != isBack || d.news.takenOff[topicC] == changedElsewhere {
+					if d.news == nil || d.news.list == nil || (d.news.takenOn[topicC] == ChangedElsewhere) != isBack || d.news.takenOff[topicC] == ChangedElsewhere {
 						t.Fatalf("the host is to save %+v, want that C is back %t", d.news, isBack)
 					}
 					if (d.list == nil) != isBack || f.mail().reads {
@@ -116,7 +116,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 							t.Fatal("a save that failed uses up the mark")
 						}
 						again := f.next(boxStart.Add(5*time.Second), false)
-						if again.news == nil || again.news.takenOn[topicC] != changedElsewhere || again.list != nil {
+						if again.news == nil || again.news.takenOn[topicC] != ChangedElsewhere || again.list != nil {
 							t.Fatalf("after the pause %+v and %+v go, want the save alone", again.news, again.list)
 						}
 						d = f.hasSaved(t, again)
@@ -251,7 +251,7 @@ func TestFollows_FO6_WhatAddsNothingBack(t *testing.T) {
 			if d.asksHost || f.asksHost || f.pending(topicC) != nil {
 				t.Fatalf("the host is asked for its topics, or C is added again: %+v", d)
 			}
-			if d.news == nil || len(d.news.takenOn) != 0 || (d.news.takenOff[topicC] == changedElsewhere) != run.isTold {
+			if d.news == nil || len(d.news.takenOn) != 0 || (d.news.takenOff[topicC] == ChangedElsewhere) != run.isTold {
 				t.Fatalf("the host is to save %+v, want no topic back and that C is gone %t", d.news, run.isTold)
 			}
 			if len(f.news) != 0 && f.news[0].standsAlone() {
@@ -273,7 +273,7 @@ func TestFollows_FO4_NotKnownAfterChangedKeepsTheServicesList(t *testing.T) {
 			}
 			f.hostList(nil, false, boxStart)
 			d := f.next(boxStart, false)
-			if d.news == nil || d.news.gone || d.news.list == nil || !slices.Equal(d.news.list.topics, []string{topicA}) || (d.news.takenOff[topicC] == changedElsewhere) != (stay == 0) || len(d.news.takenOn) != 0 {
+			if d.news == nil || d.news.gone || d.news.list == nil || !slices.Equal(d.news.list.topics, []string{topicA}) || (d.news.takenOff[topicC] == ChangedElsewhere) != (stay == 0) || len(d.news.takenOn) != 0 {
 				t.Fatalf("the host is to save %+v, want the service's list and that C is gone %t", d.news, stay == 0)
 			}
 			if d.list == nil || !d.list.Start || d.list.Whole || *d.list.Base != answer.SessionListBase || len(d.list.Add) != 0 {
@@ -1102,7 +1102,7 @@ func TestFollows_FO21_WhatATimeAwayIsToldBesideAnOwnFollow(t *testing.T) {
 		r.f.next(r.now, false)
 		r.hears(storedList("l1", 15, topicB, topicC, topicD))
 		r.saves()
-		if due := r.f.next(r.now, false); due.news == nil || due.news.takenOn[topicC] != changedElsewhere || !strings.Contains(saveText(due.news), followed) {
+		if due := r.f.next(r.now, false); due.news == nil || due.news.takenOn[topicC] != ChangedElsewhere || !strings.Contains(saveText(due.news), followed) {
 			t.Fatalf("%+v comes, want that C is back and that it is followed", due.news)
 		}
 	})
@@ -1186,7 +1186,7 @@ func TestFollows_FO12_AListEndsWhatAnEarlierTryCanHaveBrought(t *testing.T) {
 	r.f.next(r.now, false)
 	r.hears(changedList("l1", 15, topicB, topicC))
 	r.saves()
-	if due := r.f.next(r.now, false); due.news == nil || due.news.takenOn[topicC] != changedElsewhere {
+	if due := r.f.next(r.now, false); due.news == nil || due.news.takenOn[topicC] != ChangedElsewhere {
 		t.Fatalf("%+v comes, want that C is back: list 14 shows that no earlier try had brought it", due.news)
 	}
 }

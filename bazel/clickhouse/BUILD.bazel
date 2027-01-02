@@ -1,7 +1,7 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test")
 load(":state.bzl", "clickhouse_state")
 
 alias(
@@ -49,10 +49,11 @@ sh_binary(
     },
 )
 
-sh_test(
+deadline_test(
     name = "run_clickhouse_in_memory_test",
     size = "small",
-    srcs = ["run-clickhouse-in-memory.test.sh"],
+    src = "run-clickhouse-in-memory.test.sh",
+    command_case = True,
     data = [
         "run-clickhouse-in-memory.sh",
         "//bazel/sh:test-lib.sh",
@@ -117,8 +118,8 @@ clickhouse_state(
 )
 
 clickhouse_state(
-    name = "state_before_public_views_events_quota",
-    before = "20261230113000",
+    name = "state_before_stored_views_one_snapshot",
+    before = "20270101010323",
     memory = "858993459",
 )
 
@@ -232,7 +233,7 @@ _HOLDS_VIEWS = [
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
-        ("server_before_public_views_events_quota", "858993459", "", ":state_before_public_views_events_quota", "24"),
+        ("server_before_stored_views_one_snapshot", "858993459", "", ":state_before_stored_views_one_snapshot", "24"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
         ("server_before_phase_session_end", "858993459", "", ":state_before_phase_session_end", "24"),

@@ -818,7 +818,32 @@ func tenTimesThePushes() loadRow {
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateReadsKeepTheirHourlyLimitWhenEachAnswerIsUnknown(t *testing.T) {
 	row := loadRow{repos: watchedTenfold(), unknown: true, runs: time.Hour}
-	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 850)
+	result := runLoad(t, row)
+	checkHourlyLimit(t, row, result, loadMain.owner, 450)
+	var settling time.Duration
+	for answers := 1; answers <= UnknownRereads; answers++ {
+		settling += settleStep(answers)
+	}
+	most := UnknownRereads + 1 + int((row.runs-settling)/UnknownWait)
+	reads := map[PullRequest][]time.Duration{}
+	for _, request := range result.requests[loadMain.owner] {
+		for _, p := range request.pulls {
+			if request.start < row.runs {
+				reads[p] = append(reads[p], request.start)
+			}
+		}
+	}
+	for p, at := range reads {
+		if len(at) > most {
+			t.Errorf("#%s was read %d times in %s of UNKNOWN answers, want at most %d", p.Number, len(at), row.runs, most)
+		}
+		for i := UnknownRereads; i+1 < len(at); i++ {
+			if gap := at[i+1] - at[i]; gap < UnknownWait {
+				t.Errorf("#%s was read again %s after its read %d, under the %s after its %d fast reads", p.Number, gap, i+1, UnknownWait, UnknownRereads+1)
+				break
+			}
+		}
+	}
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
@@ -1051,7 +1076,8 @@ func TestMergeStateNoticesComeInTimeInsideTheMinute(t *testing.T) {
 
 func checkOneThatAlwaysFails(t *testing.T, repos []loadRepo, bad PullRequest, beside map[PullRequest]loadSpan, conflicts int) (third, next time.Duration, result loadResult) {
 	t.Helper()
-	const first, second, answersAt, end = 10 * time.Minute, 28 * time.Minute, 80 * time.Minute, 95 * time.Minute
+	const first, second, answersAt = 10 * time.Minute, 28 * time.Minute, 80 * time.Minute
+	const end, longestGap, ownNotice = answersAt + FailedWait + 15*time.Minute, FailedWait + time.Minute, FailedWait + 5*time.Minute
 	row := loadRow{repos: repos, fake: loadMeasured, failTook: loadQueryLimit, order: 1, runs: 50 * time.Minute, conflict: maps.Clone(beside)}
 	row.conflict[bad] = loadSpan{first, loadForever}
 	row.pushes = slices.Concat(pushesTo(loadMain, conflicts-len(beside), first), pushesTo(loadMain, conflicts, second))
@@ -1097,13 +1123,56 @@ func checkOneThatAlwaysFails(t *testing.T, repos []loadRepo, bad PullRequest, be
 	}
 	own := result.told[bad] - answersAt
 	t.Logf("third push at %s, next ask %s after it; the others within %s; the longest gap between two asks %s; its own notice %s after its last failure", third, next-third, others, longest, own)
-	if longest > 10*time.Minute {
-		t.Errorf("#%s was not asked for %s, over 10 minutes", bad.Number, longest)
+	if longest > longestGap {
+		t.Errorf("#%s was not asked for %s, over %s", bad.Number, longest, longestGap)
 	}
-	if own > 15*time.Minute {
-		t.Errorf("#%s heard of its own conflict %s after its reads stopped failing, over 15 minutes", bad.Number, own)
+	checkParkedAsks(t, result.requests[loadMain.owner], bad, row.pushes, answersAt)
+	if own < 0 || own > ownNotice {
+		t.Errorf("#%s heard of its own conflict %s after its reads stopped failing, want within %s", bad.Number, own, ownNotice)
 	}
 	return third, next, result
+}
+
+func checkParkedAsks(t *testing.T, requests []loadRequest, bad PullRequest, pushes []loadPush, until time.Duration) {
+	t.Helper()
+	var asked []time.Duration
+	var last time.Duration
+	alone := 0
+	for _, request := range requests {
+		if !request.names(bad) || request.start >= until {
+			continue
+		}
+		if alone >= FailedMost {
+			asked = append(asked, request.start)
+		}
+		if len(request.pulls) == 1 {
+			alone++
+			if alone == FailedMost {
+				last = request.start
+			}
+		}
+	}
+	if alone < FailedMost {
+		t.Fatalf("#%s was asked alone %d times before %s, want %d or more", bad.Number, alone, until, FailedMost)
+	}
+	recovery, used := 1, 0
+	for _, at := range asked {
+		pushed := slices.ContainsFunc(pushes[used:], func(push loadPush) bool { return push.at > last && push.at <= at })
+		switch {
+		case at-last >= FailedWait:
+		case pushed:
+			used = slices.IndexFunc(pushes, func(push loadPush) bool { return push.at > at })
+			if used < 0 {
+				used = len(pushes)
+			}
+		case recovery > 0:
+			recovery--
+		default:
+			t.Errorf("#%s was asked at %s, %s after its last ask, after its %d failures alone: no push came between, no hour passed, and its one try after an answer was spent",
+				bad.Number, at, at-last, FailedMost)
+		}
+		last = at
+	}
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).

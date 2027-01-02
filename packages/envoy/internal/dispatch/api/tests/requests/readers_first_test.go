@@ -43,7 +43,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Read before writing", intro+requirement)
 	id := issue.PrimaryArtifactID
 	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
-	path := "/api/v1/artifacts/" + id
+	path := "/api/v2/artifacts/" + id
 	upload := func(markdown string) *httptest.ResponseRecorder {
 		return apitest.SessionRequest(t, handler, http.MethodPost, owner, map[string]any{
 			"actor": apitest.SessionActor(), "name": "spec.md", "content": markdown,
@@ -137,7 +137,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	stored := newerversion.StoreNewerVersion(t, database.Pool, id, seed)
 	requireRead := func(prose string, version int) {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, path+"/text", nil)
+		request := httptest.NewRequest(http.MethodGet, path+"?include=text", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		request.Header.Set(texttrees.Header, "1")
 		response := httptest.NewRecorder()

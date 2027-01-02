@@ -25,6 +25,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -186,9 +187,10 @@ func (w *pastAsks) requireOwnerThen(t *testing.T, ask string, is map[string]any)
 }
 
 // TestOneAskAtACutOnV2IsWhatV1Answers: the read of an ask with its thread at a past time is the
-// answer that the old route gives there, member by member, and it leaves out the same members. The
-// members that the old route does not give are those of that time too, each of which has another value
-// at the present. With Dispatch-Trees each answer draws the same trees.
+// answer that the old route gives there, member by member, and it leaves out the same members, and
+// moved_to, which the old route gives at no time. The members that the old route does not give are
+// those of that time too, each of which has another value at the present. With Dispatch-Trees each
+// answer draws the same trees.
 func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVO")
@@ -211,7 +213,7 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 				requireSameMembers(t, "the ask", row, is, addedToAskRows)
 				w.requireOwnerThen(t, ask, is)
 				requireSameMembers(t, "its thread", was, thread, nil)
-				requireSameLeftOut(t, "the ask", leftOld, left, func(pointer string) string {
+				requireSameLeftOut(t, "the ask", append(slices.Clone(leftOld), "/ask/moved_to"), left, func(pointer string) string {
 					if rest, ofAsk := strings.CutPrefix(pointer, "/ask/"); ofAsk {
 						return "/" + rest
 					}
@@ -303,6 +305,24 @@ func TestTheAsksOfAnIssueAndOfADocumentAtACutOnV2AreWhatV1Answers(t *testing.T) 
 	}
 }
 
+// TestAnAskWhoseKindChangedAfterTheCutNamesNoMoveThere: an ask that became a comment after the cut
+// names that comment at the present. At the cut it names none, and says that it leaves moved_to out.
+func TestAnAskWhoseKindChangedAfterTheCutNamesNoMoveThere(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVK")
+	became := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", map[string]any{"body": "This was no question."}, "alice")).ID
+	apitest.PlantMovedTo(t, api.ServerDepsForTest(w.Served).Store, graphstore.KindAsk, w.resolved, graphstore.KindComment, became)
+	w.Settle(t)
+	target, want := "/api/v2/asks/"+w.resolved, "dispatch://"+w.issue+"/comment/"+became
+	if now := w.ReadNow(t, target).(map[string]any)["moved_to"]; now != want {
+		t.Errorf("moved_to at the present is %v, want %s", now, want)
+	}
+	read, left := w.ReadAt(t, target, w.cut)
+	if moved, named := read.(map[string]any)["moved_to"]; named || !slices.Contains(left, "/moved_to") {
+		t.Errorf("moved_to at the cut is %v and the answer leaves out %v, want no moved_to and /moved_to among them", moved, left)
+	}
+}
+
 // TestTheOpenAsksAtACutOnV2AreWhatV1Answers: the open asks of a project and those of a session at a
 // past time are the ones of the old route, whose members they give at that time. The counts, the
 // pages and as_of are of that time too.
@@ -363,7 +383,7 @@ func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 					t.Errorf("ask %s in the list is %s, want %s as its own read answers", is["id"], apitest.AbbreviateValue(is), apitest.AbbreviateValue(one))
 				}
 				for _, pointer := range leftOfOne {
-					if pointer != "/anchor_block" && !slices.Contains(left, "/items/*"+pointer) {
+					if pointer != "/anchor_block" && pointer != "/moved_to" && !slices.Contains(left, "/items/*"+pointer) {
 						t.Errorf("the list at the cut leaves out %v, want %s of the ask %s", left, pointer, is["id"])
 					}
 				}
