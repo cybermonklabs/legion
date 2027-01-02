@@ -981,13 +981,10 @@ func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, 
 
 func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskLaunch) error {
 	pod := saved.PreparedPod
-	if pod == nil || pod.OutsideTask || pod.Claim != saved.Claim || pod.Validate() != nil {
+	if pod == nil || pod.Runtime != runtime.RuntimeSandbox || pod.OutsideTask || pod.Claim != saved.Claim || pod.Validate() != nil {
 		return ErrTaskCustodyChanged
 	}
-	generation, launched := pod.LauncherGeneration()
-	if !launched {
-		return ErrTaskCustodyChanged
-	}
+	generation := pod.Sandbox.Generation
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
 			return err
