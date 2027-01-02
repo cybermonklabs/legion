@@ -6,7 +6,10 @@ go_library(
     name = "texttreefill",
     srcs = ["texttreefill.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/texttreefill",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asks/rows",
