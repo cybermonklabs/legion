@@ -45,6 +45,7 @@ func TestDefectsBesideARunHoldTheDaemonsNextChangeUntilTheWaitingWorkIsDelivered
 	s := newNextChangeRun(t)
 	r, client, issue := s.r, s.client, s.r.key
 	s.repositoryRead()
+	s.phase("Dispatch read the repository")
 	base := r.repo.Head(t, "main")
 	a, b, y, w := s.open("a", base), s.open("b", base), s.open("y", base), s.open("w", base)
 	current := s.implementation(a, "") + s.checking("a-review", "reviewer", a, "Review a.") +
@@ -57,6 +58,7 @@ func TestDefectsBesideARunHoldTheDaemonsNextChangeUntilTheWaitingWorkIsDelivered
 		t.Fatalf("the architect's registration of the plan = %d %s, want 200", status, body)
 	}
 	approveTypedPlan(r)
+	s.phase("the plan was approved")
 
 	yTask := s.take("y", claim.RoleImplementer, base, 0)
 	wait := s.declareExactWait(yTask, time.Now().UTC().Truncate(time.Second).Add(24*time.Hour))
@@ -75,6 +77,7 @@ func TestDefectsBesideARunHoldTheDaemonsNextChangeUntilTheWaitingWorkIsDelivered
 	aMerger := s.generatedBy("merger", aTask, a)
 	retro := s.running("A's retro", "generated/retro/1/"+aTask.saved.Task, s.generatedBy("retro", aTask, a))
 	aMerge, _ := landPull(r, s.listener, a.branch, a.head, a.pull)
+	s.phase("A merged")
 	if !attestationAttempt(t, readTypedPlan(t, client, issue), s.aRun).Delivered {
 		t.Fatalf("UNKNOWN: Dispatch finalized A's protected merge %s but does not deliver A", aMerge)
 	}
@@ -91,6 +94,7 @@ func TestDefectsBesideARunHoldTheDaemonsNextChangeUntilTheWaitingWorkIsDelivered
 	s.mergerEvidence(aMerger, mergerDefect.ID, a)
 	s.besideDefect("the merger's defect report after the merge", mergerDefect.ID, &afterReport, bRun, retro)
 	aMerger.worker.endTurn()
+	s.phase("the merger's defect was read and noticed")
 
 	verification := r.document("verification.md", `:::check{#proof when="before_merge" surface="cli" run="check the change" negative_control="Break the change and require a failure."}
 Each change passes its proof on its reported revision.
@@ -121,9 +125,11 @@ GET /healthz on the deployed build returns HTTP 200.
 	s.testedFailure(tester, failed)
 	s.besideDefect("the failed check after the merge", testReport.ID, &settled, bRun, retro)
 	tester.worker.endTurn()
+	s.phase("the failed check's defect was read and noticed")
 
 	deployed := s.deployedCheck(a, aMerge)
 	s.besideDefect("the architect's failed check of the deployed build", deployed, nil, bRun, retro)
+	s.phase("the deployed check's defect was read and noticed")
 
 	for i, receipt := range s.receipts {
 		id := fmt.Sprintf("fix-%d", i+1)
@@ -133,6 +139,7 @@ GET /healthz on the deployed build returns HTTP 200.
 	updateTypedPlan(r, artifact, 3, current, http.StatusOK)
 	readTypedPlan(t, client, issue)
 	s.holdsWhile("after the next change was recorded while B runs", s.reads.Load(), retro, bRun)
+	s.phase("the hold while B runs was judged")
 
 	bReport := bTask.submit(t, client, b.published("b is ready"))
 	bTask.worker.endTurn()
@@ -150,10 +157,12 @@ GET /healthz on the deployed build returns HTTP 200.
 		t.Fatalf("UNKNOWN: B is not delivered after its merge: %+v", attestationAttempt(t, finished, bRun.task.start.Run))
 	}
 	s.retroDone(bTask, b)
+	s.phase("B was delivered and the retros reported")
 
 	s.noTurnButWaits(yTask)
 	s.stillWaits(wait, yTask)
 	s.holdsWhile("while Y waits and W needs Y", s.reads.Load())
+	s.phase("the hold while Y waits was judged")
 
 	s.endWait(wait, yTask)
 	yTask.submit(t, client, y.published("y is ready"))
@@ -164,6 +173,7 @@ GET /healthz on the deployed build returns HTTP 200.
 	yMerger.submit(t, client, s.mergeFacts(y, yMerge))
 	yMerger.worker.endTurn()
 	s.retroDone(yTask, y)
+	s.phase("Y was delivered")
 	wTask := s.take("w", claim.RoleImplementer, "", 0)
 	if granted := s.teamSeq(wTask.start.Run); granted < yDelivered {
 		t.Fatalf("Dispatch granted W at sequence %d, not after Y's protected delivery at sequence %d", granted, yDelivered)
@@ -176,9 +186,11 @@ GET /healthz on the deployed build returns HTTP 200.
 	wMerger.submit(t, client, s.mergeFacts(w, wMerge))
 	wMerger.worker.endTurn()
 	s.retroDone(wTask, w)
+	s.phase("W was delivered")
 	zTask := s.take("z", claim.RoleImplementer, "", 0)
 	zHead := r.repo.Commit(t, claim.IssueBranch(issue)+".z", map[string]string{"z.txt": "z\n"}, "Write the notes of y and w")
 	s.holdsWhile("after Y and W were delivered while Z runs", s.reads.Load())
+	s.phase("the hold while Z runs was judged")
 
 	mark, reported := len(r.rt.Calls()), s.maxSeq()
 	zReport := zTask.submit(t, client, report.Facts{Summary: "Wrote the notes of y and w.", Commit: zHead, Body: "{}"})
@@ -188,6 +200,7 @@ GET /healthz on the deployed build returns HTTP 200.
 		fix := takeAttestationTask(r, client, id, claim.RoleImplementer, "", 0)
 		s.startedOnce(fix, id, s.receipts[i], mark, done, yTask, wTask, zTask)
 	}
+	s.phase("the fixes started")
 	final := readTypedPlan(t, client, issue)
 	want := []dispatch.WorkflowDefect{{Attempt: s.aRun, Receipt: s.receipts[0]}, {Attempt: s.aRun, Receipt: s.receipts[1]}}
 	byReceipt := func(x, y dispatch.WorkflowDefect) int { return strings.Compare(x.Receipt, y.Receipt) }
@@ -205,4 +218,5 @@ GET /healthz on the deployed build returns HTTP 200.
 	}
 	s.goesOn(final, "after the next change started", bRun, bReport.ID)
 	s.goesOn(final, "after the next change started", retro, retroReport.ID)
+	s.phase("the notices were counted")
 }

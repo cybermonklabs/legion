@@ -42,6 +42,11 @@ type nextChangeRun struct {
 	db      *pgx.Conn
 	reads   atomic.Int64
 	workers []claim.Token
+	began   time.Time
+}
+
+func (s *nextChangeRun) phase(name string) {
+	s.t.Logf("+%.2fs %s", time.Since(s.began).Seconds(), name)
 }
 
 func newNextChangeRun(t *testing.T) *nextChangeRun {
@@ -57,7 +62,7 @@ func newNextChangeRun(t *testing.T) *nextChangeRun {
 	}))
 	t.Cleanup(relay.Close)
 	issuer, identity := besideDispatchIdentity(t)
-	s := &nextChangeRun{besideRun: &besideRun{t: t}}
+	s := &nextChangeRun{besideRun: &besideRun{t: t}, began: time.Now()}
 	s.r, s.client = newNextChangeRig(t, func(r *tasksRig) {
 		s.listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "defect-beside-run", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1", "ENVOY_API_TOKEN="+besideListenerToken,
@@ -82,6 +87,7 @@ func newNextChangeRun(t *testing.T) *nextChangeRun {
 			}
 		}
 	}, "ENVOY_URL="+relay.URL, "ENVOY_ACCOUNT_TOKEN_FILE="+identity)
+	s.phase("the daemon booted")
 	s.architect = s.r.worker(claim.RoleArchitect)
 	bus, err := nats.Connect(s.r.cfg.NatsURLs[0])
 	if err != nil {
@@ -99,10 +105,12 @@ func newNextChangeRun(t *testing.T) *nextChangeRun {
 
 func newNextChangeRig(t *testing.T, configure func(*tasksRig), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
+	started := time.Now()
 	natsURL := testnats.InProcessURL(t)
 	testnats.CreateStream(t, workflowJetStream(t, natsURL), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	proof := newLiveProofOn(t, natsURL)
 	r := newTasksPodRig(t, &proof, false)
+	t.Logf("+%.2fs the pod rig started", time.Since(started).Seconds())
 	r.repo.Identify(attestationRepositoryID)
 
 	repository := "/repos/" + liveRepo
@@ -160,8 +168,11 @@ func newNextChangeRig(t *testing.T, configure func(*tasksRig), dispatchEnv ...st
 		}
 		routes.ServeHTTP(w, req)
 	}})
+	t.Logf("+%.2fs the GitHub stand-in started", time.Since(started).Seconds())
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
+	t.Logf("+%.2fs Dispatch started", time.Since(started).Seconds())
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	t.Logf("+%.2fs the owner steps were seeded", time.Since(started).Seconds())
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	if configure != nil {
