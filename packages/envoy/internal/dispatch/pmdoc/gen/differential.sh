@@ -207,4 +207,7 @@ else
     editorRead "$base_editor/gen/editor.js" "$again/server.jsonl" "$again/back.jsonl" render
   fi
 fi
-bun "$gen/judge.ts" "${judge[@]}" "$out"
+status=0
+bun "$gen/judge.ts" "${judge[@]}" "$out" || status=$?
+bun -e 'const rows=(await Bun.file(process.argv[1]).text()).split("\n").filter(Boolean).map((l)=>JSON.parse(l)); const seen=new Map(); rows.sort((a,b)=>a.head.md.length-b.head.md.length); for(const r of rows){ const k=r.state+r.kind; seen.set(k,(seen.get(k)??0)+1); if(seen.get(k)>40) continue; console.log("@@ "+JSON.stringify([r.state,r.kind,r.head.id,r.head.md,{server:r.head.text,parse:r.head.parseRefusal.slice(0,200),refusal:r.head.refusal.slice(0,200)}]).slice(0,1500)); }' "$out/report.jsonl"
+exit "$status"
