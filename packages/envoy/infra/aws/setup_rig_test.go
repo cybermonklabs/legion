@@ -256,8 +256,13 @@ func (r *setupRig) start(t *testing.T, task *setupTask) {
 	for _, i := range task.startOrder() {
 		c := task.containers[i]
 		for _, need := range c.DependsOn {
+			needed := r.name(task.name, need.ContainerName)
+			if need.Condition == "SUCCESS" {
+				require.Equal(t, "0", docker(t, "wait", needed), "%s ended: %s", needed, tail(docker(t, "logs", needed)))
+				continue
+			}
 			require.Equal(t, "HEALTHY", need.Condition)
-			require.Empty(t, r.containerFault(r.name(task.name, need.ContainerName)))
+			require.Empty(t, r.containerFault(needed))
 		}
 		args := []string{"run", "--detach", "--name", r.name(task.name, c.Name), "--label", "aws-setup=" + r.run, "--network", r.network,
 			"--volume", roots + ":" + setupRoots + ":ro", "--volume", rds + ":" + setupRDS + ":ro"}
