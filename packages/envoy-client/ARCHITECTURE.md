@@ -530,7 +530,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A topic that was left after a follow of it was asked for stays ended, also where Envoy still gets that follow (`leftSinceAsked` in `savedFollows`).
   The follow can wait in the library of a process that hears nothing of the end in another one, and that library still sends it.
-  Only a saved end that is later than the follow counts: an unfollow of the session on either path, or an end by a person or by Envoy.
+  Only a saved end that is later than the follow counts, and only an unfollow of the session on either path or a person's unsubscribe request.
+  An end that comes in Envoy's own news does not count, since Envoy's next answer can have the topic again.
   A topic that the saved list only lacks does not count as left: a follow from before the first list has no saved topic, and another process can save that first list without it.
   Nor does the session's own address, which the relay keeps apart from the list.
   `savedFollows` works it out from the order of the lines, and nothing is saved for it, so an older process of the session reads the same record.
@@ -539,9 +540,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The agent hears nothing of that.
   A start gives the library an unfollow in place of such a follow, and leaves every other open follow as it is (`changedOnRelay`).
 
-- Two cases stay in which such a topic comes back, and the agent can leave it again.
+- Some cases stay in which such a topic comes back, and the agent can leave it again.
   A topic that was left through `envoy-agent` while a follow of it was open comes back, since the line of that takeover does not say which of the two was later.
-  A follow that the listener's answer or a person's end has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.
+  A follow that the listener's answer has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.
+  That answer does not count either where the topic was followed on the relay and left once more after the follow, or where the library made the follow itself, since `savedFollows` has no id of the follow then.
+  A topic that a person takes off Envoy's list directly comes back where Envoy gets an older follow after that, since the saved line does not tell such an end from any other end of Envoy.
 
 - Envoy's answer to the newest ask of a topic is its word on that ask, where its newest list lacks the topic (`isAskOver` in `stepOfNews`).
   The topic ends, also where it had been left and followed again before, and where the listener's answer had closed the ask.

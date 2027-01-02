@@ -167,9 +167,10 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
           for (const form of formsOf(topic)) leftSinceListed.delete(form);
       }
       const isTakeover = change.operation === "replace" && change.takenFrom !== undefined;
+      const isOwnEnd = change.native === undefined && !isTakeover;
       const gone = [...(before?.topics ?? [])].filter((topic) => !topics.has(topic));
       const unfollowed = change.operation === "change" ? (change.added.unfollowed ?? []) : [];
-      if (!isTakeover) for (const topic of [...gone, ...unfollowed]) leave(formsOf(topic));
+      if (isOwnEnd) for (const topic of [...gone, ...unfollowed]) leave(formsOf(topic));
       for (const topic of before?.topics ?? []) {
         if (!topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         const forms = formsOf(topic);

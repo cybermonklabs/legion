@@ -5063,22 +5063,19 @@ describe("what a start gives back", () => {
       }).toEqual({ saved: ["alerts", "deploys"], unfollows: [] });
     });
 
-    test("stays ended, and the agent is told once, where a person ends it in another process before Envoy has the follow", async () => {
-      const { world, handed, mail, other, asked } = await askedBy("a list");
-      const removal = { topic: "deploys", reason: "person" };
-      await other.host.save(news({ list: later(1n, "alerts"), takenOff: [removal] }));
+    test("stays ended where a person's request ends it in another process before Envoy has the follow", async () => {
+      const { world, handed, mail, asked } = await askedBy("a list");
+      await world.relayRecords().claimRemoval({
+        eventId: "request-1",
+        topics: ["deploys"],
+        askedAt: undefined,
+      });
       await mail.host.save(news({ list: later(2n, "alerts", "deploys"), answered: asked }));
-      const answered = idsOf(handed);
-      await mail.host.save(news({ list: later(3n, "alerts"), answered }));
+      await mail.host.save(news({ list: later(3n, "alerts"), answered: idsOf(handed) }));
       expect({
         saved: await topicsOf(world),
         sent: named([...handed, ...world.handed]),
-        told: [...world.read, ...(await toldIn(world))],
-      }).toEqual({
-        saved: ["alerts"],
-        sent: ["unfollow deploys"],
-        told: [refusedWords(removal)],
-      });
+      }).toEqual({ saved: ["alerts"], sent: ["unfollow deploys"] });
     });
 
     test.each([
@@ -5306,7 +5303,7 @@ describe("what a start gives back", () => {
     const ROWS: readonly {
       readonly what: string;
       readonly steps: readonly Step[];
-      readonly isOver?: true;
+      readonly end?: "ends" | "ends and returns";
     }[] = [
       {
         what: "where another process saved an older list without it, and then hears the answer with the newer one",
@@ -5328,10 +5325,6 @@ describe("what a start gives back", () => {
         ],
       },
       {
-        what: "where another process saved an older list without it, and the newer one before the answer",
-        steps: [HERE_WITH_IT, THERE_WITHOUT_IT, { by: "there", list: 5, has: true }, ANSWER],
-      },
-      {
         what: "where only the list of the start has it, and another process saved an older one without it",
         steps: [THERE_WITHOUT_IT, ANSWER, { by: "there", list: 5, has: true, answers: true }],
       },
@@ -5342,10 +5335,20 @@ describe("what a start gives back", () => {
       {
         what: "not, and the agent is told once, where the last lists of both processes lack it",
         steps: [{ by: "here", list: 4 }, THERE_WITHOUT_IT, ANSWER],
-        isOver: true,
+        end: "ends",
+      },
+      {
+        what: "again, and asks Envoy for no end of it, where the answer to the other process's copy of the ask has it after such an end",
+        steps: [
+          { by: "here", list: 4 },
+          THERE_WITHOUT_IT,
+          ANSWER,
+          { by: "there", list: 5, has: true, answers: true },
+        ],
+        end: "ends and returns",
       },
     ];
-    test.each(ROWS)("keeps it $what", async ({ steps, isOver }) => {
+    test.each(ROWS)("keeps it $what", async ({ steps, end }) => {
       const world = withDeploys();
       const { mail } = await world.start();
       const other = await world.openBeside();
@@ -5365,16 +5368,17 @@ describe("what a start gives back", () => {
           })
         );
       }
+      await world.settle();
       const { notices } = (await world.view()).native;
       expect({
         saved: await topicsOf(world),
         unfollows: world.handed.filter(({ kind }) => kind === "unfollow"),
         told: [...world.read, ...[...notices.values()].map(({ text }) => text)],
-      }).toEqual(
-        isOver
-          ? { saved: ["alerts"], unfollows: [], told: [refusedWords(goneElsewhere("deploys"))] }
-          : { saved: ["alerts", "deploys"], unfollows: [], told: [] }
-      );
+      }).toEqual({
+        saved: end === "ends" ? ["alerts"] : ["alerts", "deploys"],
+        unfollows: [],
+        told: end === undefined ? [] : [refusedWords(goneElsewhere("deploys"))],
+      });
     });
 
     test("ends it where a person's end had taken it out of this process's last list", async () => {
