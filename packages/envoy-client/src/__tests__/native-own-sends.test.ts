@@ -182,6 +182,9 @@ test("the host hears from the present token whether the session stores its own m
   b.start();
   await b.run(100);
   expect(b.links.sends.isAllowed).toBe(true);
+  b.connection?.break();
+  await b.run(10);
+  expect(b.links.sends.isAllowed).toBe(true);
   b.isAllowed = false;
   expect(b.links.sends.isAllowed).toBe(false);
 });
