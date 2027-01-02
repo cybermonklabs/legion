@@ -267,11 +267,11 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 			{"bad key", `{"returned":["no key"],"starting":[]}`, "INVALID_BODY", "INVALID_BODY"},
 			{"within one part", fmt.Sprintf(`{"returned":[%q,%q],"starting":[]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
 			{"across parts", fmt.Sprintf(`{"returned":[%q],"starting":[%q]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
-			{"null holding", `{"returned":[],"starting":[],"holding":null}`, "INVALID_BODY", "INVALID_INPUT"},
-			{"null uppercase holding", `{"returned":[],"starting":[],"HOLDING":null}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"null holding", `{"returned":[],"starting":[],"holding":null}`, "INVALID_BODY", ""},
+			{"null uppercase holding", `{"returned":[],"starting":[],"HOLDING":null}`, "INVALID_BODY", ""},
 			{"duplicate holding", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q,%q]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
-			{"null waiting", `{"returned":[],"starting":[],"waiting":null}`, "INVALID_BODY", "INVALID_INPUT"},
-			{"null uppercase waiting", `{"returned":[],"starting":[],"WAITING":null}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"null waiting", `{"returned":[],"starting":[],"waiting":null}`, "INVALID_BODY", ""},
+			{"null uppercase waiting", `{"returned":[],"starting":[],"WAITING":null}`, "INVALID_BODY", ""},
 			{"waiting outside the line", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q],"waiting":[%q]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
 			{"waiting key with no part", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":["no key"]}`, issue), "INVALID_BODY", "INVALID_BODY"},
 			{"duplicate waiting", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":[%q,%q]}`, issue, issue, issue), "INVALID_BODY", "INVALID_BODY"},
@@ -283,7 +283,12 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 				}
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
 				request.Header.Set("Content-Type", "application/json")
-				apitest.RequireRefused(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, code)
+				answer := rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson))
+				if code == "" {
+					apitest.WantStatus(t, "an optional list that names no key", answer, http.StatusOK)
+					return
+				}
+				apitest.RequireRefused(t, answer, http.StatusBadRequest, code)
 			})
 		}
 		valid := issueswire.DeliveryRankRequest{Returned: []string{issue}, Starting: []string{}}

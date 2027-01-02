@@ -129,12 +129,14 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	const daemonToken = "notice-daemon"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	server, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	server, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
 	})
+	apitest.SeedExec(t, database, "the project that the daemon's writes name", `insert into projects (key, name, default_assignee) values ('TEST', 'TEST', 'alice')`)
+
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
 		if !slices.Contains([]core.CallerKindForTest{core.CallerNoticeDaemonForTest, core.CallerReportDaemonForTest, core.CallerFenceRaiserForTest, core.CallerProjectDaemonForTest}, route.Caller.Kind) {
