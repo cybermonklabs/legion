@@ -1413,7 +1413,11 @@ go_test_part(
     of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(["TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs"]),
+        anchored([
+            "TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs",
+            "TestADocumentRestoresItsWaitingEditsRowByRow",
+            "TestWaitingEditsOfSeveralPartsLandOnceTheMissingOnesArrive",
+        ]),
         "-test.v",
     ],
     deadline = 60,
