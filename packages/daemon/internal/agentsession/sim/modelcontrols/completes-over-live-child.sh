@@ -40,8 +40,12 @@ trace=$(ls "$work"/completesOverLiveChildRefusedTest_*.itf.json)
 "$jq" -c '.states |= map(select(has("log")) | . + {"mbt::actionTaken": "scripted", "mbt::nondetPicks": {}})' "$trace" |
   "$biome" format --stdin-file-path="$out" >"$work/out.itf.json"
 states=$("$jq" -e '.states|length' "$work/out.itf.json")
-# Staged beside out and renamed over it, so a failed copy leaves the old trace whole.
-stage=$(mktemp "$(dirname -- "$out")/.completes-over-live-child.XXXXXXXX")
+stage=$(mktemp -- "$(dirname -- "$out")/.completes-over-live-child.XXXXXXXX")
+if [[ -e $out ]]; then
+  chmod --reference="$out" -- "$stage"
+else
+  chmod -- "$(printf '%o' "$((0666 & ~$(umask)))")" "$stage"
+fi
 cp -- "$work/out.itf.json" "$stage"
 mv -f -- "$stage" "$out"
 stage=
