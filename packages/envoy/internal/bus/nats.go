@@ -2645,7 +2645,11 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 				watch := c.heard.watch(handleConn)
 				defer watch.stop()
 				heard.Store(watch)
-				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
+				ack, err := js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
+				if isNoStreamResponse(err) && out.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" {
+					return nil, ErrNobodyLeads
+				}
+				return ack, err
 			})
 			answered <- answer{ack: ack, err: err}
 		}()
