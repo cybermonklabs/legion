@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // stillOpenToRequests names the relations whose class declares no request and on which requests hold rights until a
@@ -282,7 +282,7 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 				{"none", `grant LOGIN to current_user with set true, inherit false`},
 			}, login.stands) {
 				if err := run(made.as, made.sql); ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-					testdb.SkipOutsideCI(t, "the test's login may not make a login: %v", err)
+					testskip.SkipOutsideCI(t, "the test's login may not make a login: %v", err)
 				} else if err != nil {
 					t.Fatalf("%s: %v", made.sql, err)
 				}

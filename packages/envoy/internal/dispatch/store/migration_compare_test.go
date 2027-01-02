@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // schemaDump is dbcompare.SchemaDump of the database databaseURL names. Where pg_dump is missing
@@ -22,7 +22,7 @@ func schemaDump(t *testing.T, databaseURL string) string {
 	t.Helper()
 	dump, err := dbcompare.SchemaDump(t.Context(), databaseURL)
 	if _, missing := errors.AsType[*exec.Error](err); missing {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	if err != nil {
 		t.Fatal(err)

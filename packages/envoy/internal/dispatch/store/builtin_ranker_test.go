@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const serverOffersNoTextsearch = "the server does not offer pg_textsearch"
@@ -19,7 +19,7 @@ func requireServerWithoutTextsearch(t *testing.T, store *Store) {
 		t.Fatalf("read whether the server offers pg_textsearch: %v", err)
 	}
 	if offered {
-		testdb.SkipOutsideCI(t, "the server of DISPATCH_TEST_DATABASE_URL offers pg_textsearch, and this test needs one that does not")
+		testskip.SkipOutsideCI(t, "the server of DISPATCH_TEST_DATABASE_URL offers pg_textsearch, and this test needs one that does not")
 	}
 }
 

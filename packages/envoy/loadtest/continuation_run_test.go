@@ -20,9 +20,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const continuationRunScript = "job/continuation-run.sh"
@@ -307,7 +307,7 @@ func continuationPostgres(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(bin, "initdb")); err != nil {
-		testdb.SkipOutsideCI(t, "the copy safety tests need PostgreSQL 18's initdb, pg_ctl and psql: %v", err)
+		testskip.SkipOutsideCI(t, "the copy safety tests need PostgreSQL 18's initdb, pg_ctl and psql: %v", err)
 	}
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data")

@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const issuesSearchSpecTriggerOff = 20261231101500
@@ -407,7 +407,7 @@ func TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum(t *testing.T) {
 		t.Fatal(err)
 	}
 	if naptime != "1s" {
-		testdb.SkipOutsideCI(t, "autovacuum_naptime is %s: run this on a server that starts it with 1s, as store_autovacuum_test does", naptime)
+		testskip.SkipOutsideCI(t, "autovacuum_naptime is %s: run this on a server that starts it with 1s, as store_autovacuum_test does", naptime)
 	}
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")

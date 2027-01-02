@@ -123,6 +123,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testservicetiming",
+        "//packages/envoy/testskip",
         "//packages/envoy/testwait/slotwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",

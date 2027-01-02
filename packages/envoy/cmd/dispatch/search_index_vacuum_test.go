@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // An automatic VACUUM of search_items finishes, although a step comes to the bm25 index while it works
@@ -42,7 +42,7 @@ func TestASearchIndexStepLetsAnAutomaticVacuumFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !settable {
-		testdb.SkipOutsideCI(t, "the test login may not set "+pauseSetting+", which takes a superuser or a grant")
+		testskip.SkipOutsideCI(t, "the test login may not set "+pauseSetting+", which takes a superuser or a grant")
 	}
 	exec(`do $$ declare other regclass; begin
 		for other in select i.indexrelid from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam

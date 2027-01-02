@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // requireNamespaceParents skips where the kernel cannot name a user namespace's parent. gVisor answers
@@ -19,7 +21,7 @@ import (
 // the launcher's sweep of the processes left in a user namespace it holds, or through its own reading
 // of its roles' user namespaces. Any other answer, an error such as EPERM included, lets the case run
 // and judge that itself, as does a /proc/self/ns/user this cannot open. In GitHub Actions the ENOTTY
-// answer fails the case instead (skipOutsideCI).
+// answer fails the case instead (testskip.SkipOutsideCI).
 func requireNamespaceParents(t *testing.T) {
 	t.Helper()
 	own, err := os.Open("/proc/self/ns/user")
@@ -32,7 +34,7 @@ func requireNamespaceParents(t *testing.T) {
 		_ = parent.Close()
 	}
 	if errors.Is(err, unix.ENOTTY) {
-		skipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, and this case walks a user namespace's parents", err)
+		testskip.SkipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, and this case walks a user namespace's parents", err)
 	}
 }
 

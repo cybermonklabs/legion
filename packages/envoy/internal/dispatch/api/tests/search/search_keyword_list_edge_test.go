@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const (
@@ -284,7 +284,7 @@ func TestAnUpdateIsNotedOnlyWhereItGivesAnIndexAnEntry(t *testing.T) {
 				t.Fatal(err)
 			}
 			if slices.Contains(row.statements, countsOff) && !superuser {
-				testdb.SkipOutsideCI(t, "the test's login is no superuser, and only a superuser may turn track_counts off")
+				testskip.SkipOutsideCI(t, "the test's login is no superuser, and only a superuser may turn track_counts off")
 			}
 			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 				for _, statement := range row.statements {

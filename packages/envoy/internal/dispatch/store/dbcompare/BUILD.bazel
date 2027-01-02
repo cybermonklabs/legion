@@ -20,7 +20,7 @@ go_test(
     services = ["postgres"],  # keep
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/pgdsn",
+        "//packages/envoy/testskip",
     ],
 )

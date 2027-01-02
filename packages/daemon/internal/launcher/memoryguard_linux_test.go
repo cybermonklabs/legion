@@ -25,6 +25,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/procchildren"
+	"github.com/sjawhar/envoy/testskip"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -737,7 +738,7 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	}
 	start := oomScoreAdj(t, "self")
 	if start >= 1000 {
-		skipOutsideCI(t, "the stage's own oom_score_adj is %d, so no raise to 1000 can be told from the score a process starts with", start)
+		testskip.SkipOutsideCI(t, "the stage's own oom_score_adj is %d, so no raise to 1000 can be told from the score a process starts with", start)
 	}
 
 	pod := newGuardPod(t)

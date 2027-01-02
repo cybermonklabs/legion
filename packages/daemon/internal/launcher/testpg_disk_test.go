@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -201,7 +202,7 @@ func requirePGDiskBy(ctx context.Context, t *testing.T, script string) []string 
 		}
 	}
 	if len(missing) > 0 {
-		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
+		testskip.SkipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	var said strings.Builder
 	check, _, err := procgroup.StartFresh(func() *exec.Cmd {
@@ -220,7 +221,7 @@ func requirePGDiskBy(ctx context.Context, t *testing.T, script string) []string 
 		if ctx.Err() != nil {
 			t.Fatalf("%s check did not finish within the case's deadline: %v: %s", testPGProgram, err, said.String())
 		}
-		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
+		testskip.SkipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(said.String()), " "))
 	}
 	return env
@@ -914,7 +915,7 @@ func requireUserNamespaces(t *testing.T) {
 		}
 	})
 	if userNamespaces.refusal != "" {
-		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which every CI test leg allows (setup-bazel's sysctl step): %s",
+		testskip.SkipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which every CI test leg allows (setup-bazel's sysctl step): %s",
 			userNamespaces.refusal)
 	}
 }

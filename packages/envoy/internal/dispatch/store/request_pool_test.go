@@ -16,10 +16,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/poolguard"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const probeRule ownerrule.Rule = "a rule of this test"
@@ -227,7 +227,7 @@ func TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold(t *testing.T) {
 			role := "rls_probe_" + randomDatabaseSuffix(t)
 			if _, err := tx.Exec(ctx, strings.NewReplacer("%[1]s", role, "%s", role).Replace(row.setup)); err != nil {
 				if refusedByPolicy(err) {
-					testdb.SkipOutsideCI(t, "cannot create test role: %v", err)
+					testskip.SkipOutsideCI(t, "cannot create test role: %v", err)
 				}
 				t.Fatal(err)
 			}

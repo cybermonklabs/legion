@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 type keptWorld struct {
@@ -372,7 +372,7 @@ func (w *keptWorld) refused(statements ...string) {
 func (w *keptWorld) dump(args ...string) string {
 	w.t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
-		testdb.SkipOutsideCI(w.t, "pg_dump is not on PATH, and this case dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(w.t, "pg_dump is not on PATH, and this case dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	path := filepath.Join(w.t.TempDir(), "dump")
 	if _, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
@@ -389,7 +389,7 @@ func (w *keptWorld) dump(args ...string) string {
 func (w *keptWorld) restore(path string, args ...string) {
 	w.t.Helper()
 	if _, err := exec.LookPath("pg_restore"); err != nil {
-		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	if _, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
 		Program:     "pg_restore",

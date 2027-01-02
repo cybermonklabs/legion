@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"golang.org/x/sys/unix"
@@ -885,6 +886,6 @@ func requireRoleNamespacesBy(ctx context.Context, t *testing.T) {
 		if ctx.Err() != nil {
 			t.Fatalf("%s; the case's deadline stopped the probe", refusal)
 		}
-		skipOutsideCI(t, "%s", refusal)
+		testskip.SkipOutsideCI(t, "%s", refusal)
 	}
 }

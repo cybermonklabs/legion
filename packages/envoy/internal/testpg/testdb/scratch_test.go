@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const brokerDatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
@@ -17,7 +18,7 @@ func TestAScratchDatabaseIsMadeAndDropped(t *testing.T) {
 	t.Parallel()
 	server := os.Getenv(brokerDatabaseURLEnv)
 	if server == "" {
-		SkipOutsideCI(t, "set %s to the server to make the scratch database on, as the target's postgres service does", brokerDatabaseURLEnv)
+		testskip.SkipOutsideCI(t, "set %s to the server to make the scratch database on, as the target's postgres service does", brokerDatabaseURLEnv)
 	}
 	ctx := testwait.Context(t)
 	scratch, err := CreateScratch(ctx, server, "template0", "testdb_scratch")

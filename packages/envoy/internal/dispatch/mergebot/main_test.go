@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func TestMain(m *testing.M) {
@@ -17,6 +17,6 @@ func TestMain(m *testing.M) {
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s to run this test", storetest.DatabaseURLEnv)
+		testskip.SkipOutsideCI(t, "set %s to run this test", storetest.DatabaseURLEnv)
 	}
 }

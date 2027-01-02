@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testskip"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
@@ -54,7 +56,7 @@ func requireRoleNamespaces(t *testing.T) {
 		if os.Getenv("LEGION_TEST_REQUIRE_ROLE_NAMESPACES") == "1" {
 			t.Fatal(roleNamespaces.refusal)
 		}
-		skipOutsideCI(t, "%s", roleNamespaces.refusal)
+		testskip.SkipOutsideCI(t, "%s", roleNamespaces.refusal)
 	}
 }
 
@@ -79,14 +81,6 @@ func probeRoleNamespaces(ctx context.Context, t *testing.T, self, dir string) st
 	return fmt.Sprintf("a role's namespaces: %v: %s", err, output)
 }
 
-func skipOutsideCI(t *testing.T, format string, args ...any) {
-	t.Helper()
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatalf(format, args...)
-	}
-	t.Skipf(format, args...)
-}
-
 func namespaceScratch(t *testing.T, socket string) string {
 	t.Helper()
 	if root := os.Getenv(launcherScratchRoot); root != "" {
@@ -103,7 +97,7 @@ func namespaceScratch(t *testing.T, socket string) string {
 	}
 	home := os.Getenv("HOME")
 	if home == "" {
-		skipOutsideCI(t, "no directory outside /tmp for the role's layout: TMPDIR is under /tmp and HOME is unset")
+		testskip.SkipOutsideCI(t, "no directory outside /tmp for the role's layout: TMPDIR is under /tmp and HOME is unset")
 	}
 	return namespaceScratchUnder(t, home, socket)
 }
@@ -122,7 +116,7 @@ func namespaceScratchUnder(t *testing.T, root, socket string) string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	if path := filepath.Join(dir, socket); socket != "" && len(path) > testtmp.MaxSocketPath {
-		skipOutsideCI(t, "the socket path %s is longer than a unix socket path holds", path)
+		testskip.SkipOutsideCI(t, "the socket path %s is longer than a unix socket path holds", path)
 	}
 	return dir
 }

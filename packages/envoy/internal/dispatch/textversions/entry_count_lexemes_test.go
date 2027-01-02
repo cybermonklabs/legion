@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func serverLexemes(t *testing.T, database *store.Store, text string) int64 {
@@ -179,7 +179,7 @@ func TestASpecVersionStoredInAnEarlierVectorFormCountsTheLexemesTheInsertWrites(
 // (decider.exactSpecs), so a fill of history whose events name hundreds of large specs parses
 // only what its byte bound admits. Postgres lets a session set track_functions only where its
 // login is a superuser or holds that right, so the test skips without it, except on GitHub
-// Actions, where it fails (testdb.SkipOutsideCI).
+// Actions, where it fails (testskip.SkipOutsideCI).
 func TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -204,7 +204,7 @@ func TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
 		if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
+			testskip.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
 		}
 		t.Fatalf("count the calls of plpgsql functions: %v", err)
 	}

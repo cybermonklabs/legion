@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
@@ -22,7 +23,7 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
-		testdb.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
+		testskip.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
 	}
 	t.Logf("the processor is %s, and the load average is %s", processorOf(readProc("cpuinfo")), lastMinuteOf(readProc("loadavg")))
 	var stdout, stderr bytes.Buffer
@@ -41,7 +42,7 @@ func TestBlocksOfCountsSharedBufferHitsAndReads(t *testing.T) {
 	t.Parallel()
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
-		testdb.SkipOutsideCI(t, "set %s to the server to count blocks on, as the target's postgres service does", databaseURLEnv)
+		testskip.SkipOutsideCI(t, "set %s to the server to count blocks on, as the target's postgres service does", databaseURLEnv)
 	}
 	ctx := context.Background()
 	scratch, err := testdb.CreateScratch(ctx, server, "template0", "cold_migration_blocks")

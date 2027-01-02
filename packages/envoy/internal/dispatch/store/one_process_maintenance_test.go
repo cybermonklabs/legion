@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const maintenanceWorkersQuery = `select setting, source from pg_settings where name = 'max_parallel_maintenance_workers'`
@@ -33,7 +33,7 @@ func TestEveryLoginStartsWithOneProcessForMaintenance(t *testing.T) {
 	password := randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+reader+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the login that reads the setting (it needs CREATEROLE or superuser): %v", err)
+			testskip.SkipOutsideCI(t, "the test server's login cannot create the login that reads the setting (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the login that reads the setting: %v", err)
 	}

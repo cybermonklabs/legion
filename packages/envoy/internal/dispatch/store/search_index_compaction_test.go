@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const compactedIndex = "search_items_bm25_comment"
@@ -1205,7 +1205,7 @@ func runBeside(t *testing.T, s *Store, pause time.Duration, statement string) (p
 		t.Fatal(err)
 	}
 	if !settable {
-		testdb.SkipOutsideCI(t, "the test login may not set "+pauseSetting+", which takes a superuser or a grant")
+		testskip.SkipOutsideCI(t, "the test login may not set "+pauseSetting+", which takes a superuser or a grant")
 	}
 	conn := connectForTest(t, ctx, s)
 	pid = conn.PgConn().PID()

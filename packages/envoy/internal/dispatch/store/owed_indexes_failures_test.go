@@ -18,8 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // A unique build over two rows that share its key fails for good and drops its INVALID index: the
@@ -294,7 +294,7 @@ func owedJobLogin(t *testing.T, database *Store, grants string) (role string, lo
 	role, password := "owed_job_"+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
 	if _, err := database.Pool.Exec(ctx, "create role "+role+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the login the job connects as (it needs CREATEROLE or superuser): %v", err)
+			testskip.SkipOutsideCI(t, "the test server's login cannot create the login the job connects as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the job's login: %v", err)
 	}

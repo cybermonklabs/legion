@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
@@ -96,7 +97,7 @@ func testServer(t *testing.T) string {
 	t.Helper()
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
-		testdb.SkipOutsideCI(t, "set %s to the server the cut's and the proof's databases are made on, as the target's postgres service does", databaseURLEnv)
+		testskip.SkipOutsideCI(t, "set %s to the server the cut's and the proof's databases are made on, as the target's postgres service does", databaseURLEnv)
 	}
 	return server
 }

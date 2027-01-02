@@ -375,6 +375,7 @@ go_test(
         "//packages/envoy/legionacp",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
+        "//packages/envoy/testskip",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const pgTextsearchVersion = 20261208053027
@@ -21,7 +21,7 @@ func pgTextsearchExtversion(t *testing.T, store *Store) string {
 func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 	t.Parallel()
 	if version := pgTextsearchExtversion(t, openEmptyTestStore(t)); version != "" {
-		testdb.SkipOutsideCI(t, "a new database holds pg_textsearch %s before any migration runs: its template carries the extension, so this test cannot tell whether a migration creates it", version)
+		testskip.SkipOutsideCI(t, "a new database holds pg_textsearch %s before any migration runs: its template carries the extension, so this test cannot tell whether a migration creates it", version)
 	}
 	store := openMigratedTestStore(t, latestVersion)
 	if pgTextsearchExtversion(t, store) == "" {

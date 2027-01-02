@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
@@ -96,7 +96,7 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
-		testdb.SkipOutsideCI(t, "set %s to the server whose database the dump reads, as the target's postgres service does", databaseURLEnv)
+		testskip.SkipOutsideCI(t, "set %s to the server whose database the dump reads, as the target's postgres service does", databaseURLEnv)
 	}
 	bareURL, password, given, err := pgdsn.WithoutPassword(server)
 	if err != nil {
@@ -107,7 +107,7 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 	}
 	dump, err := Dump(t.Context(), server, "--schema-only")
 	if _, missing := errors.AsType[*exec.Error](err); missing {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	if err != nil {
 		t.Fatal(err)

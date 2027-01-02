@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func readRoleOfItsOwn(t *testing.T, st *Store, prefix string) string {
@@ -131,7 +131,7 @@ func TestTheRunnerStopsBeforeAnyMigrationWhereItsLoginCannotMakeTheReadRole(t *t
 	login, password, role := "dispatch_nocreaterole_"+suffix, randomDatabaseSuffix(t), "dispatch_reader_absent_"+suffix
 	if _, err := admin.Pool.Exec(ctx, "create role "+login+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the login the runner runs as (it needs CREATEROLE or superuser): %v", err)
+			testskip.SkipOutsideCI(t, "the test server's login cannot create the login the runner runs as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the login that cannot make roles: %v", err)
 	}

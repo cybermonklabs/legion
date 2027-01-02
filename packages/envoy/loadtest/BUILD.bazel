@@ -628,6 +628,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
+        "//packages/envoy/testskip",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -1054,6 +1055,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/testskip",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

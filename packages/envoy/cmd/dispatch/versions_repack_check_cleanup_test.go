@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func earlierRepackRun(t *testing.T) (dir, suffix string) {
@@ -168,7 +168,7 @@ func TestALeftDirectoryWhoseServerMayStillRunIsNamedWithTheReason(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.dataMode == 0 && os.Geteuid() == 0 {
-				testdb.SkipOutsideCI(t, "root can search a directory of mode 000")
+				testskip.SkipOutsideCI(t, "root can search a directory of mode 000")
 			}
 			t.Setenv("TMPDIR", t.TempDir())
 			dir, _ := earlierRepackRun(t)
@@ -354,7 +354,7 @@ func TestRepackLookalikeDirectoriesAreNotNamedAndKeepTheirFiles(t *testing.T) {
 //nolint:paralleltest // t.Setenv changes the process temporary directory.
 func TestRepackRefusesBeforeCreatingAClusterWhenDiscoveryIsUnreadable(t *testing.T) {
 	if os.Geteuid() == 0 {
-		testdb.SkipOutsideCI(t, "root can list and search a directory of any mode")
+		testskip.SkipOutsideCI(t, "root can list and search a directory of any mode")
 	}
 	for _, row := range []struct {
 		name             string

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 type mintCall struct{ endpoint, user string }
@@ -80,7 +81,7 @@ func TestOpenSignsEveryNewConnectionInWithAFreshlyMintedToken(t *testing.T) {
 	role, _, databaseURL := passwordRole(t, "fake-iam-token-1")
 	if s, err := Open(ctx, databaseURL); err == nil {
 		s.Pool.Close()
-		testdb.SkipOutsideCI(t, "the test server signed the role %s in with no password (its pg_hba trusts the connection), so it cannot tell a minted token from no password: the test needs a server that asks the role for its password", role)
+		testskip.SkipOutsideCI(t, "the test server signed the role %s in with no password (its pg_hba trusts the connection), so it cannot tell a minted token from no password: the test needs a server that asks the role for its password", role)
 	} else if !strings.Contains(err.Error(), "authentication failed") {
 		t.Fatalf("Open without the token minter = %v, want Postgres to refuse the password", err)
 	}
