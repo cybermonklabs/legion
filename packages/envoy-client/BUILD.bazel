@@ -885,6 +885,7 @@ _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     _RELEASE_ONE_BASE,
     "//packages/dispatch:web_dist",
     "//packages/envoy/scripts:dispatch-build-pins.txt",
+    "//packages/envoy/scripts:serve-dispatch.sh",
     ":release_one_pi_envoy_plugin",
     "//packages/pi-envoy:wss_test_support",
     "//packages/pi-shared:test_support",
