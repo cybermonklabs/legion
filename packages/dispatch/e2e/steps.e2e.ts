@@ -902,80 +902,136 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   ).toHaveCount(0);
 });
 
-for (const [width, height] of [
-  [1280, 28],
-  [820, 28],
-  [390, 36],
-] as const) {
-  // SLOW(>=2s): a plan with an older task's run and an issue with no plan, folds read on four pages.
-  test(`by touch at ${width} px each fold of a plan's runs and of an issue's references is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
+for (const order of ["down", "up"] as const)
+  for (const [width, height] of [
+    [1280, 28],
+    [820, 28],
+    [390, 36],
+  ] as const) {
+    // SLOW(>=2s): a plan with an older task's run and an issue with no plan, folds read on four pages.
+    test(`PROBE order ${order} by touch at ${width} px each fold of a plan's runs and of an issue's references is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
+      browser,
+    }) => {
+      const { issue, run } = await historicalTask();
+      await putStep(issue.key, crypto.randomUUID(), {
+        ...run,
+        ended_at: at("10:50"),
+        started_at: at("10:45"),
+        task: "t1",
+      });
+      const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
+      await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
+      await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
+      const unplanned = await createIssue({ project: issue.project, title: "Ran with no plan" });
+      const trial = crypto.randomUUID();
+      await putStep(unplanned.key, trial, {
+        ...run,
+        ended_at: at("10:50"),
+        started_at: at("10:45"),
+        task: "t1",
+      });
+      await putStepExperiment(unplanned.key, trial, { experiment: "planning", variant: "b" });
+      const context = await asUser(browser, "alice", {
+        hasTouch: true,
+        viewport: { height: 900, width },
+      });
+      try {
+        const page = await context.newPage();
+        const ofTask = /^Steps and runs · ./;
+        for (const [path, words] of [
+          [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
+          [`/issues/${issue.key}/plan?issue_page=new`, [ofTask, ofTask, "Other task runs"]],
+          [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
+        ] as const) {
+          await page.goto(path);
+          if (path.endsWith("=new")) {
+            await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
+          }
+          const folds = page.getByTestId("main-content").getByRole("button", {
+            name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
+          });
+          for (const turn of ["none", "90deg"]) {
+            await expect(folds, `the folds of ${path}`).toHaveText([...words]);
+            for (const fold of await folds.all()) {
+              const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
+              await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
+              const face = await fold.boundingBox();
+              const mark = await fold.locator("svg").boundingBox();
+              const label = fold.locator("> span");
+              const lines = (await label.count()) === 0 ? null : await label.boundingBox();
+              expect(face?.height, where).toBeCloseTo(Math.max(height, lines?.height ?? 0), 1);
+              expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
+            }
+            await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
+            if (turn === "none") {
+              const all = await folds.all();
+              for (const fold of order === "down" ? all : all.reverse()) await fold.tap();
+            }
+          }
+        }
+        await page.goto(`/issues/${unplanned.key}/plan`);
+        const runs = page.getByRole("button", { exact: true, name: "Other task runs" });
+        await runs.tap();
+        const line = page.getByText("Experiment planning: variant b", { exact: true });
+        await expect
+          .poll(async () => {
+            const [words, fold] = [await line.boundingBox(), await runs.boundingBox()];
+            return (fold?.y ?? 0) - (words?.y ?? 0) - (words?.height ?? 0);
+          }, `px from the experiment's line to the fold under it at ${width} px`)
+          .toBeCloseTo(16, 1);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+for (const moves of [false, true]) {
+  test(`PROBE press, rows arrive ${moves ? "before" : "after"} the release`, async ({
     browser,
   }) => {
-    const { issue, run } = await historicalTask();
-    await putStep(issue.key, crypto.randomUUID(), {
-      ...run,
-      ended_at: at("10:50"),
-      started_at: at("10:45"),
-      task: "t1",
-    });
+    const { issue } = await historicalTask();
     const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
     await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
     await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
-    const unplanned = await createIssue({ project: issue.project, title: "Ran with no plan" });
-    const trial = crypto.randomUUID();
-    await putStep(unplanned.key, trial, {
-      ...run,
-      ended_at: at("10:50"),
-      started_at: at("10:45"),
-      task: "t1",
-    });
-    await putStepExperiment(unplanned.key, trial, { experiment: "planning", variant: "b" });
     const context = await asUser(browser, "alice", {
       hasTouch: true,
-      viewport: { height: 900, width },
+      viewport: { height: 900, width: 820 },
     });
+    const held = Promise.withResolvers<void>();
     try {
       const page = await context.newPage();
-      const ofTask = /^Steps and runs · ./;
-      for (const [path, words] of [
-        [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
-        [`/issues/${issue.key}/plan?issue_page=new`, [ofTask, ofTask, "Other task runs"]],
-        [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
-      ] as const) {
-        await page.goto(path);
-        if (path.endsWith("=new")) {
-          await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
-        }
-        const folds = page.getByTestId("main-content").getByRole("button", {
-          name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
-        });
-        for (const turn of ["none", "90deg"]) {
-          await expect(folds, `the folds of ${path}`).toHaveText([...words]);
-          for (const fold of await folds.all()) {
-            const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
-            await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
-            const face = await fold.boundingBox();
-            const mark = await fold.locator("svg").boundingBox();
-            const label = fold.locator("> span");
-            const lines = (await label.count()) === 0 ? null : await label.boundingBox();
-            expect(face?.height, where).toBeCloseTo(Math.max(height, lines?.height ?? 0), 1);
-            expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
-          }
-          await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
-          if (turn === "none") for (const fold of await folds.all()) await fold.tap();
-        }
+      let asked = 0;
+      await page.route(/\/references\?.*direction=out|\/references.*out/, async (route) => {
+        asked += 1;
+        await held.promise;
+        await route.continue();
+      });
+      await page.goto(`/issues/${issue.key}/artifacts`);
+      const folds = page.getByTestId("main-content").getByRole("button", {
+        name: /^(References \(|Referenced by \()/,
+      });
+      await expect(folds).toHaveCount(2);
+      await folds.nth(0).tap();
+      await expect(folds.nth(0)).toHaveAttribute("aria-expanded", "true");
+      await expect.poll(() => asked).toBeGreaterThan(0);
+      const before = await folds.nth(1).boundingBox();
+      const x = (before?.x ?? 0) + 20;
+      const y = (before?.y ?? 0) + (before?.height ?? 0) / 2;
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      if (moves) {
+        held.resolve();
+        await expect.poll(async () => (await folds.nth(1).boundingBox())?.y).not.toBe(before?.y);
       }
-      await page.goto(`/issues/${unplanned.key}/plan`);
-      const runs = page.getByRole("button", { exact: true, name: "Other task runs" });
-      await runs.tap();
-      const line = page.getByText("Experiment planning: variant b", { exact: true });
-      await expect
-        .poll(async () => {
-          const [words, fold] = [await line.boundingBox(), await runs.boundingBox()];
-          return (fold?.y ?? 0) - (words?.y ?? 0) - (words?.height ?? 0);
-        }, `px from the experiment's line to the fold under it at ${width} px`)
-        .toBeCloseTo(16, 1);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      if (!moves) held.resolve();
+      await expect.poll(async () => (await folds.nth(1).boundingBox())?.y).not.toBe(before?.y);
+      await page.waitForTimeout(1000);
+      console.log(
+        `PROBE moves=${moves} y ${before?.y} -> ${(await folds.nth(1).boundingBox())?.y} second fold expanded=${await folds.nth(1).getAttribute("aria-expanded")}`
+      );
     } finally {
+      held.resolve();
       await context.close();
     }
   });
