@@ -248,3 +248,35 @@ func TestAnIndexedAnswerNamesTheStoreOfEachIndexItRestsOn(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamInfoSyncAnswersAsTheClientsStreamRead(t *testing.T) {
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	const stored = "notifications.github.example-org.sync-read.pr.1"
+	_, err = client.JS().Publish(stored, []byte(`{}`), nats.Context(ctx))
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name, stream, filter string
+		subjects             int
+	}{
+		{name: "a repository with an event", stream: bus.Stream, filter: "notifications.github.example-org.sync-read.>", subjects: 1},
+		{name: "a repository with none", stream: bus.Stream, filter: "notifications.github.example-org.sync-none.>"},
+		{name: "a stream that does not exist", stream: "ENVOY_SYNC_READ_MISSING", filter: "notifications.github.example-org.sync-read.>"},
+	} {
+		request := nats.StreamInfoRequest{SubjectsFilter: row.filter}
+		got, gotErr := client.StreamInfoSync(ctx, row.stream, request)
+		want, wantErr := client.JS().StreamInfo(row.stream, &request, nats.Context(ctx))
+		if wantErr != nil {
+			if gotErr == nil || gotErr.Error() != wantErr.Error() || errors.Is(gotErr, nats.ErrStreamNotFound) != errors.Is(wantErr, nats.ErrStreamNotFound) {
+				t.Errorf("%s: the read that waits for NATS answered %v, want the client's stream read's %v", row.name, gotErr, wantErr)
+			}
+			continue
+		}
+		if gotErr != nil || len(got.State.Subjects) != row.subjects || len(want.State.Subjects) != row.subjects || got.State.Subjects[stored] != want.State.Subjects[stored] {
+			t.Errorf("%s: the read that waits for NATS answered subjects %v (%v), want the client's stream read's %v, %d of them", row.name, got, gotErr, want.State.Subjects, row.subjects)
+		}
+	}
+}

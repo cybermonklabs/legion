@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A listener runs at most eight GitHub repository stream reads at once to check a subscription's
+  wiring, and starts none for a caller whose deadline has passed. A read keeps its place until NATS
+  answers it, also after its caller got the deadline warning, so a slow connection cannot let more
+  reads pile up behind it. A subscription that finds all eight places taken gets a warning that the
+  check could not be made. A consumer restart whose delete was never sent, or that no server could
+  take, no longer logs a narrowing of the session's filter.
+time: 2027-01-02T08:18:27Z
+custom:
+  Issue: INFRA-9191

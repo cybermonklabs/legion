@@ -78,6 +78,34 @@ func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Strea
 	return info, r.missing(stream, err)
 }
 
+// StreamInfoSync waits for the NATS read itself to return, including any wait
+// for the connection lock. A worker that counts concurrent reads can release
+// its slot when this method returns.
+func (c *Client) StreamInfoSync(ctx context.Context, stream string, request nats.StreamInfoRequest) (*nats.StreamInfo, error) {
+	conn := c.Connection()
+	if conn == nil {
+		return nil, nats.ErrConnectionClosed
+	}
+	js, err := conn.JetStream(nats.MaxWait(c.jetStreamWait()))
+	if err != nil {
+		return nil, err
+	}
+	info, err := refusedByContext(c, ctx, func() []string {
+		return []string{jsAPI("STREAM.INFO", stream)}
+	}, func(ctx context.Context) (*nats.StreamInfo, error) {
+		info, err := js.StreamInfo(stream, &request, nats.Context(ctx))
+		if err == nil {
+			err = RefuseOtherStream(stream, info.Config.Name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return info, nil
+	})
+	reads := refusalReads{conn: conn}
+	return info, reads.missing(stream, Reconnecting(err))
+}
+
 func (r refusalReads) missing(stream string, err error) error {
 	own, operatorMade := operatorMadeOn(r.conn)
 	if !operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {

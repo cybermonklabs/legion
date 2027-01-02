@@ -368,4 +368,50 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Errorf("a widening logged %v, want no narrowing line: it passes nothing over", lines)
 		}
 	})
+
+	t.Run("a restart whose delete the shut marker gate keeps from being sent", func(t *testing.T) {
+		const (
+			session = "ses_narrowing_unsent"
+			kept    = "notifications.team.narrowing-kept-unsent"
+		)
+		filteringOn(t, session, pairFoo, kept)
+		store(t, stored, "narrowing-unsent-1", "narrowing-unsent-2")
+		deliverUnacked(t, session, 1)
+		ctx := testwait.Context(t)
+		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
+			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
+		}
+		name, _ := bus.SessionConsumerName(session)
+		consumers := rig.deps.consumers.consumers
+		var shut atomic.Bool
+		consumers.SetDeleteSendFault(func(consumer string) error {
+			if consumer == name && shut.CompareAndSwap(false, true) {
+				consumers.GateOnMarker(nil)
+			}
+			return nil
+		})
+		consumers.SetInfoFault(func(consumer string) error {
+			if consumer == name && shut.Load() {
+				return errors.New("the read back faulted")
+			}
+			return nil
+		})
+		t.Cleanup(func() { consumers.SetDeleteSendFault(nil); consumers.SetInfoFault(nil) })
+		filter := sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})
+		before := rig.harness.logs.Len()
+		if _, err := consumers.RestartAtFloor(ctx, session, filter); !errors.Is(err, bus.ErrMarkerUnread) {
+			t.Fatalf("the plant did not take: the restart of %s returned %v, want %v", session, err, bus.ErrMarkerUnread)
+		}
+		consumers.SetDeleteSendFault(nil)
+		consumers.SetInfoFault(nil)
+		if err := consumers.ReadMarker(ctx); err != nil {
+			t.Fatalf("open the marker gate again: %v", err)
+		}
+		if filters := rig.filters(t, session); !slices.Contains(filters, pairFoo) {
+			t.Fatalf("the consumer of %s filters on %v, without %s: the delete landed, so the case shows nothing", session, filters, pairFoo)
+		}
+		if lines := linesIn(rig.harness.logs.String()[before:], leftLine, map[string]any{"session_id": session, "from": "narrowing"}); len(lines) != 0 {
+			t.Errorf("a delete that was never sent logged %v, want no narrowing line: the consumer still carries %s", lines, pairFoo)
+		}
+	})
 }
