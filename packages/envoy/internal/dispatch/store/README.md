@@ -332,6 +332,7 @@ The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHo
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
 If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
+A table that goes together with a column of a table that stays gets a stage of its own instead, as `beforeDroppedCopies` (`row_security_dropped_copies_migrations.go`) is one: `droppedTables` holds whole tables, and the files before the deletion also read the column.
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
@@ -344,6 +345,8 @@ From the merge until every server runs the new build, start no fill and let no p
 Its entry in `RowSecurityClasses` gets `Leaving`, and the key fill, `CopyKeys` and the propagations then pass it by.
 A migration of the same release writes each propagation that named the table again without it, and ends the table's row in `key_fills` as above.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
+The migration that drops it then deletes its row in `key_fills`.
+No server that runs adds that row again, and a row that stayed would never end again after a restore, whose statement opens the step of every row.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
@@ -737,6 +740,10 @@ To add such a column, in two migrations:
 4. Compare every row with the graph in the second file, in one statement and with no lock that stops a write: the guard judges each write from the commit of the first file on.
    The file stops at a row that differs and lists each one.
    Repair nothing there: a row that differs is a defect of a writer.
+
+To take such a column or table away again, first release code that neither reads nor writes it.
+The migrations of the next release begin with a file that looks for each value in the graph, as a present or an ended fact, and stops where one is missing, as `20270102095900_deleted_copies_stand_in_the_graph` does.
+It is a file of its own, because it reads every row, and the files that delete stop the reads of a busy table.
 
 5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
 
