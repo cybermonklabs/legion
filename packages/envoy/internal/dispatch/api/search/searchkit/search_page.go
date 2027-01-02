@@ -172,12 +172,20 @@ func searchRerankDocumentText(text string) string {
 }
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
+	return searchPresentPageAndTailBy(seen, rerank, false)
+}
+
+func searchPresentPageAndTailBy(seen int, rerank, placed bool) string {
+	order, placeColumn := searchPresentOrder, ""
+	if placed {
+		order, placeColumn = searchPlaceOrder, ", place"
+	}
 	pageStart, pageEnd := "", "limit $3 offset $6"
 	texts := searchPresentTexts
 	snippetColumns, lookup, payload, payloadInner, passagePage := "", "", "", "", ""
 	if rerank {
 		texts = searchRerankTexts
-		pageStart = "select h.*, row_number() over (order by " + searchPresentOrder("h") + ") as position from (\n  "
+		pageStart = "select h.*, row_number() over (order by " + order("h") + ") as position from (\n  "
 		pageEnd = fmt.Sprintf("limit greatest(%d, $3::bigint + $6::bigint)) h", SearchRerankDepth)
 		snippetColumns = "r.position, indexed.rerank_text, "
 		payload, payloadInner = ", p.rerank_text, p.passage_id, p.own_lead", ", x.rerank_text"
@@ -211,7 +219,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 `, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown"), searchRerankDocumentText("coalesce(txt.text, '')"))
 	}
 	statement := fmt.Sprintf(`page as (
-  %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
+  %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score%[13]s
                    from legs_unique l join fused f using (kind, id)) h
    order by %[1]s
    %[7]s
@@ -219,7 +227,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 snippets as (
   select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
          r.owner_project, r.owner_slug, r.owner_artifact_id, r.owner_name,
-         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
+         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score%[14]s,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
          %[8]s%[3]s
@@ -253,15 +261,20 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
        case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
        case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
-       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at%[11]s
+       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at%[15]s%[11]s
   from totals t cross join q
   left join snippets x on true
   left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'%[12]s
   ) p
  order by %[2]s
-`, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(texts, seen), searchPartsSelectSQL,
-		pageStart, pageEnd, snippetColumns, lookup, payload, payloadInner, passagePage)
+`, order("h"), order("p"), searchHeadlineSelectSQL, searchSnippetLaterals(texts, seen), searchPartsSelectSQL,
+		pageStart, pageEnd, snippetColumns, lookup, payload, payloadInner, passagePage, strings.ReplaceAll(placeColumn, "place", "f.place"),
+		strings.ReplaceAll(placeColumn, "place", "r.place"), strings.ReplaceAll(placeColumn, "place", "x.place"))
 	return statement
+}
+
+func searchPlaceOrder(a string) string {
+	return a + ".place"
 }
 
 func searchPresentOrder(a string) string {

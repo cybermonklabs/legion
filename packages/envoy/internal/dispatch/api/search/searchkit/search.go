@@ -384,7 +384,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if parameters.Versions != nil {
 		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
 	} else {
-		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
+		rows, err = s.querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
 	}
 	if err != nil {
 		trace.recordPart(searchStepPage, clock.Now().Sub(pageStarted), outcome(err))
@@ -616,7 +616,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 				return searchPage{}, SearchEndedAt(err, bound)
 			}
 		}
-		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, statementLimit)
+		rows, err = s.querySearchPage(ctx, tx, parameters, read, statement, arguments, statementLimit)
 	}
 	if err != nil {
 		SearchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))

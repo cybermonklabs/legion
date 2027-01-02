@@ -24,8 +24,8 @@ type searchDropped struct {
 	kinds, ids []string
 }
 
-func (d searchDropped) after(arguments []any) []any {
-	return slices.Concat(arguments, []any{d.kinds, d.ids})
+func (d searchDropped) after(arguments []any, more ...any) []any {
+	return slices.Concat(arguments, []any{d.kinds, d.ids}, more)
 }
 
 func (d *searchDropped) add(gone searchDropped) {

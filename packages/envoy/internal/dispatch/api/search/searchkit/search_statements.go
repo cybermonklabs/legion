@@ -28,6 +28,7 @@ type searchStatements struct {
 	bm25CountSeveral      string
 	bm25CountUntil        string
 	bm25CountSeveralUntil string
+	bm25CountKeys         [searchSeveralProjects + 1][searchUntil + 1]string
 	bound                 *searchMeaningForms
 	exactNumber           *searchStatements
 }
@@ -108,9 +109,13 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 		pages = searchPagesReranked
 	}
 	pair.buildPages(k, exclude, missing, lists, pages)
+	keyed := &searchStatements{}
+	keyed.buildPages(k, exclude, missing, lists, searchPagesKeyed)
+	noteSearchKeyedSteps(pair, keyed, missing)
 	if k == 0 && !rerank {
 		pair.exactNumber = &searchStatements{}
 		pair.exactNumber.buildPages(k, exclude, missing, lists, searchPagesExactNumber)
+		noteSearchKeyedSteps(pair.exactNumber, keyed, missing)
 	}
 	if builtin {
 		for projects := range pair.builtinRead {
@@ -149,6 +154,15 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
 	pair.bm25CountUntil = count(searchOneProject, searchUntil)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
+	if !missing.Has(searchBM25CountIndex) {
+		for projects := range pair.bm25CountKeys {
+			for window := range pair.bm25CountKeys[projects] {
+				p := searchBM25ReadParams(searchWindow(window))
+				p.lists = lists
+				pair.bm25CountKeys[projects][window] = searchBM25CountKeysSQL(searchProjectScope(projects), k, p)
+			}
+		}
+	}
 }
 
 type searchPages int
@@ -157,18 +171,22 @@ const (
 	searchPagesFused searchPages = iota
 	searchPagesReranked
 	searchPagesExactNumber
+	searchPagesKeyed
 )
 
 func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing store.SearchIndexSet, lists SearchKeywordLists, pages searchPages) {
-	rerank, exactNumber := pages == searchPagesReranked, pages == searchPagesExactNumber
+	rerank, exactNumber, keyed := pages == searchPagesReranked, pages == searchPagesExactNumber, pages == searchPagesKeyed
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
 		p := searchBM25ParamsFor(9, seen, window)
 		p.lists, p.rerank = lists, rerank
 		var body string
-		if exactNumber {
+		switch {
+		case keyed:
+			body = searchBM25KeywordCandidates(projects, window, k, exclude, p) + searchRankKeysSQL(projects, window, k, p, missing)
+		case exactNumber:
 			body = searchBM25KeywordCandidates(projects, window, k, exclude, p) +
 				searchExactNumberCandidatesSQL(projects, window, k, p, missing)
-		} else {
+		default:
 			body = searchBM25QueryBody(projects, window, k, exclude, p, missing)
 		}
 		return searchQOpenerIn(9, window, false, projects) + body
@@ -179,6 +197,10 @@ func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing 
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	page := func(form searchMeaningForm, meaningKinds SearchKinds, p searchBM25Params) string {
 		p.lists, p.rerank = lists, rerank
+		if keyed {
+			return searchBM25MeaningCandidates(form.projects, form.window, k, meaningKinds, exclude, p) +
+				searchRankKeysSQL(form.projects, form.window, k, p, missing)
+		}
 		if exactNumber {
 			return searchBM25MeaningCandidates(form.projects, form.window, k, meaningKinds, exclude, p) +
 				searchExactNumberCandidatesSQL(form.projects, form.window, k, p, missing)

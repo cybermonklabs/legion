@@ -121,6 +121,9 @@ func pickBM25Candidates(ctx context.Context, tx pgx.Tx, parameters SearchParamet
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = deadline
+	if callerScreens(tx) && parameters.bm25Count() != "" {
+		read.matched = nil
+	}
 	return read, nil
 }
 

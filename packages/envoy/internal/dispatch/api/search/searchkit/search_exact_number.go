@@ -131,7 +131,7 @@ func readSearchExactNumberCandidates(ctx context.Context, tx pgx.Tx, statement s
 	return candidates, nil
 }
 
-func querySearchPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, statement string, arguments []any, statementLimit time.Duration) (pgx.Rows, error) {
+func querySearchPageInOne(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, statement string, arguments []any, statementLimit time.Duration) (pgx.Rows, error) {
 	if parameters.Versions != nil || !parameters.listsWordsFirst() {
 		return tx.Query(ctx, statement, arguments...)
 	}
