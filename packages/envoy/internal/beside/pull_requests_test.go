@@ -285,7 +285,7 @@ func TestACutSettlementDoesNotConsumeACompleteSettlementOfTheSameGeneration(t *t
 	cut.EventID = "cut"
 	cut.Payload = strings.Replace(cut.Payload, `"kind":"checks"`, `"kind":"checks","body_truncated":true`, 1)
 	i.Receive(frame(t, 1, cut))
-	require.Contains(t, text(i.one()), "result: unknown")
+	require.Contains(t, text(i.one()), "\nresult: passed\n")
 	i.isSaved("cut")
 	i.Receive(frame(t, 2, passed))
 	i.waitPut("cut", "complete")
@@ -610,9 +610,14 @@ func TestAShortCardShowsWhatItCanReadOfASettlement(t *testing.T) {
 			p["check_run_details"], p["run_counts"] = nil, map[string]any{"passed": 3, "failed": 1, "unresolved": 2, "skipped": "4"}
 		}, []string{"\nresult: unknown\n", "\nruns: 3 passed, 1 failed, 2 unresolved\n"}, []string{"skipped"}},
 		{"the settlement is cut", func(p map[string]any) { p["payload_truncated"] = true },
-			[]string{"\nresult: unknown\n", "\nchecks: 1 passed, 1 failed\n"}, []string{"failing_checks"}},
+			[]string{"\nresult: failed\n", "\nchecks: 1 passed, 1 failed\n"}, []string{"failing_checks"}},
 		{"the settlement's body is cut", func(p map[string]any) { p["body_truncated"] = "true" },
-			[]string{"\nresult: unknown\n", "\nchecks: 1 passed, 1 failed\n"}, []string{"failing_checks"}},
+			[]string{"\nresult: failed\n", "\nchecks: 1 passed, 1 failed\n"}, []string{"failing_checks"}},
+		{"cut details leave run counts that take precedence over check groups", func(p map[string]any) {
+			p["body_truncated"] = true
+			delete(p, "check_run_details")
+			p["run_counts"] = map[string]any{"passed": 2, "unresolved": 1}
+		}, []string{"\nresult: incomplete\n", "\nruns: 2 passed, 1 unresolved\n"}, []string{"failing_checks"}},
 		{"a cut marker is false", func(p map[string]any) { p["payload_omitted"] = false },
 			[]string{"\nresult: failed\n", "failing_checks:\n- lint: https://github.com/o/r/runs/100\n"}, nil},
 	} {
@@ -630,6 +635,29 @@ func TestAShortCardShowsWhatItCanReadOfASettlement(t *testing.T) {
 			for _, not := range append(row.not, "check_run_details", "unit-tests") {
 				require.NotContains(t, shown, not)
 			}
+		})
+	}
+}
+
+func TestACutSettlementUsesThePublishersHeadlineWhenTheCountsAreGone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ headline, result string }{
+		{"1 passed, 1 failed, 0 cancelled, 0 skipped; failing: lint", "failed"},
+		{"incomplete, 1 unresolved; 0 passed, 1 failed, 0 cancelled, 0 skipped", "incomplete"},
+		{"1 passed, 0 failed, 0 cancelled, 0 skipped, 1 queued", "incomplete"},
+		{"1 passed, 0 failed, 0 cancelled, 0 skipped; statuses: 0 passed, 1 failed", "passed"},
+		{"check-run result unknown; statuses: 0 passed, 1 failed", "unknown"},
+		{"1 passed, 0 failed, 0 cancelled, 0 skip…", "unknown"},
+	} {
+		t.Run(row.headline, func(t *testing.T) {
+			t.Parallel()
+			i := startMail(t)
+			i.following(pullTopic + ".>")
+			event := checksSettled(t, "cut", headA, false)
+			event.Payload = `{"payload_omitted":true}`
+			event.PayloadSummary = "checks settled on o/r#5 @ aaaaaaa: " + row.headline
+			i.Receive(frame(t, 1, event))
+			require.Contains(t, text(i.one()), "\nresult: "+row.result+"\n")
 		})
 	}
 }

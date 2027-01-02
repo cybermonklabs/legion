@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -223,11 +224,14 @@ func closeCardText(e listenerwire.Envelope, subject string, topics, local []stri
 func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullRequestTopic) pullRequestView {
 	pull := pr.key()
 	var sum settlement
-	if json.Unmarshal([]byte(e.Payload), &sum) != nil || sum.Kind != "checks" {
+	if json.Unmarshal([]byte(e.Payload), &sum) != nil || sum.Kind != "checks" && !sum.cut() {
 		sum = settlement{truncated: true}
 	}
 	settled := pull + "@" + sum.SHA
 	result, runs, ids := sum.result()
+	if sum.cut() {
+		result = sum.summaryResult(e.PayloadSummary)
+	}
 	if sum.SHA != "" && p.obsolete(pull, settled, ids) {
 		return pullRequestView{Skip: true}
 	}
@@ -350,6 +354,7 @@ type settlement struct {
 	Details       json.RawMessage
 	Counts        map[string]int
 	CountsOf      string
+	GroupCounts   map[string]int
 	truncated     bool
 }
 
@@ -377,18 +382,60 @@ func (s *settlement) UnmarshalJSON(raw []byte) error {
 		s.Details, s.Failing = fields["check_run_details"], failingChecksOf(fields["failing_checks"])
 		s.SupersededIDs = runIDsOf(fields["superseded_run_ids"])
 	}
-	counts, of := fieldsOf(fields["run_counts"]), "runs"
-	if counts == nil {
-		counts, of = map[string]json.RawMessage{}, "checks"
+	rawCounts := fieldsOf(fields["run_counts"])
+	s.CountsOf = "runs"
+	if rawCounts == nil || s.cut() {
+		s.GroupCounts = make(map[string]int)
 		for _, group := range runGroups {
-			counts[group] = fieldsOf(fields[group])["count"]
+			s.GroupCounts[group] = countOf(fieldsOf(fields[group])["count"])
 		}
 	}
-	s.CountsOf = of
-	for _, group := range slices.Concat(runGroups, []string{"unresolved"}) {
-		s.Counts[group] = countOf(counts[group])
+	if rawCounts == nil {
+		s.Counts, s.CountsOf = s.GroupCounts, "checks"
+	} else {
+		for _, group := range slices.Concat(runGroups, []string{"unresolved"}) {
+			s.Counts[group] = countOf(rawCounts[group])
+		}
 	}
 	return nil
+}
+
+func (s *settlement) summaryResult(headline string) checksResult {
+	if result := resultOfCounts(s.Counts); result != checksUnknown {
+		return result
+	}
+	if s.CountsOf == "runs" {
+		if result := resultOfCounts(s.GroupCounts); result != checksUnknown {
+			s.Counts, s.CountsOf = s.GroupCounts, "checks"
+			return result
+		}
+	}
+	return resultOfHeadline(headline)
+}
+
+var checksHeadline = regexp.MustCompile(`^checks settled on [^/\s]+/[^/#\s]+#[1-9][0-9]* @ [[:xdigit:]]{1,7}: `)
+
+func resultOfHeadline(headline string) checksResult {
+	prefix := checksHeadline.FindStringIndex(headline)
+	if prefix == nil {
+		return checksUnknown
+	}
+	groups, _, _ := strings.Cut(headline[prefix[1]:], ";")
+	if strings.HasPrefix(groups, "incomplete, ") {
+		return checksIncomplete
+	}
+	counts := make(map[string]int)
+	for _, item := range strings.Split(strings.TrimSuffix(groups, " (re-settled)"), ", ") {
+		number, group, found := strings.Cut(item, " ")
+		if count, err := strconv.Atoi(number); found && err == nil && count >= 0 && slices.Contains(runGroups, group) {
+			counts[group] = count
+		}
+	}
+	result := resultOfCounts(counts)
+	if result == checksPassed && strings.HasSuffix(groups, "…") {
+		return checksUnknown
+	}
+	return result
 }
 
 func (s settlement) cut() bool {
@@ -478,7 +525,7 @@ func (s settlement) result() (checksResult, map[string]int, map[uint64]bool) {
 	if json.Unmarshal(s.Details, &details) != nil || len(details) == 0 {
 		return checksUnknown, nil, nil
 	}
-	runs, current := map[string]int{}, 0
+	runs := map[string]int{}
 	ids := make(map[uint64]bool, len(details))
 	for _, run := range details {
 		fields := []json.RawMessage{run.Status, run.Conclusion, run.CheckSuiteID, run.URL, run.Workflow, run.WorkflowPath, run.WorkflowRunID, run.WorkflowEvent}
@@ -491,24 +538,27 @@ func (s settlement) result() (checksResult, map[string]int, map[uint64]bool) {
 		switch run.Disposition {
 		case "current":
 			runs[run.Group]++
-			current++
 		case "unresolved":
 			runs["unresolved"]++
 		default:
 			return checksUnknown, nil, nil
 		}
 	}
+	return resultOfCounts(runs), runs, ids
+}
+
+func resultOfCounts(counts map[string]int) checksResult {
 	switch {
-	case runs["unresolved"] > 0:
-		return checksIncomplete, runs, ids
-	case runs["failed"] > 0 || runs["cancelled"] > 0:
-		return checksFailed, runs, ids
-	case runs["running"] > 0 || runs["queued"] > 0:
-		return checksIncomplete, runs, ids
-	case runs["passed"] > 0 && runs["passed"]+runs["skipped"] == current:
-		return checksPassed, runs, ids
+	case counts["unresolved"] > 0:
+		return checksIncomplete
+	case counts["failed"] > 0 || counts["cancelled"] > 0:
+		return checksFailed
+	case counts["running"] > 0 || counts["queued"] > 0:
+		return checksIncomplete
+	case counts["passed"] > 0:
+		return checksPassed
 	}
-	return checksUnknown, runs, ids
+	return checksUnknown
 }
 
 const maxSafeInteger = 1<<53 - 1
