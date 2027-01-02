@@ -20,3 +20,11 @@
 
 # The side-by-side run of project-writes
 - BASE=add6ffa9a1cb7062b96f32bae714168e48bde5b7 (the kit's final head), HEAD_COMMIT=the head of INFRA-10582/project-writes-build. Send it when one of the two cluster places is free.
+
+## From the first whole comparison (sbs3, 10:18 UTC on 2 January)
+
+- Name in the pull request: a person's `PUT …/controller` with a `revision` that is no number was taken (200) and is now refused (400 `INVALID_INPUT`). In this repository only the daemon writes it (`packages/daemon/internal/dispatch/client.go`, `git grep` over packages/, plugins/ and scripts/), with a number, and the old code already refused another value of a daemon.
+- `Vary` on a refusal: the same names; the new code sends the first two on one line. No caller reads a difference.
+- A refused request at a second address: the key is inserted and deleted again inside the request, so no row stays.
+- The world 10 entry with no difference is a pair whose times differ in form alone (`time_form`).
+- Scratch base: d81c036da44741330d256b2e7bb1583d5b430cfe. The tool's pairing of `txid_current()` columns is in the writes' branch with its test, and belongs in the pull request of the writes.
