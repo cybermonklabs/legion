@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,8 +56,6 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		awaited        = "a text inside the agent's"
 		takenBack      = "Second, agent. back to Second."
 		derived        = "the plan's id and the labels of the list"
-		awaitedID      = "the id of the agent's heading"
-		replacedID     = "another id for the agent's heading"
 		retypedWithID  = "Second. and the plan's id"
 		commented      = "a comment's mark on First."
 		awaitedBold    = "bold on the agent's words"
@@ -92,12 +92,6 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "the page sets a heading's id and list labels by itself", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the page sets a heading's id and list labels by itself", order: settled, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the page sets a heading's id and list labels by itself", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: derived, changed: true},
-		{name: "the id that the page sets by itself waits for the agent's heading", order: behind, pageRetypes: awaitedID, changed: true},
-		{name: "the id that the page sets by itself waits for the agent's heading", order: measuredBefore, pageRetypes: awaitedID},
-		{name: "the id that the page sets by itself waits for the agent's heading", order: waitingFirst, pageRetypes: awaitedID, changed: true},
-		{name: "the id that the page replaces by itself waits for the one that it replaces", order: behind, pageRetypes: replacedID, changed: true},
-		{name: "the id that the page replaces by itself waits for the one that it replaces", order: measuredBefore, pageRetypes: replacedID},
-		{name: "the id that the page replaces by itself waits for the one that it replaces", order: waitingFirst, pageRetypes: replacedID, changed: true},
 		{name: "a comment marks a text", order: behind, agentReplaces: "Second.", pageRetypes: commented, changed: true},
 		{name: "bold on the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedBold, changed: true, version: true, named: true},
 		{name: "the removal of the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedRemoval, changed: true, version: true, named: true},
@@ -142,12 +136,9 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if c.agentDeletes {
 				agentsText = ""
 			}
-			parks := slices.Contains([]string{awaited, awaitedID, replacedID, awaitedBold, awaitedRemoval}, c.pageRetypes)
+			parks := slices.Contains([]string{awaited, awaitedBold, awaitedRemoval}, c.pageRetypes)
 			waits := parks || c.pageRetypes == idAndAwaited
 			agentsEdit := model.EditOp{Op: "replace", Find: c.agentReplaces, With: agentsText}
-			if c.pageRetypes == awaitedID || c.pageRetypes == replacedID {
-				agentsEdit = model.EditOp{Op: "insert", After: "end", Markdown: "## Agent's plan"}
-			}
 			storedHead := func() (head int64) {
 				t.Helper()
 				if err := database.Pool.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, document).Scan(&head); err != nil {
@@ -245,17 +236,6 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 				update = transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, "Second."))
 			case commented:
 				update = transactedEdit(t, room, commentOn("First."))
-			case awaitedID:
-				update = transactedEdit(t, agent.srv.GetDoc(document), setLastHeadingID("agents-plan"))
-			case replacedID:
-				agentsRoom := agent.srv.GetDoc(document)
-				first := transactedEdit(t, agentsRoom, setLastHeadingID("agents-plan"))
-				if err := crdt.ApplyUpdateV1(agentsRoom, first, "peer"); err != nil {
-					t.Fatalf("the first id of the agent's heading: %v", err)
-				}
-				waitForLandedAppends(t, agent, document)
-				stored = storedHead()
-				update = transactedEdit(t, agentsRoom, setLastHeadingID("agents-plan-2"))
 			case derived:
 				update = transactedEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node { return labelOrderedListItems(setHeadingID("plan")(tree)) })
 			case retyped:
@@ -313,17 +293,11 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if c.order == settled {
 				pageStores()
 			}
-			parts := int64(1)
-			if c.pageRetypes == replacedID {
-				parts = 2
-			}
 			var changed bool
-			var rows int64
 			if err := database.Pool.QueryRow(ctx, `
-				select count(*), coalesce(bool_and(content_changed), false) from doc_updates
-				where artifact_id = $1 and version between $2 and $3
-			`, document, stored+1, stored+parts).Scan(&rows, &changed); err != nil || rows != parts {
-				t.Fatalf("read the page's stored edit: %d row(s) (%v), want %d", rows, err, parts)
+				select content_changed from doc_updates where artifact_id = $1 and version = $2
+			`, document, stored+1).Scan(&changed); err != nil {
+				t.Fatalf("read the page's stored edit: %v", err)
 			}
 			if changed != c.changed {
 				t.Errorf("the page's edit is stored with content_changed = %v, want %v", changed, c.changed)
@@ -374,6 +348,112 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if named := slices.Contains(latestVersionAuthors(t, agent, document), bob); named != owed {
 				t.Errorf("the agent's next version names the page's user: %v, want %v", named, owed)
 			}
+		})
+	}
+}
+
+func TestAnEditOfWhatItsRoomHasNotReadIsTakenWhenItIsSentAgain(t *testing.T) {
+	t.Parallel()
+	const first, second = "agents-plan", "agents-plan-2"
+	for _, c := range []struct {
+		name     string
+		replaces bool
+		stores   bool
+	}{
+		{name: "the first id of another process's heading, which the room's catch-up meets"},
+		{name: "the first id of another process's heading, which the room stores before it catches up", stores: true},
+		{name: "another id for another process's heading, which the room's catch-up meets", replaces: true},
+		{name: "another id for another process's heading, which the room stores before it catches up", replaces: true, stores: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			document := createDocument(t, database, "# First")
+			page := newTestServiceOn(t, database)
+			agent := newTestServiceOn(t, storetest.SecondProcess(t, database))
+			page.settle, agent.settle = time.Hour, time.Hour
+			seedServiceText(t, page, document, "## Plan\n\nFirst.")
+			settleCurrentGeneration(t, page, document)
+			page.addConnection(document, 1, model.Actor{Kind: "user", ID: "bob"})
+			room := page.srv.GetDoc(document)
+			storing, waiting := make(chan struct{}), make(chan struct{}, 1)
+			letStore := sync.OnceFunc(func() { close(storing) })
+			testcleanup.Add(t, letStore)
+			page.beforeParkedAppend = func(string) {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+				<-storing
+			}
+
+			if _, err := joinedApplyOps(agent, document, []model.EditOp{{Op: "insert", After: "end", Markdown: "## Agent's plan"}}, agentVersionActor, nil); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			settleCurrentGeneration(t, agent, document)
+			if err := agent.warmLiveDocument(ctx, document); err != nil {
+				t.Fatalf("open the agent's room: %v", err)
+			}
+			agentsRoom := agent.srv.GetDoc(document)
+			id := first
+			if c.replaces {
+				if err := crdt.ApplyUpdateV1(agentsRoom, transactedEdit(t, agentsRoom, setLastHeadingID(first)), "peer"); err != nil {
+					t.Fatalf("the first id of the agent's heading: %v", err)
+				}
+				waitForLandedAppends(t, agent, document)
+				id = second
+			}
+			update := transactedEdit(t, agentsRoom, setLastHeadingID(id))
+			send := func(room *crdt.Doc) {
+				t.Helper()
+				origin := &struct{ page bool }{true}
+				page.pageApplies.Store(origin, struct{}{})
+				if err := crdt.ApplyUpdateV1(room, update, origin); err != nil {
+					t.Fatalf("the page's edit: %v", err)
+				}
+			}
+
+			send(room)
+			if stats := room.PendingStats(); stats.Items+stats.Guarded == 0 {
+				t.Fatal("the page's edit does not wait for the agent's, so nothing here is tested")
+			}
+			page.handOffParked(document)
+			testwait.Receive(t, "the page's edit to be handed to the store", waiting)
+			if !c.stores {
+				if _, err := page.catchUpRoom(ctx, database.Pool, document, room); !errors.Is(err, ErrRoomBehindHead) {
+					t.Fatalf("the page's room takes in the agent's edit: %v, want %v", err, ErrRoomBehindHead)
+				}
+			}
+			letStore()
+			waitFor(t, roomWait(t), "the page's room to close", func() bool { return page.srv.GetDoc(document) != room })
+
+			if err := page.warmLiveDocument(ctx, document); err != nil {
+				t.Fatalf("open the page's room again: %v", err)
+			}
+			again := page.srv.GetDoc(document)
+			send(again)
+			waitForLandedAppends(t, page, document)
+			if stats := again.PendingStats(); stats.Items+stats.Guarded+stats.DeleteRanges > 0 {
+				t.Errorf("the edit that is sent again waits: %+v", stats)
+			}
+			for _, service := range []*Service{page, agent} {
+				if err := service.Evict(ctx, document); err != nil {
+					t.Fatalf("close a room: %v", err)
+				}
+			}
+			tree, _, err := agent.loadTree(ctx, document)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
+			last := tree.Children[len(tree.Children)-1]
+			if attrs, _ := last.Attrs.Core.(pmdoc.HeadingAttrs); last.Type != "heading" || attrs.ID != pmdoc.Some(id) {
+				t.Errorf("the document ends with a %s of id %v, want the agent's heading with the page's id %q", last.Type, attrs.ID, id)
+			}
+			if markers := guardedMarkerCount(t, database, document); markers != 0 {
+				t.Errorf("the document stores %d ranges that wait, want none", markers)
+			}
+			assertStoredOrder(t, page, document)
 		})
 	}
 }

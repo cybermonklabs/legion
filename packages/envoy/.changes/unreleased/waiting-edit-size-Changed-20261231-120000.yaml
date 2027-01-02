@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch holds a browser's edit that waited for an earlier one to the size limit of a document too.
+  When such an edit lands, each of its messages is judged alone: the one that takes the text past
+  1 MiB is refused with 4413 `DOC_TOO_LARGE`, and the others are saved. The page is told, also when it
+  connects again later, and keeps the edit in the browser. Deploy this build only when no server of a
+  build older than the previous one is left, and roll back to the previous build at most.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: waiting-edit-size
