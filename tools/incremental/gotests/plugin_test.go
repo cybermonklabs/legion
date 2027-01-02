@@ -242,6 +242,33 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 	h.expect("another value of a variable", "m TestVariable")
 }
 
+// TestANameWithALineEndIsAskedFor has a test that reads a file whose name holds a line's end. The engine is asked for it, so the process
+// holds until the file changes. A name with a byte that no name of the file that holds what was asked for can carry counts as lost.
+func TestANameWithALineEndIsAskedFor(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"testing"
+)
+
+func TestLineEnd(t *testing.T) {
+	if _, err := os.ReadFile("testdata/a\nb"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestOdd(t *testing.T) { t.Log(os.ReadFile("testdata/a\xffb")) }
+`,
+		"testdata/a\nb": "one",
+	})
+	h.expect("nothing was there", "program m", "m TestLineEnd", "m TestOdd")
+	h.expect("no edit", "m TestOdd")
+	h.write("testdata/a\nb", "two")
+	h.expect("the file with a line's end in its name", "m TestLineEnd", "m TestOdd")
+}
+
 func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
 	h := newHost(t, project)
 	h.run()
