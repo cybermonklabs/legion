@@ -503,14 +503,15 @@ func TestAnEdgeListenerReadsWithNoWordThatMailWaits(t *testing.T) {
 	require.Nil(t, rig.mail.push, "an edge listener subscribes to a subject that its grant does not hold")
 	rig.awaitReceipts(t, "copy-a")
 	second := rig.keeps(t, 2, "b", "")
-	asked := len(rig.service.Asked())
+	asked, waited := len(rig.service.Asked()), fake.Now()
 	testwait.Until(t, "the listener to ask for the role's mail again, with the clock moved only while the wait for the next look is armed alone", func() (string, bool) {
 		fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			return now.Add(edgeRoleMailRead), len(armed) == 1
+			return now.Add(edgeRoleMailRead), len(armed) == 1 && len(rig.service.Asked()) == asked
 		})
 		got := len(rig.service.Asked())
 		return fmt.Sprintf("asked %d times, the fake at %v", got, fake.Now()), got > asked
 	})
+	require.Less(t, fake.Now().Sub(waited), time.Minute, "an edge listener asks for its mail no more often than for the holders")
 	requireFrames(t, standIn.receive(t, 1), second)
 	rig.awaitReceipts(t, "copy-a", "copy-b")
 	require.LessOrEqual(t, len(rig.service.Listed()), 1+int(fake.Now().Sub(began)/time.Minute), "the holders are asked for once a minute")
