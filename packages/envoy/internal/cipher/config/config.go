@@ -2054,7 +2054,7 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 		if !secrets.ValidServiceAccountEmail(account) {
 			return nil, fmt.Errorf("%s must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got %q", setting, text)
 		}
-		if secrets.IsServiceAgent(account) {
+		if oidc.IsGoogleServiceAgent(account) {
 			return nil, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to impersonate one; bind the secret to a user-managed account of your own", setting, text)
 		}
 		if bound, twice := bindings[name]; twice {
@@ -2457,7 +2457,7 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	switch {
 	case !secrets.ValidServiceAccountEmail(account):
 		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
-	case secrets.IsServiceAgent(account):
+	case oidc.IsGoogleServiceAgent(account):
 		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3415,7 +3415,7 @@ func Load(getenv func(string) string) (Config, error) {
 			if !secrets.ValidServiceAccountEmail(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
-			if secrets.IsServiceAgent(cfg.JudgeModelAccount) {
+			if oidc.IsGoogleServiceAgent(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
 		}
@@ -3513,7 +3513,7 @@ func Load(getenv func(string) string) (Config, error) {
 		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
 		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
+		if oidc.IsGoogleServiceAgent(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
 		}
 		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
