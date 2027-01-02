@@ -3,7 +3,7 @@
 `envoy-fanout` copies each message of the log into the mailbox of every session that it is for, and tells Dispatch who follows a topic.
 It shares the eight slices of the sessions with the other replicas, and each slice has one owner at a time.
 `--help` prints the settings and does not connect to NATS.
-The program does not check a message's stated source against the subject that the message came on: `route.CheckSources` stays off in this release.
+It checks a message's stated source against the subject under which the message was first stored only where `ENVOY_FANOUT_SOURCE_CHECK` is `true`.
 
 The program creates no store.
 `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES`, `envoy_fanout`, `envoy_fanout_liveness`, `envoy_private_projects` and the session records have to exist, and so do the three durable readers of each slice.
@@ -28,6 +28,7 @@ A wrong value ends the start and names the setting.
 | `ENVOY_FANOUT_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 | `ENVOY_FANOUT_INSTRUCTIONS_FROM` | None | One RFC 3339 time. Instructions and controls for agents that the log stored before it are not copied, and without it none is. |
 | `ENVOY_FANOUT_QUIET_COPIES` | `1` | Whole number from 1 on: how many copies may be open at once for sessions that had none for a while. The program logs a warning and keeps to one where the build of the mailboxes' server does not keep each subject's newest number in memory. |
+| `ENVOY_FANOUT_SOURCE_CHECK` | `false` | `true` or `false`. With `true`, nobody gets a message whose stated source may not stand on the subject under which it was first stored, and it counts as `forged_source`. Set it only once each program that writes into the log states a source that may stand on its subjects, since a message that was refused is not copied later, with the check off again either. |
 
 ## The connections
 

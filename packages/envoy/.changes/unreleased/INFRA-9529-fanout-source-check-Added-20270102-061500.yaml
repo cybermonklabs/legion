@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Fan-out can check a message's stated source against the subject under which it was first stored.
+  Set `ENVOY_FANOUT_SOURCE_CHECK=true` to turn the check on; it is off by default, and any value but
+  `true` or `false` ends the start. With it on, nobody gets a message whose source may not stand on
+  its subject, and `envoy_fanout_forged_messages_total` counts it under `forged_source`.
+  Before you turn it on, make sure that every Dispatch and every listener that writes into the log
+  states its own source on its own subjects: a message refused once is copied for nobody later.
+time: 2027-01-02T06:15:00Z
+custom:
+    Issue: INFRA-9529

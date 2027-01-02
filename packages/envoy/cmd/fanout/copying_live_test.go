@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -84,6 +86,9 @@ func TestTheProgramCopiesOnTwoSetsOfServers(t *testing.T) {
 		if err := c.publish(session, instruction, "legion-daemon", "instruction", ""); err != nil {
 			t.Fatal(err)
 		}
+		if err := c.publish(session, contracts.AgentTopicPrefix+session, "dispatch", "no source is checked for "+session, ofOpenProject("OPEN-1")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c.mailboxes.holdAnswers(native.MailboxStream)
 	sendEach("stored without an answer")
@@ -96,6 +101,47 @@ func TestTheProgramCopiesOnTwoSetsOfServers(t *testing.T) {
 	sendEach("after the connections were lost")
 	c.requireEachOnce(t)
 	requireListedSeries(t, c.requireCounted(t, p))
+}
+
+func TestTheSourceCheckKeepsAMessageFromEverybodyWhoseSourceMayNotStandOnItsSubject(t *testing.T) {
+	t.Parallel()
+	c := newCopying(t, 1)
+	c.createRecords(t)
+	p := c.start(t, "ENVOY_FANOUT_SOURCE_CHECK=true", "ENVOY_FANOUT_INSTRUCTIONS_FROM="+time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
+	p.awaitReady(t)
+	c.awaitPlaces(t)
+	for session := range c.sessions {
+		c.list(t, session, "notifications.team.alpha")
+	}
+	const everybody = "everybody"
+	for _, forged := range []string{"notifications.team.alpha", contracts.AgentTopicPrefix + "ses_0"} {
+		if err := c.publish(everybody, forged, "dispatch", "stated as Dispatch's on "+forged, ofOpenProject("OPEN-1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delete(c.sent, everybody)
+	for session := range c.sessions {
+		instruction, err := native.AgentInputSubject("acme", session, native.AgentInputInstruction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(c.publish(session, instruction, "legion-daemon", "instruction", ""), c.mail(session, "mail")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.requireEachOnce(t)
+	await(t, c, "the two messages to count as forged", func() (float64, bool) {
+		_, body := p.get("/metrics")
+		forged := 0.0
+		for slice := range native.FanoutSlices {
+			forged += servedValue(body, fmt.Sprintf(`envoy_fanout_forged_messages_total{partition="%d",reason=%q}`, slice, native.ForgedSourceReason))
+		}
+		return forged, forged == 2
+	})
+}
+
+func ofOpenProject(issue string) string {
+	return fmt.Sprintf(`{"project":"OPEN","type":"issue.updated","issue_key":%q,"actor":{"kind":"user","id":"alice"},"payload":{}}`, issue)
 }
 
 // requireCounted waits until each slice reports its ages and the slices count every copy that stands in the
@@ -148,9 +194,7 @@ func TestWithoutDispatchTheProgramCopiesMailOfNoProject(t *testing.T) {
 
 	withoutProject := c.copies(t)
 	for session, issue := range follows {
-		err := c.publish(session, "notifications.dispatch.issue.OPEN."+issue+".issue.updated", "dispatch", issue+" has changed",
-			fmt.Sprintf(`{"project":"OPEN","type":"issue.updated","issue_key":%q,"actor":{"kind":"user","id":"alice"},"payload":{}}`, issue))
-		if err != nil {
+		if err := c.publish(session, "notifications.dispatch.issue.OPEN."+issue+".issue.updated", "dispatch", issue+" has changed", ofOpenProject(issue)); err != nil {
 			t.Fatal(err)
 		}
 	}
