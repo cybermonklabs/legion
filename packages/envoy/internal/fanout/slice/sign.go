@@ -242,7 +242,7 @@ func (c *core) writeNote(sign native.FanoutSign) {
 		return func() {
 			switch {
 			case errors.Is(err, ErrClaimLost), errors.Is(err, state.ErrOwnerNumberLowered):
-				c.verifyClaim()
+				c.unverified = true
 				c.later(func() { c.writeNote(sign) })
 			case err != nil:
 				slog.WarnContext(c.ctx, "fanout: the note of a loss sign is written again", "slice", c.cfg.Slice, "error", err)

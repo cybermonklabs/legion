@@ -240,6 +240,7 @@ The mark ends only after the last owed copy and its row are stored, and after th
 A `stood_still` gap that the mailbox refuses stays owed in `owes_since` of the session's mark; each later write of the mark keeps it, and the session gets it before its next copy.
 A `row_lost` or `list_missing` that the mailbox refuses becomes such a debt too, and the session then gets it as `stood_still`.
 A mark write or end without an answer is repeated only after the claim is renewed.
+Where the store refuses a place, a mark or the note of a loss, the slice reads its claim before its next owner write, and never while one is open.
 `Runner.Standing` gives the stored marks and the end of the completed prefix to a caller on another goroutine.
 
 ## Wakes

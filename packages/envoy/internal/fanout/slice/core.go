@@ -90,6 +90,7 @@ type core struct {
 	bucket        string
 	stoodSince    time.Time
 	ownerBusy     bool
+	unverified    bool
 	renewal       bool
 	marks         []markWrite
 

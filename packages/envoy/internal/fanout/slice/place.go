@@ -49,6 +49,9 @@ type markWrite struct {
 func (c *core) pumpOwner() {
 	switch {
 	case c.ownerBusy:
+	case c.unverified:
+		c.unverified = false
+		c.verifyClaim()
 	case c.renewal:
 		c.renewClaim()
 	case c.placeDue && c.writePlace():
