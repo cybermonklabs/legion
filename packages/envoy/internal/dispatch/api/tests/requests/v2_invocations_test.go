@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -155,7 +155,7 @@ func TestInvocationStepsKeepEveryKeyOutcome(t *testing.T) {
 			<-release
 		}
 		if r.PathValue("thing") == "refused" {
-			core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "a stored refusal")
+			core.WriteErrorForTest(w, r, apicode.KeyInvalid, "a stored refusal")
 			return
 		}
 		if r.PathValue("thing") == "committed" {
