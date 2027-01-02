@@ -298,6 +298,10 @@ func programAccount(kind config.NATSServiceKind) string {
 		return pathOperator
 	case config.NATSFanoutAnswer:
 		kind = config.NATSFanout
+	case config.NATSCatchupAnswer:
+		kind = config.NATSCatchupStore
+	case config.NATSRoleStorage:
+		kind = config.NATSRoleService
 	}
 	return "system:serviceaccount:example-ns:example-" + string(kind)
 }

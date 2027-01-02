@@ -56,12 +56,21 @@ type reachStand struct {
 	// makers are logins with every right, one in each account that holds a store or the role service. Today's
 	// servers have one account, which has no name here.
 	makers  map[string]*nats.Conn
-	token   string
 	records string
 	passes  chan native.RolePassRequest
 }
 
 func newReachStand(t *testing.T, onNewServers bool) *reachStand {
+	t.Helper()
+	s := newReachServers(t, onNewServers)
+	s.makesReachStores(t)
+	s.letsIn(t)
+	s.startsPrograms(t)
+	return s
+}
+
+// newReachServers starts the servers, and no program yet.
+func newReachServers(t *testing.T, onNewServers bool) *reachStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	seed, key := testnats.User(t)
@@ -78,22 +87,32 @@ func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 	}
 	s.sessions = s.todays
 	s.signsInMaker(t, "", hubs[0].URL(), seed)
-	settings := []string{offersNative, startsOnNative}
 	if onNewServers {
 		s.startsNewServers(t, keys)
-		settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
 	}
 	s.env = slices.DeleteFunc(s.env, func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
-	s.env = append(s.env, fmt.Sprintf("BROKER_NATS_SERVICES=fanout/-/*=%[1]s fanout-answer/-/*=%[1]s catchup-store/-/*=%[1]s catchup-answer/-/*=%[1]s role-service/-/*=%[2]s",
-		programAccount(config.NATSFanout), programAccount(config.NATSRoleService)))
-	s.token = filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(s.token, []byte(s.platformToken(t, programAccount(config.NATSFanout))), 0o600); err != nil {
+	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
+	return s
+}
+
+// letsIn starts the auth service, which has each session start on native.
+func (s *reachStand) letsIn(t *testing.T) {
+	t.Helper()
+	settings := []string{offersNative, startsOnNative}
+	if s.native != nil {
+		settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
+	}
+	s.start(t, settings)
+}
+
+// tokenOf is a file with the platform token of the programs of one kind.
+func (s *reachStand) tokenOf(t *testing.T, kind config.NATSServiceKind) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(s.platformToken(t, programAccount(kind))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s.makesReachStores(t)
-	s.start(t, settings)
-	s.startsPrograms(t)
-	return s
+	return file
 }
 
 func (s *reachStand) signsInMaker(t *testing.T, account, url, seed string) {
@@ -230,8 +249,8 @@ func (s *reachStand) startsPrograms(t *testing.T) {
 			t.Logf("the programs said at last:\n%s", said[max(0, len(said)-20_000):])
 		}
 	})
-	values := service.Values{LogURLs: s.todays, TokenFile: s.token, QuietCopies: 1}
-	reads := catchup.Values{NATSURLs: s.todays, TokenFile: s.token}
+	values := service.Values{LogURLs: s.todays, TokenFile: s.tokenOf(t, config.NATSFanout), QuietCopies: 1}
+	reads := catchup.Values{NATSURLs: s.todays, TokenFile: s.tokenOf(t, config.NATSCatchupStore)}
 	if s.native != nil {
 		values.NativeURLs, reads.NativeNATSURLs = s.sessions, s.sessions
 	}
@@ -240,7 +259,12 @@ func (s *reachStand) startsPrograms(t *testing.T) {
 	runs(t, "fan-out", fanout)
 	s.comparesLists(t)
 	runs(t, "the read service", catchup.New(reads, logger, clock.Real()))
+	s.servesRoles(t, logger)
+}
 
+// servesRoles has the role service's endpoint take the messages to a role. A stand-in takes the listener's part.
+func (s *reachStand) servesRoles(t *testing.T, logger *slog.Logger) {
+	t.Helper()
 	roles := s.requireIn(t, s.sessions[0], program{kind: config.NATSRoleService, user: natscred.RoleServiceUser, inbox: natsgrant.RoleServiceInbox})
 	sends := server.NewSends(metrics.New())
 	endpoint, err := server.Serve(roles, server.NewPass(roles, logger, sends), nil, sends, logger)
@@ -356,7 +380,9 @@ type reachSession struct {
 	client    *nativeclient.Session
 	conn      *nats.Conn
 	contextID string
-	confirms  bool
+	// instance is the client's own name among the clients of its session.
+	instance string
+	confirms bool
 	mail      chan nativeclient.SessionMessage
 	topics    chan []string
 }
@@ -387,7 +413,7 @@ func (p *reachSession) WholeList(_ context.Context, answer func([]nativeclient.T
 func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *reachSession {
 	t.Helper()
 	p := &reachSession{
-		pathSession: s.session(t, name), stand: s, confirms: confirms,
+		pathSession: s.session(t, name), stand: s, confirms: confirms, instance: id.New(),
 		mail: make(chan nativeclient.SessionMessage, 16), topics: make(chan []string, 16),
 	}
 	pod := filepath.Join(t.TempDir(), "pod")
@@ -424,7 +450,7 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 	}
 	presence := native.Presence{Plugin: "example", PluginVersion: "1", MachineID: "example", Host: "example", Dir: "/", Title: name}
 	p.client, err = nativeclient.Start(nativeclient.Config{
-		Session: name, ClientInstanceID: id.New(), Host: p, Rights: p.rights, Presence: func() native.Presence { return presence },
+		Session: name, ClientInstanceID: p.instance, Host: p, Rights: p.rights, Presence: func() native.Presence { return presence },
 		Dial: nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{address}, Session: name, Name: name}),
 		Mail: &nativeclient.SessionMail{ListConfirmedAt: time.Now(), IsNew: true},
 	})
