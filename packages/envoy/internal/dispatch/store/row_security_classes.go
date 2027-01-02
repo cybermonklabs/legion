@@ -235,7 +235,7 @@ var RowSecurityClasses = RowSecurityList{
 	"graph_nodes":                    {Class: RowSecurityLink, Unfound: "a node that is written before its item takes the item's keys with it, and the address of a removed document names its project", Key: "subject_project", Parties: "subject_parties", Parents: nodeItemOf, Owner: nodeOwner, Targets: append(secondProjectsOf(nodeItemOf), namedRoleProjects), EachTarget: true, Unkeyed: true, KeyOrder: []string{"kind", "id"}, LockOrder: 10000, GenericPlanStamp: true, PlainStamp: true, GenericPlanPropagation: true},
 	"item_person_mentions":           {Class: RowSecurityOwned, Parents: from{commentOf("comment_id"), askOf("ask_id"), messageOf("message_id")}, Unkeyed: true},
 	"kept_delivery_expiries":         {Class: RowSecurityOwned, Parents: postOf, Unkeyed: true, Leaving: "20270102081300_delivery_queue_leaves_the_key_fill"},
-	"kept_delivery_forwards":         {Class: RowSecurityOwned, Parents: postOf, Unkeyed: true},
+	"kept_delivery_forwards":         {Class: RowSecurityOwned, Parents: postOf, Unkeyed: true, Leaving: "20270102081300_delivery_queue_leaves_the_key_fill"},
 	"merge_bot_build_journal":        {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"merge_bot_groups":               {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"merge_bot_merges":               {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},

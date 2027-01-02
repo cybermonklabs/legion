@@ -245,7 +245,7 @@ issues node | the issues: title, status, labels, order and place under another i
 issues_never_appended view | the issues that have no event yet | from issues
 item_person_mentions link | the people whom a comment, question or message names
 kept_delivery_expiries delivery | each copy of a comment or message that Envoy kept for a role until its time ran out | until one table holds every delivery of a post, then INFRA-10505 deletes it | into comment_deliveries
-kept_delivery_forwards delivery | each forward of a copy of a comment or message that Envoy kept for a role to a holder of the role, and the session that it reached | nearest kept_delivery_expiries: it holds the end of a kept copy whose time ran out, and a forward reaches a holder before that end
+kept_delivery_forwards delivery | each forward of a copy of a comment or message that Envoy kept for a role to a holder of the role, and the session that it reached | until one table holds every delivery of a post, then INFRA-10505 deletes it | into comment_deliveries | nearest kept_delivery_expiries: it holds the end of a kept copy whose time ran out, and a forward reaches a holder before that end
 key_fill_control setting | whether the filling that key_fills follows is paused, and how fast it may go
 key_fills duty | how far each table is in getting the project of each of its rows
 legion_current view | the present value of a daemon's state for an issue | from legion_observations
