@@ -4,7 +4,9 @@
 // The code relies on what Claude Code 2.1.355 did: it writes rows of an assistant by itself, with the model
 // "<synthetic>", when a request failed and when it loads a conversation after a death. All parts of one answer have the
 // same message ID. The turn of the command /compact ends with end_turn also when nothing was compacted. After a stop,
-// a turn can need more than four seconds to end.
+// a turn can need more than four seconds to end. For each current model that was tried (Opus 4.8, and Haiku 5.5,
+// Sonnet 5.6, Opus 5.6 and Fable 5.2) it leaves its to-do tools (TaskCreate, TaskUpdate, TaskList, TaskGet) out unless
+// CLAUDE_CODE_ENABLE_TODO_TOOLS is set; CLAUDE_CODE_ENABLE_TASKS does not bring them back.
 package claudecode
 
 import (
@@ -173,6 +175,7 @@ func (c *Claude) Command() agentrun.Command {
 		Argv: c.settings.Adapter,
 		Environment: append(env,
 			"CLAUDE_CODE_EXECUTABLE="+c.settings.Claude,
+			"CLAUDE_CODE_ENABLE_TODO_TOOLS=1",
 			"CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=65536",
 			"CLAUDE_CODE_THINKING_DISPLAY=summarized",
 			"CLAUDE_CODE_TMPDIR="+c.settings.Temporary,

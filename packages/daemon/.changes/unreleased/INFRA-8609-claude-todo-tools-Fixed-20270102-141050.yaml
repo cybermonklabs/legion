@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Claude Code that the launcher starts over the Agent Client Protocol has its to-do tools again
+    (TaskCreate, TaskUpdate, TaskList, TaskGet), so the agent can keep a to-do list and the live view
+    in Dispatch shows it. Claude Code 2.1.355 leaves them out for the current models unless
+    `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set, and the launcher now sets it.
+time: 2027-01-02T14:10:50Z
+custom:
+    Issue: INFRA-8609
