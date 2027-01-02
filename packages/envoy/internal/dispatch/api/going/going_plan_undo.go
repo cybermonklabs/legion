@@ -571,7 +571,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
-		if newer || !goingplan.SameValue(values[field], effect.After[field]) || (effect.Kind == "create" && issue.ClosedAt != nil) {
+		if newer || !goingplan.SameField(field, values[field], effect.After[field]) || (effect.Kind == "create" && issue.ClosedAt != nil) {
 			line.Fields = append(line.Fields, keptGoingField(field, writer))
 			continue
 		}
