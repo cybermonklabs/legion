@@ -4,7 +4,7 @@ Chain: base `legion/INFRA-10574.whole-list.join` at `5ed037ef870d`, which is #22
 
 ## Outcome
 
-Dispatch's web app reads the whole list of an issue's or a document's comments at `/api/v2`, in the place of `/api/v1`. What a person sees does not change: the same rows, in the same order, as fast as before. And a link to a block that was written moments ago no longer stays plain text.
+Dispatch's web app reads the whole list of an issue's or a document's comments at `/api/v2`, in the place of `/api/v1`. What a person sees does not change: the same rows, in the same order, as fast as before, also when another person edits a comment. And a link to a block that was written moments ago no longer stays plain text, if the page knows the block's document.
 
 | The page's call | Before | Now |
 |---|---|---|
@@ -23,12 +23,16 @@ This merges after production serves #22747, not only after #22747 is on `main`: 
 
 - `web/src/api/every-comment.ts`: reads a list to its end with the page reader that the other whole lists use (`whole-list.ts`). Two pages share one comment, so a comment deleted between two requests is noticed and the list is read again.
 - `web/src/api/client.ts` and the places that read a whole list (`git grep -nE '\.(listComments|listArtifactComments)\('`: 8 calls in 6 files): the two new addresses. A read that nobody waits for any more is now cancelled.
-- The names of the two lists in the list of timed routes and in the timing report follow the addresses, so the report gets format 10. Reports of format 9 and older still validate with the old names. No caller in the page times a whole list, before this change or after it.
-- **A link to a block that was just written.** When the page draws such a link before the server has saved the document, the server answers 404, and the page never asked again. Now it asks once more when the server says that the document changed (`api/event-refresh.ts`), also when that news arrives while the first read is still out, or while nothing on the page draws the link (`api/query-refresh.ts`). This fault is on `main` too. It is why `ask-card-quote.e2e.ts:2189` failed now and then on the iphone.
+- **A long list refreshes as soon as before.** The page sends at most 120 background requests a minute, and each waits its turn. Before this change a whole list was one request. Now an issue with 15,916 comments takes four, and each page after the first waited behind up to 93 requests for link names, so another person's edit showed after a minute. Now the refresh of a list takes one turn for each page that the list had at its last read, and reads those pages at once. A page beyond those goes before the requests that wait. A read that is called off gives its turns back (`api/query-refresh.ts`, `api/read-purpose.ts`, `api/background-budget.ts`, `api/whole-list.ts`). This holds for the other whole lists too: issues, priorities and a project's documents. The limit of 120 stays.
+- Nothing in the page times a whole list, so the two lists leave the timed routes and the timing report, which gets format 10. Reports of format 9 and older still validate with their old names, and a table test now holds the addresses of each format.
+- `MAX_COMMENT_PAGE_LIMIT` in `packages/contracts` is the one place that says 5,000. The server, the page and the fake server use it.
+- **A link to a block that was just written.** When the page draws such a link before the server has saved the document, the server answers 404, and the page never asked again. Now it asks once more when the server says that the document changed, if the page already knows which document the link names, as it knows the documents of an open issue (`api/event-refresh.ts`), also when that news arrives while the first read is still out, or while nothing on the page draws the link (`api/query-refresh.ts`). This fault is on `main` too. It is why `ask-card-quote.e2e.ts:2189` failed now and then on the iphone.
 - The smaller findings of [#22695's review](https://github.com/cybermonklabs/legion/pull/22695#pullrequestreview-6589342167), except one and a half:
   - Types from the generated API for the thread pages, the single comment and the tests' answers. `singleRead` ties the function that reads an answer to its route. `listCommentThreads` takes no `offset`. Old timing formats write their addresses out. The fake server refuses a malformed `before`, `author` or `person`.
   - Not taken: `refusal` in `e2e/fake/endpoint.ts` keeps a refusal twice. #22806 changes the same lines.
   - Not taken: while page and server of different builds meet during a rollout, the read of one comment has no timing id. The read itself works, and the gap ends with the rollout.
+
+- The findings of [this change's first review](https://github.com/cybermonklabs/legion/pull/23252#pullrequestreview-6590109140) are all taken. One is taken as a stated limit: a link to a new block of a document that the page does not know stays plain text, as on `main`. The server's news that a block is ready names only the document's id. To cover that case, the page would have to read every missing link again at each change of any document.
 
 ## Proven by
 
