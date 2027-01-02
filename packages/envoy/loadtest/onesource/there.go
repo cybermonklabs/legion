@@ -683,6 +683,13 @@ func (t *There) settings(ctx context.Context) error {
 	if err := t.carryNamed(ctx, servers[0], named); err != nil {
 		return err
 	}
+	hosts, err := t.got(ctx, "get", "pod", servers[0], "-o", hostsOfTheServer)
+	if err == nil {
+		_, err = t.inRunner(ctx, bytes.NewReader(hosts), takesTheHosts, "/etc/hosts", "one-source-lists")
+	}
+	if err != nil {
+		return Fail("the hosts that a server's pod knows by name", err)
+	}
 	for i, one := range settings {
 		settings[i] = strings.ReplaceAll(one, mounted, path.Join(t.work(), "files")+mounted)
 	}
@@ -692,6 +699,11 @@ func (t *There) settings(ctx context.Context) error {
 	}
 	return nil
 }
+
+const (
+	hostsOfTheServer = `jsonpath={range .spec.hostAliases[*]}{.ip} {.hostnames[*]}{"\n"}{end}`
+	takesTheHosts    = `own=$(grep -v " # $2\$" "$1") && { printf '%s\n' "$own"; sed "/./s/\$/ # $2/"; } >"$1"`
+)
 
 func (t *There) carryNamed(ctx context.Context, pod string, named []string) error {
 	if len(named) == 0 {
