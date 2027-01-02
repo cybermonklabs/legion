@@ -451,7 +451,7 @@ func (f *answersFixture) ask(owner eventOwner, author model.Actor, question stri
 }
 
 func (f *answersFixture) follow(ask *fixtureAsk, session string) {
-	f.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, $2, $3)`, ask.ID, session, ask.CreatedAt)
+	f.exec(`select by_hand.follow($1, $2, $3)`, ask.ID, session, ask.CreatedAt)
 }
 
 func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string, at time.Time, topics ...string) {

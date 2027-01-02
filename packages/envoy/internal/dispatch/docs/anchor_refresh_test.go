@@ -973,9 +973,7 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 				t.Fatalf("name the block of the ask's anchor: %v", err)
 			}
 			if row.closed {
-				facts.ExecItems(t, service.store.Pool, `
-					update asks set state = 'answered', answer = '{"selected":[],"text":"Yes.","user":"alice","at":"2026-01-01T00:00:00Z"}' where id = $1
-				`, id)
+				facts.Settle(t, service.store.Pool, id, "answered", `{"selected":[],"text":"Yes.","user":"alice","at":"2026-01-01T00:00:00Z"}`, nil)
 			}
 			if !row.opened {
 				if _, err := service.store.Pool.Exec(ctx, `delete from events where type = 'ask.opened' and payload->>'id' = $1`, id); err != nil {

@@ -1010,8 +1010,7 @@ func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 		ask := r.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", "", "s-asker", map[string]any{"question": row.name + "?"}, http.StatusCreated)["id"].(string)
 		reply := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Which one?", "ask_id": ask})
 		exec(`delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`, graphstore.KindAsk, ask, graphstore.TupleAnswerState)
-		exec(`update asks set state = $2::text, answer = case $2::text when 'answered' then jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', now()) end
-			where id = $1`, ask, row.row)
+		exec(`update asks set state = $2 where id = $1`, ask, row.row)
 		state := func(to string, asserted bool) {
 			t.Helper()
 			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
