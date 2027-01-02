@@ -15,6 +15,7 @@ go_test(
         "rig_test.go",
     ],
     deps = [
+        ":writeoutcome",
         "//packages/envoy/agentsession",
         "//packages/envoy/agentsession/agentsessiontest",
         "//packages/envoy/agentsocket",
