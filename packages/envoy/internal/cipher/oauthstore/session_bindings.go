@@ -320,9 +320,9 @@ const legacyHolderTokenWhere = `(request #>> '{session,extra,session}') = $1 and
 // account $2 holds under the moved name $1: its access tokens and its narrowed ones, so that no copy
 // of one acts as the session once the person's pod holds it. The account gets its tokens by token
 // exchange alone, which issues no refresh token. The request of each token it ends leaves an ended
-// right, so the copies of the broker cut that token's connections at the hub (EndedRights). It locks
-// the rows of each table in the order of their signatures, plain ones first, as LockTokensSQL and
-// EndTokensSQL do.
+// right, so the copies of the broker cut that token's connections at the hub (HandOnEndedRights). It
+// locks the rows of each table in the order of their signatures, plain ones first, as LockTokensSQL
+// and EndTokensSQL do.
 var endLegacyHolderTokens = `with access as materialized (` + LockTokensSQL(legacyHolderTokenWhere) + `),
 		ended_access as (update oauth_access_tokens t set active = false from access where t.signature = access.signature returning t.request_id),
 		narrowed as materialized (select signature from oauth_narrowed_access_tokens

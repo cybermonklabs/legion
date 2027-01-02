@@ -277,8 +277,12 @@ E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
 # The same package holds the scan that reads all shell scripts of scripts/e2e together.
 E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
+# The broker writes the texts of its refusals into this file, and the TypeScript client and the redactor read it.
+REFUSAL_TEXTS = re.compile(ENVOY + r'/internal/cipher/oauth/testdata/refusal-descriptions\.json')
+REFUSAL_TEXT_READERS = {'packages/cipher-client': {'bun_test', 'bun_test_device_login'},
+                        ENVOY + '/internal/redact': {'redact_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
-                E2E_SCRIPT: E2E_SCRIPT_READERS}
+                E2E_SCRIPT: E2E_SCRIPT_READERS, REFUSAL_TEXTS: REFUSAL_TEXT_READERS}
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
@@ -305,6 +309,7 @@ RELATED_TESTS = {
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **MODULE_READERS,
     **API_DOCUMENT_READERS,
+    **REFUSAL_TEXT_READERS,
     'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
