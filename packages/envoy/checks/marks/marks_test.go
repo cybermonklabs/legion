@@ -1,6 +1,8 @@
 package marks
 
 import (
+	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,113 +15,216 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
+const marksDir = "internal/dispatch/marks/"
+
+var written = []string{"user_threads", "user_agents", "user_issue_state", "user_document_reads"}
+
 const (
-	marksPackage = "internal/dispatch/marks/"
-	testSupport  = "internal/dispatch/store/storetest/"
-	seed         = "cmd/dispatch-seed/"
+	onlyAQuestionLacksAPart = "no thread of a question is among its rows, and only a row of a question can lack a part"
+	theInboxLeavesItOut     = "its rows are of a state of the Inbox, or of threads that a read of the Inbox chose"
+	noRead                  = "it reads no row"
 )
 
-var written = []string{"user_agents"}
+var usesWithoutAPart = map[string]string{
+	"internal/dispatch/api/access/seen_target.go, unseenThreadsStatement":               "it asks who sees the project of a row, also where the row holds a snooze alone",
+	"internal/dispatch/api/core/conversationkit/thread_pages.go, commentThreadsWith":    onlyAQuestionLacksAPart,
+	"internal/dispatch/api/core/write_recipients.go, Server.addHumanWriteRecipients":    "it asks for replied_at, which only a row with a part has",
+	"internal/dispatch/api/inbox/inbox_dismiss_handlers.go, inboxDismissSeenTakesAgent": noRead,
+	"internal/dispatch/api/inbox/inbox_dismiss_handlers.go, inboxDismissSeenTakesReply": noRead,
+	"internal/dispatch/api/inbox/inbox_read.go, inboxReplyMatchQuery":                   theInboxLeavesItOut,
+	"internal/dispatch/api/inbox/replies.go, lockThreadRead":                            "it compares read_through, and an empty time is before no time",
+	"internal/dispatch/api/inbox/replies.go, myDismissedReachesQuery":                   "it asks for dismissed_at, which only a row with a part has",
+	"internal/dispatch/api/inbox/replies.go, myRepliesPageRows":                         theInboxLeavesItOut,
+	"internal/dispatch/api/inbox/route_api_v1_me_inbox_dismiss+post.go, _":              noRead,
+	"internal/dispatch/api/inbox/route_api_v2_me_inbox+get.go, meInboxAtACut":           noRead,
+	"internal/dispatch/asks/rows/select.go, SnoozedUnchecked":                           "it reads the snooze, which needs no part",
+	"internal/dispatch/asof/absent.go, ReasonThreadMarks":                               noRead,
+	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesOwner":                       "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which only a row with a part has",
+	"internal/dispatch/inbox/statement.go, buildThreadParts":                            theInboxLeavesItOut,
+	"internal/dispatch/inbox/statement.go, pageRowsJoined":                              theInboxLeavesItOut,
+	"internal/dispatch/marks/snoozes.go, putAside":                                      "it writes a snooze, which needs no part",
+	"internal/dispatch/marks/snoozes.go, takeBack":                                      "it ends a snooze, which needs no part",
+	"internal/dispatch/marks/snoozes.go, takeBackAlone":                                 "it takes the rows that give no part",
+	"internal/dispatch/marks/threads.go, DeleteThreadsOf":                               "a document that goes takes each of its rows along",
+	"internal/dispatch/marks/threads.go, EnrolSQL":                                      "it gives a part to a row that has none",
+	"internal/dispatch/marks/threads.go, JoinThread":                                    onlyAQuestionLacksAPart,
+	"internal/dispatch/marks/threads.go, ReadThread":                                    "it compares read_through, and an empty time is before no time",
+	"internal/dispatch/marks/threads.go, ReadThreads":                                   "it compares read_through, and an empty time is before no time",
+	"internal/dispatch/marks/threads.go, dismissOwnReply":                               "it asks for replied_at, which only a row with a part has",
+	"internal/dispatch/marks/threads.go, lockThreads":                                   theInboxLeavesItOut,
+	"internal/dispatch/store/retired_indexes.go, retiredIndexes":                        noRead,
+	"internal/dispatch/store/row_security_classes.go, RowSecurityClasses":               noRead,
+	"internal/dispatch/store/row_security_content.go, contentRelations":                 noRead,
+	"internal/dispatch/store/row_security_content.go, init":                             noRead,
+	"internal/dispatch/store/row_security_direct_posts.go, placeDirectPosts":            noRead,
+	"internal/dispatch/workflowstore/people_notices.go, workflowNotices":                "it asks for unread, which only a row with a part has",
+}
 
-var writes = regexp.MustCompile(`(?i)\b(?:(?:insert\s+into|merge\s+into|update|delete\s+from)\s+(?:only\s+)?|truncate\b[^;]*?)(?:\bpublic\.)?\b(` +
-	strings.Join(written, "|") + `)\b`)
+var seedsAndTestSupport = []string{
+	"cmd/dispatch-seed",
+	"internal/dispatch/api/apitest",
+	"internal/dispatch/store/storetest",
+}
 
-// TestOnlyMarksWritesItsTables holds each statement that writes a person's mark to the package marks.
+var (
+	writeOfATable = regexp.MustCompile(`(?i)\b(?:(?:insert\s+into|merge\s+into|update|delete\s+from)\s+(?:only\s+)?|truncate\s(?:[^;]*?[\s,])?)(?:public\.)?"?(` +
+		strings.Join(written, "|") + `)\b`)
+	nameOfThreads = regexp.MustCompile(`\buser_threads\b`)
+)
+
 func TestOnlyMarksWritesItsTables(t *testing.T) {
-	for _, sample := range []string{
-		"insert into user_agents as held (login) values ($1)", "\n\tUPDATE ONLY public.user_agents set pinned_at = null",
-		"with gone as (delete from user_agents where login = $1) select 1", "truncate issues, user_agents",
-	} {
-		if !writesMarks(t, "sample.go", "package sample\n\nconst statement = `"+sample+"`\n") {
-			t.Errorf("the check passes over the write %q", sample)
+	for _, text := range textsOfDispatch(t) {
+		if table := text.writes(); table != "" && !strings.HasPrefix(text.place, marksDir) {
+			t.Errorf("%s writes %s: give the write a function in internal/dispatch/marks, the only package that writes this table", text.place, table)
 		}
 	}
-	for _, sample := range []string{"select read_through from user_agents", "select 1 from user_agents for no key update of user_agents"} {
-		if writesMarks(t, "sample.go", "package sample\n\nconst statement = `"+sample+"`\n") {
-			t.Errorf("the check takes %q for a write", sample)
+}
+
+func TestEachReadOfThreadsAsksForAPart(t *testing.T) {
+	found := map[string]bool{}
+	for _, text := range textsOfDispatch(t) {
+		if text.namesThreads() && !text.asksForAPart {
+			found[text.place] = true
 		}
 	}
-	eachProgramFile(t, func(name, source string) {
-		if strings.HasPrefix(name, marksPackage) || strings.HasPrefix(name, testSupport) || strings.HasPrefix(name, seed) {
-			return
+	for _, place := range slices.Sorted(maps.Keys(found)) {
+		if usesWithoutAPart[place] == "" {
+			t.Errorf("%s names user_threads without store.ProjectThreadPartSQL: a row there can hold a snooze alone, which gives its person no part in the thread. Ask for a part, or list the place with the reason why it needs none", place)
 		}
-		if writesMarks(t, name, source) {
-			t.Errorf("%s writes a table of the package %s: call a function of that package", name, marksPackage)
+	}
+	for _, place := range slices.Sorted(maps.Keys(usesWithoutAPart)) {
+		if !found[place] {
+			t.Errorf("%s does not name user_threads without store.ProjectThreadPartSQL any more: take it out of usesWithoutAPart", place)
 		}
-	})
+	}
 }
 
 const agentMarksEvent = "user_agent_state.updated"
 
 var (
-	oldAgentMarks = regexp.MustCompile(`\buser_agent_(?:read|state|pin)\b`)
-	stillNamed    = map[string]string{
+	oldMarks    = regexp.MustCompile(`\buser_(?:agent_(?:read|state|pin)|ask_snooze)\b`)
+	stillNamed = map[string]string{
 		"internal/dispatch/store/row_security_classes.go":  "says whose rows the tables hold while they stand",
 		"internal/dispatch/store/row_security_content.go":  "says whose rows the tables hold while they stand",
 		"internal/dispatch/store/storetest/agent_marks.go": "compares them with user_agents",
+		"internal/dispatch/store/storetest/snoozes.go":     "compares it with user_threads",
 	}
 )
 
-// TestTheProgramNamesNoOldTableOfAgentMarks keeps the program off the tables that user_agents replaces, so that a later
-// release can drop them.
-func TestTheProgramNamesNoOldTableOfAgentMarks(t *testing.T) {
-	if !namesOldAgentMarks("delete from user_agent_pin") || namesOldAgentMarks(`"`+agentMarksEvent+`"`) {
+func TestTheProgramNamesNoOldTableOfMarks(t *testing.T) {
+	if !namesOldMarks("delete from user_agent_pin") || namesOldMarks(`"`+agentMarksEvent+`"`) {
 		t.Error("the check passes over a name of an old table, or takes the event for one")
 	}
 	named := map[string]bool{}
-	eachProgramFile(t, func(name, source string) {
-		if !namesOldAgentMarks(source) {
-			return
+	if err := eachFileOfDispatch(func(name string, source []byte) error {
+		if !namesOldMarks(string(source)) {
+			return nil
 		}
 		named[name] = true
 		if stillNamed[name] == "" {
-			t.Errorf("%s names user_agent_read, user_agent_state or user_agent_pin: take the mark from user_agents", name)
+			t.Errorf("%s names user_agent_read, user_agent_state, user_agent_pin or user_ask_snooze: take the mark from user_agents or user_threads", name)
 		}
-	})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range slices.Sorted(maps.Keys(stillNamed)) {
 		if !named[name] {
-			t.Errorf("%s names none of the three tables, so take it out of stillNamed", name)
+			t.Errorf("%s names none of the four tables, so take it out of stillNamed", name)
 		}
 	}
 }
 
-func namesOldAgentMarks(source string) bool {
-	return oldAgentMarks.MatchString(strings.ReplaceAll(source, agentMarksEvent, ""))
+func namesOldMarks(source string) bool {
+	return oldMarks.MatchString(strings.ReplaceAll(source, agentMarksEvent, ""))
 }
 
-func writesMarks(t *testing.T, name, source string) bool {
-	t.Helper()
-	if !slices.ContainsFunc(written, func(table string) bool { return strings.Contains(source, table) }) {
-		return false
-	}
-	file, err := parser.ParseFile(token.NewFileSet(), name, source, parser.SkipObjectResolution)
+func TestTheScansFindAWriteAndAReadWithoutAPart(t *testing.T) {
+	texts, err := textsOf("sample.go", []byte(`package sample
+
+const table = "user_threads"
+
+var joined = "insert into " + "user_issue_state (login) values ($1)"
+
+var (
+	first, second = "select 1", `+"`select 1\n\tfrom user_threads t where t.login = $1`"+`
+)
+
+func (s *Server) clear() { s.exec("delete from user_document_reads where login = $1") }
+
+func wipe() { exec("truncate issues, user_agents") }
+
+func part() string {
+	return "select 1 from user_threads t where " + store.ProjectThreadPartSQL("t")
+}
+
+func named() string { return fmt.Sprintf("select 1 where %s", store.ProjectThreadPartSQL("user_threads")) }
+
+func other() string { return "select user_threads_login($1) from user_threads_kept for update" }
+`))
 	if err != nil {
-		t.Fatalf("parse %s: %v", name, err)
+		t.Fatal(err)
 	}
-	found := false
-	ast.Inspect(file, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if !ok || literal.Kind != token.STRING {
-			return true
+	writes, reads := map[string]string{}, []string{}
+	for _, text := range texts {
+		if table := text.writes(); table != "" {
+			writes[text.place] = table
 		}
-		text, err := strconv.Unquote(literal.Value)
-		if err != nil {
-			t.Fatalf("read the text %s of %s: %v", literal.Value, name, err)
+		if text.namesThreads() && !text.asksForAPart {
+			reads = append(reads, text.place)
 		}
-		found = found || writes.MatchString(text)
-		return true
-	})
-	return found
+	}
+	if want := map[string]string{"sample.go, joined": "user_issue_state", "sample.go, Server.clear": "user_document_reads", "sample.go, wipe": "user_agents"}; !maps.Equal(writes, want) {
+		t.Errorf("the scan finds the writes %v: want %v", writes, want)
+	}
+	if want := []string{"sample.go, table", "sample.go, first, second"}; !slices.Equal(reads, want) {
+		t.Errorf("the scan finds the reads %v: want %v", reads, want)
+	}
 }
 
-func eachProgramFile(t *testing.T, visit func(name, source string)) {
+type text struct {
+	place, words string
+	asksForAPart bool
+}
+
+func (text text) namesThreads() bool { return nameOfThreads.MatchString(text.words) }
+
+func (text text) writes() string {
+	if write := writeOfATable.FindStringSubmatch(text.words); write != nil {
+		return write[1]
+	}
+	return ""
+}
+
+func textsOfDispatch(t *testing.T) []text {
 	t.Helper()
-	files := 0
+	texts, err := readTextsOfDispatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return texts
+}
+
+var readTextsOfDispatch = sync.OnceValues(func() ([]text, error) {
+	var texts []text
+	err := eachFileOfDispatch(func(name string, source []byte) error {
+		if slices.ContainsFunc(seedsAndTestSupport, func(dir string) bool { return strings.HasPrefix(name, dir+"/") }) {
+			return nil
+		}
+		found, err := textsOf(name, source)
+		texts = append(texts, found...)
+		return err
+	})
+	return texts, err
+})
+
+func eachFileOfDispatch(visit func(name string, source []byte) error) error {
 	for root, below := range map[string]string{"../..": "", "../../../../dispatch/internal": "internal/dispatch"} {
-		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+		if err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
@@ -137,15 +242,96 @@ func eachProgramFile(t *testing.T, visit func(name, source string)) {
 			if err != nil {
 				return err
 			}
-			files++
-			visit(path.Join(below, filepath.ToSlash(name)), string(source))
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("read the Go files of %s: %v", root, err)
+			return visit(path.Join(below, filepath.ToSlash(name)), source)
+		}); err != nil {
+			return fmt.Errorf("read the Go files of %s: %w", root, err)
 		}
 	}
-	if files == 0 {
-		t.Fatal("no Go file found")
+	return nil
+}
+
+func textsOf(name string, source []byte) ([]text, error) {
+	if !slices.ContainsFunc(written, func(table string) bool { return bytes.Contains(source, []byte(table)) }) {
+		return nil, nil
 	}
+	file, err := parser.ParseFile(token.NewFileSet(), name, source, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var texts []text
+	for _, declaration := range file.Decls {
+		switch declaration := declaration.(type) {
+		case *ast.FuncDecl:
+			if declaration.Body != nil {
+				texts = append(texts, textsWithin(name+", "+functionName(declaration), declaration.Body)...)
+			}
+		case *ast.GenDecl:
+			for _, spec := range declaration.Specs {
+				if spec, ok := spec.(*ast.ValueSpec); ok {
+					names := make([]string, len(spec.Names))
+					for index, name := range spec.Names {
+						names[index] = name.Name
+					}
+					texts = append(texts, textsWithin(name+", "+strings.Join(names, ", "), spec)...)
+				}
+			}
+		}
+	}
+	return texts, nil
+}
+
+func textsWithin(place string, within ast.Node) []text {
+	var texts []text
+	ast.Inspect(within, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.BinaryExpr:
+			if node.Op != token.ADD {
+				return true
+			}
+		case *ast.BasicLit:
+			if node.Kind != token.STRING {
+				return true
+			}
+		case *ast.CallExpr:
+			return !isPartCall(node)
+		default:
+			return true
+		}
+		found := text{place: place}
+		ast.Inspect(node, func(part ast.Node) bool {
+			switch part := part.(type) {
+			case *ast.CallExpr:
+				found.asksForAPart = found.asksForAPart || isPartCall(part)
+			case *ast.Ident:
+				found.words += " … "
+			case *ast.BasicLit:
+				if words, err := strconv.Unquote(part.Value); err == nil && part.Kind == token.STRING {
+					found.words += words
+				}
+			}
+			return true
+		})
+		texts = append(texts, found)
+		return false
+	})
+	return texts
+}
+
+func isPartCall(call *ast.CallExpr) bool {
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == "ProjectThreadPartSQL"
+}
+
+func functionName(function *ast.FuncDecl) string {
+	if function.Recv == nil {
+		return function.Name.Name
+	}
+	receiver := function.Recv.List[0].Type
+	if pointer, ok := receiver.(*ast.StarExpr); ok {
+		receiver = pointer.X
+	}
+	if named, ok := receiver.(*ast.Ident); ok {
+		return named.Name + "." + function.Name.Name
+	}
+	return function.Name.Name
 }

@@ -770,7 +770,8 @@ linters:
             - "github.com/sjawhar/envoy/internal/testwait$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "agreements imports model and store alone"}
-        # marks writes what a person marked, for each subject from graph up, and imports model and store alone.
+        # marks writes the tables of a person's marks for asks, documents and the Inbox, so it stands below asks, and
+        # imports model and store alone.
         marks:
           list-mode: lax
           files:
@@ -779,6 +780,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/model$"
             - "github.com/sjawhar/envoy/internal/dispatch/store$"
             - "github.com/sjawhar/envoy/internal/dispatch/store/storetest$"
+            - "github.com/sjawhar/envoy/internal/testwait$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "marks imports model and store alone"}
         inbox:
