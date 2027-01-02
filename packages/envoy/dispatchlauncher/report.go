@@ -37,7 +37,7 @@ func Report(ctx context.Context, opts WriteOptions, body []byte) (SendResult, er
 	if err != nil {
 		return SendResult{}, saveFailure("SAVE_REQUEST", fmt.Sprintf("read saved request numbers: %v", err))
 	}
-	key := saveUUIDKey()
+	key := saveUUIDKey(now)
 	request := launcherwire.SavedReport{
 		Key: key, Method: http.MethodPut, Path: saveReportRoute(task.Issue, task.Attempt), Body: string(body),
 		Issue: task.Issue, Attempt: task.Attempt, Launch: task.Launch, BindingID: task.BindingID,

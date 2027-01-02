@@ -42,11 +42,12 @@ func Wait(ctx context.Context, opts WriteOptions, waitingOn string, wakeAt time.
 	if err != nil {
 		return SendResult{}, saveFailure("SAVE_REQUEST", fmt.Sprintf("read saved request numbers: %v", err))
 	}
-	key := saveUUIDKey()
+	now := opts.Clock.Now().UTC().Truncate(time.Millisecond)
+	key := saveUUIDKey(now)
 	request := launcherwire.SavedWait{
 		Key: key, Method: http.MethodPut, Path: saveWaitRoute(task.Issue, key), Body: string(body), OwnJob: ownJob,
 		Issue: task.Issue, Attempt: task.Attempt, Launch: task.Launch, BindingID: task.BindingID,
-		Session: task.Session, SavedAt: opts.Clock.Now().UTC().Truncate(time.Millisecond), Number: number,
+		Session: task.Session, SavedAt: now, Number: number,
 	}
 	if err := saveRequest(opts, key, request); err != nil {
 		return SendResult{}, err
