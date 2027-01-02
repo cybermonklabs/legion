@@ -395,6 +395,9 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, tick, block bool) er
 			return err
 		}
 	}
+	if err := a.wakeForOwedTodo(ctx, tx, final); err != nil {
+		return err
+	}
 	if tick {
 		if err := a.logTickSlots(ctx, tx, final); err != nil {
 			return err
@@ -594,12 +597,28 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			return nil, err
 		}
 	}
-	if observation.Status != "todo" || !observation.HandedOver {
-		if observation.Status == "todo" {
-			a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
-		}
+	handed := observation.HandedOver
+	switch {
+	case observation.Status != "todo":
 		a.refreshHeldSummary(observation)
 		return nil, a.issuePass(ctx, tx, reparents)
+	case !handed:
+		a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
+		a.refreshHeldSummary(observation)
+		now := a.now()
+		if !reparents {
+			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
+			return nil, a.holdTodoWake(ctx, tx, observation.Key, now)
+		}
+		if err := a.promoteWritten(ctx, tx); err != nil {
+			return nil, err
+		}
+		judged, err := a.finalJudgement(ctx, tx)
+		if err != nil || !a.slotFree(judged) {
+			return nil, err
+		}
+		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
+		return nil, err
 	}
 	a.mu.Lock()
 	hold, held := a.pending[observation.Key]
@@ -706,6 +725,45 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 		}
 	}
 	return nil
+}
+
+const todoWakeDelay = 30 * time.Second
+
+func (a *Admission) slotFree(judged *passJudgement) bool {
+	if a.cap <= 0 {
+		return false
+	}
+	issues, facts := judged.issues, judged.judgedFacts
+	own := record.OwnSlots(issues, judged.reservations.withSlots(judged.slots))
+	rule := facts.Rule.OrMain()
+	held := record.HoldersOf(issues, own)
+	taking := 0
+	for _, candidate := range judged.line {
+		if _, pending := judged.reservations[candidate.Issue.Key]; pending {
+			continue
+		}
+		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
+			rule.StartsOutsideCap(candidate.Issue) {
+			continue
+		}
+		taking++
+	}
+	return rule.CapCounted(held)+taking < a.cap
+}
+
+func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
+	session, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil || session == "" {
+		return false, err
+	}
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind)
+	if err != nil || pending {
+		return false, err
+	}
+	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
