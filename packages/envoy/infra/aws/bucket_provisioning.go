@@ -15,39 +15,40 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-const bucketsContainer = "envoy-buckets"
-
-func checkBucketsSeedARN(value string) error {
-	if !natsSeedSecretArnShape.MatchString(value) {
-		return core.InputErrorf("bucketsSeedSecretArn", "bucketsSeedSecretArn must be the full Secrets Manager ARN of the bucket operator's seed secret")
-	}
-	return nil
-}
+const (
+	bucketsContainer   = "envoy-buckets"
+	bucketsTokenVolume = "buckets-role-token"
+	bucketsTokenDir    = "/var/run/secrets/envoy-buckets"
+)
 
 func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, args *WebhookListenerArgs, place onceTaskPlace,
-	logs *cloudwatch.LogGroup, seedARN, executionRole pulumi.StringOutput, tags pulumi.StringMap,
+	logs *cloudwatch.LogGroup, executionRole, listenerRole pulumi.StringOutput, tags pulumi.StringMap,
 	policies []pulumi.Resource, opts ...pulumi.ResourceOption,
 ) (*local.Command, error) {
-	definitions := pulumi.All(args.NatsUrls.ToStringArrayOutput(), logs.Name, seedARN, place.region).ApplyT(func(v []any) (string, error) {
-		urls, logGroup, arn, region := v[0].([]string), v[1].(string), v[2].(string), v[3].(string)
+	role := pulumi.All(args.BucketsTaskRoleArn, listenerRole).ApplyT(func(v []any) (string, error) {
+		role := v[0].(string)
+		if _, err := roleNameFromArn("bucketsTaskRoleArn", role); err != nil {
+			return "", fmt.Errorf("%s %s: %w", webhookListenerType, name, err)
+		}
+		if err := checkBucketsTaskRole(v[1].(string), role); err != nil {
+			return "", fmt.Errorf("%s %s: %w", webhookListenerType, name, err)
+		}
+		return role, nil
+	}).(pulumi.StringOutput)
+	definitions := pulumi.All(args.NatsUrls.ToStringArrayOutput(), logs.Name, place.region).ApplyT(func(v []any) (string, error) {
+		urls, logGroup, region := v[0].([]string), v[1].(string), v[2].(string)
 		listener := args.environment(urls)
 		if _, err := listener.Variables(); err != nil {
 			return "", err
 		}
-		return core.PyJSON([]core.Object{{
-			{Key: "name", Value: bucketsContainer},
-			{Key: "image", Value: args.Image},
-			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{core.EnvoyInfraExecutable}},
-			{Key: "command", Value: core.CopiedBucketCreateArgs(urls[0], listener.NatsReplicas)},
-			{Key: "secrets", Value: []core.Object{secretFrom(core.EnvNATSSeed, arn)}},
-			{Key: "logConfiguration", Value: awslogs(logGroup, region, bucketsContainer)},
-		}}, core.PyJSONOptions{EnsureASCII: true}), nil
+		return bucketsDefinitions(args.Image, args.NatsAudience, urls[0], listener.NatsReplicas, logGroup, region), nil
 	}).(pulumi.StringOutput)
-	task, err := ecs.NewTaskDefinition(ctx, name+"-buckets-task", fargateTask{
-		family: family + "-buckets", cpu: "256", memory: "512", executionRoleArn: executionRole,
+	taskArgs := fargateTask{
+		family: family + "-buckets", cpu: "256", memory: "512", executionRoleArn: executionRole, taskRoleArn: role,
 		containerDefinitions: definitions, tags: tags,
-	}.args(), append(slices.Clip(opts), pulumi.DependsOn(policies))...)
+	}.args()
+	taskArgs.Volumes = ecs.TaskDefinitionVolumeArray{ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(bucketsTokenVolume)}}
+	task, err := ecs.NewTaskDefinition(ctx, name+"-buckets-task", taskArgs, append(slices.Clip(opts), pulumi.DependsOn(policies))...)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +61,8 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 		run := runOnceScript(onceTask{
 			cluster: v[0].(string), taskDefinitionArn: v[1].(string), securityGroup: v[2].(string),
 			logGroup: v[3].(string), subnets: v[4].([]string), region: v[5].(string),
-			containerName: bucketsContainer, waitMinutes: int(core.BucketProvisioningTimeout / time.Minute),
+			containerName: bucketsContainer, exitContainer: bucketsContainer, otherContainers: []string{bucketsTokenVolume},
+			waitMinutes: int(core.BucketProvisioningTimeout / time.Minute),
 		})
 		return wait + run, nil
 	}).(pulumi.StringOutput)
@@ -71,6 +73,32 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 		Create: script, Update: script, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}),
 		Triggers: pulumi.Array{task.Arn, args.NatsServiceArn, args.NatsTaskDefinitionArn},
 	}, opts...)
+}
+
+func checkBucketsTaskRole(listener, buckets string) error {
+	if listener == buckets {
+		return core.InputErrorf("bucketsTaskRoleArn", "bucketsTaskRoleArn must differ from taskRoleArn: both sign in to NATS as the user service, the auth service gives each role one service, and the listener and the bucket task are two")
+	}
+	return nil
+}
+
+func bucketsDefinitions(image, audience, natsURL string, replicas int, logGroup, region string) string {
+	token := bucketsTokenDir + "/token"
+	words := []string{core.EnvoyInfraExecutable}
+	for _, arg := range append(core.CopiedBucketCreateArgs(natsURL, replicas), "--token-file", token) {
+		words = append(words, core.ShellQuote(arg))
+	}
+	script := "set -eu\nfor attempt in $(seq 1 60); do [ -s " + token + ` ] && break; [ "$attempt" -lt 60 ] || { echo 'Buckets role-token file did not appear' >&2; exit 1; }; sleep 2; done` +
+		"\nexec " + strings.Join(words, " ")
+	return core.PyJSON([]core.Object{{
+		{Key: "name", Value: bucketsContainer},
+		{Key: "image", Value: image},
+		{Key: "essential", Value: true},
+		{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
+		{Key: "command", Value: []string{script}},
+		{Key: "mountPoints", Value: []core.Object{mountAt(bucketsTokenVolume, bucketsTokenDir, true)}},
+		{Key: "logConfiguration", Value: awslogs(logGroup, region, bucketsContainer)},
+	}, awsRoleTokenSidecar(image, region, logGroup, bucketsTokenVolume, bucketsTokenDir, audience)}, core.PyJSONOptions{EnsureASCII: true})
 }
 
 func bucketNATSWaitScript(service, definition string) (string, error) {

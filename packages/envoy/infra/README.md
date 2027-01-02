@@ -77,10 +77,12 @@ Before a stack depends on this way, start one listener with it on your account a
 Give that listener's role a path, such as `/envoy/`, since AWS's pages do not say that a token names the role with its path.
 A supplied `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience. Allow `sts:DurationSeconds` up to `3600` with `NumericLessThanEquals`, set `sts:SigningAlgorithm` to `RS256`, and set `sts:SubjectMode` to `AWSIdentity`.
 For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
-When `privateProjects` and `authorization.heldRender` are off, register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
-Pass the bucket operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn`.
-This one-off job has its own identity, including when the listener uses a token.
-On a private-project or held hub, omit `bucketsSeedSecretArn` and make the copied buckets first with the [authorized operator procedure](docs/buckets.md#first-deployment-replacement-and-restore).
+To make the copied buckets in the update, give `aws:WebhookListener.bucketsTaskRoleArn` with the listener's `natsAudience`.
+The bucket task runs as that role, which must be a role of its own and not the listener's `taskRoleArn`.
+It signs in through the auth service's callout as the buckets service with an AWS role token and reads no seed. The component refuses `bucketsSeedSecretArn`.
+Give the role `sts:GetWebIdentityToken` for `natsAudience`, as for a supplied `taskRoleArn` above, and list it in the broker's `BROKER_NATS_SERVICES` as `buckets/-/*=<role ARN>`.
+The broker needs a release with the `buckets` service kind.
+On a private-project hub or one with `authorization.heldRender`, omit `bucketsTaskRoleArn` and make the copied buckets first with the [authorized operator procedure](docs/buckets.md#first-deployment-replacement-and-restore).
 When the same update creates the secrets, pass each `SecretVersion` resource's `secretArn` output so the task waits for the value.
 Give the listener the explicit `aws` and `command` providers.
 Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs.

@@ -9,7 +9,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ebs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ssm"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -94,7 +93,7 @@ func (m eventStoreMachine) start(ctx *pulumi.Context, instanceType string, ami p
 	return instance, attachment, err
 }
 
-func newEventStoreAssociation(ctx *pulumi.Context, name string, instance *ec2.Instance, role *iam.Role, content pulumi.StringInput,
+func newEventStoreAssociation(ctx *pulumi.Context, name string, instance *ec2.Instance, role pulumi.StringInput, content pulumi.StringInput,
 	sessions bool, tags pulumi.StringMap, child []pulumi.ResourceOption, waits []pulumi.Resource,
 ) (*ssm.Association, error) {
 	document, err := ssm.NewDocument(ctx, name+"-config", &ssm.DocumentArgs{
@@ -111,7 +110,7 @@ func newEventStoreAssociation(ctx *pulumi.Context, name string, instance *ec2.In
 	permissions := pulumi.All(instance.Arn, document.Name).ApplyT(func(values []any) (string, error) {
 		return eventStoreAgentPolicy(values[0].(string), values[1].(string), sessions)
 	}).(pulumi.StringOutput)
-	grant, err := newInlinePolicy(ctx, name+"-instance-ssm", role.Name, permissions, child)
+	grant, err := newInlinePolicy(ctx, name+"-instance-ssm", role, permissions, child)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +257,7 @@ func newEventStoreEnsemble(ctx *pulumi.Context, name string, args *EventStoreArg
 		if previous != nil {
 			dependencies = append(dependencies, previous)
 		}
-		previous, err = newEventStoreAssociation(ctx, machine.name, instance, role, config, args.SsmSessions, tags, child, dependencies)
+		previous, err = newEventStoreAssociation(ctx, machine.name, instance, role.Name, config, args.SsmSessions, tags, child, dependencies)
 		if err != nil {
 			return eventStoreEnsemble{}, err
 		}

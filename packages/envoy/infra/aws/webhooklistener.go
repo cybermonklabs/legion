@@ -30,6 +30,7 @@ type WebhookListenerArgs struct {
 	ApiTokenSecretVersionId pulumi.StringInput    `pulumi:"apiTokenSecretVersionId,optional"`
 	SeedSecretArn           pulumi.StringPtrInput `pulumi:"seedSecretArn,optional"`
 	BucketsSeedSecretArn    pulumi.StringPtrInput `pulumi:"bucketsSeedSecretArn,optional"`
+	BucketsTaskRoleArn      pulumi.StringInput    `pulumi:"bucketsTaskRoleArn,optional"`
 	NatsAudience            string                `pulumi:"natsAudience,optional"`
 	AgentSecretsUrl         string                `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAwsAudience string                `pulumi:"agentSecretsAwsAudience,optional"`
@@ -141,7 +142,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	if err := providers.Require(ctx.Context(), webhookListenerType, "aws", opts...); err != nil {
 		return nil, err
 	}
-	if args.BucketsSeedSecretArn != nil {
+	if args.BucketsTaskRoleArn != nil {
 		if err := providers.Require(ctx.Context(), webhookListenerType, "command", opts...); err != nil {
 			return nil, err
 		}
@@ -255,12 +256,6 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		if err := readPolicy("-execution-nats-nkey-seed-read", seedArn); err != nil {
 			return nil, err
 		}
-	}
-	var bucketsSeedArn pulumi.StringOutput
-	if args.BucketsSeedSecretArn != nil {
-		bucketsSeedArn = given("bucketsSeedSecretArn", args.BucketsSeedSecretArn).ApplyT(func(arn string) (string, error) {
-			return arn, checkBucketsSeedARN(arn)
-		}).(pulumi.StringOutput)
 	}
 
 	arns, webhookArns := args.webhookSecretArns(), pulumi.StringMap{}
@@ -412,19 +407,14 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	if args.NatsServiceArn != nil {
 		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsServiceArn))
 	}
-	if args.BucketsSeedSecretArn != nil {
-		bucketPolicy, err := newInlinePolicy(ctx, name+"-execution-buckets-seed-read", executionRoleName,
-			bucketsSeedArn.ApplyT(rendering.SecretReadPolicy).(pulumi.StringOutput), child)
-		if err != nil {
-			return nil, err
-		}
+	if args.BucketsTaskRoleArn != nil {
 		place := onceTaskPlace{
 			cluster: cluster, securityGroup: taskGroup, region: region,
 			subnets: pulumi.StringArray(network.subnets).ToStringArrayOutput(),
 			waits:   append(slices.Clip(network.egress()), groupRules...),
 		}
-		job, err := newListenerBucketProvisioning(ctx, name, s.family, args, place, logGroup, bucketsSeedArn, executionRole,
-			tags, append(slices.Clip(policies), bucketPolicy), child...)
+		job, err := newListenerBucketProvisioning(ctx, name, s.family, args, place, logGroup, executionRole, taskRole,
+			tags, slices.Clip(policies), child...)
 		if err != nil {
 			return nil, err
 		}
@@ -538,16 +528,27 @@ func (args *WebhookListenerArgs) validate() (bool, error) {
 		return false, err
 	}
 	if args.BucketsSeedSecretArn != nil {
+		return false, core.InputErrorf("bucketsSeedSecretArn", "bucketsSeedSecretArn was removed: the bucket task signs in to NATS through the auth service's callout as the buckets service with an AWS role token, and reads no seed. Unset it, give bucketsTaskRoleArn with natsAudience, and list the role in the broker's BROKER_NATS_SERVICES as buckets/-/*=<role ARN>")
+	}
+	if args.BucketsTaskRoleArn != nil {
+		if args.NatsAudience == "" {
+			return false, core.InputErrorf("bucketsTaskRoleArn", "bucketsTaskRoleArn needs natsAudience: the bucket task requests its role token for the listener's NATS audience")
+		}
 		if args.NatsServiceArn == nil {
-			return false, core.InputErrorf("natsServiceArn", "natsServiceArn is required with bucketsSeedSecretArn to locate the ECS service to wait for")
+			return false, core.InputErrorf("natsServiceArn", "natsServiceArn is required with bucketsTaskRoleArn to locate the ECS service to wait for")
 		}
 		if args.NatsTaskDefinitionArn == nil {
-			return false, core.InputErrorf("natsTaskDefinitionArn", "natsTaskDefinitionArn is required with bucketsSeedSecretArn to wait for the NATS task definition being deployed")
+			return false, core.InputErrorf("natsTaskDefinitionArn", "natsTaskDefinitionArn is required with bucketsTaskRoleArn to wait for the NATS task definition being deployed")
 		}
 	}
-	if arn, ok := args.BucketsSeedSecretArn.(pulumi.String); ok {
-		if err := checkBucketsSeedARN(string(arn)); err != nil {
+	if role, ok := args.BucketsTaskRoleArn.(pulumi.String); ok {
+		if _, err := roleNameFromArn("bucketsTaskRoleArn", string(role)); err != nil {
 			return false, err
+		}
+		if task, ok := args.TaskRoleArn.(pulumi.String); ok {
+			if err := checkBucketsTaskRole(string(task), string(role)); err != nil {
+				return false, err
+			}
 		}
 	}
 	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {

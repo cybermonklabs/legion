@@ -1,7 +1,6 @@
 package aws
 
 import (
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/s3"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -10,7 +9,7 @@ import (
 
 const eventStoreBackupPrefix = eventstore.DefaultBackupPrefix
 
-func newEventStoreBackup(ctx *pulumi.Context, name string, role *iam.Role, tags pulumi.StringMap, child []pulumi.ResourceOption) (*s3.Bucket, []pulumi.Resource, error) {
+func newEventStoreBackup(ctx *pulumi.Context, name string, role pulumi.StringInput, tags pulumi.StringMap, child []pulumi.ResourceOption) (*s3.Bucket, []pulumi.Resource, error) {
 	logical := name + "-backups"
 	retained := withOpts(child, pulumi.RetainOnDelete(true))
 	bucket, err := s3.NewBucket(ctx, logical, &s3.BucketArgs{
@@ -73,7 +72,7 @@ func newEventStoreBackup(ctx *pulumi.Context, name string, role *iam.Role, tags 
 	if err != nil {
 		return nil, nil, err
 	}
-	grant, err := newInlinePolicy(ctx, name+"-instance-backups", role.Name, bucket.Arn.ApplyT(func(arn string) string {
+	grant, err := newInlinePolicy(ctx, name+"-instance-backups", role, bucket.Arn.ApplyT(func(arn string) string {
 		objects := arn + "/" + eventStoreBackupPrefix
 		return policyDocument(
 			allow([]string{"s3:ListBucket"}, arn),
