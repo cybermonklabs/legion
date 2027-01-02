@@ -174,11 +174,11 @@ const (
 )
 
 // work is what a unit does. beside are the tests with which one that failed before has to pass in one process, itself among them, once it passes
-// alone (alone.go).
+// alone, and apart are those of them that run alone as well (alone.go).
 type work struct {
-	kind          int
-	of            listed
-	tests, beside []string
+	kind                 int
+	of                   listed
+	tests, beside, apart []string
 }
 
 func main() {
@@ -571,8 +571,8 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 			}
 			for _, test := range alone {
 				w := work{kind: aGroup, of: of, tests: []string{test}}
-				if len(together) > 0 {
-					w.beside = slices.DeleteFunc(slices.Clone(group), func(other string) bool { return other != test && slices.Contains(alone, other) })
+				if len(group) > 1 {
+					w.beside, w.apart = group, alone
 				}
 				add(unit{Unit: of.Name + " " + test + " alone", Needs: needs, Sees: code}, w)
 			}

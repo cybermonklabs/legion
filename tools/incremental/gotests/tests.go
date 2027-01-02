@@ -53,8 +53,8 @@ func (p *plugin) build(ctx context.Context, of listed, behind bool) (*binary, er
 	var b *binary
 	var failed error
 	var compiling sync.WaitGroup
-	a, err := p.analyse(ctx, of, func(source *analysis.Binary, given string) {
-		compiling.Go(func() { b, failed = p.compile(ctx, of, source, given) })
+	a, err := p.analyse(ctx, of, func(source *analysis.Binary, settings map[string]string) {
+		compiling.Go(func() { b, failed = p.compile(ctx, of, source, settings) })
 	})
 	if err != nil {
 		stop()
@@ -97,7 +97,7 @@ func (p *plugin) build(ctx context.Context, of listed, behind bool) (*binary, er
 }
 
 // compile builds the program. Its directory is the same each time, so the go command finds what it built there before.
-func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary, given string) (*binary, error) {
+func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary, settings map[string]string) (*binary, error) {
 	began := time.Now()
 	at := filepath.Join(p.keep, "programs", digest(p.root, of.Name)[:16])
 	out := filepath.Join(at, "flags")
@@ -119,6 +119,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		return err
 	}
 	program, env := tables.Go()
+	env = append(slices.Clip(env), workspace(settings))
 	if os.Getenv("GOGC") == "" {
 		// The compiler and the linker collect half as often, which takes a tenth less processor time. Without what a debugger reads, they still need no more
 		// memory than go test.
@@ -131,9 +132,9 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		}
 		defer func() { _ = os.RemoveAll(work) }()
 		// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
-		if err := test(append(slices.Clip(env), "GOTMPDIR="+work), program, append(tables.Compile(given, p.root), "-overlay="+overlay, "-work")...); err != nil {
+		if err := test(append(slices.Clip(env), "GOTMPDIR="+work), program, append(tables.Compile(settings["GOFLAGS"], p.root), "-overlay="+overlay, "-work")...); err != nil {
 			// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
-			if plain := test(nil, "go"); plain != nil {
+			if plain := test([]string{workspace(settings)}, "go"); plain != nil {
 				err = plain
 			} else {
 				err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)

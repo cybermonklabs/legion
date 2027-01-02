@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,8 +42,9 @@ type program struct {
 // tick is more than the step in which a file's time moves on.
 const tick = 20 * time.Millisecond
 
-// analyse says what the test program of a package is made of, in the tree as it is now. hears gets its packages before that.
-func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *analysis.Binary, given string)) (*program, error) {
+// analyse says what the test program of a package is made of, in the tree as it is now. hears gets its packages before that, and the settings of the go
+// command.
+func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *analysis.Binary, settings map[string]string)) (*program, error) {
 	began := time.Now()
 	o := p.options.analysis(filepath.Join(p.keep, "analysis"))
 	// The analysis keeps the go command from changing to another version, unless it is told how to choose
@@ -61,10 +63,11 @@ func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *anal
 	if err := json.Unmarshal([]byte(out), &a.settings); err != nil {
 		return nil, err
 	}
+	o.Env = append(o.Env, workspace(a.settings))
 	if err := givesToTests(a.settings["GOFLAGS"]); err != nil {
 		return nil, err
 	}
-	o.Listed = func(source *analysis.Binary) { hears(source, a.settings["GOFLAGS"]) }
+	o.Listed = func(source *analysis.Binary) { hears(source, a.settings) }
 	if a.source, err = analysis.Load(ctx, p.root, of.Path, o); err != nil {
 		return nil, err
 	}
@@ -83,11 +86,37 @@ func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *anal
 		}
 		a.rests = append(a.rests, fact{q, p.own(ctx, q).Answer})
 	}
+	if given := os.Getenv("GOWORK"); given == "" || given == "auto" {
+		for _, file := range without(p.root, a.settings["GOWORK"]) {
+			a.rests = append(a.rests, fact{question{kind: "file", of: within(p.root, file)}, false})
+		}
+	}
 	if why := changedSince(a.source, began); why != "" {
 		a.complete = why
 	}
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", of.Name, a.source.Stats.Analysed, a.source.Stats.Packages, time.Since(began).Seconds())
 	return a, nil
+}
+
+// workspace is the variable that keeps each later go command at what the first one found: its workspace, or none. So no later one looks, and what the
+// first one said of the files where it looked is what all of them got.
+func workspace(settings map[string]string) string {
+	return "GOWORK=" + cmp.Or(settings["GOWORK"], "off")
+}
+
+// without lists the files in which a go command in this directory looked for a workspace before it found this one, or where it found none. The one that
+// it found is among the versions (analysis.Binary).
+func without(dir, found string) (files []string) {
+	for ; ; dir = filepath.Dir(dir) {
+		file := filepath.Join(dir, "go.work")
+		if file == found {
+			return files
+		}
+		files = append(files, file)
+		if dir == filepath.Dir(dir) {
+			return files
+		}
+	}
 }
 
 // changed is when a file last changed. The kernel sets this time, and no program can set it back.
@@ -249,19 +278,13 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 			add("file", filepath.Dir(file))
 		}
 	}
-	// The go command looks for a module and for a workspace in the directory it runs in and in each one above it, up to
-	// the first that it finds.
-	upwards := func(name string) {
-		for dir := root; ; dir = filepath.Dir(dir) {
-			add("file", filepath.Join(dir, name))
-			if _, err := os.Stat(filepath.Join(dir, name)); err == nil || dir == filepath.Dir(dir) {
-				return
-			}
+	// The go command looks for a module in the directory it runs in and in each one above it, up to the first that it finds. Of a workspace its
+	// caller says more (without).
+	for dir := root; ; dir = filepath.Dir(dir) {
+		add("file", filepath.Join(dir, "go.mod"))
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil || dir == filepath.Dir(dir) {
+			break
 		}
-	}
-	upwards("go.mod")
-	if os.Getenv("GOWORK") == "" {
-		upwards("go.work")
 	}
 	for name, file := range flags.Given(settings["GOFLAGS"]) {
 		if name != "pgo" && name != "modfile" {

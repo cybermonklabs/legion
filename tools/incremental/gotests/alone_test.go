@@ -53,6 +53,41 @@ func TestNeeds(t *testing.T) {
 	h.expect("nothing is left any more, and both have a result from before")
 }
 
+// TestOneThatIsRepairedPassesBesideOneThatStillFails repairs one of two tests that fail for reasons of their own.
+func TestOneThatIsRepairedPassesBesideOneThatStillFails(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"testing"
+)
+
+func needs(t *testing.T, name string) {
+	if os.Getenv(name) == "" {
+		t.Fatal("there is no", name)
+	}
+}
+
+func TestGood(t *testing.T) {}
+func TestOne(t *testing.T)  { needs(t, "ONE") }
+func TestTwo(t *testing.T)  { needs(t, "TWO") }
+`,
+	}, "-size=1000000")
+	h.expect("nothing was there", "program m", "failed m TestGood")
+	h.expect("one failure", "failed m TestGood")
+	h.expect("two failures after each other", "m TestGood", "failed m TestOne alone", "failed m TestTwo alone")
+	h.env = append(h.env, "ONE=here")
+	h.expect("one of them has what it needs", "m TestOne alone", "failed m TestTwo alone")
+	h.expect("it shares the process again", "m TestGood", "failed m TestTwo alone")
+	h.expect("no edit", "failed m TestTwo alone")
+	h.env = append(h.env, "TWO=here")
+	h.expect("the other one has it too", "m TestTwo alone")
+	h.expect("all share the process again", "m TestGood")
+	h.expect("no edit, once more")
+}
+
 // TestAProcessThatEndedEarlyPartsNobody has a test that ends the process. Nobody knows then how the others would have ended.
 func TestAProcessThatEndedEarlyPartsNobody(t *testing.T) {
 	h := newHost(t, map[string]string{

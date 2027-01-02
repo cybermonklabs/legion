@@ -42,6 +42,8 @@ go_test(
         "events_test.go",
         "places_test.go",
         "plugin_test.go",
+        "red_test.go",
+        "workspace_test.go",
     ],
     embed = [":gotests_lib"],
     tools = ["go_sdk"],  # keep
