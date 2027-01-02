@@ -5,6 +5,8 @@ package step3_test
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -19,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// step3LastNeeds is how much time has to be left for somebody else's file to start, and step3LastLimit when it is stopped.
-const step3LastNeeds, step3LastLimit = 90 * time.Minute, 95 * time.Minute
+// step3LastNeeds is how much time has to be left for somebody else's file to start. It is stopped after as long.
+const step3LastNeeds = 90 * time.Minute
 
 // TestStep3Last runs the SQL file STEP3_LAST_SQL on the database STEP3_DSN, if enough time is left until STEP3_END. It starts after
 // every result of TestStep3 has been copied away. Without a database it only shows what it lets out.
@@ -33,6 +35,9 @@ func TestStep3Last(t *testing.T) {
 	if err != nil {
 		t.Fatal("no file to run: STEP3_LAST_SQL names none that can be read")
 	}
+	if sum := fmt.Sprintf("%x", sha256.Sum256(sql)); sum != os.Getenv("STEP3_LAST_SHA256") {
+		t.Fatalf("not run: the file's SHA-256 is %s, and STEP3_LAST_SHA256 names another or none: a later version has to be read first", sum)
+	}
 	end, err := time.Parse(time.RFC3339, os.Getenv("STEP3_END"))
 	if err != nil {
 		t.Fatal("STEP3_END says no time at which the database has to be given back")
@@ -44,8 +49,14 @@ func TestStep3Last(t *testing.T) {
 	if err != nil {
 		t.Fatal(step3Told(err))
 	}
+	var super bool
+	if conn, err := pgx.ConnectConfig(t.Context(), config); err != nil {
+		t.Fatal(step3Told(err))
+	} else if err := errors.Join(conn.QueryRow(t.Context(), `select rolsuper from pg_roles where rolname = current_user`).Scan(&super), conn.Close(t.Context())); err != nil || !super {
+		t.Fatalf("not run: this login is a superuser: %t; only one can keep the file's statements out of the server's log", super)
+	}
 	started := time.Now()
-	through := step3Last(t, config, string(sql), min(step3LastLimit, time.Until(end)), func(line string) { t.Log("LAST," + line) })
+	through := step3Last(t, config, string(sql), step3LastNeeds, func(line string) { t.Log("LAST," + line) })
 	t.Logf("every statement ran: %t; %.0f s", through, time.Since(started).Seconds())
 }
 

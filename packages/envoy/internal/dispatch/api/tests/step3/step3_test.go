@@ -1181,6 +1181,13 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	run("the plan of the documents", `insert into public.step3_plan (d, versions, parts, project)
 		select d, case when d % 20 = 0 then 130 when d % 4 = 0 then 45 when d % 4 = 1 then 12 when d % 4 = 2 then 2 else 1 end, 4 + d % 17, (array['STPA', 'STPB', 'STPC'])[1 + d % 3] from generate_series(1, 160) d
 		union all select 901, 40, 420, 'STPA' union all select 902, 6, 2300, 'STPB'`)
+	// more documents with sections, in two projects: a search there opens many folded versions
+	many, err := strconv.Atoi(cmp.Or(os.Getenv("STEP3_MANY"), "0"))
+	if err != nil {
+		t.Fatal("STEP3_MANY is no number")
+	}
+	run("more documents with many versions", `insert into public.step3_plan (d, versions, parts, project)
+		select 2000 + i, 45, 4 + i % 17, case when i % 13 < 3 then 'STPB' else 'STPC' end from generate_series(1, $1::int) i`, many)
 	run("the documents", `insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
 		select id, project, 'chart-' || d, 'chart-' || d || '.md', 'doc', '{"kind":"user","id":"alice"}', now() - interval '10 minutes' from public.step3_plan`)
 	cuts := []asof.Cut{}
@@ -1202,7 +1209,7 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 		}
 		newest := `(select max(x.number) from artifact_versions x where x.artifact_id = v.artifact_id and x.created_at <= $%d)`
 		_, err := tx.Exec(ctx, fmt.Sprintf(`update artifact_versions v set search = null from public.step3_plan p
-			where p.id = v.artifact_id and (p.d %% 5 = 0 and v.number = `+newest+` or p.d %% 7 = 0 and v.number = `+newest+`)`, 1, 2), cuts[0].Time(), cuts[1].Time())
+			where p.id = v.artifact_id and p.d < 2000 and (p.d %% 5 = 0 and v.number = `+newest+` or p.d %% 7 = 0 and v.number = `+newest+`)`, 1, 2), cuts[0].Time(), cuts[1].Time())
 		return err
 	}); err != nil {
 		t.Fatalf("versions that wait for their words: %v", step3Told(err))
@@ -1546,7 +1553,8 @@ func TestStep3Equal(t *testing.T) {
 // TestStep3Explain shows where a form reads more than today's: while the statement is planned, or in which table or index while
 // it runs. It measures nothing else.
 func TestStep3Explain(t *testing.T) {
-	t.Setenv("STEP3_EXPLAIN", "24")
+	t.Setenv("STEP3_EXPLAIN", "40")
+	t.Setenv("STEP3_MANY", "390")
 	step3Measure(t)
 }
 
@@ -1633,12 +1641,12 @@ func (r *step3Sent) search() (found storetest.RecordedStatement, settings []stor
 	return found, settings, took, sent
 }
 
-// step3Explained reads what EXPLAIN says of a statement: for each table and index, and while planning, the pages read or found
-// and the milliseconds.
-func step3Explained(raw []byte) (pages, ms map[string]float64, err error) {
+// step3Explained reads what EXPLAIN says of a statement: for each table and index, and while planning, the milliseconds, the pages
+// looked at, those of them that came from the disk, and how long the disk took.
+func step3Explained(raw []byte) (values map[string]float64, err error) {
 	var plans []map[string]any
 	if err = json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		return nil, nil, fmt.Errorf("read the plan: %w", err)
+		return nil, fmt.Errorf("read the plan: %w", err)
 	}
 	number := func(one map[string]any, name string) float64 {
 		value, _ := one[name].(float64)
@@ -1648,21 +1656,30 @@ func step3Explained(raw []byte) (pages, ms map[string]float64, err error) {
 		value, _ := one[name].(map[string]any)
 		return value
 	}
-	read := func(one map[string]any) float64 {
-		return number(one, "Shared Hit Blocks") + number(one, "Shared Read Blocks")
+	of := func(one map[string]any) [4]float64 {
+		return [4]float64{number(one, "Actual Total Time") * number(one, "Actual Loops"), number(one, "Shared Hit Blocks") + number(one, "Shared Read Blocks"), number(one, "Shared Read Blocks"), number(one, "Shared I/O Read Time")}
 	}
-	took := func(one map[string]any) float64 {
-		return number(one, "Actual Total Time") * number(one, "Actual Loops")
+	values = map[string]float64{"ms, planning": number(plans[0], "Planning Time"), "ms, running": number(plans[0], "Execution Time"), "ms, compiling": number(below(below(plans[0], "JIT"), "Timing"), "Total")}
+	kinds := [4]string{"ms", "pages", "pages from disk", "ms of the disk"}
+	for kind, value := range of(below(plans[0], "Planning")) {
+		if kind > 0 {
+			values[kinds[kind]+", planning"] = value
+		}
 	}
-	pages = map[string]float64{"planning": read(below(plans[0], "Planning"))}
-	ms = map[string]float64{"planning": number(plans[0], "Planning Time"), "running": number(plans[0], "Execution Time"), "compiling": number(below(below(plans[0], "JIT"), "Timing"), "Total")}
+	for kind, value := range of(below(plans[0], "Plan")) {
+		if kind > 1 {
+			values[kinds[kind]+", running"] = value
+		}
+	}
 	var walk func(one map[string]any)
 	walk = func(one map[string]any) {
-		blocks, time := read(one), took(one)
+		own := of(one)
 		children, _ := one["Plans"].([]any)
 		for _, child := range children {
 			if child, is := child.(map[string]any); is {
-				blocks, time = blocks-read(child), time-took(child)
+				for kind, value := range of(child) {
+					own[kind] -= value
+				}
 				walk(child)
 			}
 		}
@@ -1673,11 +1690,12 @@ func step3Explained(raw []byte) (pages, ms map[string]float64, err error) {
 		if name == "" {
 			name, _ = one["Node Type"].(string)
 		}
-		pages[name] += blocks
-		ms[name] += time
+		for kind, value := range own {
+			values[kinds[kind]+" of its own, "+name] += value
+		}
 	}
 	walk(below(plans[0], "Plan"))
-	return pages, ms, nil
+	return values, nil
 }
 
 // explained runs a search's statement two times as the server would, and gives what EXPLAIN says of the second time, and how long the
@@ -1749,57 +1767,74 @@ func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 	for _, form := range step3Forms {
 		asked(searches[0], form, true)
 	}
-	for _, cold := range []bool{true, false} {
-		whole, words, length := map[string][]float64{}, map[string][]float64{}, map[string]int{}
-		sums := map[bool]map[string]map[string]float64{true: {}, false: {}}
-		add := func(form string, ofMS bool, values map[string]float64) {
-			for name, value := range values {
-				if sums[ofMS][name] == nil {
-					sums[ofMS][name] = map[string]float64{}
-				}
-				sums[ofMS][name][form] += value / float64(len(searches))
-			}
+	for _, search := range searches {
+		target, err := url.Parse(search.target)
+		if err != nil {
+			b.t.Fatal(step3Told(err))
 		}
-		for round := range 3 {
+		asked, projects, one := target.Query(), []string{}, step3Opened{}
+		if names := asked.Get("project"); names != "" {
+			projects = strings.Split(names, ",")
+		}
+		if err := b.pool.QueryRow(b.t.Context(), searchkit.Step3OpenedSQL(), search.words, projects, asked.Get("as_of"), b.plan.fold).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged); err != nil {
+			b.t.Fatalf("count what %d opens: %v", search.n, err)
+		}
+		b.t.Logf("FOLDED,%d,%d,%d,%d,%d", search.n, one.Opened, one.Folded, one.Hold, len(strings.Fields(search.words)))
+	}
+	rounds := 5
+	for _, cold := range []bool{true, false} {
+		values := map[string]map[string][]float64{}
+		for round := range rounds {
 			for _, search := range searches {
 				for _, form := range step3Ordered(search, round) {
 					if cold {
 						b.empty()
 					}
-					run, statement, _, took := asked(search, form, false)
-					whole[form.name], words[form.name] = append(whole[form.name], run.ms), append(words[form.name], float64(took.Microseconds())/1000)
-					length[form.name] = len(statement.SQL)
+					run, _, _, took := asked(search, form, false)
+					b.t.Logf("PAIR,%d,%t,%d,%s,%.2f,%.2f", search.n, cold, round, form.name, run.ms, float64(took.Microseconds())/1000)
+				}
+				for _, form := range step3Ordered(search, round) {
+					_, statement, settings, _ := asked(search, form, false)
+					raw, prepared, err := b.explained(conn, statement, settings, cold)
+					if err != nil {
+						b.t.Fatalf("%s: a statement of %d characters with %d arguments: %v", b.at, len(statement.SQL), len(statement.Args), err)
+					}
+					one, err := step3Explained(raw)
+					if err != nil {
+						b.t.Fatal(err)
+					}
+					one["ms, reading the statement"] = prepared
+					for name, value := range one {
+						if values[name] == nil {
+							values[name] = map[string][]float64{}
+						}
+						// a table that only one form reads stands with 0 for the other, in the same place
+						at := round*len(searches) + slices.IndexFunc(searches, func(s step3Search) bool { return s.n == search.n })
+						if values[name][form.name] == nil {
+							values[name][form.name] = make([]float64, rounds*len(searches))
+						}
+						values[name][form.name][at] = value
+					}
 				}
 			}
 		}
-		for _, search := range searches {
-			for _, form := range step3Forms {
-				_, statement, settings, _ := asked(search, form, false)
-				raw, prepared, err := b.explained(conn, statement, settings, cold)
-				if err != nil {
-					b.t.Fatalf("%s: a statement of %d characters with %d arguments: %v", b.at, len(statement.SQL), len(statement.Args), err)
+		for _, name := range slices.Sorted(maps.Keys(values)) {
+			today, other := values[name][step3Forms[0].name], values[name][step3Forms[1].name]
+			sums, gap, square := [2]float64{}, 0.0, 0.0
+			n := float64(rounds * len(searches))
+			for at := range rounds * len(searches) {
+				pair := [2]float64{}
+				if today != nil {
+					pair[0] = today[at]
 				}
-				pages, ms, err := step3Explained(raw)
-				if err != nil {
-					b.t.Fatal(err)
+				if other != nil {
+					pair[1] = other[at]
 				}
-				ms["reading the statement"] = prepared
-				add(form.name, false, pages)
-				add(form.name, true, ms)
+				sums[0], sums[1] = sums[0]+pair[0]/n, sums[1]+pair[1]/n
+				gap, square = gap+(pair[1]-pair[0])/n, square+(pair[1]-pair[0])*(pair[1]-pair[0])/n
 			}
-		}
-		for _, form := range step3Forms {
-			b.t.Logf("cold=%t, %s: whole search half within %.2f ms, its statement %.2f ms; the statement has %d characters", cold, form.name, step3Nearest(whole[form.name], 50), step3Nearest(words[form.name], 50), length[form.name])
-		}
-		for _, ofMS := range []bool{true, false} {
-			for _, name := range slices.Sorted(maps.Keys(sums[ofMS])) {
-				line, most := []string{}, 0.0
-				for _, form := range step3Forms {
-					line, most = append(line, fmt.Sprintf("%s %.2f", form.name, sums[ofMS][name][form.name])), max(most, sums[ofMS][name][form.name])
-				}
-				if most >= 0.05 {
-					b.t.Logf("  each search, cold=%t, %s, %s: %s", cold, map[bool]string{true: "ms", false: "pages"}[ofMS], name, strings.Join(line, ", "))
-				}
+			if max(sums[0], sums[1]) >= 0.05 {
+				b.t.Logf("  mean of a search, cold=%t, %s: today %.2f, folded %.2f, gap %+.2f (+-%.2f)", cold, name, sums[0], sums[1], gap, math.Sqrt(max(0, square-gap*gap)/n))
 			}
 		}
 	}
