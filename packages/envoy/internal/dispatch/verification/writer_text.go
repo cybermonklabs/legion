@@ -131,9 +131,6 @@ func (pr DecidedPR) lines(origin string) []checkRunLine {
 // that prints it, or the command alone where origin is "".
 func (pr DecidedPR) readLine(origin string) string {
 	command := fmt.Sprintf("dispatch verification --repo %s --pr %d --revision %d", pr.Repo, pr.Number, pr.Revision)
-	if origin == "" {
-		return "Read the decision: " + command
-	}
 	return fmt.Sprintf("Read the decision: [%s#%d at revision %d](%s), or %s", pr.Repo, pr.Number, pr.Revision, pr.decisionLink(origin), command)
 }
 
