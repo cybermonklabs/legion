@@ -112,6 +112,13 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 			return in, refused
 		})
 	})
+	var beat, look int64
+	var own []int64
+	if again {
+		beside.Go(func() { beat = s.longest(t, s.mainURL, wavesSinceBeat, in) })
+		beside.Go(func() { look = s.longest(t, s.loginURL, wavesSinceLook, in) })
+		beside.Go(func() { own = s.longestOwn(t, in) })
+	}
 	close(start)
 	signing.Wait()
 	close(in)
@@ -134,6 +141,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 		soon, _ := slices.BinarySearch(took, wavesAgainIn)
 		row["in_after_five_minutes"], row["refused_twice"], row["refused_without_a_path"] = soon, tally.refusedTwice, tally.refusedWithoutAPath
 		row["tokens"], row["last_token_ms"] = tally.tokens, tally.lastToken.Milliseconds()
+		row["longest_without_beat_ms"], row["longest_without_look_ms"], row["longest_without_own_look_ms"] = beat, look, own
 	}
 	return began, row
 }

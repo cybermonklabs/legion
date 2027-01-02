@@ -133,12 +133,17 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 	s.loginURL = s.mainURL
 
 	owners, accounts, registrars, kinds := make([]string, wavesPeople), make([]string, wavesPeople), make([]string, wavesPeople), map[string]string{}
+	projects := map[string]projectaccesstest.Row{}
 	for i := range owners {
 		owners[i] = fmt.Sprintf("%s-%d", podAccount, i)
-		human := fmt.Sprintf("ada-%d@example.com", i)
-		accounts[i], registrars[i], kinds[human] = owners[i]+"="+project+"="+human, registrarAccount+"="+owners[i], projectaccess.MemberFull
+		human, in := fmt.Sprintf("ada-%d@example.com", i), project
+		if n := i % size.projects; n > 0 {
+			in += strconv.Itoa(n)
+		}
+		projects[in] = projectaccesstest.Row{Visibility: "public"}
+		accounts[i], registrars[i], kinds[human] = owners[i]+"="+in+"="+human, registrarAccount+"="+owners[i], projectaccess.MemberFull
 	}
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, kinds)
+	dispatch := projectaccesstest.NewServer(t, projects, kinds)
 	cutToken := filepath.Join(t.TempDir(), "nats-token")
 	writeCutToken := func() {
 		claims := cluster.Claims(cutBroker, "envoy-nats")
@@ -384,7 +389,7 @@ func TestSignInWaves(t *testing.T) {
 	}
 	wavesEmit(t, map[string]any{
 		"kind": "configuration", "plan": plan, "sides": names, "sessions": count, "rounds": rounds, "hangs_ms": wavesMilliseconds(hangs), "ended_rows": endedRows,
-		"processes": size.copies, "processors": size.processors, "pod_processors": server.podProcessors(), "again": again, "pool_connections": size.pool,
+		"processes": size.copies, "processors": size.processors, "pod_processors": server.podProcessors(), "again": again, "pool_connections": size.pool, "projects": size.projects,
 		"client_waits_ms": wavesRedials.all(), "token_waits_ms": wavesTrades.all(), "path_wait_ms": wavesPathAskEvery.Milliseconds(),
 		"commit_us": server.disk.productionUs(),
 	})

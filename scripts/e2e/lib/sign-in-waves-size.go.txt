@@ -21,12 +21,13 @@ import (
 
 type wavesSize struct {
 	copies, processors, pool int
+	projects                 int
 	given                    bool
 }
 
 func newWavesSize(t *testing.T) wavesSize {
 	t.Helper()
-	size := wavesSize{copies: 2}
+	size := wavesSize{copies: 2, projects: wavesInt(t, "LEGION_WAVES_PROJECTS")}
 	for name, field := range map[string]*int{"LEGION_WAVES_COPIES": &size.copies, "LEGION_WAVES_PROCESSORS": &size.processors, "LEGION_WAVES_POOL": &size.pool} {
 		if os.Getenv(name) != "" {
 			*field, size.given = wavesInt(t, name), true

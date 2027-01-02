@@ -44,6 +44,8 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 - `--commit-us` is how many microseconds one commit takes on production's database server, or 0 where nobody knows it.
   With it the script starts a PostgreSQL server of its own ("The disk").
 
+- `--projects` is over how many projects the 40 people are spread, from 1, the default, to 40.
+
 - `--compile-only` builds everything and measures nothing.
 
 - `LEGION_WAVES_MORE="<name>=<commit> ..."` adds sides.
@@ -94,7 +96,7 @@ Without `--commit-us` the run takes the server of `LEGION_TEST_PG_DSN` with the 
 ## The sides
 
 Each side has a real NATS server, databases of its own, a stand-in for Dispatch and its processes of the auth service in one queue group.
-Its sessions belong to 40 people, all of them full members.
+Its sessions belong to 40 people, all of them full members, in one project or in as many as `--projects` names.
 
 Every side cuts the connections of ended rights, since only such an auth service asks for the ended pods and accounts at a sign-in.
 So the baseline and each further side must know `BROKER_NATS_SERVER_NAMES` and a `connection-cut` entry of `BROKER_NATS_SERVICES`.
@@ -205,7 +207,10 @@ It writes the verdict into the second file, prints the table and each missed lim
 - `events.jsonl` has one line for each wave, with the refusals by what the client was told and by the auth service's own reason.
   `connection_cut` is the state of the cut that each process logged, and `ended_rows` the rows of each table of ended pods and accounts right before the wave.
   `seconds` has one entry for each second from the start of the wave until the last session was in: how many were in, how many were refused in it, and the processor time in ms of each process and of the pod.
-  A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many refusals met a session whose token named no path (`refused_without_a_path`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token, and when the last token came.
+  A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many refusals met a session whose token named no path (`refused_without_a_path`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token (`tokens`, a refused one by its status and the last sentence of its answer), and when the last token came.
+  `longest_without_beat_ms` is the longest time in the wave that one of the processes went without a beat, and `longest_without_look_ms` the longest time in which none of them was done with a look for ended rights.
+  A process beats every 5 seconds and looks every 2, and both times are read from the databases five times a second.
+  `longest_without_own_look_ms` is for each process the longest time in which it began no look itself, to about a second, as its own counters tell it.
   A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.

@@ -9,6 +9,7 @@ import (
 	randv2 "math/rand/v2"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,7 +88,7 @@ type wavesAnswer struct {
 	status               int
 	after                time.Duration
 	token, path, problem string
-	refusal              string
+	refusal, words       string
 }
 
 func (s *wavesSide) ask(ctx context.Context, session wavesSession) (wavesAnswer, error) {
@@ -111,15 +112,21 @@ func (s *wavesSide) ask(ctx context.Context, session wavesSession) (wavesAnswer,
 		Path    string `json:"envoy_path"`
 		Problem string `json:"envoy_path_problem"`
 		Refusal string `json:"error"`
+		Words   string `json:"error_description"`
 	}
 	if err := json.Unmarshal(body, &told); err != nil {
 		return wavesAnswer{}, err
 	}
 	after, _ := strconv.Atoi(response.Header.Get("Retry-After"))
-	return wavesAnswer{response.StatusCode, time.Duration(after) * time.Second, told.Token, told.Path, told.Problem, told.Refusal}, nil
+	words := told.Words
+	if at := strings.LastIndex(strings.TrimSuffix(words, "."), ". "); at >= 0 {
+		words = words[at+2:]
+	}
+	return wavesAnswer{response.StatusCode, time.Duration(after) * time.Second, told.Token, told.Path, told.Problem, told.Refusal, words}, nil
 }
 
-// told is why an answer that came with err is not the token that was wanted.
+// told is why an answer that came with err is not the token that was wanted: for a refusal its status and its last
+// sentence, since the first ones are the same for every refusal with that status.
 func (a wavesAnswer) told(err error) string {
 	switch {
 	case err != nil:
@@ -127,7 +134,7 @@ func (a wavesAnswer) told(err error) string {
 	case a.token != "":
 		return cmp.Or(a.problem, "another_path")
 	}
-	return strconv.Itoa(a.status)
+	return strings.TrimSpace(strconv.Itoa(a.status) + " " + a.words)
 }
 
 // freshToken gets session another token, one that names the side's path. live says whether it still holds one.
@@ -196,6 +203,69 @@ func (s *wavesSide) comeBack(ctx context.Context, i int, tally *wavesTally) net.
 		}
 	}
 	return nil
+}
+
+// The ms since the process that has been silent for the longest last beat, and since any process was last done with a
+// look for ended rights.
+const (
+	wavesSinceBeat = `select (extract(epoch from max(clock_timestamp() - last_serving_at)) * 1000)::bigint from broker_serving`
+	wavesSinceLook = `select (extract(epoch from max(clock_timestamp() - done_at)) * 1000)::bigint from nats_cut_looks where part = 'hub'`
+)
+
+// longest asks the database at url five times a second until in is closed, and gives the largest answer.
+func (s *wavesSide) longest(t *testing.T, url, asks string, in <-chan struct{}) (most int64) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), url)
+	if err != nil {
+		t.Errorf("%s: %v", s.name, err)
+		return 0
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	for ended := false; !ended; {
+		var ms int64
+		if err := conn.QueryRow(t.Context(), asks).Scan(&ms); err != nil {
+			t.Errorf("%s: %s: %v", s.name, asks, err)
+			return most
+		}
+		most = max(most, ms)
+		_, ended = testwait.Within(in, 200*time.Millisecond)
+	}
+	return most
+}
+
+// wavesLastLook is when any process was last done with a look, in whole seconds, as a process reads it at the start
+// of each look of its own. So it stays as it is in a process that begins none.
+var wavesLastLook = regexp.MustCompile(`(?m)^broker_nats_cut_last_look_timestamp_seconds\{part="hub"\} (\S+)$`)
+
+// longestOwn is the longest time in ms in which each process began no look of its own, until in is closed. A process
+// whose counters do not answer counts as one that began none.
+func (s *wavesSide) longestOwn(t *testing.T, in <-chan struct{}) []int64 {
+	t.Helper()
+	most, last, began, client := make([]int64, len(s.brokers)), make([]string, len(s.brokers)), make([]time.Time, len(s.brokers)), &http.Client{Timeout: time.Second}
+	for i := range began {
+		began[i] = time.Now()
+	}
+	read := func(address string) string {
+		response, err := client.Get("http://" + address + "/metrics")
+		if err != nil {
+			return ""
+		}
+		body, err := io.ReadAll(response.Body)
+		if found := wavesLastLook.FindSubmatch(body); errors.Join(err, response.Body.Close()) == nil && found != nil {
+			return string(found[1])
+		}
+		return ""
+	}
+	for ended := false; !ended; {
+		for i, broker := range s.brokers {
+			if now := read(broker.MetricsAddr(t)); now != "" && now != last[i] {
+				last[i], began[i] = now, time.Now()
+			}
+			most[i] = max(most[i], time.Since(began[i]).Milliseconds())
+		}
+		_, ended = testwait.Within(in, time.Second)
+	}
+	return most
 }
 
 func (s *wavesSide) withoutPaths(t *testing.T, do func()) {
