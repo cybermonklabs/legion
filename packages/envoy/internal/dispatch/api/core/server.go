@@ -1577,9 +1577,10 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		return nil, refusal
 	}
 	r.Body = http.MaxBytesReader(MaxBytesDiscarder{}, r.Body, limit)
-	body, err := DecodeJSONValue(r.Body, value, tooLarge)
-	if _, unread := errors.AsType[BodyReadFailure](err); unread {
-		return nil, UnreadableBody(r, err)
+	source := &endedBody{Reader: r.Body}
+	body, err := DecodeJSONValue(source, value, tooLarge)
+	if unread, ok := errors.AsType[BodyReadFailure](source.end); ok {
+		return nil, UnreadableBody(r, unread)
 	}
 	if err != nil {
 		return nil, err
@@ -1594,9 +1595,6 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 	read, decoder, err := ReadWholeJSON(body)
 	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
 		return nil, tooLarge
-	}
-	if _, unread := errors.AsType[BodyReadFailure](err); unread {
-		return nil, err
 	}
 	if err != nil {
 		return nil, InvalidJSONBody(err)
@@ -1619,14 +1617,11 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 }
 
 // ReadWholeJSON reads body to its end before any of it is decoded, since a request waits for room
-// for a large body at the body's end (LargeBodies). A body past its limit, one the server refused, or
-// one whose read failed on a route in the problem form (BodyReadFailure) is not decoded. The decoder
-// of a body that another error cut meets that error where the bytes end.
+// for a large body at the body's end (LargeBodies). A body past its limit, or one the server refused,
+// is not decoded. The decoder of a body that another error cut meets that error where the bytes end.
 func ReadWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, err error) {
 	read, err = io.ReadAll(body)
-	_, tooLong := errors.AsType[*http.MaxBytesError](err)
-	_, unread := errors.AsType[BodyReadFailure](err)
-	if tooLong || unread || BodyRefused(err) {
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong || BodyRefused(err) {
 		return nil, nil, err
 	}
 	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), nil
