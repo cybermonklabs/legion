@@ -143,8 +143,17 @@ export function isKeyOfAnotherRequest(error: unknown): boolean {
   return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
 }
 
+function mayHideThatItWasMade({ replayed, status }: ApiError): boolean {
+  return replayed && status === 404;
+}
+
 function refusedByItsHandler(ending: Error): boolean {
-  return ending instanceof ApiError && !ending.beforeKey && ending.code !== undefined;
+  return (
+    ending instanceof ApiError &&
+    !ending.beforeKey &&
+    !mayHideThatItWasMade(ending) &&
+    ending.code !== undefined
+  );
 }
 
 const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([

@@ -1,5 +1,9 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_TTL_MS,
+  IDEMPOTENCY_REPLAYED_HEADER,
+} from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -307,6 +311,63 @@ test("the indicator counts the writes out, names a late one, and clears when it 
     realClock();
   }
 });
+
+test.each([
+  {
+    answer: "a 404 that Dispatch marks as a replay",
+    line: /^Not confirmed: CORE-1 set to done — it may have been saved\. Dispatch's last answer: "refused"\./u,
+    replayed: true,
+    status: 404,
+  },
+  {
+    answer: "a 404 of its handler",
+    line: /^Not saved: CORE-1 set to done — refused$/u,
+    replayed: false,
+    status: 404,
+  },
+  {
+    answer: "the kept 422 of its first try",
+    line: /^Not saved: CORE-1 set to done — refused$/u,
+    replayed: true,
+    status: 422,
+  },
+])(
+  "Pending changes says what became of a change whose answer was lost and whose repeat got $answer",
+  async ({ line, replayed, status }) => {
+    jest.useFakeTimers();
+    let sends = 0;
+    const fetched = spyOn(globalThis, "fetch").mockImplementation((async () => {
+      sends += 1;
+      if (sends === 1) throw new TypeError("Failed to fetch");
+      return Response.json(
+        { code: "REFUSED", error: "refused" },
+        {
+          headers: {
+            [IDEMPOTENCY_KEY_HEADER]: "key",
+            ...(replayed ? { [IDEMPOTENCY_REPLAYED_HEADER]: "?1" } : {}),
+          },
+          status,
+        }
+      );
+    }) as unknown as typeof fetch);
+    const { client, unmount } = mountIndicator();
+    const writes = writesOf(client);
+    try {
+      indicatorWrite(writes, "CORE-1 set to done", "PATCH", (bounds) =>
+        api.patchIssue("CORE-1", { status: "done" }, bounds)
+      );
+      await tick(5_000);
+      expect(sends).toBe(2);
+      const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
+      expect(row.querySelector("span")?.textContent).toMatch(line);
+    } finally {
+      unmount();
+      writes.clear();
+      fetched.mockRestore();
+      realClock();
+    }
+  }
+);
 
 function ShellPage({ elsewhere }: { readonly elsewhere: boolean }): ReactNode {
   return (

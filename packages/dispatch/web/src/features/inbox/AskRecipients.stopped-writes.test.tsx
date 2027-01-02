@@ -1,4 +1,8 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+} from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; each Retry below is a bare click for that reason.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -18,7 +22,6 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
@@ -53,10 +56,7 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
     await unfollowFirst(page.user, true);
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the unfollow", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the unfollow: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change."
     );
   } finally {
     realClock();
@@ -83,7 +83,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
     await tick(5_000);
     expect(sends).toBe(2);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "not yours to unfollow". A Retry sends the same change again, which is the same however often it is made.'
+      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "not yours to unfollow". A Retry can make this change a second time, so check first that nobody has made a newer change.'
     );
     const pending = render(
       <QueryClientProvider client={page.queryClient}>
@@ -91,7 +91,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       </QueryClientProvider>
     );
     expect(within(pending.container).getByRole("listitem").querySelector("span")).toHaveTextContent(
-      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry sends the same change again/u
+      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry can make this change a second time/u
     );
     pending.unmount();
 
@@ -323,6 +323,50 @@ test("AskRecipients and Pending changes keep an unfollow that got no answer when
     expect(writesOf(page.queryClient).rows()).toEqual([]);
   } finally {
     page.unmount();
+    fetched.mockRestore();
+  }
+});
+
+test("AskRecipients and Pending changes keep an unfollow that got no answer when its repeat is answered with a 404 that Dispatch marks as a replay", async () => {
+  const network = globalThis.fetch;
+  let sends = 0;
+  const answered = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    if (init?.method !== "DELETE") return network(input, init);
+    sends += 1;
+    await new Promise((answer) => setTimeout(answer, 100));
+    if (sends === 1) throw new TypeError("Failed to fetch");
+    return Response.json(
+      { code: "ASK_NOT_FOUND", error: "ask not found" },
+      {
+        headers: { [IDEMPOTENCY_KEY_HEADER]: "key", [IDEMPOTENCY_REPLAYED_HEADER]: "?1" },
+        status: 404,
+      }
+    );
+  };
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(answered as typeof fetch);
+  const page = await renderRecipients({
+    removeFollower: (askId, sessionId, bounds) => api.removeAskFollower(askId, sessionId, bounds),
+  });
+  try {
+    await unfollowFirst(page.user, true);
+    await tick(5_000);
+    expect(sends).toBe(2);
+    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "ask not found". A Retry can make this change a second time, so check first that nobody has made a newer change.'
+    );
+    const pending = render(
+      <QueryClientProvider client={page.queryClient}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    expect(within(pending.container).getByRole("listitem").querySelector("span")).toHaveTextContent(
+      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "ask not found"\./u
+    );
+    pending.unmount();
+  } finally {
+    realClock();
+    page.unmount();
+    page.queryClient.clear();
     fetched.mockRestore();
   }
 });

@@ -201,13 +201,15 @@ export class ApiError extends Error {
   readonly body: Record<string, unknown>;
   readonly retryAfter: string | undefined;
   readonly beforeKey: boolean;
+  readonly replayed: boolean;
 
   constructor(
     status: number,
     payload: ErrorPayload,
     retryAfterMs?: number,
     retryAfter?: string,
-    beforeKey = false
+    beforeKey = false,
+    replayed = false
   ) {
     super(
       typeof payload.error === "string" ? payload.error : `Dispatch request failed (${status})`
@@ -223,6 +225,7 @@ export class ApiError extends Error {
     this.body = payload as Record<string, unknown>;
     this.retryAfter = retryAfter;
     this.beforeKey = beforeKey;
+    this.replayed = replayed;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
     this.deletedAt = payload.deleted_at;
@@ -817,7 +820,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+  return writeRequest("delete", "/api/v2/asks/{id}/followers/{session_id}", {
     id,
     session_id: sessionId,
   }) as WriteRequest<void>;
@@ -990,7 +993,8 @@ async function errorFrom(response: Response): Promise<ApiError> {
     payload,
     retryAfterMs(response),
     retryAfter === "" ? undefined : retryAfter,
-    !response.headers.has(IDEMPOTENCY_KEY_HEADER)
+    !response.headers.has(IDEMPOTENCY_KEY_HEADER),
+    response.headers.has(IDEMPOTENCY_REPLAYED_HEADER)
   );
 }
 
