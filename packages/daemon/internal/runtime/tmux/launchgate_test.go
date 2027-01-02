@@ -59,6 +59,45 @@ func TestALaunchItsGateRefusesStartsNothing(t *testing.T) {
 	}
 }
 
+func TestTheTmuxServerRefusalProvesNoProcessStarted(t *testing.T) {
+	t.Parallel()
+	sendErr := errors.New("the reply to pane creation was lost")
+	for _, tc := range []struct {
+		name   string
+		result result
+		err    error
+		want   error
+		proved bool
+	}{
+		{name: "the server refused the command", result: result{stdout: "legion-start-refused"}, want: runtime.ErrProcessStartStopped, proved: true},
+		{name: "the server sent no answer", err: sendErr, want: sendErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := runtime.SpawnSpec{Issue: "TEST-1", OrderProcessStart: func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+				return func(func(context.Context) error) {}, nil
+			}}
+			rt := &Runtime{run: func(_ context.Context, argv []string) (result, error) {
+				switch {
+				case verb(argv) == "set-option":
+					return result{}, nil
+				case strings.Contains(strings.Join(argv, " "), "legion-start-refused"):
+					return tc.result, tc.err
+				case verb(argv) == "if-shell":
+					return result{}, sendErr
+				default:
+					t.Fatalf("unexpected tmux command %q", argv)
+					return result{}, nil
+				}
+			}}
+			_, err := rt.createPane(t.Context(), spec, tmuxArgv(rt.socket, "split-window"), false)
+			if !errors.Is(err, tc.want) || errors.Is(err, runtime.ErrNoProcessStarted) != tc.proved {
+				t.Fatalf("create pane returned %v with proof %t, want %v with proof %t",
+					err, errors.Is(err, runtime.ErrNoProcessStarted), tc.want, tc.proved)
+			}
+		})
+	}
+}
+
 func TestArchitectStopAtTmuxCreation(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"new-window", "split-window", "recreated session"} {
