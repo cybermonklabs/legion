@@ -455,6 +455,9 @@ func (s *supervision) readPreparedTaskStarts(ctx context.Context, c supervise.Cl
 			}
 			continue
 		}
+		if pod.Sandbox == nil {
+			continue
+		}
 		found, absent, err := reader.ReadPreparedTaskStart(ctx, *pod)
 		if err != nil {
 			readErr = errors.Join(readErr, err)
