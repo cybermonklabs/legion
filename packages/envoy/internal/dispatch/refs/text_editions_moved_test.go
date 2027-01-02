@@ -2,6 +2,7 @@ package refs
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,6 +223,73 @@ func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 	w.expect("a part that an edit of the message made", "comment", id, `1 - here "x" until alice`,
 		at(`2 e1 here b2:1/1="x" b1:1/1=? until bob`, first), at(`3 e2 here b1:1/2="new words" b2:1/1="x" until bob`, second),
 		at(`4 e3 item b1:1/3="newer words" b2:1/1="x"`, third))
+}
+
+// TestTextEditionsGiveNoNumberToTheWordsOfAMessage has a message that was corrected, whose parts do not fit its words
+// any more. An index of the same words then makes edition 2. Edition 1 has the words that the message had last, in
+// whichever order the job and the index come, and the words before them are no edition.
+func TestTextEditionsGiveNoNumberToTheWordsOfAMessage(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	for _, order := range []struct {
+		name     string
+		jobFirst bool
+	}{{"the job before the index", true}, {"the index before the job", false}} {
+		var id string
+		index := func() int {
+			w.save(func(s *editionsSave) { s.index(id) })
+			return w.saves
+		}
+		w.save(func(s *editionsSave) {
+			id = s.move("old words\n\nx", []string{"first words\n\nx"}, movedPart{text: "old words", recut: true}, movedPart{text: "x"})
+		})
+		first := w.saves - 1
+		w.save(func(s *editionsSave) { s.drain(id) })
+		if order.jobFirst {
+			w.again()
+		}
+		second := index()
+		w.again()
+		before, next := `1 - here "first words\n\nx" until alice`, fmt.Sprintf(`2 e1 next b2:1/1="x" b1:1/1=? @%d`, first)
+		followed := next
+		if order.jobFirst {
+			followed = fmt.Sprintf(`2 e1 next b1:1/1=? b2:1/1="x" @%d`, first)
+		}
+		w.expect(order.name, "comment", id, before, followed, fmt.Sprintf(`3 e2 item b1:1/2="old words" b2:1/1="x" @%d`, second))
+		w.rebuilt(order.name, id)
+
+		w.save(func(s *editionsSave) { s.reword(id, "new words\n\nx"); s.index(id) })
+		edited := []string{before, next, fmt.Sprintf(`3 e2 here b1:1/2="old words" b2:1/1="x" until bob @%d`, second),
+			fmt.Sprintf(`4 e3 item b1:1/3="new words" b2:1/1="x" @%d`, w.saves)}
+		w.expect(order.name+", and an edit", "comment", id, edited...)
+		w.rebuilt(order.name+", and an edit", id)
+
+		w.save(func(s *editionsSave) {
+			s.exec(`select set_config('dispatch.copy_mirrors', 'on', true)`)
+			s.exec(`with e1 as (delete from text_editions where comment_id = $1 and place = 2 returning *)
+				update text_editions wrong set number = 1, at = e1.at, part_ids = e1.part_ids, part_types = e1.part_types,
+					part_made = e1.part_made, part_changed = e1.part_changed,
+					part_from = (select array_agg(place + 2 order by step) from unnest(e1.part_from) with ordinality as part (place, step)),
+					part_to = (select array_agg(place + 2 order by step) from unnest(e1.part_to) with ordinality as part (place, step))
+				from e1 where wrong.comment_id = e1.comment_id and wrong.place = 1`, id)
+			for place := 3; place <= 4; place++ {
+				s.exec(`update text_editions set place = place - 1 where comment_id = $1 and place = $2`, id, place)
+			}
+		})
+		w.compare()
+		if mark := w.marks(id); mark != "to_build number" {
+			t.Errorf("%s: a number for the first words of the message leaves the mark %q, want to_build number", order.name, mark)
+		}
+		w.again()
+		w.expect(order.name+", with a wrong number", "comment", id, edited...)
+
+		w.save(func(s *editionsSave) { s.remove(id) })
+		w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, 'to_build', 'number')`, id)
+		w.again()
+		w.expect(order.name+", and a delete", "comment", id, before, fmt.Sprintf(`2 e1 lost @%d`, first), fmt.Sprintf(`3 e2 here until bob @%d`, second),
+			fmt.Sprintf(`4 e3 here until bob @%d`, w.saves-2), fmt.Sprintf(`5 e4 item @%d`, w.saves))
+	}
+	w.requireEqual("the comments of two messages")
 }
 
 // TestTextEditionsCountsAMovedCommentThatIsNotExact has the two comments of which neither the old tables
