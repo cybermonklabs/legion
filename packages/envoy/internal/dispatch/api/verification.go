@@ -72,7 +72,7 @@ var verificationPullRequestRead = `
 	where lower(h.repo) = $1 and h.number = $2 and ` + delivery.HeadWinsItsSpellings
 
 var verificationStoredRead = `
-	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg)
+	with current_viewer as materialized (select $4::jsonb as arg)
 	select d.revision, d.head_sha, d.issue_key, d.pass, d.legion_pr, d.counted, d.missing, can_read.issue,
 		case when can_read.issue then array(
 			select entry.ordinality
@@ -111,7 +111,11 @@ type verificationStored struct {
 func readStoredVerification(ctx context.Context, pool *store.Pool, pr verification.PR, revision *int64, credential []byte) (stored verificationStored, found bool, err error) {
 	var counted, missing []byte
 	var hiddenSourcePositions []int64
-	err = pool.QueryRow(ctx, verificationStoredRead, pr.Repo, pr.Number, revision, credential).Scan(
+	var priorViewer []byte
+	if err := pool.QueryRow(ctx, `select `+access.ResolveArgumentSQL("$1"), credential).Scan(&priorViewer); err != nil {
+		return verificationStored{}, false, err
+	}
+	err = pool.QueryRow(ctx, verificationStoredRead, pr.Repo, pr.Number, revision, priorViewer).Scan(
 		&stored.revision, &stored.head, &stored.issue, &stored.decision.Pass, &stored.decision.LegionPR,
 		&counted, &missing, &stored.visible, &hiddenSourcePositions)
 	if errors.Is(err, pgx.ErrNoRows) {
