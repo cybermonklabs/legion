@@ -3,8 +3,8 @@
 # must fail: TestAComparisonIsDoneOnlyWhenNoSessionIsLeft/the_one_that_is_left_hears_try_again_until_it_is_repaired
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -297,7 +297,7 @@
- 		return err
+@@ -439,7 +439,7 @@
+ 		return r.held.Note(ctx, func(d *stores.Duty) { d.DoneFor, d.Open = done, open })
  	}
  	now := r.clock.Now().UnixMilli()
 -	if err := r.held.Note(ctx, func(d *stores.Duty) { d.DoneFor, d.LastRun, d.Open = done, &now, open }); err != nil {

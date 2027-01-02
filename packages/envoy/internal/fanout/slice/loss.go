@@ -241,6 +241,9 @@ func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss) e
 	}
 }
 
+// next is the value that the key of s gets. A value that the copies name counts as good up to the highest number proven
+// under it. The one before it shares that only where the log lost nothing between the two: else another message can
+// stand at a number that counts under it.
 func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error) {
 	next := native.FanoutLoss{Value: id.New(), Before: s.key.Value, StreamID: s.info.LogID}
 	if s.missing {
@@ -260,6 +263,9 @@ func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error)
 		case err != nil:
 			return next, err
 		case verdict == look.NoLoss:
+			if s.now != l.renewal(next.Before) {
+				next.Before = ""
+			}
 			next.Value, next.Through, next.At = s.now, highest.Seq, millis(highest.StoredAt)
 			return next, nil
 		case verdict == look.Sign:
@@ -338,7 +344,7 @@ func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Ti
 		return first, nil
 	}
 	err := l.places(ctx, func(place native.FanoutPlace) {
-		start := lookStart(place)
+		start := look.StartOf(place)
 		switch at := time.Unix(0, start.StoredAt); {
 		case place.LogID != lost || first.IsZero():
 		case start.Seq == 0 || start.StoredAt == 0:
@@ -415,7 +421,7 @@ func (l *losses) beforePlaces(ctx context.Context, s *lossOf, lost func(id strin
 		switch {
 		case s == l.log && lost(place.LogID) && place.LogAt > 0:
 			newest = max(newest, place.LogAt)
-			if start := lookStart(place); start.StoredAt > 0 {
+			if start := look.StartOf(place); start.StoredAt > 0 {
 				earliest = min(cmp.Or(earliest, start.StoredAt), start.StoredAt)
 			}
 		case s == l.mailboxes && lost(place.MailboxID) && place.NamedSeq > 0:
@@ -454,7 +460,8 @@ func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {
 // behindAt is the log number that the slice had come to at the end of the mailboxes' whole part, where it was behind by
 // more than the margin then, and else the highest number. The copies that it lost were of messages from that number on,
 // and the time of the loss does not tell it. Its highest copy counts, since a lower one can be of a session that was
-// behind alone.
+// behind alone, and the one stored last of two that count alike. A copy under a log that the present one does not name
+// counts as of the log's first message.
 func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 	mail, err := newEntries(l.d.Mailboxes, l.cfg.Slice)
 	if err != nil {
@@ -477,15 +484,16 @@ func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 	slices.SortFunc(own, func(a, b *nats.RawStreamMsg) int { return cmp.Compare(b.Sequence, a.Sequence) })
 	var highest uint64
 	var late time.Duration
+	found := false
 	for _, raw := range own[:min(len(own), wholeCopies)] {
 		header, err := native.ParseCopyHeader(raw.Header)
 		if err != nil || header.Kind != native.SessionMailCopyKindMessage {
 			continue
 		}
 		log, _ := look.ParseIdentity(header.LogID)
-		through, known := stores.Log.Bound(log)
-		if seq := min(header.LogSeq, through); known && seq > highest {
-			highest, late = seq, raw.Time.Sub(time.Unix(0, header.LogTime))
+		through, _ := stores.Log.Bound(log)
+		if seq := min(header.LogSeq, through); !found || seq > highest {
+			found, highest, late = true, seq, raw.Time.Sub(time.Unix(0, header.LogTime))
 		}
 	}
 	if late <= l.cfg.LossMargin {

@@ -50,7 +50,8 @@ A session record from before the session records came back can name an older lis
 It does the same for a session whose record is gone, as after a loss of the session records.
 Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
 Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice, or to the lowest mark of a session that is behind where that is lower.
-After that it reads only the sessions that the duty names in `open`.
+After that it reads only the sessions that the duty names in `open`, but it still reads all while that lowest place lies below the log's end at the comparison (`log_last`).
+A session that came back leads nowhere by its newest entry, so the comparison leaves no name for it, and mail from before its return still goes by its handover.
 A duty whose record cannot be read counts as one that has not compared them.
 A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
@@ -283,6 +284,7 @@ A row of an earlier log comes under the present one as a whole, with the mailbox
 - Under an unknown log the row keeps no number and no note.
 
 A mark of an unknown log stands at the log's first message: after two recoveries nothing says where that session's mail begins, and the pass judges each message by the session's own copies.
+Before that mail the session gets `stood_still`, unless the message at the mark is as new as the log's first one, since the log then still holds everything from the mark on.
 
 ## Signs of loss
 
@@ -353,6 +355,7 @@ A slice sees such a recovery in each look and in each round of a wait, also whil
 The slice goes on from the lowest of its own place, the log's proven number and the last message before the mailboxes' proven time.
 If it was behind when the mailboxes lost their end, it goes back further, since the lost copies were of messages from long before that time.
 Its newest 100 copies in the mailboxes' proven part say so: where the one of the highest log number was stored more than `LossMargin` after its message, the slice starts at that number.
+A copy of an unknown log counts there as one of the log's first message.
 A slice without a copy there, or with an up-to-date one, keeps the other three numbers, so one with little mail does not read a day of the log again.
 One place write stores that point under the new identities, before any copy.
 A row's copy numbers are read anew from the mailbox, and a mark's position goes through `look.Ancestry.Owed`.
