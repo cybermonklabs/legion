@@ -345,7 +345,8 @@ func (r *Registry) recordInterest(stored storedRow, revision, epoch uint64, getE
 // session sends (cmd/listener's senderStamp) - names the listener the session is registered
 // through now. A request that names no machine or no directory says nothing about where the
 // session runs, so for it the stored value stands: a role claim carries a machine and no directory
-// (SetRoleWithPrevious), and claiming a role must not clear the row's Cwd.
+// (SetRoleWithPrevious), and claiming a role must not clear the row's Cwd. A plan that drops the
+// directory (InterestPlan.DropsDir) leaves the row the one that the request names, or none.
 //
 // A stopped row (Interest.Stopped) is merged into as any other, so a session that resumes gets
 // its subscriptions back without naming them. The row names the listener the write came
@@ -359,7 +360,10 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 		item = cur
 	}
 	item.MachineID = first(requested.MachineID, cur.MachineID)
-	item.Dir = first(requested.Dir, cur.Dir)
+	item.Dir = requested.Dir
+	if !plan.DropsDir {
+		item.Dir = first(requested.Dir, cur.Dir)
+	}
 	item.UpdatedAt = now
 	item.Stopped = false
 	item.SessionID = requested.SessionID

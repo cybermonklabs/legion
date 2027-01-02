@@ -99,9 +99,9 @@ import (
 // Registration continuity is checked before dropRefusedStored holds the session's stored
 // interests and role claims to that rule. Where the listener found a newer registration, or has
 // no known-session store open, a registration with a broker token is refused without that.
-// With no store open, one without a broker token is answered known_record_unreadable, or 403
-// where the session's entry names a key. Wildcard interests stay accepted and their messages are
-// judged at delivery.
+// With no store open, or over a record that does not decode, one without a broker token is answered
+// known_record_unreadable, or 403 where the session's entry names a key. Wildcard interests stay
+// accepted and their messages are judged at delivery.
 //
 // registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
 // session's recorded projects to those the token of its registration names
@@ -872,6 +872,10 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	return h.refusesAny(contracts.SubjectProjects(topic))
 }
 
+func (h *privateHold) hidesTopic(topic string) (bool, error) {
+	return h.refusesAny(contracts.SubjectProjects(topic))
+}
+
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
 	var refused []string
 	for _, topic := range topics {
@@ -1159,17 +1163,17 @@ func (h *privateHold) roles(roles []string) ([]string, error) {
 	return shown, nil
 }
 
-func (h *privateHold) topics(sessionID string, topics []string) ([]string, error) {
+func (h *privateHold) topics(topics []string) ([]string, error) {
 	if h == nil {
 		return topics, nil
 	}
 	shown := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		refused, err := h.topicRefused(sessionID, topic)
+		hidden, err := h.hidesTopic(topic)
 		if err != nil {
 			return nil, err
 		}
-		if !refused {
+		if !hidden {
 			shown = append(shown, topic)
 		}
 	}

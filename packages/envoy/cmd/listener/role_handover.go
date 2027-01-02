@@ -222,6 +222,8 @@ const knownBucketNotOpenRefusal = "this listener's known-session bucket (envoy_k
 
 const knownBucketNotOpenWarning = "this registration's principal is not recorded, since this listener's known-session bucket (envoy_known_sessions) is not open: until it opens, no claim through this listener is handed the unread messages of the session it replaces"
 
+const knownRecordUnreadWarning = "this listener cannot decode this session's known-session record, so it cannot tell which projects the session may see, and it leaves the record as it is: messages of private projects wait until the session registers with a token"
+
 var knownBucketNotOpenWarnings struct {
 	mu   sync.Mutex
 	last time.Time
