@@ -315,7 +315,7 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 		return nil, nil, "", err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", to}, flags.Compile(os.Getenv("GOFLAGS"))...)
+	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", to}, tables.Compile(os.Getenv("GOFLAGS"), tree)...)
 	if b.race {
 		args = append(args, "-race")
 	}
@@ -329,6 +329,9 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	text, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, nil, strings.TrimSpace(string(text)), err
+	}
+	if err := tables.Linked(to); err != nil {
+		return nil, nil, "", err
 	}
 	made, err := compiled.Left(work, to, groups.Own(now))
 	if err == nil && made == nil {

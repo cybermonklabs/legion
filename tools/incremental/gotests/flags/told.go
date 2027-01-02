@@ -161,6 +161,8 @@ func (legionLog) Chdir(name string) {
 
 const (
 	toldFile = "told"
+	// ranFile begins the name of the file that lies under the bytes of one process.
+	ranFile  = "ran-"
 	toldSize = 1 << 26
 )
 
@@ -416,7 +418,46 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		}
 		maps.Copy(made, one)
 	}
+	for name, text := range runtimeGo(b) {
+		to := filepath.Join(out, "runtime", name+".txt")
+		if err := os.WriteFile(to, []byte(generated+text), 0o644); err != nil {
+			return nil, "", err
+		}
+		made[filepath.Join(root, "src", "runtime", name)] = to
+	}
 	return made, root, nil
+}
+
+// runtimeGo are more files for the copy of the runtime, by their names.
+func runtimeGo(b *analysis.Binary) map[string]string {
+	files := map[string]string{
+		"0-legion_race.go": `//go:build race
+
+package runtime
+
+// legionUnwatched takes what stands behind an address out of the data that the race detector looks at. Two goroutines that run one function
+// store the same value into the same byte. That is no race of the program, and as an atomic store it could hide one.
+func legionUnwatched(from uintptr) { racedataend = from }
+`,
+		"0-legion_norace.go": `//go:build !race
+
+package runtime
+
+func legionUnwatched(uintptr) {}
+`,
+	}
+	if !slices.ContainsFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == "runtime/coverage" }) {
+		// In each package main that has counters the compiler adds a call of this function, which writes the files of go test -cover at the end. This
+		// program has none to write. One that holds the package itself keeps the function from there, which finds no counters that anybody registered.
+		files["0-legion_cover.go"] = `package runtime
+
+import _ "unsafe" // for go:linkname
+
+//go:linkname legionCover runtime/coverage.initHook
+func legionCover(bool) {}
+`
+	}
+	return files
 }
 
 // otherName makes another name for the directory of this Go. It is the same for all programs of a user, because the compiled packages hold it. The
@@ -534,8 +575,9 @@ type heard struct {
 	places  []At
 	asked   []Ask
 	started string
-	// anything says why they can have been told any place, and lost why they can have asked for more than is here.
-	anything, lost string
+	// anything says why they can have been told any place, lost why they can have asked for more than is here, and silent why they can have run more
+	// than they said.
+	anything, lost, silent string
 }
 
 // Asked gives what the processes asked of the file system and of their variables, in the order in which they did.
@@ -590,6 +632,8 @@ func hear(dir string) (*heard, error) {
 		case kind == 'X' || !utf8.ValidString(rest) || kind == 'M' && strings.Count(rest, between) != 1:
 			// What the engine is asked goes by a text that holds only such names.
 			h.lost = fmt.Sprintf("it asked for a name that does not fit into a line: %q", rest)
+		case kind == 'F':
+			h.silent = "a process could not lay a file under the bytes of its functions, so the record may lack what ran there"
 		case kind == 'E':
 			h.asked = append(h.asked, Ask{Verb: "getenv", Name: rest})
 		case kind == 'T':

@@ -220,7 +220,7 @@ func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string,
 		t.Fatal(err)
 	}
 	program := filepath.Join(out, "m.test")
-	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", program}, flags.Compile("")...)
+	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", program}, tables.Compile("", dir)...)
 	if race {
 		args = append(args, "-race")
 	}
@@ -229,7 +229,7 @@ func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string,
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
 	comes, err := left(cmd, program, b)
-	if err != nil {
+	if err = errors.Join(err, tables.Linked(program)); err != nil {
 		t.Fatal(err)
 	}
 	return program, tables, comes
@@ -483,8 +483,8 @@ func TestCopiesServeUntilTheirSourcesChange(t *testing.T) {
 	}
 }
 
-// TestARecordSaysWhatItLacks runs tests that leave a record with a hole, and one whose child fills it.
-func TestARecordSaysWhatItLacks(t *testing.T) {
+// TestARecordHoldsWhatRanUnderLimits runs a test that can open no file any more, one whose child does the work, and one without variables.
+func TestARecordHoldsWhatRanUnderLimits(t *testing.T) {
 	dir := module(t)
 	write(t, dir, "m_test.go", `package m
 
@@ -521,12 +521,12 @@ func TestForgetsItsVariables(t *testing.T) {
 	t.Log(low.Small(2))
 }
 `)
-	// None of the package's functions may run before the test does: its file would be open by then.
+	// None of the package's functions may run before the test does, so that the record shows what the test ran.
 	quiet := strings.NewReplacer(`register("low")`, `errors.New("low")`, "var Started = start()", "var Started = 1", "texts(holder{}).text()", `"not yet"`)
 	write(t, dir, "low/low.go", quiet.Replace(files["low/low.go"]))
 	b, _ := load(t, dir, analysis.Options{})
 	program, tables := build(t, dir, b, false)
-	for test, whole := range map[string]bool{"TestUsesAllFiles": false, "TestStartsItself": true, "TestForgetsItsVariables": true} {
+	for _, test := range []string{"TestUsesAllFiles", "TestStartsItself", "TestForgetsItsVariables"} {
 		ran := ready(t)
 		cmd := exec.Command(program, "-test.run=^"+test+"$")
 		cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
@@ -534,10 +534,9 @@ func TestForgetsItsVariables(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", test, err, out)
 		}
 		all, err := tables.Read(ran)
-		if (err == nil) != whole {
+		if err != nil {
 			t.Errorf("%s: %v", test, err)
-		}
-		if whole && !slices.Contains(all.Ran, "example.com/m/low.Small") {
+		} else if !slices.Contains(all.Ran, "example.com/m/low.Small") {
 			t.Errorf("%s ran %v", test, all)
 		}
 	}

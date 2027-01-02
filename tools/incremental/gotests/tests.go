@@ -122,7 +122,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		}
 		defer func() { _ = os.RemoveAll(work) }()
 		// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
-		if err := test(append(slices.Clip(env), "GOTMPDIR="+work), program, append(flags.Compile(given), "-overlay="+overlay, "-work")...); err != nil {
+		if err := test(append(slices.Clip(env), "GOTMPDIR="+work), program, append(tables.Compile(given, p.root), "-overlay="+overlay, "-work")...); err != nil {
 			// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
 			if plain := test(nil, "go"); plain != nil {
 				err = plain
@@ -133,6 +133,9 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		}
 		if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 			return nil, err
+		}
+		if err := tables.Linked(b.file); err != nil {
+			fmt.Fprintf(os.Stderr, "gotests: %s: each of its tests rests on the whole program: %v\n", of.Name, err)
 		}
 		made, err := compiled.Left(work, b.file, groups.Own(source))
 		if err != nil {

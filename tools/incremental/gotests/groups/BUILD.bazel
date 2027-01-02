@@ -20,6 +20,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "groups_test.go",
+        "marks_test.go",
         "order_test.go",
         "program_test.go",
         "start_test.go",

@@ -2,6 +2,7 @@ package groups_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,10 +62,10 @@ func plain(t *testing.T, dir string) (*analysis.Binary, *groups.Program, string,
 	}
 	program := filepath.Join(out, "server")
 	name, env := tables.Go()
-	cmd := exec.Command(name, append([]string{"build", "-buildvcs=false", "-work", "-overlay=" + overlay, "-o", program}, append(flags.Compile(""), "./cmd/server")...)...)
+	cmd := exec.Command(name, append([]string{"build", "-buildvcs=false", "-work", "-overlay=" + overlay, "-o", program}, append(tables.Compile("", dir), "./cmd/server")...)...)
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
 	comes, err := left(cmd, program, b)
-	if err != nil {
+	if err = errors.Join(err, tables.Linked(program)); err != nil {
 		t.Fatal(err)
 	}
 	started, err := groups.Started(program)

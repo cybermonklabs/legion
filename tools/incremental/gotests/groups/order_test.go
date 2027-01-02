@@ -676,11 +676,11 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	}
 	program := filepath.Join(out, "s.test")
 	name, env := tables.Go()
-	cmd := exec.Command(name, "test", "-c", "-vet=off", "-work", "-overlay="+overlay, "-o", program, ".")
+	cmd := exec.Command(name, append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", program}, append(tables.Compile("", w.dir), ".")...)...)
 	cmd.Dir = w.dir
 	cmd.Env = append(cmd.Environ(), env...)
 	comes, err := left(cmd, program, b)
-	if err != nil {
+	if err = errors.Join(err, tables.Linked(program)); err != nil {
 		return nil, nil, "", err
 	}
 	started, err := groups.Started(program)
