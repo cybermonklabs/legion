@@ -1411,7 +1411,7 @@ func (q *qrefsRun) fallbackChecks() {
 		{"tree-children", "/api/v2/issues/" + h + "/tree?kind=issue", func(answer any) bool {
 			return qrefsNames(qrefsUnder(answer, "plan_needs"), n)
 		}},
-		{"map", "/api/v2/issues/" + h + "/map", func(answer any) bool {
+		{"map", "/api/internal/issues/" + h + "/map", func(answer any) bool {
 			return qrefsKindNames(qrefsAt(answer, "arrows", "*"), "plan_needs", n) ||
 				qrefsNames(qrefsAt(answer, "outside", "*", "plan_needed_by", "*"), m)
 		}},
