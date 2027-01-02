@@ -54,6 +54,19 @@ create table public.verification_group_decisions (
 );
 create index verification_group_decisions_group on public.verification_group_decisions (repo, head_sha, revision desc);
 
+-- The read role reads every column of the three tables: none holds a credential.
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (repo, head_sha, mark, due_at, failures) on public.verification_owed_groups to dispatch_reader;
+    grant select (repo, head_sha, number, member_head, position, bound_at)
+      on public.verification_group_members to dispatch_reader;
+    grant select (revision, repo, head_sha, pass, members, missing, decided_at)
+      on public.verification_group_decisions to dispatch_reader;
+  end if;
+end
+$$;
+
 -- verification_owe_group marks each live group of p_repo whose commit is in p_heads, or each live
 -- group of p_repo where p_heads is null, and wakes the writer.
 create function public.verification_owe_group(p_repo text, p_heads text[]) returns void
