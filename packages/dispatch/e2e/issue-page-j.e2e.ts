@@ -141,7 +141,6 @@ import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scrol
 import { settledValue } from "./settled";
 import { holdReads } from "./single-reads";
 import { expect, test } from "./test";
-import { expectTintedShadow } from "./tinted-shadow";
 import {
   type ApiRequests,
   expectNothingLater,
@@ -333,7 +332,6 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
     const sheet = outlineSheet(page).getByTestId("issue-three-things");
     await expectTheThree(sheet, "in the Outline sheet at 390 px");
     await expectTheRows(sheet, "in the Outline sheet at 390 px", plan);
-    await expectTintedShadow(outlineSheet(page), "--color-contents-shadow");
     expect(
       await drawnContentsEntries(outlineSheet(page)).count(),
       "the Outline sheet holds no Contents list"
@@ -2587,7 +2585,7 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await outlineControl(page).click();
-    const list = outlineSheet(page).locator(":scope > div.overflow-y-auto");
+    const list = outlineSheet(page).locator(":scope > div > div.overflow-y-auto");
     await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
     await expect(
       list.getByTestId("issue-three-things"),

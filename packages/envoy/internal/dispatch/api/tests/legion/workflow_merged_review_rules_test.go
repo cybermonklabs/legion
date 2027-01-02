@@ -119,7 +119,7 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 	if !ok {
 		t.Fatal("the ruleset edit did not produce a readiness envelope")
 	}
-	if err := delivery.ApplyWindowEnvelopeForTest(ctx, r.Database.Pool, repo, &envelope); err != nil {
+	if err := delivery.ApplyWindowEnvelope(ctx, r.Database.Pool, []string{repo}, envelope); err != nil {
 		t.Fatalf("apply the ruleset edit: %v", err)
 	}
 	var fenceAfterMerge bool
